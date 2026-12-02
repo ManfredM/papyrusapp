@@ -1,0 +1,20 @@
+{
+  "menu.file": "&File",
+  "menu.print": "&Print…",
+  "menu.exit": "E&xit",
+  "menu.edit": "&Edit",
+  "menu.cut": "Cu&t",
+  "menu.copy": "&Copy",
+  "menu.paste": "&Paste",
+  "menu.selectAll": "Select &All",
+  "key.ctrl": "Ctrl",
+  "key.alt": "Alt",
+  "recovery.title": "Papyrus could not start",
+  "recovery.fallback": "Papyrus could not start.",
+  "recovery.serverNotReady": "The local Papyrus server did not become ready.",
+  "recovery.webView2Required": "Microsoft Edge WebView2 Runtime is required.",
+  "recovery.appDataUnavailable": "The local application-data folder is unavailable.",
+  "recovery.webView2InitFailed": "WebView2 could not be started.",
+  "recovery.webView2ControllerFailed": "The Papyrus window could not be prepared.",
+  "recovery.serverNotStarted": "PapyrusServer.exe could not be started."
+}

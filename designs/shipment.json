@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 2,
+  "generationId": "86f514147de404951d0715e85a859a61",
+  "workspaceContent": "workspace-content.json",
+  "styles": [
+    {
+      "key": "aurora",
+      "sourceStyleId": "8aca06322b545aa99ff8df4c3f536315",
+      "savedVersion": 4,
+      "packageHash": "b7607dabdb7fadd6fd43b964ef8cd081e83edda1c4c4f7a4bd903562467866b8"
+    },
+    {
+      "key": "editorial",
+      "sourceStyleId": "f9d61f92deb92d01a47bad06fd5eb002",
+      "savedVersion": 3,
+      "packageHash": "0a29371de2f4306dde8a1abf6e62efbd35c4b0295c9460b030d9488681e42f50"
+    },
+    {
+      "key": "manuscript",
+      "sourceStyleId": "94618b95057e9326d89baeb6127cf38e",
+      "savedVersion": 3,
+      "packageHash": "403ff44939c5617bd57750fa2a5056ab16301c37eb8239d6f5212827f123e8be"
+    },
+    {
+      "key": "nebula",
+      "sourceStyleId": "9c33b61badafdc5a779391272aa23790",
+      "savedVersion": 3,
+      "packageHash": "09034c33ada9d52294cb1112f6399d7704709c2ac3c3e110bab2f652d8573217"
+    },
+    {
+      "key": "plain",
+      "sourceStyleId": "1344b27f252729ec8861a76c57a3f7fb",
+      "savedVersion": 3,
+      "packageHash": "2cb472427b90912f92ddd8edd61947598b1cc45ac6c9f508578300550f63d550"
+    },
+    {
+      "key": "pop-art",
+      "sourceStyleId": "5d9adf8fc5ec2ec9f6eb61645e6a89d7",
+      "savedVersion": 3,
+      "packageHash": "8fc61ece0287b2a67a6065146384f83af8a3690a571b4997d3e1f47374ace5e8"
+    },
+    {
+      "key": "prestige",
+      "sourceStyleId": "9bccd85744cdc762992980b0fbbd9bb8",
+      "savedVersion": 3,
+      "packageHash": "e26cbfc97471ab8e8a0118b0487da72bed9d6bdb468f98181a7bbf8c6a64cc9e"
+    }
+  ]
+}

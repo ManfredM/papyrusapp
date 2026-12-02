@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "repo": "mistralrs-community/gemma-4-31B-it-UQFF",
+  "revision": "91a6449956e3ebb7cd80686dac843385fe931b02",
+  "uqff": "afq4-0.uqff",
+  "config": "config.json"
+}

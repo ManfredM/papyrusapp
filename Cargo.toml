@@ -1,0 +1,183 @@
+[package]
+name = "papyrus"
+version = "0.22.0"
+rust-version = "1.100"
+edition = "2021"
+description = "Universal HTML document editor — local Rust server, browser UI, design management"
+license = "AGPL-3.0-only"
+publish = false
+# DET-PAP-066: explicit inputs avoid Cargo's legacy Git worktree enumeration.
+include = ["Cargo.toml", "Cargo.lock", "build.rs", "build_support/**", "src/**", "static/**", "tests/**", "specs/**", "papyrus.yaml", "designs/**", "website/releases/**", "packaging/**", "scripts/**", "examples/**"]
+
+[features]
+default = ["native-inference"]
+development-build = []
+native-inference = ["dep:mistralrs"]
+# Issue #1004: the loopback iroh relay the offline system suite starts. Never
+# part of the shipped app.
+test-relay = ["dep:iroh-relay"]
+metal = ["native-inference", "mistralrs/metal"]
+cuda = ["native-inference", "mistralrs/cuda"]
+
+[dependencies]
+anyhow = "1"
+aes-gcm = "0.11"
+async-stream = "0.3"
+async-trait = "0.1"
+# `ws` carries the dictation stream (DET-PAP-154). Its tokio-tungstenite
+# backend is already in the shipped, audited graph through mistralrs-core,
+# so the feature adds no crate name to the licence inventory.
+axum = { version = "0.8", features = ["multipart", "ws"] }
+base64 = "0.23"
+# DET-PAP-293: day-one lexical baseline. This exact crate/version is already
+# present in the pinned, audited mistral.rs graph; the direct declaration lets
+# the Rust-only storage spike compare its two ownership APIs without JavaScript.
+bm25 = "2.3.2"
+ed25519-dalek = "3"
+futures = "0.3"
+getrandom = "0.4"
+# Issue #1461 / SYS-PAP-218: Vault key derivation (HKDF) and keyed chunk names (HMAC).
+hkdf = "0.13"
+hmac = "0.13"
+# DET-PAP-013: inspect only existing locked HTTP error classifications.
+# Defaults disabled: no new runtime features, packages or transport policy.
+hyper = { version = "1", default-features = false }
+hyper-util = { version = "0.1", default-features = false }
+# DET-PAP-099: decodes an approved image into the in-process model's input form.
+# Kept semver-compatible with the decoder mistral.rs itself uses, so one crate
+# provides the `DynamicImage` both sides pass.
+# DD-110: unconditional — every build sniffs, measures, and downscales the
+# pictures `insert_image` embeds, not only the native-inference build.
+image = { version = "0.25.9", default-features = false, features = [
+    "bmp",
+    "gif",
+    "jpeg",
+    "png",
+    "tiff",
+    "webp",
+] }
+iroh = "1.4.1"
+iroh-relay = { version = "1.4.1", features = ["server"], optional = true }
+# REQ-PAP-430 / DD-202 (issue #1756): Monty runs model-written Python in the
+# separate papyrus-script helper; the server uses only its wire types and the
+# out-of-memory exit code. Pinned exactly: Monty moves fast and is updated
+# deliberately.
+monty = "=1.7.0"
+monty-alloc = { version = "=1.7.0", features = ["exit-code"] }
+monty-types = "=1.7.0"
+papyrus-companion = { path = "crates/papyrus-companion" }
+papyrus-proof = { path = "crates/papyrus-proof" }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+# DET-PAP-148: the free-space facility's volume-statistics call (statfs on
+# macOS, statvfs elsewhere). Already present throughout the shipped and
+# audited graph; declaring it directly adds no package to the product or the
+# licence inventory — the same reasoning as `regex` below.
+libc = "0.2"
+lol_html = "3.0.0"
+html5ever = "0.40.1"
+# Integration pin. Carries, atop upstream: the Gemma 4 rotating-cache and
+# HTML-valued tool-call grammar fixes (upstreamed as mistral.rs PRs #2333 and
+# #2334), and — for issue #317 — the Voxtral incremental ASR session interface
+# (DET-PAP-153: Model::asr_stream / AsrStream::feed/finish, branch
+# voxtral-realtime-session) together with the encoder RoPE per-token positions
+# fix without which Voxtral ASR does not run at all at the previous revision,
+# and (issue #1122) hf-hub 0.5, so no webpki-roots 0.26 shim (RUSTSEC-2026-0381).
+mistralrs = { git = "https://github.com/ManfredM/mistral.rs.git", rev = "6f874695d5614c3ac3d974488598118a2e9b3e22", optional = true }
+# DD-095: the search engine of REQ-PAP-152. Already present in the shipped and
+# `deny.toml`-audited graph through mistralrs, so declaring it directly adds no
+# package to the product or the licence inventory. Chosen for a property rather
+# than for convenience: it never backtracks, so a hostile pattern cannot make
+# matching super-linear, and compilation is bounded by its own size limits.
+regex = "1"
+# DET-PAP-154: streaming resampler for a browser whose AudioContext declines
+# the 16 kHz capture hint (Firefox feeds the microphone at device rate).
+# Already in the audited graph through mistralrs-audio.
+rubato = "5.1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "multipart", "query", "form", "rustls"] }
+rmcp = { version = "3.9.0", features = ["client", "transport-child-process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Issue #990: serde_yaml is deprecated and its libyaml is unmaintained (RUSTSEC-2024-0449);
+# serde_norway is its maintained fork with the same API and parser, so code keeps `serde_yaml::`.
+serde_yaml = { package = "serde_norway", version = "0.9.42" }
+sha2 = "0.11"
+# DET-PAP-293: current-process RSS for isolated benchmark children. Already in
+# the pinned mistral.rs dependency graph, so this introduces no new package.
+sysinfo = "0.40.4"
+# DET-PAP-293: persistent BM25 candidate selected for the issue #728 storage
+# lifecycle measurement. The index is disposable derived data; authoritative
+# document packages remain outside Tantivy.
+tantivy = "0.27.0"
+unicode-normalization = "0.1.25"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1", features = ["full"] }
+zeroize = "1"
+similar = { version = "3.2.0", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+http-body-util = "0.1"
+# IT-PAP-098's WebSocket client against the real listener; same crate the
+# shipped graph already carries through mistralrs-core.
+tokio-tungstenite = "0.29"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3.7"
+
+[target.'cfg(windows)'.dependencies]
+# DET-PAP-148: query bytes available to the current caller on the volume that
+# owns the target path. The crate/version already exists in the audited graph.
+# Issue #1160: MCP sign-in opens the system browser through ShellExecuteExW.
+# DET-PAP-235..237 (issue #1154): Credential Manager, the Local AppData
+# known folder, MSIX package detection and the host's shutdown event.
+# DET-PAP-236 (issue #1159): owner-only access lists for private files.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# DET-PAP-238 (issue #1159): the folder chooser is IFileOpenDialog, a COM
+# interface windows-sys does not bind. The same version already reaches the
+# Windows build through iroh.
+windows = { version = "0.62.2", features = [
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+] }
+
+[[bin]]
+name = "p2p_test_relay"
+required-features = ["test-relay"]
+
+# DET-PAP-439 (issue #1756): the script helper. Its tests run in the library,
+# which compiles the same engine source.
+[[bin]]
+name = "papyrus-script"
+test = false
+
+# REQ-PAP-075 / DET-PAP-045 (issue #1179): macOS keeps a crate's object files
+# only to carry its debug info, and Cargo never deletes them. Papyrus's own
+# crates keep file/line tables (panics and backtraces still name the line);
+# dependencies keep none. Full debug on demand: CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# A path dependency, not a workspace member, so "*" would otherwise strip it.
+[profile.dev.package.papyrus-companion]
+debug = "line-tables-only"

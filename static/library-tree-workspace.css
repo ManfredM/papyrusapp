@@ -1,0 +1,33 @@
+/* GENERATED from design-system/library-tree-workspace.css — DO NOT EDIT. Regenerate: scripts/sync-design-system.sh */
+/* REQ-PAP-359 / DET-PAP-352: canonical folder navigation and preview plane. */
+.library-tree-workspace { height:100%; min-height:0; min-width:0; display:grid; grid-template-columns:var(--library-tree-inline,264px) var(--control-resize-hit-inline) minmax(0,1fr); }
+.library-tree-workspace__navigation { min-width:0; overflow:auto; padding-inline-end:var(--space-related); }
+/* REQ-PAP-359 / UT-PAP-660: the canonical Switch owns a .control wrapper. */
+.library-tree-workspace__navigation > .control { margin-block-end:var(--space-content); }
+.library-tree-workspace__tree { --surface-panel:transparent; }
+.library-tree-workspace__metadata { display:flex; flex-wrap:nowrap; align-items:center; gap:var(--space-related); margin-inline-end:var(--space-related); }
+.library-tree-workspace__content { position:relative; min-width:0; min-height:0; background:var(--surface-panel); border-radius:var(--radius-surface); }
+.library-tree-workspace__content > .card__content { height:100%; min-height:0; }
+.library-tree-workspace__body { box-sizing:border-box; height:100%; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); gap:var(--space-content); padding:var(--space-content); }
+.library-tree-workspace__heading { min-width:0; }
+.library-tree-workspace__scroll { overflow:auto; min-height:0; scrollbar-gutter:stable; }
+.library-tree-workspace__cards,.library-tree-workspace__identity-cards { display:flex; flex-wrap:wrap; align-items:flex-start; gap:var(--space-content); }
+.library-tree-workspace__cards[data-search-results="true"] { display:grid; }
+.library-tree-workspace__cards[data-search-results="true"] > .card { min-width:0; padding:var(--space-content); border-radius:var(--radius-surface); background:var(--surface-panel); }
+.library-tree-workspace__current-work { margin-block-end:var(--space-related); --surface-panel:transparent; }
+.library-tree-workspace__current-work[hidden] { display:none; }
+/* DET-PAP-360: current-work sections stack; each keeps the shared card row. */
+.library-tree-workspace__cards[data-current-work="true"] { display:grid; align-content:start; }
+.library-tree-workspace__cards[data-current-work="true"] > .card { min-width:0; }
+.library-tree-workspace__search-archive { margin-block-end:var(--space-content); }
+.library-tree-workspace[data-search-active="true"] { grid-template-columns:minmax(0,1fr); }
+.library-tree-workspace[data-search-active="true"] > .library-tree-workspace__content { grid-column:1; }
+.library-tree-workspace > .pane-separator { --edge-structural:color-mix(in srgb,var(--content-muted) 25%,transparent); }
+.library-tree-workspace__metadata [data-folder-disclosure][aria-expanded="true"] > svg { transform:rotate(90deg); }
+@media(max-width:600px) {
+  .library-tree-workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(180px,30vh) minmax(0,1fr); gap:var(--space-related); }
+  .library-tree-workspace > .pane-separator { display:none; }
+  .library-tree-workspace[data-search-active="true"] { grid-template-rows:minmax(0,1fr); }
+}
+
+.library-tree-workspace-specimen { height:560px; min-width:0; }

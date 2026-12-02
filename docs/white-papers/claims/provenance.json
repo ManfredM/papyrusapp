@@ -1,0 +1,32 @@
+{
+  "paper": "provenance",
+  "claims": [
+    { "quote": "Each identity has a persistent Ed25519 key pair created on this computer.", "requirements": ["REQ-PAP-010", "REQ-PAP-070", "REQ-PAP-090"] },
+    { "quote": "The private key is kept in a file that only the owning user account may read, inside that identity's own folder on this computer.", "requirements": ["REQ-PAP-070", "REQ-PAP-090"] },
+    { "quote": "An identity can be backed up: Papyrus encrypts the key with AES-256-GCM under a freshly generated 256-bit recovery code, shows that code once, and binds the backup to the identity's fingerprint so that a restored key is exactly the original one.", "requirements": ["REQ-PAP-071", "REQ-PAP-072"] },
+    { "quote": "A backup that has been modified, or that is opened with the wrong code, is refused without changing anything.", "requirements": ["REQ-PAP-071"] },
+    { "quote": "Papyrus deliberately offers no way to replace the key of an existing identity.", "requirements": ["REQ-PAP-072"] },
+    { "quote": "Nothing moves between identities by itself; moving or copying work to another identity is an explicit action.", "requirements": ["REQ-PAP-090", "REQ-PAP-288", "REQ-PAP-392"] },
+    { "quote": "Every publication adds one entry, and each entry contains the hash of the entry before it, so the entries form a hash chain in the manner of a blockchain.", "requirements": ["REQ-PAP-012"] },
+    { "quote": "These fields are written in a fixed order and signed with the identity's Ed25519 key.", "requirements": ["REQ-PAP-010", "REQ-PAP-012", "REQ-PAP-065"] },
+    { "quote": "A document published for the first time is version 0 even when the ledger already holds entries for other documents.", "requirements": ["REQ-PAP-094"] },
+    { "quote": "It computes the SHA-256 hash of exactly those bytes and appends a signed ledger entry that records it.", "requirements": ["REQ-PAP-052", "REQ-PAP-012"] },
+    { "quote": "It places the signed entry in the file as an inert proof block and writes the result once, as an immutable file that is never rewritten.", "requirements": ["REQ-PAP-052", "REQ-PAP-053"] },
+    { "quote": "This rendering is a pure function of the document and contains no hash, signature or time, so the same document always yields the same bytes.", "requirements": ["REQ-PAP-046"] },
+    { "quote": "If the document still matches its latest version and that frozen file is intact, Papyrus hands over that exact file again and creates no new version.", "requirements": ["REQ-PAP-094", "REQ-PAP-181"] },
+    { "quote": "Papyrus therefore never excludes a rendered element from the hash.", "requirements": ["REQ-PAP-053", "REQ-PAP-012"] },
+    { "quote": "For the same reason Papyrus refuses to sign a document whose own content happens to contain the proof block's opening marker, since its signed file could never be checked.", "requirements": ["REQ-PAP-053"] },
+    { "quote": "It consults no ledger and makes no network connection, so the result is the same on a computer that has never seen the document, which is the only situation a recipient is ever in.", "requirements": ["REQ-PAP-054"] },
+    { "quote": "The panel never says the document is verified and never shows a check mark.", "requirements": ["REQ-PAP-055"] },
+    { "quote": "The panel's script performs no cryptography and makes no network request.", "requirements": ["REQ-PAP-055"] },
+    { "quote": "A verified result means that these bytes were signed by this key.", "requirements": ["REQ-PAP-054"] },
+    { "quote": "Every route that could change the stored bytes refuses before it writes: typing, the assistant and its tools, review comments turned into edits, changes of design or title, undo and redo.", "requirements": ["REQ-PAP-381", "REQ-PAP-077"] },
+    { "quote": "They never alter the signed file, its content hash or its verification result, and they are never sent, mailed or downloaded with it.", "requirements": ["REQ-PAP-382"] },
+    { "quote": "A copy whose check reports tampered or bad signature is not added to the library and is never presented as the author's document.", "requirements": ["REQ-PAP-384"] },
+    { "quote": "The received document stays untouched beside it, and cloning a clone keeps the root while adding the new parent.", "requirements": ["REQ-PAP-077"] },
+    { "quote": "Moving an editable document produces a hand-over statement signed with the source identity's key.", "requirements": ["REQ-PAP-393"] },
+    { "quote": "Versions published after a hand-over continue the numbering: the new maintainer's first version is one more than the last version published before the move.", "requirements": ["REQ-PAP-393"] },
+    { "quote": "Recipients' Papyrus groups the new maintainer's versions with the earlier ones as one document, while each received version keeps its exact signer.", "requirements": ["REQ-PAP-394"] },
+    { "quote": "The manifest lists every file with its length and SHA-256 digest and carries an Ed25519 signature made with a key that stays on this computer.", "requirements": ["REQ-PAP-292"] }
+  ]
+}

@@ -1,0 +1,184 @@
+<article data-papyrus-bundled-guide="white-paper-document-format-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>The Papyrus document format</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for IT, archive and procurement reviewers, and for careful users, who want to know what a Papyrus document is made of before they commit work to it. It answers what the file contains, how calculation works and is contained, how documents are stored, versioned and exchanged, and why the format should remain readable without Papyrus.</p>
+  </header>
+
+  <section>
+    <h2>One format: an HTML document</h2>
+    <p>A Papyrus document is an HTML document. Text, headings, tables, pictures, the look given to it by a style and any behaviour it carries all live in one file written in the open web standards HTML, CSS and JavaScript. Papyrus stores every document as a single self-contained HTML file that renders faithfully in any modern browser without Papyrus running.</p>
+    <p>There is no separate format for text documents, for documents that calculate or for slides. A letter, a quote that adds up its own total and a set of slides are all the same kind of file. What differs is the HTML they contain and the style that lays them out. A document that is meant to be presented is an HTML document whose sections are its slides, written and changed through the conversation like any other.</p>
+    <p>The choice of HTML has three consequences that the rest of this paper explains. Any modern browser can open the file. The file can hold behaviour as well as content, so calculation needs no proprietary formula language. And the format is not owned by Papyrus: the standards are maintained in the open, and their specifications are public.</p>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="document-format-fig1-title" viewBox="0 0 640 300">
+        <title id="document-format-fig1-title">The parts of one Papyrus document file: the style, the authored content with embedded pictures, the document's own scripts and the saved values, all inside one HTML file.</title>
+        <rect x="120" y="10" width="400" height="280" rx="12" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.5" />
+        <text x="140" y="36" font-size="14" font-weight="bold" fill="currentColor">One HTML file</text>
+        <rect x="140" y="50" width="360" height="40" rx="6" fill="none" stroke="currentColor" />
+        <text x="320" y="75" font-size="12" text-anchor="middle" fill="currentColor">Style: CSS of the chosen design, written into the file</text>
+        <rect x="140" y="100" width="360" height="70" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="320" y="124" font-size="12" text-anchor="middle" fill="currentColor">Content: headings, text, tables, figures</text>
+        <rect x="160" y="134" width="150" height="28" rx="4" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="235" y="153" font-size="11" text-anchor="middle" fill="currentColor">picture as data inside</text>
+        <rect x="330" y="134" width="150" height="28" rx="4" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="405" y="153" font-size="11" text-anchor="middle" fill="currentColor">fields to fill in</text>
+        <rect x="140" y="180" width="360" height="40" rx="6" fill="none" stroke="currentColor" />
+        <text x="320" y="205" font-size="12" text-anchor="middle" fill="currentColor">Behaviour: the document's own JavaScript</text>
+        <rect x="140" y="230" width="360" height="40" rx="6" fill="none" stroke="currentColor" />
+        <text x="320" y="255" font-size="12" text-anchor="middle" fill="currentColor">Saved values: one JSON block, never executed</text>
+        <text x="60" y="140" font-size="11" text-anchor="middle" fill="currentColor">opens in</text>
+        <text x="60" y="156" font-size="11" text-anchor="middle" fill="currentColor">any browser</text>
+        <line x1="95" y1="150" x2="120" y2="150" stroke="currentColor" />
+        <text x="580" y="140" font-size="11" text-anchor="middle" fill="currentColor">no outside</text>
+        <text x="580" y="156" font-size="11" text-anchor="middle" fill="currentColor">files needed</text>
+        <line x1="520" y1="150" x2="545" y2="150" stroke="currentColor" />
+      </svg>
+      <figcaption>Everything a document needs to look right and to work is inside the one file.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Calculation with JavaScript instead of formulas</h2>
+    <p>Spreadsheet programs compute with formulas written in their own language and stored in their own file format. Papyrus documents compute with JavaScript, the programming language every web browser runs. A quote that adds up its total, a payback calculation or a checklist that counts what is done is an ordinary document whose script reads the fields a reader fills in and writes the results.</p>
+    <p>A person does not write that script. They describe in the conversation what should be filled in and what should be worked out, and the model writes the document, including its script. The script is part of the document. Papyrus preserves script elements and event-handler content in a document's body verbatim through every save, load and change of style.</p>
+
+    <h3>Where the script runs</h3>
+    <p>In the editor, a document is always shown live: its scripts run, its fields respond and its results update as the reader types. That live view is contained.</p>
+    <ul>
+      <li>The document runs in a sandboxed frame on an opaque origin, with no access to the editor page, its session token or its storage.</li>
+      <li>Nothing in the document can navigate the Papyrus window away.</li>
+      <li>The editor's content security policy applies to the frame, so a document cannot load scripts, pictures, stylesheets or fonts from the internet, and cannot send data to an internet server.</li>
+      <li>A document may still do what is wholly its own, such as asking the reader a question in a dialogue or offering a file for download. An interaction that is not permitted, such as submitting a form, is refused with a visible message in the reader's language rather than failing silently.</li>
+      <li>A document received from someone else cannot open a browsing context outside the sandbox.</li>
+    </ul>
+
+    <h3>Values that stay with the document</h3>
+    <p>What a reader types into a document's fields can be kept. A document carries those values as declared content inside its own body, in exactly one JSON block marked for the purpose, which a browser never executes and a reader never sees. There is no side file and no separate database: the values are part of the document file.</p>
+    <p>The document's scripts reach those values through a small interface, <code>papyrus.state</code>, with three operations: read a copy of the saved values, set one addressed value, or delete one addressed value. The interface works across the sandbox boundary by message passing and grants nothing else: no access to Papyrus's own interface, the session token, the editor or any other document. Writes from fast typing are combined, so a document is not rewritten on every keystroke.</p>
+    <p>One more call, <code>papyrus.chat.send</code>, lets a button in the document hand a request to the document's conversation. Papyrus accepts it only while the reader is clicking, shows it in the conversation as the reader's own message, and runs it like any typed message; the outcome comes back into the document as saved values.</p>
+    <p>When values are saved, Papyrus rewrites only that JSON block, and every byte outside it passes through unchanged. Each such write checks the document's current version first, so a stored value and a change made by the assistant at the same moment cannot silently overwrite one another. In Papyrus, <strong>Clear entered values</strong> empties the fields after asking, and <strong>Undo</strong> brings them back.</p>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="document-format-fig2-title" viewBox="0 0 640 240">
+        <title id="document-format-fig2-title">A document's script runs in a sandboxed frame. It can reach only the state interface, which passes one addressed change to the editor; the server rewrites only the saved-values block after a version check. The internet and the editor's token are out of reach.</title>
+        <rect x="10" y="30" width="190" height="150" rx="10" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.5" />
+        <text x="105" y="54" font-size="13" text-anchor="middle" fill="currentColor">Document frame</text>
+        <text x="105" y="74" font-size="11" text-anchor="middle" fill="currentColor">sandboxed, opaque origin</text>
+        <text x="105" y="104" font-size="11" text-anchor="middle" fill="currentColor">script reads fields,</text>
+        <text x="105" y="120" font-size="11" text-anchor="middle" fill="currentColor">computes results</text>
+        <text x="105" y="150" font-size="11" text-anchor="middle" fill="currentColor">papyrus.state.set(…)</text>
+        <line x1="200" y1="145" x2="260" y2="145" stroke="currentColor" stroke-width="1.5" />
+        <polygon points="260,140 270,145 260,150" fill="currentColor" />
+        <text x="235" y="135" font-size="10" text-anchor="middle" fill="currentColor">one change</text>
+        <rect x="270" y="110" width="150" height="70" rx="10" fill="none" stroke="currentColor" />
+        <text x="345" y="136" font-size="13" text-anchor="middle" fill="currentColor">Editor</text>
+        <text x="345" y="156" font-size="11" text-anchor="middle" fill="currentColor">combines writes</text>
+        <line x1="420" y1="145" x2="470" y2="145" stroke="currentColor" stroke-width="1.5" />
+        <polygon points="470,140 480,145 470,150" fill="currentColor" />
+        <rect x="480" y="100" width="150" height="90" rx="10" fill="none" stroke="currentColor" />
+        <text x="555" y="124" font-size="13" text-anchor="middle" fill="currentColor">Local server</text>
+        <text x="555" y="144" font-size="11" text-anchor="middle" fill="currentColor">checks the version,</text>
+        <text x="555" y="160" font-size="11" text-anchor="middle" fill="currentColor">rewrites only the</text>
+        <text x="555" y="176" font-size="11" text-anchor="middle" fill="currentColor">saved-values block</text>
+        <rect x="270" y="10" width="150" height="60" rx="10" fill="none" stroke="currentColor" stroke-dasharray="5 4" />
+        <text x="345" y="36" font-size="12" text-anchor="middle" fill="currentColor">Internet, editor page,</text>
+        <text x="345" y="54" font-size="12" text-anchor="middle" fill="currentColor">session token</text>
+        <line x1="200" y1="70" x2="270" y2="45" stroke="currentColor" stroke-dasharray="3 3" />
+        <text x="235" y="70" font-size="16" text-anchor="middle" fill="currentColor">×</text>
+        <text x="105" y="215" font-size="11" text-anchor="middle" fill="currentColor">Opened in a plain browser, the</text>
+        <text x="105" y="231" font-size="11" text-anchor="middle" fill="currentColor">same script runs and shows saved values</text>
+      </svg>
+      <figcaption>The only way out of the document frame is the narrow state interface, and it can change only the document's own saved values.</figcaption>
+    </figure>
+
+    <p>Because the values are content, they travel with the document. A copy that is sent, downloaded or emailed carries the values as they were at that moment, and when it is opened as a plain HTML file in an ordinary browser, its scripts still run and its fields show the saved values; changes made there are simply not saved back. Nothing presents saved values as private to the author's computer, and an author who wants a recipient to start with empty fields clears them first.</p>
+  </section>
+
+  <section>
+    <h2>Pictures and fonts</h2>
+    <p>Every picture in a Papyrus document is embedded in the file as data. When a picture is pasted into the conversation, dropped onto the document or taken from a folder attached to the conversation, Papyrus reads its bytes on this computer and writes them into the document as a data address. The model only says where a picture belongs; it never writes the picture data and never refers to a picture on a website. A dropped picture may be PNG, JPEG, GIF, WebP or a safe SVG.</p>
+    <p>When a person asks for a picture from a public web page, Papyrus fetches it once, checks that the bytes really are a picture of a supported kind, and embeds that copy. A picture in a document is therefore a copy: moving or deleting the original later does not affect the document, and the picture still shows offline and in every copy that is sent.</p>
+    <p>Fonts are handled differently, because a font usually comes under a licence and from a publisher's server. Some documents, often imported ones, name fonts that live on a website. Papyrus does not fetch them by itself. It shows a question naming the website, with <strong>Load fonts</strong> and <strong>Not now</strong>. Only when the person agrees does Papyrus fetch the font, keep it in a cache on this computer and show the document with it. The stored document is not changed by this: the font is applied when the document is displayed or printed, and the file keeps naming the font where it found it. A device-wide setting, <strong>Always allow web fonts in documents</strong>, is off by default.</p>
+  </section>
+
+  <section>
+    <h2>How documents are stored</h2>
+    <p>Each document has a stable identifier that is assigned when it is created and never changes, even when the document is renamed. It combines the first eight hexadecimal characters of the creating identity's fingerprint with a 128-bit random value, so identifiers do not collide between computers and still show where a document began. The title is only for display.</p>
+    <p>Each document is kept in a folder of its own in the library on this computer, inside the folder of the identity it belongs to. The folder holds:</p>
+    <ul>
+      <li>the document itself, as a standalone HTML file;</li>
+      <li>its metadata, as a JSON file: the title, the style applied to it, when it was created and changed, and the full fingerprint of the identity that maintains it;</li>
+      <li>its conversation, as a JSON file that records each request and each outcome, including failed and stopped turns;</li>
+      <li>its history for <strong>Undo</strong> and <strong>Redo</strong>, which records changes rather than copies, because the document file is the one complete copy of the current state;</li>
+      <li>its signed versions, each a separate frozen HTML file.</li>
+    </ul>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="document-format-fig3-title" viewBox="0 0 640 250">
+        <title id="document-format-fig3-title">The library holds one folder per identity, and each identity holds one folder per document containing the HTML document, its metadata, its conversation, its undo history and its frozen signed versions.</title>
+        <rect x="10" y="20" width="150" height="50" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="85" y="50" font-size="13" text-anchor="middle" fill="currentColor">Library</text>
+        <line x1="85" y1="70" x2="85" y2="110" stroke="currentColor" />
+        <rect x="10" y="110" width="150" height="50" rx="8" fill="none" stroke="currentColor" />
+        <text x="85" y="133" font-size="12" text-anchor="middle" fill="currentColor">Identity</text>
+        <text x="85" y="150" font-size="11" text-anchor="middle" fill="currentColor">keys, people, documents</text>
+        <line x1="160" y1="135" x2="210" y2="135" stroke="currentColor" />
+        <rect x="210" y="20" width="420" height="220" rx="10" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.5" />
+        <text x="230" y="44" font-size="13" font-weight="bold" fill="currentColor">One document folder</text>
+        <rect x="230" y="58" width="180" height="36" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="320" y="81" font-size="12" text-anchor="middle" fill="currentColor">document (HTML)</text>
+        <rect x="430" y="58" width="180" height="36" rx="6" fill="none" stroke="currentColor" />
+        <text x="520" y="81" font-size="12" text-anchor="middle" fill="currentColor">metadata (JSON)</text>
+        <rect x="230" y="106" width="180" height="36" rx="6" fill="none" stroke="currentColor" />
+        <text x="320" y="129" font-size="12" text-anchor="middle" fill="currentColor">conversation (JSON)</text>
+        <rect x="430" y="106" width="180" height="36" rx="6" fill="none" stroke="currentColor" />
+        <text x="520" y="129" font-size="12" text-anchor="middle" fill="currentColor">undo history (changes)</text>
+        <rect x="230" y="156" width="380" height="68" rx="6" fill="none" stroke="currentColor" />
+        <text x="420" y="176" font-size="12" text-anchor="middle" fill="currentColor">signed versions, never rewritten</text>
+        <rect x="250" y="186" width="100" height="28" rx="4" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="300" y="205" font-size="11" text-anchor="middle" fill="currentColor">version 0</text>
+        <rect x="370" y="186" width="100" height="28" rx="4" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="420" y="205" font-size="11" text-anchor="middle" fill="currentColor">version 1</text>
+        <text x="530" y="205" font-size="11" text-anchor="middle" fill="currentColor">…</text>
+      </svg>
+      <figcaption>A document is a folder of ordinary files; the HTML file is the document, and the other files describe it.</figcaption>
+    </figure>
+
+    <p>A version is a moment the author fixes. Creating one freezes the document as a standalone HTML file, records a SHA-256 hash of exactly those bytes and embeds the signed record inside the file as an inert proof block. A frozen version is never rewritten; the next version is a new file. Email, download and direct sharing all hand over those frozen bytes. A document received from someone else is kept as an immutable original. The provenance paper explains what a signature proves.</p>
+    <p>Papyrus also guards against changes it did not make. For every stored document it derives a version token from four SHA-256 digests, over the title, the body, the style and the archived flag. A document changed outside Papyrus no longer matches the token a window last held, and a save based on an older version is refused with the current version instead of overwriting newer content.</p>
+    <p>When the library is kept in a folder the person chose or in iCloud Drive, each save is published as a new generation of the library: a manifest lists every file with its length and SHA-256 digest and is signed with Ed25519, and the files on this computer are a working copy that Papyrus can check against it and repair.</p>
+  </section>
+
+  <section>
+    <h2>Import and export</h2>
+    <h3>Bringing HTML in</h3>
+    <p>An existing HTML file, such as a web page saved from a browser, a report another program produced or a newsletter, becomes a Papyrus document by dropping it onto the bar at the top of the Papyrus window. Papyrus reads the file on this computer and sends it only to its own local server. It takes the title from the file's title, or from its file name, and takes the body as it is. The file's scripts are not run while it is read; they are kept as content and run later in the sandboxed document view like any other document's scripts. The original file stays where it was, unchanged.</p>
+    <p>The look the file carries inside itself comes along. Style rules from the file's head are moved into the stored body and marked as imported, and the document is shown with its own look winning over the Papyrus style, using CSS cascade layers rather than rewriting the rules. The conversation then shows the document as <strong>Self-styled</strong>, and the person can choose to apply a Papyrus style instead. A stylesheet that the file only linked to on a website is not fetched.</p>
+    <p>The same bar checks a signed Papyrus document that someone sent as a file. A copy that was changed after its author signed it is not added to the library as the author's document.</p>
+
+    <h3>Taking documents out</h3>
+    <ul>
+      <li><strong>Download signed document</strong> saves a signed copy as an HTML file in a folder the person chooses. Papyrus can then offer to keep that file up to date with each new signed version; it writes there and never deletes anything there.</li>
+      <li><strong>Send by email</strong> hands a signed copy, as an HTML attachment, to the computer's own mail program.</li>
+      <li><strong>Print document</strong> prints the document alone, as its style presents it, without the Papyrus window around it. Printing happens on this computer and sends the document nowhere.</li>
+      <li>Sending to people a person is connected with in Papyrus delivers the same signed copy directly.</li>
+    </ul>
+    <p>A copy that is shared, as opposed to the stored file, carries a small Papyrus attribution at the top, a notice for readers whose browser has JavaScript turned off when the document contains scripts, and a hidden panel that shows its provenance. All of these are written into the file itself and load nothing from the internet; the attribution's link to the Papyrus website is followed only if the reader chooses it.</p>
+  </section>
+
+  <section>
+    <h2>Durability and portability</h2>
+    <p>Document formats outlive the programs that made them only when they can be read without those programs. The Papyrus format is built on that principle.</p>
+    <ul>
+      <li><strong>Open standards.</strong> HTML, CSS and JavaScript are maintained openly by the W3C, the WHATWG and Ecma International, are implemented by several independent browser engines and have kept old content readable for decades.</li>
+      <li><strong>Self-contained.</strong> A document's style, pictures, behaviour and saved values are inside the file. Nothing a document needs in order to show its content and work is fetched from a website.</li>
+      <li><strong>Readable as text.</strong> The document, its metadata and its conversation are text files. A person or an archive tool can inspect them with ordinary tools.</li>
+      <li><strong>No lock-in through calculation.</strong> Results are computed by JavaScript inside the file, so a browser alone can recompute them.</li>
+      <li><strong>Portable between computers.</strong> A document moves as a file, by email, by download, by direct sharing or as part of a library backup, and its identifier and signed versions stay the same.</li>
+    </ul>
+    <p>Some limits remain. A document's look depends on fonts: a font loaded from the web is applied by Papyrus when displaying, not embedded, so a browser elsewhere fetches it from the website the file names or uses a fallback. A reader whose browser has JavaScript turned off sees the content but not the calculated results. And the style packages that give documents their look are separate from the documents; the design systems paper describes them. Decisions on retention, archive formats and records management remain with the organisation using Papyrus.</p>
+  </section>
+</article>

@@ -1,0 +1,43 @@
+name: Bug report
+description: Report reproducible incorrect Papyrus behavior
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not disclose vulnerabilities, credentials, personal data, or private documents here. Use SECURITY.md for private reporting.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Provide the smallest repeatable sequence using non-sensitive data.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Papyrus version or commit
+      placeholder: 0.1.9 or commit SHA
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, architecture, install method, Rust/Node versions when building, and relevant provider/model configuration without secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Sanitized evidence
+      description: Add logs or screenshots only after removing tokens, personal data, and document contents.
+    validations:
+      required: false

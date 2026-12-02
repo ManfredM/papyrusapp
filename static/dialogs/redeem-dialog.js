@@ -1,0 +1,11 @@
+// GENERATED from design-system/dialogs/redeem-dialog.js — DO NOT EDIT. Regenerate: scripts/sync-design-system.sh
+(function registerRedeem(root) {
+  "use strict";
+  root.PapyrusSignalDialogs.register("redeem-dialog", function renderRedeem(options) {
+    const ui = root.PapyrusSignalDialogKit.create(options); const model = options.model || {}; const copy = model.copy || {}; const complete = Boolean(model.complete); const name = model.personName || "";
+    const boundaryFacts = ui.facts([[copy.sending || "Sending", copy.sendingSupporting || "You can send documents to each other"], [copy.inbox || "Inbox", copy.inboxSupporting || "Every arrival waits for Open or Reject"]], { density: "compact" });
+    const entry = [ui.field(copy.invitation || "Invitation", model.invitation || "", copy.invitationSupporting || "Paste the complete one-time invitation.", { tagName: "textarea", rows: 4, attributes: { autofocus: "", "data-redeem-invitation": "", "data-dialog-action": "invitation" } }), ui.field(copy.name || "Name for them", name, copy.nameSupporting || "A name on this device. You can change it later.", { attributes: { "data-redeem-name": "", "data-dialog-action": "name" } }), boundaryFacts];
+    const result = [ui.notice({ id: "connection-result", title: name || copy.connected || "Connected", detail: copy.connectedSupporting || "Incoming documents wait in Inbox until you Open or Reject them.", status: { text: copy.connected || "Connected", variant: "success" } }), boundaryFacts];
+    return ui.shell({ id: "redeem-dialog", eyebrow: copy.eyebrow || "Connect", title: complete ? `${copy.connectedWith || "Connected with"} ${name}` : (copy.title || "Accept invite"), caption: complete ? (copy.connectedCaption || "You can send documents to each other.") : (copy.redeemCaption || "Paste the invitation they sent you. Accepting connects you both."), feedback: model.feedback || null, content: complete ? result : entry, actions: complete ? [ui.action("show-people", copy.goToPeople || "Go to People", "primary")] : [ui.action("accept-invite", copy.accept || "Accept", "primary", Boolean(model.busy) || !String(model.invitation || "").trim())] });
+  });
+})(typeof window !== "undefined" ? window : globalThis);

@@ -1,0 +1,167 @@
+<article data-papyrus-bundled-guide="white-paper-built-and-verified-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>How Papyrus is built and verified</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for quality, procurement and security reviewers who want to know how a change to Papyrus is specified, tested and released. It describes the V-model the project follows, how requirements are traced to tests, the rules that decide when a test counts as evidence, and the gates a change passes before it reaches anyone's computer. It also says plainly what the evidence does not show.</p>
+  </header>
+
+  <section>
+    <h2>Why a V-model</h2>
+    <p>Papyrus handles people's documents, signing keys and API keys, and it lets language models change documents. A defect in such software can lose work or expose data. For that reason Papyrus is developed with a V-model: every behaviour is written down before it is built, and every level of the written specification has a matching level of tests.</p>
+    <p>The project has one maintainer, and much of the implementation work is done with AI coding agents. The rules in this paper apply to the maintainer and to every agent alike. They are designed so that the record, not anyone's memory or confidence, says what has been verified.</p>
+  </section>
+
+  <section>
+    <h2>Four levels of specification, four levels of test</h2>
+    <p>The specification has four levels, each verified by its own kind of test:</p>
+    <ul>
+      <li><strong>Stakeholder requirements</strong> state what the people using Papyrus need. They are verified by <strong>acceptance tests</strong>, which the product owner carries out or approves on the real product.</li>
+      <li><strong>System requirements</strong> state what Papyrus as a whole shall do, in terms that can be observed from outside. They are verified by <strong>system tests</strong>, which drive the built application.</li>
+      <li><strong>System design</strong> divides Papyrus into parts and states how they work together. It is verified by <strong>integration tests</strong>, which exercise those parts across their real boundaries.</li>
+      <li><strong>Detailed design</strong> states how each part behaves. It is verified by <strong>unit tests</strong>.</li>
+    </ul>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="built-and-verified-fig1-title" viewBox="0 0 640 300" width="100%">
+        <title id="built-and-verified-fig1-title">The V-model: four specification levels on the left descend to implementation, four test levels on the right ascend, and each specification level is verified by the test level opposite it</title>
+        <rect x="20" y="20" width="200" height="44" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="32" y="47" font-size="12" font-weight="bold" fill="currentColor">Stakeholder requirements</text>
+        <rect x="60" y="84" width="200" height="44" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="72" y="111" font-size="12" font-weight="bold" fill="currentColor">System requirements</text>
+        <rect x="100" y="148" width="200" height="44" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="112" y="175" font-size="12" font-weight="bold" fill="currentColor">System design</text>
+        <rect x="140" y="212" width="160" height="44" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="152" y="239" font-size="12" font-weight="bold" fill="currentColor">Detailed design</text>
+        <rect x="420" y="20" width="200" height="44" rx="8" fill="none" stroke="currentColor" />
+        <text x="432" y="47" font-size="12" font-weight="bold" fill="currentColor">Acceptance tests</text>
+        <rect x="380" y="84" width="200" height="44" rx="8" fill="none" stroke="currentColor" />
+        <text x="392" y="111" font-size="12" font-weight="bold" fill="currentColor">System tests</text>
+        <rect x="340" y="148" width="200" height="44" rx="8" fill="none" stroke="currentColor" />
+        <text x="352" y="175" font-size="12" font-weight="bold" fill="currentColor">Integration tests</text>
+        <rect x="340" y="212" width="160" height="44" rx="8" fill="none" stroke="currentColor" />
+        <text x="352" y="239" font-size="12" font-weight="bold" fill="currentColor">Unit tests</text>
+        <rect x="250" y="268" width="140" height="28" rx="6" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="270" y="287" font-size="11" fill="currentColor">Implementation</text>
+        <line x1="220" y1="42" x2="420" y2="42" stroke="currentColor" stroke-dasharray="3 4" />
+        <line x1="260" y1="106" x2="380" y2="106" stroke="currentColor" stroke-dasharray="3 4" />
+        <line x1="300" y1="170" x2="340" y2="170" stroke="currentColor" stroke-dasharray="3 4" />
+        <line x1="300" y1="234" x2="340" y2="234" stroke="currentColor" stroke-dasharray="3 4" />
+        <line x1="225" y1="256" x2="260" y2="268" stroke="currentColor" stroke-width="1.5" />
+        <line x1="380" y1="268" x2="420" y2="256" stroke="currentColor" stroke-width="1.5" />
+        <text x="20" y="290" font-size="11" fill="currentColor">written first</text>
+        <text x="540" y="290" font-size="11" fill="currentColor">run to prove it</text>
+      </svg>
+      <figcaption>Figure 1. Each dotted line is a traceability link: a specification item names the tests that verify it, and the traceability matrix records which of them have run.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Specifications first</h2>
+    <p>Every new requirement starts as a recorded issue, so the reason for a change outlives the session that made it. Before any user-visible behaviour, security property, external interface or packaging step changes, the specification changes first: the stakeholder intent, the system requirement, both levels of design, the test plans, the traceability matrix and the revision history of each document. Only then does the code change.</p>
+    <p>This order is checked. A change that alters what Papyrus does is refused by the gate unless it carries the specification change, the matching test-plan change and a conformance marker in an executable test. A small change to development tooling, tests or documentation outside the specifications, of at most 200 changed lines, may take a declared light lane and skip this evidence. Nothing that ships, builds, packages or signs the application is eligible for it.</p>
+  </section>
+
+  <section>
+    <h2>Traceability and honest status</h2>
+    <p>The traceability matrix links each stakeholder requirement to its system requirements, their design items, and the unit, integration, system and acceptance tests that verify them. Each row carries one status, and the status records what evidence exists, never what the code is believed to do:</p>
+    <ul>
+      <li><strong>Spec only</strong>: specified, but not implemented.</li>
+      <li><strong>Missing</strong> followed by the outstanding levels, for example <strong>Missing ST/AT</strong>: implemented, with the lower levels of evidence executed and the named higher levels still outstanding.</li>
+      <li><strong>Implemented</strong>: every named level, up to and including acceptance, has been executed against the candidate.</li>
+      <li><strong>Superseded</strong>: the behaviour has been replaced, and the row names its replacement.</li>
+    </ul>
+    <p>The gate audits the whole matrix across all four verification levels. Every unit, integration, system or acceptance test that a row's status claims as executed must have its own executable source. An attended acceptance test may instead have a dated acceptance record. A combined shorthand that names several tests at once does not count for any of them, an unknown status fails, and a row still marked as only specified is rejected once any of its named evidence exists. A row cannot be called complete because its unit tests pass.</p>
+    <p>Many rows in the matrix today are implemented with their automated evidence executed while the product owner's acceptance is still outstanding. The matrix says so row by row. A reviewer should read those rows as implemented and tested, not as accepted.</p>
+  </section>
+
+  <section>
+    <h2>The semantic conformance rule</h2>
+    <p>A trace shows where a test lives. It does not show that the test checks what the requirement says. Papyrus therefore applies a semantic conformance rule to every change in behaviour.</p>
+    <p>The executable test that changes with the behaviour carries a machine-readable conformance marker. The marker names the requirement and the test case, plus a concrete counterexample: a result that the test's assertions must reject. The repository's policy check rejects a behavioural change that lacks any of these elements.</p>
+    <p>The marker is a review anchor, not a self-certificate. The reviewer compares the requirement's wording directly with the test's assertions. For structured results, every documented output field is asserted across every applicable input variant. A test name, an executed code path, a snapshot or a nearby passing test does not count. For a bug fix, the regression test must be shown failing against the faulty implementation before the fix is accepted, so that a test which could never fail cannot pass as evidence.</p>
+  </section>
+
+  <section>
+    <h2>Tests that use the real product</h2>
+    <p>Browser tests drive the real application rather than a mock of it. The test harness starts the real Papyrus server over a temporary data directory on a port chosen at run time, and creates the documents a scenario needs through the server's own interface. Standing in for a server response is allowed only where the harness cannot produce the needed state, and each such substitution names its reason at the scenario. Every system requirement is classified: either it is covered by a browser scenario that asserts a rendered state or user interaction, or it is listed as excluded with a reason, such as a boundary that exists only in the operating system.</p>
+    <p>Tests wait for what they are waiting for, not for the clock. The quick gate counts fixed sleeps in every test file and fails when one is added. The browser suite runs with no retries, so the first failure is the verdict. A scenario known to be flaky may be quarantined only with an open issue, a reason and an expiry no more than 14 days away, and at most 20 entries may exist at once. A quarantined scenario still runs and its failure is still printed.</p>
+    <p>Mocks and fixtures prove internal behaviour. They remain necessary for errors, timing and rare states, but they do not prove that an external integration works. That claim waits until the final assembled product has crossed the real boundary: a signed build, a real operating-system service, a real model provider, a real network transport.</p>
+  </section>
+
+  <section>
+    <h2>Real-model evidence</h2>
+    <p>Papyrus's main work is done by language models, and a model's answers cannot be predicted from a fixture. A change that can reach a model therefore needs evidence from real model calls through the signed running product. A reviewed list in the repository names the files on the model path, such as provider clients, the tool loop and the model catalogue, and the files that never reach a model. A changed file on neither list counts as being on the model path.</p>
+    <p>The evidence run drives one cloud model and one local model through a real edit, a continuation and a relaunch of the same signed artefact. When the gate's cloud model fails, a named backup model may stand in for it, and the failure stays in the record. The resulting receipt is bound to the source, the test harness and the hash of the signed server it tested, and it stays valid only while those inputs match. A failure that a person has investigated and attributed to the model may be recorded against an open issue, but it never counts towards a release.</p>
+    <p>For a release, every local-model scenario declared in the repository must have executed and passed with the real model weights. A missing model checkpoint refuses the release before any build, signing or notarisation starts. An absent, skipped, filtered or uncounted result is a refusal, not a pass.</p>
+  </section>
+
+  <section>
+    <h2>From change to release</h2>
+    <p>The project runs its own verification gate on the maintainer's computer. Hosted cloud services do not run the tests and no merge or release waits for them. While the repository is private, the local gate is the sole verification authority for pull requests, merges and releases. The single hosted workflow only compiles the Windows build, without publishing anything.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="built-and-verified-fig2-title" viewBox="0 0 640 250" width="100%">
+        <title id="built-and-verified-fig2-title">The path of a change: commit checks, the pull-request gate scoped to the change, the merge queue, then the full release gate with real-model evidence, candidate qualification, owner approval and publication</title>
+        <rect x="10" y="20" width="110" height="56" rx="8" fill="none" stroke="currentColor" />
+        <text x="20" y="44" font-size="12" font-weight="bold" fill="currentColor">Commit, push</text>
+        <text x="20" y="62" font-size="11" fill="currentColor">quick checks</text>
+        <rect x="140" y="20" width="140" height="56" rx="8" fill="none" stroke="currentColor" />
+        <text x="150" y="44" font-size="12" font-weight="bold" fill="currentColor">Pull-request gate</text>
+        <text x="150" y="62" font-size="11" fill="currentColor">what the change reaches</text>
+        <rect x="300" y="20" width="130" height="56" rx="8" fill="none" stroke="currentColor" />
+        <text x="310" y="44" font-size="12" font-weight="bold" fill="currentColor">Merge queue</text>
+        <text x="310" y="62" font-size="11" fill="currentColor">re-verified on main</text>
+        <rect x="450" y="20" width="180" height="56" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="460" y="44" font-size="12" font-weight="bold" fill="currentColor">Main</text>
+        <text x="460" y="62" font-size="11" fill="currentColor">nothing reaches users yet</text>
+        <rect x="10" y="130" width="160" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="20" y="154" font-size="12" font-weight="bold" fill="currentColor">Release gate</text>
+        <text x="20" y="172" font-size="11" fill="currentColor">every job in full,</text>
+        <text x="20" y="188" font-size="11" fill="currentColor">supply chain, real models</text>
+        <rect x="190" y="130" width="150" height="70" rx="8" fill="none" stroke="currentColor" />
+        <text x="200" y="154" font-size="12" font-weight="bold" fill="currentColor">Qualification</text>
+        <text x="200" y="172" font-size="11" fill="currentColor">signed packages,</text>
+        <text x="200" y="188" font-size="11" fill="currentColor">fresh and old profiles</text>
+        <rect x="360" y="130" width="120" height="70" rx="8" fill="none" stroke="currentColor" />
+        <text x="370" y="154" font-size="12" font-weight="bold" fill="currentColor">Approval</text>
+        <text x="370" y="172" font-size="11" fill="currentColor">owner approves</text>
+        <text x="370" y="188" font-size="11" fill="currentColor">a manifest digest</text>
+        <rect x="500" y="130" width="130" height="70" rx="8" fill="none" stroke="currentColor" />
+        <text x="510" y="154" font-size="12" font-weight="bold" fill="currentColor">Publication</text>
+        <text x="510" y="172" font-size="11" fill="currentColor">exact approved</text>
+        <text x="510" y="188" font-size="11" fill="currentColor">bytes, no rebuild</text>
+        <line x1="120" y1="48" x2="140" y2="48" stroke="currentColor" stroke-width="1.5" />
+        <line x1="280" y1="48" x2="300" y2="48" stroke="currentColor" stroke-width="1.5" />
+        <line x1="430" y1="48" x2="450" y2="48" stroke="currentColor" stroke-width="1.5" />
+        <path d="M 540 76 L 540 105 L 90 105 L 90 130" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <line x1="170" y1="165" x2="190" y2="165" stroke="currentColor" stroke-width="1.5" />
+        <line x1="340" y1="165" x2="360" y2="165" stroke="currentColor" stroke-width="1.5" />
+        <line x1="480" y1="165" x2="500" y2="165" stroke="currentColor" stroke-width="1.5" />
+        <text x="10" y="232" font-size="11" fill="currentColor">A red step stops the path. The fix is a new reviewed change; nothing is waved through.</text>
+      </svg>
+      <figcaption>Figure 2. Pull requests are verified for what they change; the whole product is verified once per release, on the exact candidate.</figcaption>
+    </figure>
+    <p><strong>Pull requests.</strong> Every change reaches the main line through a pull request, never through a local merge. The gate before a pull request verifies what the branch changes: the tests of the changed code, the browser scenarios the change can reach, and the supply-chain checks when a dependency manifest changed. The whole Rust suite runs when a dependency or build input changed, and the formatting, lint and compile checks cover the whole crate whenever any Rust file changed. The gate prints, for each step, what it selected and why, or why it skipped it. Steps whose inputs are byte-identical to an earlier green run are not repeated.</p>
+    <p><strong>Merge queue.</strong> Finished branches are merged by a local queue. It rebases each branch onto the current main line, regenerates generated files, verifies the rebased commit again, and only then merges exactly that commit. A conflict, a red gate or missing real-model evidence drops the branch with its reason.</p>
+    <p><strong>Release gate.</strong> Before a release, the release gate verifies the exact candidate commit with every job in full, including the supply-chain checks, and checks the real-model evidence since the previous release. A pull-request receipt never stands in for it. A red release gate names every failed job and test, together with the pull requests merged since the previous release whose change reaches it, and is fixed forward with a new change. The gate also refuses a candidate while any recorded security exception has expired.</p>
+    <p>This division has one accepted consequence: a regression outside the reach of every pull request can stay on the main line until the next release gate finds it. That is acceptable because only a release reaches users.</p>
+  </section>
+
+  <section>
+    <h2>Release qualification and attended acceptance</h2>
+    <p>The release process builds, signs and notarises a package for each supported architecture, and then qualifies those exact packages. Release admission does not depend on a person clicking through the app. The candidate harness mounts each exact signed package, launches the application in an isolated test profile, and runs a scripted browser journey against it. That journey creates a document through the product, selects it in the library and reads it from the rendered page. A second launch with the same profile must find and read the same document again.</p>
+    <p>Qualification runs both with a fresh profile and with a profile left by an earlier version, each across two launches of the same signed candidate. The second case exists because an upgrade once exposed a fault that a fresh profile could not show.</p>
+    <p>Preparation records every artefact and the qualification result, each with its size and SHA-256 hash, in one manifest. The owner approves that manifest's digest. Publication then refuses anything that differs from the approved files, and it never rebuilds, re-signs or re-notarises. The release also publishes a software bill of materials that binds the source commit and the digest of every disk image.</p>
+    <p>Acceptance tests are the top of the V. Some are automated. Others are attended: the product owner exercises the real signed build and records the dated outcome. A row reaches <strong>Implemented</strong> only when its acceptance has been executed.</p>
+  </section>
+
+  <section>
+    <h2>Update rehearsal</h2>
+    <p>An update replaces a running application, so it is tested as a whole chain. A scripted rehearsal installs one packaged test build, publishes a newer one on a throwaway local update feed signed with a throwaway key, and lets the real updater find, verify, install and relaunch it. It runs under a scratch home directory, so the production feed, the production signing key and the real installation are never touched, and its scratch copies exclude release credentials. Automated system tests check what an update must preserve: the server shuts down within a bounded time, the open editor window reloads in place with its session, and peers can still reach the same endpoint afterwards.</p>
+  </section>
+
+  <section>
+    <h2>What this evidence shows and what it does not</h2>
+    <p>The evidence shows that each implemented requirement has tests at the levels its status claims, that those tests assert the specified result, and that the released bytes are the bytes that were qualified and approved. It does not show that Papyrus is free of defects. Tests cover the situations they were written for. Real-model evidence shows how particular models behaved on particular runs, and models can answer differently next time. Rows that await acceptance are exactly that, and reviewers should weigh them accordingly.</p>
+    <p>Reviewers who want to go further can check a release's signature, checksum and bill of materials themselves, as described in the paper on security architecture.</p>
+  </section>
+</article>

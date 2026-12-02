@@ -1,0 +1,222 @@
+<article data-papyrus-bundled-guide="white-paper-security-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Security architecture and threat model</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for IT and security reviewers who need to decide whether Papyrus may run on their organisation's computers. It names what Papyrus protects, whom it protects it from, where its trust boundaries lie and which controls hold at each one. It also explains how releases and updates are signed, what the software bill of materials contains, and how to report a vulnerability.</p>
+  </header>
+
+  <section>
+    <h2>Scope and starting point</h2>
+    <p>Papyrus is a document editor that runs on this computer. A small server, written in Rust, holds the documents, the identities and the connections to language models; the editor itself is a web page that a browser view inside the app loads from that server. Documents are ordinary HTML files that may contain their own styles and scripts.</p>
+    <p>Papyrus is a trusted local application with broad access to the person's own files. Local-first describes where data lives by default and who owns it. It does not make every input trustworthy: an imported document, a document a model has written, a configured plugin, a downloaded model, a peer and the update channel are all treated as things that may be hostile. The rest of this paper walks through each of them.</p>
+    <p>Out of scope are a compromised operating system and malware already running as the same user. Such software has the same authority as Papyrus itself, and no application-level control can stop it.</p>
+  </section>
+
+  <section>
+    <h2>What Papyrus protects</h2>
+    <ul>
+      <li><strong>Documents and their history:</strong> authored documents, comments, conversation history, and documents received from other people, which must stay exactly as their author signed them.</li>
+      <li><strong>Identities:</strong> the signing keys that identify a person towards peers and sign what they publish, and the recovery material for those keys.</li>
+      <li><strong>Secrets:</strong> API keys for cloud model providers, credentials that plugins need, and the session token that authorises the editor to talk to its own server.</li>
+      <li><strong>The person's intent:</strong> which provider, tool or peer receives which document data, and which received document is accepted as genuine.</li>
+      <li><strong>The software itself:</strong> the source, the dependency graph, the release artefacts, the update feeds and the evidence that ties them together.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Actors and threats</h2>
+    <p>The threat model considers these actors:</p>
+    <ul>
+      <li>a malicious website open in any browser on the same computer, trying to reach the local server;</li>
+      <li>a malicious document, whether imported, received from a peer or produced by a model, trying to escape its frame, read secrets or deceive the reader;</li>
+      <li>a malicious or compromised plugin, or a tool server it starts;</li>
+      <li>a cloud model provider or a network observer that sees the data sent to a provider;</li>
+      <li>a malicious peer, or someone forging another author's identity;</li>
+      <li>a compromised dependency, model host, download host, build input or update feed;</li>
+      <li>a well-meaning contributor whose change weakens a control by accident.</li>
+    </ul>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="security-fig1-title" viewBox="0 0 640 380" width="100%">
+        <title id="security-fig1-title">Trust boundaries around the Papyrus server on this computer: the editor and the sandboxed document frame on the loopback interface, and the outside parties it talks to</title>
+        <rect x="10" y="10" width="400" height="360" rx="10" fill="currentColor" fill-opacity="0.04" stroke="currentColor" stroke-dasharray="6 4" />
+        <text x="22" y="32" font-size="13" font-weight="bold" fill="currentColor">This computer</text>
+        <rect x="30" y="50" width="170" height="110" rx="8" fill="none" stroke="currentColor" />
+        <text x="42" y="72" font-size="12" font-weight="bold" fill="currentColor">Editor page</text>
+        <text x="42" y="90" font-size="11" fill="currentColor">holds the session token</text>
+        <rect x="45" y="102" width="140" height="48" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="55" y="122" font-size="11" fill="currentColor">Document frame</text>
+        <text x="55" y="138" font-size="10" fill="currentColor">sandboxed, opaque origin</text>
+        <rect x="230" y="50" width="160" height="110" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="242" y="72" font-size="12" font-weight="bold" fill="currentColor">Papyrus server</text>
+        <text x="242" y="90" font-size="11" fill="currentColor">loopback only</text>
+        <text x="242" y="106" font-size="11" fill="currentColor">checks Host, Origin</text>
+        <text x="242" y="122" font-size="11" fill="currentColor">and bearer token</text>
+        <line x1="200" y1="90" x2="230" y2="90" stroke="currentColor" stroke-width="1.5" />
+        <rect x="30" y="190" width="170" height="70" rx="8" fill="none" stroke="currentColor" />
+        <text x="42" y="212" font-size="12" font-weight="bold" fill="currentColor">Keys and identities</text>
+        <text x="42" y="230" font-size="11" fill="currentColor">Keychain on macOS,</text>
+        <text x="42" y="246" font-size="11" fill="currentColor">owner-only key files</text>
+        <rect x="230" y="190" width="160" height="70" rx="8" fill="none" stroke="currentColor" />
+        <text x="242" y="212" font-size="12" font-weight="bold" fill="currentColor">Plugin tool servers</text>
+        <text x="242" y="230" font-size="11" fill="currentColor">separate processes,</text>
+        <text x="242" y="246" font-size="11" fill="currentColor">started only when enabled</text>
+        <rect x="30" y="285" width="360" height="70" rx="8" fill="none" stroke="currentColor" />
+        <text x="42" y="307" font-size="12" font-weight="bold" fill="currentColor">Library</text>
+        <text x="42" y="325" font-size="11" fill="currentColor">authored documents are editable; received documents are</text>
+        <text x="42" y="341" font-size="11" fill="currentColor">stored as signed and refused for every change</text>
+        <line x1="310" y1="160" x2="310" y2="190" stroke="currentColor" />
+        <line x1="115" y1="160" x2="115" y2="190" stroke="currentColor" />
+        <rect x="450" y="40" width="180" height="60" rx="8" fill="none" stroke="currentColor" />
+        <text x="462" y="62" font-size="12" font-weight="bold" fill="currentColor">Other websites</text>
+        <text x="462" y="80" font-size="11" fill="currentColor">refused with 403 or 401</text>
+        <rect x="450" y="120" width="180" height="60" rx="8" fill="none" stroke="currentColor" />
+        <text x="462" y="142" font-size="12" font-weight="bold" fill="currentColor">Cloud model provider</text>
+        <text x="462" y="160" font-size="11" fill="currentColor">only when chosen</text>
+        <rect x="450" y="200" width="180" height="60" rx="8" fill="none" stroke="currentColor" />
+        <text x="462" y="222" font-size="12" font-weight="bold" fill="currentColor">Peers</text>
+        <text x="462" y="240" font-size="11" fill="currentColor">encrypted, consent first</text>
+        <rect x="450" y="280" width="180" height="60" rx="8" fill="none" stroke="currentColor" />
+        <text x="462" y="302" font-size="12" font-weight="bold" fill="currentColor">Update feed</text>
+        <text x="462" y="320" font-size="11" fill="currentColor">HTTPS, Ed25519-signed</text>
+        <line x1="450" y1="70" x2="390" y2="80" stroke="currentColor" stroke-dasharray="3 3" />
+        <line x1="390" y1="130" x2="450" y2="150" stroke="currentColor" />
+        <line x1="390" y1="240" x2="450" y2="230" stroke="currentColor" />
+        <line x1="390" y1="320" x2="450" y2="310" stroke="currentColor" />
+      </svg>
+      <figcaption>Figure 1. The dashed outline is this computer. Every line that crosses it is a trust boundary with its own controls, described in the sections below.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>The local server and the browser</h2>
+    <p>The editor is a web page, so the first boundary separates the Papyrus server from every other web page and program on the computer.</p>
+    <p>The server listens only on the loopback interface, 127.0.0.1, and never on a network address. It may choose a different port when the usual one is taken, but every attempt targets the loopback address, and the server confirms the address it actually bound before it serves anything. Other computers on the network therefore cannot reach it.</p>
+    <p>A malicious website could still try to reach the server through the person's own browser. Three checks stop this:</p>
+    <ul>
+      <li><strong>Host check.</strong> A request whose Host header is not a loopback name is refused with status 403 before any further processing. This defeats DNS rebinding, where an attacker's domain name is made to resolve to 127.0.0.1.</li>
+      <li><strong>Origin check.</strong> A request that carries an Origin header other than a loopback origin is refused with status 403. This stops a cross-site request from another website.</li>
+      <li><strong>Session token.</strong> At startup the server generates an unpredictable session token of at least 256 bits. Every API request without that token as a bearer credential is refused with status 401, and the comparison runs in constant time.</li>
+    </ul>
+    <p>The token reaches the editor only through the launch address. It is never written into a document, a diagnostic log or an unauthenticated response. On macOS, when the app needs to reopen the same editor session later, it keeps the token in a runtime record that only the owner of the account can read.</p>
+  </section>
+
+  <section>
+    <h2>Documents as untrusted content</h2>
+    <p>Papyrus documents may contain scripts. Interactive documents are a feature: a document can calculate, show a map or ask the reader a question. Papyrus keeps scripts verbatim through every save, load and design change rather than stripping them. The protection therefore lies in where a document runs, not in removing its behaviour.</p>
+    <p>Every document runs in a sandboxed frame on an opaque origin. Document scripts run isolated from the editor, with no access to the editor page, its session token or its storage. Nothing in a document can navigate the top-level window. Within those limits, a document may ask the reader a question or offer a file for download. An interaction that is not permitted, such as submitting a form, is refused visibly in the reader's language instead of failing silently.</p>
+    <p>A document received from someone else cannot open a browsing context outside the sandbox. A document the author owns can, so that an ordinary web link in their own work opens normally.</p>
+    <p>When the server hands out the stored bytes of a received version, it sends them as an inert download, never as a page in Papyrus's own origin. The response is typed as a binary download and carries a sandbox content security policy, a no-sniff header and a no-store cache directive.</p>
+  </section>
+
+  <section>
+    <h2>Received documents stay as signed</h2>
+    <p>Each published version of a document is signed by its author's identity key, and the proof travels inside the document. Papyrus can verify any presented document against the proof it carries, with no network access and no local copy of the original.</p>
+    <p>Importing a verified received document stores the exact signed bytes as an immutable library document that opens read-only. Every route that could change stored document bytes refuses for such a document before any write. That includes edits, model turns and their tools, design changes, title changes, undo and redo. The refusal is enforced in the document store, the check every write path passes through, not only in the page or in instructions to a model. A refused attempt leaves the stored document, its received artefact and its verification result byte for byte unchanged.</p>
+    <p>A recipient who wants to work on the content makes a copy. The copy gets a fresh document identity, belongs to the recipient, and records where it came from, while the received original stays untouched.</p>
+  </section>
+
+  <section>
+    <h2>Identities and keys</h2>
+    <p>Each identity owns an Ed25519 key pair. The public key identifies that identity towards peers and verifies what it signs. The private seed is kept in the data directory with permissions that only the owner of the account can read. If an established directory's key is missing, unreadable, corrupt or readable by other users, Papyrus enters a recovery state and does not create or overwrite key material.</p>
+    <p>A person can export an encrypted identity backup. Papyrus encrypts the 32-byte seed with AES-256-GCM under a freshly generated 256-bit recovery code, and never returns or stores the seed in plain text. Restoring rejects a modified backup, a wrong code or a backup for a different identity without changing anything.</p>
+    <p>On macOS, Papyrus stores cloud provider API keys only in the login Keychain. The interface reports only which provider has a key configured, never the key itself. An installed copy of Papyrus does not read provider keys from the process environment. Credentials that plugins declare are likewise kept in the operating system's secure storage.</p>
+  </section>
+
+  <section>
+    <h2>Cloud models and what they receive</h2>
+    <p>Papyrus can work entirely with local models. Cloud models are used only when the person configures and chooses one; a cloud model is never an implicit fallback for a local one.</p>
+    <p>When a cloud model is chosen, its provider receives the request and the context needed to answer it. That context includes the person's instruction, the relevant document content, and the tools Papyrus offers the model with their results. The provider's own terms decide retention and use of that data, and they can change independently of Papyrus. The organisation should review them for each provider it allows. Papyrus does not promise deletion, non-training, regional processing or retention periods that it cannot enforce.</p>
+    <p>Three further routes widen what a provider may see, and each needs an explicit choice:</p>
+    <ul>
+      <li><strong>Web search.</strong> When web search is turned on, search queries derived from the instruction and the document go to the selected provider.</li>
+      <li><strong>Folders given to a chat.</strong> A folder becomes readable for one chat only after the person confirms it with <strong>Allow folder access</strong>. The tools for it are read-only, every access appears in the conversation, and the person can remove access at any time.</li>
+      <li><strong>Files sent to a model.</strong> Before a file's bytes are sent to a provider, Papyrus asks for consent and names the file, its type, its size, the model and the provider. Refusing, or any change to the file before sending, sends nothing.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Plugins and tool servers</h2>
+    <p>Papyrus can install Agent Plugins packages, which bring skills and tool servers using the Model Context Protocol. A local tool server is a separate program that runs with the person's operating-system permissions. Papyrus does not sandbox it, so installing one is a decision to trust that code.</p>
+    <p>The controls Papyrus applies are about when and what runs. A package is reviewed and validated before installation without executing any of its code and without network access. Its files are copied into an immutable private snapshot, and paths that escape the package through links or traversal are rejected. A newly installed plugin is disabled. No skill enters a conversation and no process starts until the person enables the plugin and the component. Disabling a plugin withdraws its tools from later turns and stops its running servers. The management interface reports the health of each component without exposing secret values.</p>
+  </section>
+
+  <section>
+    <h2>Peer-to-peer sharing</h2>
+    <p>Documents travel between people directly, over the iroh transport, which provides authenticated, end-to-end encrypted QUIC connections. A connection is admitted only from an identity that holds consent from the receiving person, and that decision is made right after the handshake, before any byte of the payload is read. A refused sender receives the same short refusal whether blocked or merely unknown, and nothing is stored.</p>
+    <p>A received document is limited to 64 MiB and verified before it is stored. If any check fails, neither the document nor the sender is kept. Signing keys show continuity of an identity; they do not establish who a person is in law. The paper on peer-to-peer sharing describes this channel in more detail.</p>
+  </section>
+
+  <section>
+    <h2>Model downloads</h2>
+    <p>Local models are not part of a Papyrus release. Papyrus does not bundle, mirror, redistribute or attest model weights. When a person chooses a local model, the weights come from the model's publisher under the publisher's terms and are kept in the person's own cache. The download is pinned to a specific revision of the publisher's repository. Even so, the model host, the network path and the publisher remain outside Papyrus's control.</p>
+  </section>
+
+  <section>
+    <h2>Signed releases and signed updates</h2>
+    <p>On macOS, each release is a read-only disk image for each processor architecture. The application, everything executable inside it and the disk image are signed with an Apple Developer ID certificate, with the hardened runtime and a timestamp. Apple's notarisation service accepts each disk image, its ticket is stapled, and a SHA-256 checksum is published beside it.</p>
+    <p>Updates use the Sparkle framework. The app carries an embedded Ed25519 public key and reads an HTTPS update feed for its own architecture. Each entry in the feed names the version, the minimum system version, the architecture, the length and the Ed25519 signature of the archive, and the app installs only an update whose signature matches. People can also check by hand with <strong>Check for Updates…</strong> in the application menu.</p>
+    <p>Signing material stays on one controlled signing computer. Release credentials are kept away from untrusted workflows, and no cloud build holds them. Published versions are immutable: a defective release is followed by a new version, never by different bytes under the same version number.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="security-fig2-title" viewBox="0 0 640 230" width="100%">
+        <title id="security-fig2-title">Release chain: one source commit becomes signed and notarised disk images, checksums, a software bill of materials and signed update feeds, which the installed app verifies</title>
+        <rect x="10" y="20" width="110" height="60" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="22" y="45" font-size="12" font-weight="bold" fill="currentColor">Source commit</text>
+        <text x="22" y="63" font-size="11" fill="currentColor">locked dependencies</text>
+        <rect x="150" y="20" width="140" height="60" rx="8" fill="none" stroke="currentColor" />
+        <text x="162" y="45" font-size="12" font-weight="bold" fill="currentColor">Build and sign</text>
+        <text x="162" y="63" font-size="11" fill="currentColor">Developer ID, notarised</text>
+        <rect x="320" y="10" width="150" height="40" rx="8" fill="none" stroke="currentColor" />
+        <text x="332" y="35" font-size="11" fill="currentColor">Disk image + SHA-256</text>
+        <rect x="320" y="60" width="150" height="40" rx="8" fill="none" stroke="currentColor" />
+        <text x="332" y="85" font-size="11" fill="currentColor">CycloneDX SBOM + SHA-256</text>
+        <rect x="320" y="110" width="150" height="40" rx="8" fill="none" stroke="currentColor" />
+        <text x="332" y="135" font-size="11" fill="currentColor">Feed, Ed25519-signed</text>
+        <rect x="500" y="60" width="130" height="90" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="512" y="85" font-size="12" font-weight="bold" fill="currentColor">Installed app</text>
+        <text x="512" y="103" font-size="11" fill="currentColor">checks the update</text>
+        <text x="512" y="119" font-size="11" fill="currentColor">signature with its</text>
+        <text x="512" y="135" font-size="11" fill="currentColor">embedded key</text>
+        <line x1="120" y1="50" x2="150" y2="50" stroke="currentColor" stroke-width="1.5" />
+        <line x1="290" y1="50" x2="320" y2="30" stroke="currentColor" stroke-width="1.5" />
+        <line x1="290" y1="50" x2="320" y2="80" stroke="currentColor" stroke-width="1.5" />
+        <line x1="290" y1="50" x2="320" y2="130" stroke="currentColor" stroke-width="1.5" />
+        <line x1="470" y1="130" x2="500" y2="110" stroke="currentColor" stroke-width="1.5" />
+        <path d="M 395 60 L 395 50" stroke="currentColor" stroke-dasharray="3 3" />
+        <text x="10" y="190" font-size="11" fill="currentColor">The SBOM names the source commit and the digest of every disk image, so a reviewer can tie the</text>
+        <text x="10" y="208" font-size="11" fill="currentColor">bytes they downloaded to the exact source and dependency set they came from.</text>
+      </svg>
+      <figcaption>Figure 2. What each release publishes and how the installed app trusts an update.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Software bill of materials and supply chain</h2>
+    <p>Every release publishes one deterministic software bill of materials in the CycloneDX format, with its own checksum. It names the exact source commit and the digest of every architecture's disk image. It lists the locked Rust dependency graph with licence, source and version, and names the redistributed Sparkle framework and retained assets. Model weights are excluded, because they are not part of the release. The bill of materials is generated only after the signed disk images have been verified.</p>
+    <p>Before code is merged or released, a set of checks runs locally and does not depend on any hosted service. It covers Rust security advisories, licence and source policy, a deterministic dependency-licence inventory, immutable revisions for every Git dependency, and a secret scan of the full history. A critical or high finding blocks a merge or release unless the maintainer records a narrowly scoped exception with its evidence, mitigation, owner and expiry date. The release gate refuses a release while any recorded exception has expired.</p>
+    <p>Native inference components that Papyrus compiles are built from pinned source revisions and never copied as prebuilt binaries. Where Papyrus carries its own fork of a component, the fork is pinned to an exact revision and recorded as a time-bounded exception with an exit condition.</p>
+  </section>
+
+  <section>
+    <h2>Reporting a vulnerability</h2>
+    <p>The public repository carries a security policy that names a private reporting route the maintainer monitors: private vulnerability reporting on the repository, or email to security@papyrusapp.net. Reports should not be filed as public issues. The maintainer aims to acknowledge a report within five business days, assesses severity, and agrees on a disclosure date once a fix or mitigation exists. Reporters are credited if they wish, and anonymity is preserved on request.</p>
+    <p>If a signing, notarisation, publication or provider credential may be exposed, the maintainer first revokes or disables it and stops affected publication, then tells users which artefacts or versions they should no longer trust.</p>
+  </section>
+
+  <section>
+    <h2>What remains with the organisation</h2>
+    <ul>
+      <li>Decide which cloud providers, if any, may be used, and review their terms for retention and training.</li>
+      <li>Decide which plugins and tool servers may be installed; they run with the person's own permissions.</li>
+      <li>Protect the computer itself: disk encryption, account security, malware protection and backups.</li>
+      <li>Keep the identity recovery code apart from the backup it unlocks.</li>
+      <li>Verify downloaded releases against the published checksum and signature where policy requires it.</li>
+    </ul>
+    <p>Passing tests and scans show that specified controls behave as specified in the situations tested. They do not show that Papyrus is free of vulnerabilities.</p>
+  </section>
+
+  <section>
+    <h2>Not yet in Papyrus</h2>
+    <p>Build provenance attestations, which would let a reviewer check cryptographically which build produced a given disk image, are planned for the time the source repository becomes fully public; until then a release does not claim them. Hosted code-scanning and secret-scanning services are likewise planned to be enabled at that point, in addition to the local checks described above.</p>
+  </section>
+</article>

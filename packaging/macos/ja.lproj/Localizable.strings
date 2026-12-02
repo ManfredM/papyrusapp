@@ -1,0 +1,32 @@
+/* Papyrus macOS shell — Japanese: machine-translated pending native review (issue #136) — wrong or unnatural wording is a bug: report it and it will be fixed. "Papyrus" is a product name — never translated. */
+"Quit Papyrus" = "Papyrus を終了";
+"Missing %@." = "%@ が見つかりません。";
+"Papyrus Recovery" = "Papyrus の復旧";
+"Papyrus could not start" = "Papyrus を起動できませんでした";
+"The local editor service stopped before Papyrus was ready. You can still check for and install a signed update." = "ローカルのエディターサービスが Papyrus の準備が整う前に停止しました。署名済みのアップデートを確認してインストールできます。";
+"Check for Updates" = "アップデートを確認";
+"Check for Updates…" = "アップデートを確認…";
+"File" = "ファイル";
+"Print…" = "プリント…";
+"Edit" = "編集";
+"Cut" = "カット";
+"Copy" = "コピー";
+"Paste" = "ペースト";
+"Select All" = "すべてを選択";
+
+/* Automatic library conversion at startup. */
+"Opening Papyrus…" = "Papyrusを開いています…";
+"Converting your library…" = "ライブラリを変換しています…";
+"This happens once. Please wait until conversion finishes." = "この処理は一度だけです。変換が完了するまでお待ちください。";
+"Preparing your workspace…" = "ワークスペースを準備しています…";
+"%llu of %llu objects · %llu%%" = "%llu / %llu オブジェクト · %llu%%";
+
+/* Required startup checks before workspace readiness. */
+"Checking your library…" = "ライブラリを確認しています…";
+"Catching up with recent changes…" = "最近の変更を反映しています…";
+"Papyrus is reading what changed in your library while it was closed. This can take a few minutes." = "Papyrus を閉じている間にライブラリで変更された内容を読み込んでいます。数分かかることがあります。";
+
+/* Joining an iCloud library at startup (issue #1309). */
+"Getting your iCloud library…" = "iCloud ライブラリを取得しています…";
+"Bringing your documents to this Mac…" = "書類をこの Mac に転送しています…";
+"Your library from “%@”, last changed %@" = "「%@」のライブラリ、最終変更 %@";

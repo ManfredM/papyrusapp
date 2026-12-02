@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en" data-papyrus-startup="starting">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Papyrus</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<!-- The "Signal" design system, synced from design-system/ (single source of truth). -->
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/components.css">
+<style>
+  /* App chrome layout (structure only) — built on Signal tokens. The visual
+     language (color, type, controls, overlays) comes from tokens.css +
+     components.css; this file positions the header, list, canvas, dialog. */
+  * { box-sizing: border-box; }
+  /* Component classes set explicit display (e.g. .icon-btn), which would defeat
+     the hidden attribute the app toggles on #email-btn/#model. Restore it. */
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  /* REQ-PAP-033 / DET-PAP-088: the app shell fits the viewport the browser gives
+     it — the header wraps and each pane (list, canvas, dialog, chatlog) owns its
+     internal scroll, so the page itself never scrolls horizontally at any width.
+     `overflow-x: clip` is the root backstop: it contains any single oversized
+     descendant to its own track instead of letting it scroll the whole window,
+     WITHOUT establishing a scroll container or forcing the vertical axis to
+     `auto` (which `overflow-x: hidden` would). The off-canvas fixed drawers
+     (translated beyond the edge) are contained by it too. */
+  html, body { overflow-x: clip; }
+  body { margin: 0; font-family: var(--font-body); font-size: var(--type-body); color: var(--content-primary); background: var(--surface-workspace); display: flex; flex-direction: column; }
+  /* DET-PAP-341: only layout; Card/Progress anatomy belongs to Signal. */
+  #startup-waiting { position: fixed; inset: 0; z-index: var(--layer-modal); display: grid; place-items: center; padding: var(--space-section); background: var(--surface-workspace); }
+  #startup { width: min(100%, var(--measure-reading-short)); }
+  html[data-papyrus-startup="starting"] body > :not(#startup-waiting):not(script) { visibility: hidden; pointer-events: none; }
+  #startup-failure { position: fixed; inset: 0; z-index: var(--layer-modal); display: grid; place-items: center; padding: var(--space-page); background: var(--overlay-surface); -webkit-backdrop-filter: var(--overlay-blur); backdrop-filter: var(--overlay-blur); }
+  #startup-failure > .card { inline-size: min(100%, var(--measure-dialog)); }
+
+  /* REQ-PAP-096: unmistakable in-flow identity for source-tree/debug builds,
+     the last band of the window so it never sits under the window buttons. */
+  #development-banner { flex: none; padding: var(--space-related) var(--space-content); text-align: center; overflow-wrap: anywhere; color: var(--content-primary); background: var(--caution-soft); border-block-start: var(--stroke-emphasis) solid var(--border-caution); font-size: var(--type-control); font-weight: var(--weight-bold); letter-spacing: var(--letter-subtle); }
+
+  /* REQ-PAP-049 / DD-028: drop an HTML file on the header to import it. The hint
+     overlays the whole header while a file is dragged over it. pointer-events:none
+     so drag events still reach the header's own drop handlers underneath. */
+  #drop-hint { position: absolute; inset: 0; z-index: var(--layer-scrim); display: flex; align-items: center; justify-content: center; gap: var(--space-related); background: var(--overlay-surface); -webkit-backdrop-filter: var(--overlay-blur); backdrop-filter: var(--overlay-blur); border: var(--stroke-accent) dashed var(--border-primary); border-radius: var(--radius-control); color: var(--primary); font-weight: var(--weight-semibold); font-size: var(--type-control); pointer-events: none; }
+  #drop-hint[hidden] { display: none; }
+  #doc-title { flex: 1; min-width: var(--measure-control-label); font: inherit; font-size: var(--type-body); font-weight: var(--weight-semibold); color: var(--content-primary); background: none; border: none; padding: var(--space-hairline) 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #doc-title:empty::before { content: "—"; color: var(--content-muted); font-weight: var(--weight-regular); }
+  .history-btn { flex: none; }
+  #document-version { flex: none; max-width: min(var(--measure-version), var(--viewport-version-inline)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* The model + design pickers are Signal .cselect listboxes (JS-enhanced from
+     the native <select>, whose OS popup can't be themed). Underline styling
+     comes from .cselect-trigger--underline in components.css; here we only keep
+     the disabled affordance and constrain widths within the chrome. */
+  .headerbar .cselect-trigger:disabled, #chat-tools .cselect-trigger:disabled { opacity: var(--state-disabled-opacity); cursor: default; }
+  .cselect-opt:disabled { opacity: var(--state-disabled-soft-opacity); cursor: not-allowed; }
+
+  .mobile-only { display: none; }
+  #reference-workspace { flex: 1; min-block-size: 0; display: flex; }
+  #reference-workspace > .rg-graph-view { flex: 1; }
+  #reference-workspace:has(> .reference-loading) { display: grid; place-items: center; padding: var(--space-section); }
+  .reference-loading { width: min(100%, var(--measure-reading-short)); }
+  body.design-workspace-open #reference-workspace { display: none; }
+  /* DET-PAP-352: arrange public Signal slots; no local control anatomy. */
+  #library-workspace { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; gap: var(--space-library-region-inset); padding: var(--space-library-region-inset); }
+  #library-workspace-stage { flex: 1 1 auto; min-height: 0; position: relative; }
+  #library-workspace-stage > .library-space { height: 100%; }
+  body.library-workspace-open .document-viewport { display: none; }
+  /* Issues #1092, #1100: arrangement inside the ambient workspace Dialog. The
+     transcript scrolls; the Hearing line and the controls stay beneath it. */
+  .ambient-workspace__notices { display: grid; gap: var(--space-related); padding-block-end: var(--space-related); }
+  .ambient-workspace__notices:empty { display: none; }
+  .ambient-workspace__status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-related); }
+  #ambient-timeline { flex: 1 1 auto; min-block-size: 0; background: var(--surface-panel); border-radius: var(--radius-control); padding-inline: var(--space-related); }
+  .ambient-turn { display: grid; grid-template-columns: var(--measure-transcript-time) minmax(0, 1fr); column-gap: var(--space-related); align-items: start; }
+  .ambient-turn__body { display: grid; gap: var(--space-hairline); justify-items: start; min-inline-size: 0; }
+  .ambient-turn__text { margin: 0; }
+  .ambient-hearing { display: grid; grid-template-columns: var(--measure-transcript-time) minmax(0, 1fr); column-gap: var(--space-related); align-items: baseline; padding-block: var(--space-related); border-block-start: var(--stroke-structural) solid var(--edge-quiet); color: var(--content-secondary); }
+  .ambient-hearing[hidden] { display: none; }
+  .ambient-hearing__text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: end; }
+  .ambient-hearing__text bdi { direction: ltr; unicode-bidi: isolate; }
+  /* Issue #1106: the instructions sit above the transcript; count and Save share one line. */
+  #ambient-instructions { margin-block-end: var(--space-related); }
+  .ambient-instructions__footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-control); }
+  /* Issue #1109: one time axis. A placed note starts beside its marker; the end
+     cell is its frame of reference, and the rows container grows to hold it. */
+  /* Issue #1126: the microphone level beside the status. */
+  .ambient-workspace__caption { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-control); }
+  .ambient-level { display: inline-flex; align-items: center; gap: var(--space-hairline); color: var(--content-muted); }
+  .ambient-level[hidden] { display: none; }
+  .ambient-level[data-silent] { color: var(--caution); }
+  .ambient-level__bar { inline-size: var(--stroke-marker); block-size: var(--space-related); border-radius: var(--radius-tight); background: var(--edge-quiet); }
+  .ambient-level__bar--lit { background: var(--success); }
+  /* Issue #1120: corrections are reviewed in the transcript. */
+  .ambient-turn__head { display: inline-flex; align-items: center; gap: var(--space-related); }
+  .ambient-revision { white-space: nowrap; }
+  .ambient-revision__corrected { color: inherit; background: var(--info-soft); border-radius: var(--radius-tight); padding-inline: var(--space-hairline); }
+  .ambient-revision__corrected svg { vertical-align: middle; }
+  .ambient-revision__heard { color: var(--content-muted); margin-inline-end: var(--space-hairline); }
+  /* Issue #1146: each open correction carries its own Accept and Reject right after it (#1120). */
+  .ambient-revision__decide { display: inline-flex; vertical-align: middle; }
+  /* Issue #1135: a turn's Edit shows on hover or focus (always on touch); issue #1146: it stays while the words are edited. */
+  .ambient-turn__head { position: relative; min-block-size: var(--space-control); }
+  .ambient-turn__edit { opacity: 0; position: absolute; inset-inline-start: 100%; inset-block-start: 50%; translate: 0 -50%; }
+  .ambient-turn:hover .ambient-turn__edit, .ambient-turn:focus-within .ambient-turn__edit { opacity: 1; }
+  @media (hover: none) { .ambient-turn__edit { opacity: 1; } }
+  .ambient-turn__edit--live { visibility: hidden; }
+  /* Issue #1146: a turn's words are edited where they stand; the inline editing toolbar floats above them, as in the document editor (it may cover what is above), and changes no layout. */
+  .ambient-turn__editing { position: relative; }
+  .ambient-edit-toolbar { position: absolute; inset-block-end: 100%; inset-inline-start: 0; inset-block-start: auto; inset-inline-end: auto; margin-block-end: var(--space-related); z-index: var(--layer-floating); }
+  .ambient-revision--speaker { display: inline-flex; align-items: center; gap: var(--space-hairline); }
+  .ambient-workspace__review { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-control); padding-block-end: var(--space-related); }
+  .ambient-workspace__review[hidden] { display: none; }
+  .ambient-workspace__review-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-control); }
+  .ambient-turn__marker { display: inline-flex; vertical-align: middle; margin-inline: var(--space-hairline); color: var(--info); }
+  #ambient-timeline .timeline__rows { position: relative; align-content: start; }
+  #ambient-timeline .timeline__cell--end { position: relative; }
+  #ambient-timeline .ambient-note--placed { position: absolute; inset-inline: 0; }
+  .ambient-workspace__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-control); padding-block-start: var(--space-related); }
+  .document-workspace { flex: 1 1 auto; display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; background: var(--surface-panel); }
+  #design-workspace { flex: 1 1 auto; display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; overflow: hidden; }
+  #design-workspace-heading { flex: none; padding: var(--space-content); background: var(--surface-panel); }
+  #design-workspace-heading[hidden] { display: none; }
+  #design-workspace[hidden] { display: none !important; }
+  body.design-workspace-open .spotlight { display: none !important; }
+  .design-workspace__board { position: relative; flex: 1 1 auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: var(--space-content); padding: var(--space-content); min-block-size: 0; overflow: auto; }
+  .design-workspace__item { flex: none; inline-size: var(--workspace-working-card-inline); }
+  .design-workspace__card-content { display: grid; gap: var(--space-related); }
+  .design-workspace__style-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-hairline); }
+  .design-workspace__previews { display: flex; gap: var(--space-content); }
+  .design-workspace__appearance { display: flex; flex-direction: column; gap: var(--space-related); min-inline-size: 0; }
+  .design-workspace__specimen { overflow: hidden; pointer-events: none; block-size: var(--workspace-parking-specimen-block); inline-size: 100%; }
+  .design-workspace__item .design-workspace__specimen { block-size: var(--workspace-working-specimen-block); inline-size: var(--workspace-preview-inline); }
+  .design-workspace__specimen--expanded { overflow: hidden; pointer-events: auto; block-size: 100%; inline-size: 100%; }
+  .design-workspace__document { display: block; border: 0; transform-origin: top left; transform: scale(var(--preview-parking-scale)); inline-size: calc(100% / var(--preview-parking-scale)); block-size: calc(100% / var(--preview-parking-scale)); }
+  .design-workspace__item .design-workspace__document { transform: scale(var(--preview-working-scale)); inline-size: calc(100% / var(--preview-working-scale)); block-size: calc(100% / var(--preview-working-scale)); }
+  .design-workspace__specimen--expanded .design-workspace__document { transform: none; inline-size: 100%; block-size: 100%; }
+  .design-workspace__expanded.floating-panel { position: absolute; inset: var(--space-content); width: auto; max-width: none; height: auto; display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; overflow: hidden; }
+  .design-style-comment { position:fixed; inset:auto; margin:0; block-size:fit-content; overflow:auto; }
+  .design-style-comment__title { display:flex; align-items:center; gap:var(--space-related); }
+  .design-workspace__expanded-heading { flex: none; }
+  .design-workspace__expanded-scroll { min-block-size: 0; flex: 1 1 auto; overflow-y: auto; max-height: none; }
+  .design-workspace__comment { flex: none; min-block-size: 0; }
+  @media (max-width: 850px) {
+    main:has(#design-workspace:not([hidden])) { flex-direction: column; }
+  }
+  main { flex: 1; display: flex; min-height: 0; }
+  /* REQ-PAP-367 / DET-PAP-362 (issue #1409): the sheets sit inset in the frame. */
+  @media (min-width: 961px) { main { padding: 0 var(--space-related) var(--space-related) 0; } }
+  /* REQ-PAP-367 (issue #1191): the workspace rail runs the window's full height on
+     the leading edge; header, workspace and footer sit beside it. */
+  #workspace-rail { position: fixed; inset-block: 0; inset-inline-start: 0; z-index: var(--layer-header); }
+  body:has(#workspace-rail) { padding-inline-start: var(--measure-nav-rail); }
+  /* REQ-PAP-368: Settings is a workspace; the conversation waits beside it. */
+  #settings-workspace { flex: 1 1 auto; display: flex; min-block-size: 0; min-inline-size: 0; }
+  #settings-workspace[hidden] { display: none; }
+  body.settings-workspace-open .document-viewport,
+  body.settings-workspace-open #library-workspace,
+  body.settings-workspace-open #reference-workspace,
+  body.settings-workspace-open #design-workspace,
+  body.settings-workspace-open #chatpane,
+  body.settings-workspace-open #chat-resize-handle { display: none !important; }
+  /* REQ-PAP-395 (issue #1481): People is a workspace too; the conversation waits beside it. */
+  #people-workspace { flex: 1 1 auto; display: flex; min-block-size: 0; min-inline-size: 0; }
+  #people-workspace[hidden] { display: none; }
+  body.people-workspace-open .document-viewport,
+  body.people-workspace-open #library-workspace,
+  body.people-workspace-open #reference-workspace,
+  body.people-workspace-open #design-workspace,
+  body.people-workspace-open #chatpane,
+  body.people-workspace-open #chat-resize-handle { display: none !important; }
+  /* REQ-PAP-399 (issue #1565): Sharing is a workspace too. */
+  #sharing-workspace { flex: 1 1 auto; display: flex; min-block-size: 0; min-inline-size: 0; }
+  #sharing-workspace[hidden] { display: none; }
+  body.sharing-workspace-open .document-viewport,
+  body.sharing-workspace-open #library-workspace,
+  body.sharing-workspace-open #reference-workspace,
+  body.sharing-workspace-open #design-workspace,
+  body.sharing-workspace-open #chatpane,
+  body.sharing-workspace-open #chat-resize-handle { display: none !important; }
+  /* REQ-PAP-418 (issue #1697): the Store is a workspace too. */
+  #store-workspace { flex: 1 1 auto; display: flex; flex-direction: column; min-block-size: 0; min-inline-size: 0; gap: var(--space-library-region-inset); padding: var(--space-library-region-inset); }
+  #store-workspace[hidden] { display: none; }
+  #store-workspace > .library-tree-workspace { flex: 1 1 auto; min-block-size: 0; }
+  body.store-workspace-open .document-viewport,
+  body.store-workspace-open #library-workspace,
+  body.store-workspace-open #reference-workspace,
+  body.store-workspace-open #design-workspace,
+  body.store-workspace-open #chatpane,
+  body.store-workspace-open #chat-resize-handle { display: none !important; }
+  /* Placement only: a Store page is the document beside its facts (DET-PAP-422). */
+  .store-page { flex: 1 1 auto; min-block-size: 0; overflow: auto; display: grid; align-content: start; gap: var(--space-section); padding: var(--space-content); }
+  .store-page__columns { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-section); align-items: start; }
+  .store-page__stack { display: grid; gap: var(--space-content); min-inline-size: 0; }
+  @media (max-width: 760px) { .store-page__columns { grid-template-columns: minmax(0, 1fr); justify-items: center; } }
+
+  /* Signal's canonical document viewport owns the host geometry (DET-PAP-009). */
+  #canvas[hidden] { display: none; }
+  #notice { margin: auto; max-width: var(--measure-notice); text-align: center; color: var(--content-muted); line-height: var(--line-reading); }
+
+  #app-version { flex: none; font-family: var(--font-code); }
+
+  /* Dialog pane placement (DET-PAP-016 / DET-PAP-268): width and the resize
+     handle only. Anatomy lives on .chatpane / .composerbar. */
+  #chatpane { width: var(--chat-pane-width); flex: 0 0 var(--chat-pane-width); }
+  /* Review occupies the column; the log and ask bar would otherwise squeeze
+     the decision row under the snackbar on a narrow drawer. */
+  .chatpane:has(#reviewpane:not([hidden])) .composerbar,
+  .chatpane:has(#reviewpane:not([hidden])) .chatlog-frame { display: none; }
+  #chat-resize-handle { flex: 0 0 var(--control-resize-hit-inline); }
+  .source-chip { flex: 0 0 auto; max-width: min(var(--measure-source-chip), 100%); text-transform: none; letter-spacing: normal; font-weight: var(--weight-regular); }
+  .source-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .source-chip .source-chip-remove { cursor: pointer; }
+  .source-thumb { width: var(--icon-thumbnail-size); height: var(--icon-thumbnail-size); flex: 0 0 auto; object-fit: cover; border-radius: var(--radius-control); border: var(--stroke-structural) solid var(--edge-quiet); background: var(--surface-recessed); }
+  .source-chip .source-thumb { width: var(--icon-thumbnail-snug-size); height: var(--icon-thumbnail-snug-size); }
+  .source-chip.source--unavailable, .source-row.source--unavailable { border-color: var(--border-caution); background: var(--caution-soft); }
+  .source-chip.source--unavailable { flex-wrap: wrap; }
+  .source-unavailable-status { color: var(--content-primary); font-size: var(--type-caption); font-weight: var(--weight-bold); white-space: nowrap; }
+  .source-chip .source-unavailable-status { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+  .source-chip .source-chip-remove:focus-visible { outline: var(--stroke-emphasis) solid var(--focus); outline-offset: var(--focus-offset); }
+  .source-chip svg, .source-row svg { flex: 0 0 auto; }
+  .source-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-related); }
+  .source-row[aria-disabled="true"] { opacity: var(--state-disabled-soft-opacity); }
+  /* DET-PAP-141 (issue #305): the single track is floored. An `auto` track is
+     floored at its items' min-content width and a grid item is not squeezed
+     below it, so one unbreakable detail line — a search alternation joined by
+     `|` has no break opportunity at all — set the record's width, stretched
+     `.source-access-head` past the panel painted behind it, and carried the
+     status badge out of the frame. Worst on a refused record, where the line
+     explaining the refusal is what pushes REFUSED off screen. */
+  .source-access { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-hairline); padding: var(--space-related); border-left: var(--stroke-marker) solid var(--info); border-radius: var(--radius-control); background: var(--surface-recessed); color: var(--content-primary); font-size: var(--type-caption); }
+  /* The detail row gets the break opportunity the path row already had. */
+  .source-access > span { overflow-wrap: anywhere; }
+  .source-access.refused { border-left-color: var(--caution); }
+  .source-access-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-related); }
+  .source-access code { overflow-wrap: anywhere; color: var(--content-muted); }
+  /* DET-PAP-096: the completed turn's capacity note. Quieter than a source
+     record — no left rule until it has something to warn about. */
+  .turn-usage { display: grid; gap: var(--space-hairline); padding: var(--space-related); color: var(--content-muted); font-size: var(--type-caption); }
+  .turn-usage.warn { border-left: var(--stroke-marker) solid var(--caution); background: var(--surface-recessed); color: var(--content-primary); }
+  .usage-meter { height: var(--control-progress-block); border-radius: var(--radius-control); background: var(--surface-recessed); overflow: hidden; }
+  .turn-usage.warn .usage-meter { background: var(--surface-raised); }
+  .usage-meter > span { display: block; height: 100%; background: var(--info); }
+  .turn-usage.warn .usage-meter > span { background: var(--caution); }
+  .usage-advice { color: var(--content-primary); }
+  .review-confirm-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-related); margin: 0; }
+  .review-confirm-comment { display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: start; gap: var(--space-control); }
+  .review-confirm-comment p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  /* A flex container collapses the whitespace between inline buttons, so
+     without an explicit gap two adjacent actions touch — which they did,
+     measured at 0 px between Invite someone and Use an invitation. */
+  /* DET-PAP-164/165: issue #383 sharing feature styles. Visual values come
+     from Signal tokens; structural zero/auto/fractional units are layout. */
+  .sharing-publication { margin: 0 0 var(--space-control); }
+  .send-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-related); }
+  .send-summary { margin: 0; color: var(--content-muted); }
+  .sharing-activity-detail { display: block; color: var(--content-muted); overflow-wrap: anywhere; }
+  /* End issue #383 sharing feature styles. */
+  .recovery-code { display: block; overflow-wrap: anywhere; user-select: all; padding: var(--space-control); border: var(--stroke-structural) solid var(--edge-structural); border-radius: var(--radius-control); font-family: var(--font-code); }
+  /* Identity tiles (REQ-PAP-090): the same swipe idiom as the document list
+     (REQ-PAP-035) — a container hosting a labeled action background with the
+     tile sliding over it. Swipe left retires (non-active only); hold renames. */
+  .identity-state-pill { justify-content: center; text-align: center; }
+  /* Connection surfaces (REQ-PAP-148): layout only. Every colour, edge,
+     radius, and type treatment comes from the shared components. */
+  .invitation-issued { display: grid; gap: var(--space-control); margin-block-end: var(--space-control); }
+  .invitation-issued .field { width: 100%; box-sizing: border-box; }
+  /* Both directions of a connection, stated separately. The chip carries its
+     own arrow so direction survives a translation that reorders the words. */
+  .doors { display: flex; gap: var(--space-hairline); flex-wrap: wrap; margin-block-start: var(--space-hairline); }
+  .door { white-space: nowrap; }
+  .door-explain { display: block; margin-block-start: var(--space-hairline); font-size: var(--type-caption); color: var(--content-secondary); line-height: var(--line-supporting); }
+  /* A connection row carries a name, two direction chips, a sentence, and up to
+     four actions. Side by side that squeezes the chips into a column of wrapped
+     fragments, so these rows stack: everything about the person full width,
+     then the actions on their own line. */
+  /* A connection's text fills its own line, so its actions wrap below it.
+     They are right-aligned like every other action group in Signal
+     (.dialog-actions, .dialog-footer): the eye finds the choices where it
+     already looks for them rather than under the start of the sentence. */
+  .redeem-result-name { font-weight: var(--weight-semibold); margin-block-end: var(--space-related); }
+  .invite-askback { margin-block-start: var(--space-control); }
+  /* Layout owns the spacing here rather than per-element margins: a control
+     with no margin of its own (a select, a button row) otherwise ends up flush
+     against whatever follows it. Steps are a grid of groups; each group holds
+     its own label, field, and caption tightly together. */
+  .dialog-steps { display: grid; gap: var(--space-content); }
+  .swipe-act.retire, .swipe-act.delete { background: var(--error); }
+  @media (max-width: 520px) {
+  }
+
+  /* The scrim belongs to the drawer presentation (REQ-PAP-033), and the two
+     drawers stop being drawers at different widths (DET-PAP-130). Below the
+     breakpoint both the list and the dialog are drawers, so the scrim dims and
+     dismisses either. Above it the dialog is a permanent column, so no layer
+     is drawn at all: dimming the whole window covered every control behind it,
+     including the send button, which is how IT-PAP-068 kept failing to click
+     one — and a transparent layer would be that same obstruction in a disguise,
+     which is precisely what an empty library would hit, since it pins the list
+     open over the composer the reader is meant to type into.
+
+     The list is still an overlay above the breakpoint, so it is dismissed by a
+     pointerdown outside it instead (see app.js). That works without a layer
+     because every surface but one lives in this document. The exception is the
+     canvas, an iframe whose clicks never reach us, so it stops taking them
+     while the list is open and the click lands on the page behind it. */
+  #backdrop { position: fixed; inset: 0; background: var(--overlay-scrim); z-index: var(--layer-scrim); }
+  #backdrop[hidden] { display: none; }
+  @media (min-width: 961px) {
+    #backdrop { display: none; }
+  }
+
+  /* Responsive chrome (REQ-PAP-033): drawers below the layout breakpoint. */
+  @media (max-width: 960px) {
+    .mobile-only { display: inline-flex; }
+    body:not(.design-workspace-open) #chatpane {
+      position: fixed; top: 0; bottom: 0; right: 0; width: min(var(--viewport-panel-inline), var(--measure-chat-drawer)); z-index: var(--layer-drawer);
+      transform: translateX(var(--motion-offcanvas-distance)); transition: transform var(--motion-layout-duration) var(--motion-enter-easing);
+      background: var(--overlay-surface); -webkit-backdrop-filter: var(--overlay-blur); backdrop-filter: var(--overlay-blur);
+    }
+    #chat-resize-handle { display: none; }
+    /* Issue #1191: below the breakpoint the rail is a drawer above the scrim. */
+    body:has(#workspace-rail) { padding-inline-start: 0; }
+    #workspace-rail { z-index: var(--layer-drawer); }
+    /* DET-PAP-352: Library navigation remains above its compact conversation. */
+    body.library-workspace-open #chatpane,
+    body.library-workspace-open #backdrop { top: var(--library-toolbar-bottom, 0px); }
+    body.chat-open #chatpane { transform: none; }
+    .document-viewport { padding: 0; }
+  }
+  /* REQ-PAP-313 / DET-PAP-308: design chat follows the board at narrow widths;
+     document authoring retains its existing off-canvas drawer. */
+  @media (max-width: 960px) {
+    body.design-workspace-open { height: auto; min-height: 100%; }
+    body.design-workspace-open main { flex: none; flex-direction: column; }
+    body.design-workspace-open .document-workspace,
+    body.design-workspace-open #design-workspace,
+    body.design-workspace-open .design-workspace__board { flex: none; overflow: visible; }
+    body.design-workspace-open #chatpane { position: static; width: 100%; flex: none; block-size: 100svh; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #chatpane, .pane-separator::after,
+    .review-comment.snap { transition: none; }
+    #chatpane { transition: none !important; }
+  }
+</style>
+<!-- REQ-PAP-322 / DET-PAP-317: source cache is inert; authored CSS belongs in frames. -->
+<script id="design-style" type="text/plain"></script>
+<script>
+  // Apply the persisted light/dark mode before first paint. No stored value =
+  // follow the OS (tokens.css handles prefers-color-scheme).
+  var m = localStorage.getItem('papyrus-mode');
+  if (m === 'light' || m === 'dark') document.documentElement.dataset.mode = m;
+</script>
+<link rel="stylesheet" href="/library-tree-workspace.css"><link rel="stylesheet" href="/library-palette.css">
+<script>
+// REQ-PAP-359 / UT-PAP-660: resolve native preference before content paints.
+(function(){
+  const query=new URLSearchParams(location.search);
+  let selected=query.get('palette');
+  if(!query.has('palette'))try{selected=localStorage.getItem('papyrus-library-palette');}catch{/* Grey remains usable when storage is unavailable. */}
+  // Issue #1564: Blue is the third scheme; anything else keeps the grey fallback.
+  document.documentElement.dataset.libraryPalette=['classic','blue'].includes(selected)?selected:'grey';
+  // Issue #1764: the tab icon follows the scheme; Blue has its own colours.
+  const icon=document.querySelector('link[rel="icon"]');
+  if(icon)icon.href=document.documentElement.dataset.libraryPalette==='blue'?'/favicon-blue.svg':'/favicon.svg';
+})();
+</script>
+</head>
+<body class="app-frame">
+<section id="startup-waiting" aria-live="polite"><div id="startup"></div></section>
+<div id="startup-failure" hidden role="alert" aria-labelledby="startup-failure-title">
+  <section class="card card-content card--surface-error">
+    <header class="card__header">
+      <h1 id="startup-failure-title" class="card__title lead" data-i18n="startup.failure.title">Papyrus could not finish starting</h1>
+    </header>
+    <div class="card__supporting">
+      <p data-i18n="startup.failure.message">The editor did not load. Reload Papyrus. If this happens again, restart the app and report the problem.</p>
+    </div>
+    <div class="card__actions">
+      <button id="startup-reload" class="btn btn--primary" type="button" data-i18n="startup.failure.reload">Reload Papyrus</button>
+    </div>
+  </section>
+</div>
+<header data-surface-mount="header"></header>
+<div id="backdrop" hidden></div>
+<section id="design-workspace-heading" hidden></section>
+<!-- REQ-PAP-367 / DET-PAP-362: shell.js mounts Signal.navigationRail here. -->
+<div data-surface-mount="rail"></div>
+<main>
+  <div class="document-workspace app-sheet">
+    <section id="library-workspace" hidden></section>
+    <div id="reference-workspace" hidden></div>
+    <section class="document-viewport">
+      <div id="notice" hidden data-i18n="notice.noToken">No session token. Start Papyrus and open the launch URL printed on startup.</div>
+      <!-- DD-126. The narrower set on purpose: the two tokens that let a document
+           interrupt the reader or leave the sandbox are added per render, and only
+           for a document the author owns, so a path that forgets to add them fails
+           safe. Never granted to any frame: same-origin, top navigation, forms. -->
+      <!-- REQ-PAP-388 / DET-PAP-385: asks before a document's web fonts load. -->
+      <div id="web-font-consent" class="document-viewport__banner" hidden></div>
+      <iframe id="canvas" class="document-viewport__canvas" sandbox="allow-scripts allow-popups allow-downloads allow-pointer-lock"></iframe>
+    </section>
+    <section id="design-workspace" class="design-workspace" hidden></section>
+    <!-- REQ-PAP-368 / DET-PAP-363: the Settings workspace host. -->
+    <div id="settings-workspace" hidden><section id="settings-dialog"></section></div>
+    <!-- REQ-PAP-395 / DET-PAP-395: the People workspace host. -->
+    <div id="people-workspace" hidden><section id="people-dialog"></section></div>
+    <!-- REQ-PAP-399 / DET-PAP-399: the Sharing workspace host. -->
+    <div id="sharing-workspace" hidden><section id="peers-dialog"></section></div>
+    <!-- REQ-PAP-418 / DET-PAP-422 (issue #1697): the Store workspace host. -->
+    <div id="store-workspace" hidden></div>
+  </div>
+  <div id="chat-resize-handle" class="pane-separator pane-separator--gap" role="separator" data-i18n-aria-label="chat.resize" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="340" aria-valuenow="340" tabindex="0"></div>
+  <div data-surface-mount="chat"></div>
+</main>
+<!-- BEGIN GENERATED dialog-mounts (scripts/build-dialog-wiring.mjs) -->
+<dialog id="confirm-overlay" class="dialog dialog-stack dialog--narrow" data-dialog-composition-mode="application"></dialog>
+<dialog id="source-dialog" class="dialog dialog-stack dialog--medium" data-dialog-composition-mode="application"></dialog>
+<dialog id="source-consent-dialog" class="dialog dialog-stack dialog--medium" data-dialog-composition-mode="application"></dialog>
+<dialog id="file-upload-consent-dialog" class="dialog dialog-stack dialog--medium" data-dialog-composition-mode="application"></dialog>
+<dialog id="agent-plugins-dialog" class="dialog dialog-stack dialog--extra-wide" data-dialog-composition-mode="application"></dialog>
+<dialog id="author-verification-dialog" class="dialog dialog-stack dialog--wide" data-dialog-composition-mode="application"></dialog>
+<dialog id="version-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="identity-delete-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="identity-retire-dialog" class="dialog dialog-stack dialog--medium" data-dialog-composition-mode="application"></dialog>
+<dialog id="copy-to-identity-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="send-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="sharing-activity-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="identity-settings-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="identity-new-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="invite-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="redeem-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<!-- REQ-PAP-149 / DET-PAP-127: the client half of REQ-PAP-146's knock. -->
+<dialog id="ask-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<dialog id="review-share-dialog" class="dialog dialog-stack dialog--wide" data-dialog-composition-mode="application"></dialog>
+<dialog id="remember-author-dialog" class="dialog dialog-stack dialog--naming" data-dialog-composition-mode="application"></dialog>
+<!-- REQ-PAP-126: asked once per document and folder, right after a save. -->
+<dialog id="export-offer-dialog" class="dialog dialog-stack" data-dialog-composition-mode="application"></dialog>
+<dialog id="export-dialog" class="dialog dialog-stack" data-dialog-composition-mode="application"></dialog>
+<dialog id="storage-dialog" class="dialog dialog-stack dialog--medium" data-dialog-composition-mode="application"></dialog>
+<dialog id="model-load-dialog" class="dialog dialog-stack" data-dialog-composition-mode="application"></dialog>
+<dialog id="ambient-workspace-dialog" class="dialog dialog-stack dialog--workspace" data-dialog-composition-mode="application"></dialog>
+<dialog id="whats-new-dialog" class="dialog dialog-stack dialog--medium" data-dialog-composition-mode="application"></dialog>
+<!-- END GENERATED dialog-mounts -->
+<!-- REQ-PAP-197/198/229 / DET-PAP-177/203: the guarded next-version flow is
+     replaced by the exact latest shared Version 3 composition before use. -->
+<!-- REQ-PAP-173: what this destroys exists in no other place, so it asks for a
+     word rather than a click — and for one the reader can actually read. -->
+<!-- REQ-PAP-090/207: retirement preserves the complete profile and therefore
+     keeps its separate recoverability proof before retired-only deletion. -->
+<!-- REQ-PAP-178 / DET-PAP-164: the document-scoped recipient planner keeps
+     every known person findable, disables those who cannot receive yet, and
+     commits one selected set to the durable activity surface. -->
+<!-- REQ-PAP-229 / DET-PAP-203: the People surface is composed exclusively by
+     the approved shared Version 4 factory over authenticated identity data. -->
+<!-- REQ-PAP-149 / DET-PAP-126: inviting somebody is two steps, and the second
+     hands over a written message rather than a bare token. -->
+<!-- REQ-PAP-150 / DET-PAP-129: the moment the user is certainly thinking about
+     this relationship. Both directions stated; two actions, neither default. -->
+<!-- DET-PAP-267: the footer surface is composition-rendered; shell.js mounts Signal.footerBar here. -->
+<footer data-surface-mount="footer"></footer>
+<div id="development-banner" role="status" hidden></div>
+<!-- DD-054: parent-owned polite region announcing a committed edit reveal.
+     Off-screen rather than hidden so assistive technology still reads it. -->
+<div id="reveal-status" class="visually-hidden" role="status" aria-live="polite"></div>
+<script src="/markdown.js"></script>
+<script src="/i18n.js"></script>
+<script src="/locales.js"></script>
+<script src="/i18n-browser.js"></script>
+<script src="/flags.js"></script>
+<script src="/comment-scope.js"></script>
+<script src="/mention-composer.js"></script>
+<script src="/chat-resize.js"></script>
+<script src="/chat-follow.js"></script>
+<script src="/transport-failure.js"></script>
+<script src="/update-watchdog.js"></script>
+<script src="/dictation.js"></script>
+<script src="/header-lock.js"></script>
+<script src="/model-turn.js"></script>
+<script src="/turn-recovery.js"></script>
+<script src="/delivery-plan.js"></script>
+<script src="/openai-routing.js"></script>
+<script src="/reasoning-summary.js"></script>
+<script src="/invitation-handoff.js"></script>
+<script src="/connection-state.js"></script>
+<script src="/sharing-activity.js"></script>
+<script src="/sharing-notification.js"></script>
+<script src="/presentation-format.js"></script>
+<script src="/web-fonts.js"></script>
+<script src="/source-access.js"></script>
+<script src="/review-actions.js"></script>
+<script src="/library-workspace.js"></script>
+<script src="/workspace-rail.js"></script>
+<script src="/store-workspace.js"></script>
+<script src="/model-providers.js"></script>
+<script src="/model-choice.js"></script>
+<script src="/document-workspace.js"></script>
+<script src="/signal-components.js"></script>
+<script src="/startup.js"></script>
+<script src="/reference-layout.js"></script>
+<script src="/reference-components.js"></script>
+<script src="/library-tree-workspace.js"></script>
+
+<script src="/style-preview-host.js"></script>
+<!-- BEGIN GENERATED dialog-scripts (scripts/build-dialog-wiring.mjs) -->
+<script src="/dialog-inventory.js"></script>
+<script src="/dialog-registry.js"></script>
+<script src="/dialog-kit.js"></script>
+<script src="/dialogs/settings-dialog.js"></script>
+<script src="/dialogs/confirm-overlay.js"></script>
+<script src="/dialogs/source-dialog.js"></script>
+<script src="/dialogs/source-consent-dialog.js"></script>
+<script src="/dialogs/file-upload-consent-dialog.js"></script>
+<script src="/dialogs/agent-plugins-dialog.js"></script>
+<script src="/dialogs/author-verification-dialog.js"></script>
+<script src="/dialogs/peers-dialog.js"></script>
+<script src="/dialogs/version-dialog.js"></script>
+<script src="/dialogs/identity-delete-dialog.js"></script>
+<script src="/dialogs/identity-retire-dialog.js"></script>
+<script src="/dialogs/copy-to-identity-dialog.js"></script>
+<script src="/dialogs/send-dialog.js"></script>
+<script src="/dialogs/sharing-activity-dialog.js"></script>
+<script src="/dialogs/people-dialog.js"></script>
+<script src="/dialogs/identity-settings-dialog.js"></script>
+<script src="/dialogs/identity-new-dialog.js"></script>
+<script src="/dialogs/invite-dialog.js"></script>
+<script src="/dialogs/redeem-dialog.js"></script>
+<script src="/dialogs/ask-dialog.js"></script>
+<script src="/dialogs/review-share-dialog.js"></script>
+<script src="/dialogs/remember-author-dialog.js"></script>
+<script src="/dialogs/export-offer-dialog.js"></script>
+<script src="/dialogs/export-dialog.js"></script>
+<script src="/dialogs/storage-dialog.js"></script>
+<script src="/dialogs/model-load-dialog.js"></script>
+<script src="/dialogs/ambient-workspace-dialog.js"></script>
+<script src="/dialogs/whats-new-dialog.js"></script>
+<script src="/dialog-controller-registry.js"></script>
+<script src="/dialog-controllers/confirm-overlay.js"></script>
+<script src="/dialog-controllers/identity-delete-dialog.js"></script>
+<script src="/dialog-controllers/identity-retire-dialog.js"></script>
+<script src="/dialog-controllers/identity-settings-dialog.js"></script>
+<script src="/dialog-controllers/people-dialog.js"></script>
+<script src="/dialog-controllers/redeem-dialog.js"></script>
+<script src="/dialog-controllers/settings-dialog.js"></script>
+<!-- END GENERATED dialog-scripts -->
+<script src="/inline-name-edit.js"></script>
+<script src="/list-interactions.js"></script>
+<script src="/select-control.js"></script>
+<script src="/document-style.js"></script>
+<script src="/publication-state.js"></script>
+<script src="/identity-presentation.js"></script>
+<script src="/history-controls.js"></script>
+<script src="/image-drop.js"></script>
+<script src="/inline-document-editor.js"></script>
+<script src="/parallel-passages.js"></script>
+<script src="/action-tooltip.js"></script>
+<script src="/first-open-guide.js"></script>
+<script src="/api-client.js"></script>
+<script src="/companion-settings.js"></script>
+<script src="/ambient-workspace.js"></script>
+<script src="/startup-recovery.js"></script>
+<script src="/app-runtime.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

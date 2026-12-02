@@ -1,0 +1,48 @@
+{
+  "label": "Nordic Paper",
+  "description": "Editable Plain style",
+  "components": [
+    {
+      "name": "title-block",
+      "description": "Document opening with title, subtitle and a meta line (author, date). Use once at the very top.",
+      "file": "components/title-block.html",
+      "interactive": false
+    },
+    {
+      "name": "info-box",
+      "description": "Highlighted callout for notes and important information. Variants by class on the aside: pap-info (default, blue), pap-warning (amber), pap-success (green).",
+      "file": "components/info-box.html",
+      "interactive": false
+    },
+    {
+      "name": "figure",
+      "description": "Image with a styled caption below it.",
+      "file": "components/figure.html",
+      "interactive": false
+    },
+    {
+      "name": "pull-quote",
+      "description": "Large standout quotation with attribution, for emphasizing a key sentence.",
+      "file": "components/pull-quote.html",
+      "interactive": false
+    },
+    {
+      "name": "checklist",
+      "description": "Task list with square markers; add class=\"done\" to a li to show it checked off.",
+      "file": "components/checklist.html",
+      "interactive": false
+    },
+    {
+      "name": "data-table",
+      "description": "Accessible, responsive data table in a scrollable wrapper with caption, column headers, zebra striping, numeric alignment, and total footer.",
+      "file": "components/data-table.html",
+      "interactive": false
+    },
+    {
+      "name": "bar-chart",
+      "description": "Live bar chart drawn in the document itself. Parameters on the root div: data-title (chart heading), data-values (comma-separated Label:number pairs), data-unit (optional value suffix). The embedded script renders an SVG from these attributes when the document opens.",
+      "file": "components/bar-chart.html",
+      "interactive": true
+    }
+  ]
+}

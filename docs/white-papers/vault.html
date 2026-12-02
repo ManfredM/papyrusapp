@@ -1,0 +1,206 @@
+<article data-papyrus-bundled-guide="white-paper-vault-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>The Papyrus Vault</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for IT, security and data-protection reviewers, and for careful users, who want to know how the Papyrus Vault backs up a library. It explains how a library is encrypted on this computer before it leaves, how the recovery code works, what the operator stores and can see, where the data is kept, how a library is restored on another computer, and how a backup is deleted.</p>
+  </header>
+
+  <section>
+    <h2>What the Vault is</h2>
+    <p>A Papyrus library lives on this computer: every identity with its keys, every document with its versions, the people a person trusts and the signatures they exchanged. The Vault keeps a second copy of the whole library somewhere else, so that a lost or broken computer does not take that work with it.</p>
+    <p>The copy is encrypted on this computer before any of it is sent. The service that stores it, the Papyrus Store, receives encrypted pieces and a small amount of bookkeeping, and holds no key that can decrypt them. The person keeps the only way back in: this computer, or a recovery code that Papyrus shows once.</p>
+    <p>The Vault is a backup, not a way to work on one library from two computers at once. One computer writes into a Vault at a time.</p>
+  </section>
+
+  <section>
+    <h2>Turning it on</h2>
+    <p>The Vault is found in Settings, on the page <strong>Vault</strong>, and starts with <strong>Turn on the Vault</strong>. For now it is open by invitation only. The Store creates a Vault only for an identity whose fingerprint is on its early-access list, with the storage space that entry grants; any other identity is refused and nothing is stored. A person who is not yet on the list sees their identity's fingerprint with <strong>Copy</strong>, sends it to the person who invited them, and then chooses <strong>Try again</strong>.</p>
+    <p>To connect, Papyrus asks the Store for a single-use challenge bound to the identity's fingerprint, which expires after five minutes, and signs it with the identity's Ed25519 key. The private key never leaves this computer. Only when the signature checks out does the Store issue a device token of 32 random bytes; the Store keeps only the token's SHA-256 digest. Papyrus keeps the token in this computer's secret store (on macOS, the Keychain). All traffic with the Store uses HTTPS.</p>
+  </section>
+
+  <section>
+    <h2>Keys and the recovery code</h2>
+    <p>Turning the Vault on creates two random 256-bit secrets on this computer: a vault key and a separate recovery secret. Every key that encrypts or names stored data is derived from the vault key. The key that lets a new computer find and read the Vault, and the key that wraps the vault key, are derived from the recovery secret. Derivation uses HKDF with SHA-256.</p>
+    <ul>
+      <li>From the vault key: a key for naming pieces of data, a key for their content, and a key for the list of files in each backup.</li>
+      <li>From the recovery secret: a wrapping key, which encrypts the vault key with AES-256-GCM, and an Ed25519 access key, whose public half the Store keeps so that the holder of the code can later prove who they are.</li>
+    </ul>
+    <p>The Store receives only the wrapped vault key and the public half of the access key. The vault key, the recovery secret and every derived secret key never leave this computer unencrypted. The vault key is kept only in this computer's secret store; it is never written to the library, a log, the browser or an answer from Papyrus's own interface.</p>
+    <p>The recovery code is the recovery secret written out as a line that starts with <code>PV1-</code>, followed by groups of four letters and digits that include a short checksum. It is shown exactly once, with <strong>Copy</strong> and <strong>Save to a file</strong>, and Papyrus never stores it. Before the first backup, Papyrus states that nobody, including Papyrus, can restore the library without this computer or this code, and the person confirms with <strong>I have saved my recovery code</strong>. When typing the code, case, spaces and hyphens do not matter, and a mistyped code is refused by its checksum before anything is sent.</p>
+    <p><strong>Make a new recovery code</strong> replaces the wrapped key and the access key at the Store in one step. Afterwards the old code opens nothing. This is the step to take when a code may have been seen by someone else.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="vault-fig1-title" viewBox="0 0 640 280" width="100%">
+        <title id="vault-fig1-title">The key hierarchy: two secrets made on this computer, and the only two items that reach the Store</title>
+        <rect x="10" y="10" width="420" height="260" rx="10" fill="currentColor" fill-opacity="0.05" stroke="currentColor" />
+        <text x="220" y="32" text-anchor="middle" font-size="14" fill="currentColor">This computer</text>
+        <rect x="30" y="50" width="160" height="50" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="110" y="72" text-anchor="middle" font-size="13" fill="currentColor">Vault key</text>
+        <text x="110" y="89" text-anchor="middle" font-size="10" fill="currentColor">256 bits, secret store</text>
+        <rect x="250" y="50" width="160" height="50" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="330" y="72" text-anchor="middle" font-size="13" fill="currentColor">Recovery secret</text>
+        <text x="330" y="89" text-anchor="middle" font-size="10" fill="currentColor">shown once as the code</text>
+        <rect x="30" y="140" width="160" height="80" rx="8" fill="none" stroke="currentColor" />
+        <text x="110" y="160" text-anchor="middle" font-size="11" fill="currentColor">HKDF-SHA256</text>
+        <text x="110" y="178" text-anchor="middle" font-size="10" fill="currentColor">naming key</text>
+        <text x="110" y="193" text-anchor="middle" font-size="10" fill="currentColor">content key</text>
+        <text x="110" y="208" text-anchor="middle" font-size="10" fill="currentColor">file-list key</text>
+        <rect x="250" y="140" width="160" height="80" rx="8" fill="none" stroke="currentColor" />
+        <text x="330" y="160" text-anchor="middle" font-size="11" fill="currentColor">HKDF-SHA256</text>
+        <text x="330" y="180" text-anchor="middle" font-size="10" fill="currentColor">wrapping key</text>
+        <text x="330" y="198" text-anchor="middle" font-size="10" fill="currentColor">access key (Ed25519)</text>
+        <line x1="110" y1="100" x2="110" y2="136" stroke="currentColor" />
+        <polygon points="106,136 110,144 114,136" fill="currentColor" />
+        <line x1="330" y1="100" x2="330" y2="136" stroke="currentColor" />
+        <polygon points="326,136 330,144 334,136" fill="currentColor" />
+        <line x1="190" y1="75" x2="246" y2="160" stroke="currentColor" stroke-dasharray="3 3" />
+        <text x="215" y="250" text-anchor="middle" font-size="10" fill="currentColor">the wrapping key encrypts the vault key (AES-256-GCM)</text>
+        <rect x="480" y="90" width="150" height="110" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="555" y="112" text-anchor="middle" font-size="13" fill="currentColor">Papyrus Store</text>
+        <text x="555" y="138" text-anchor="middle" font-size="10" fill="currentColor">wrapped vault key</text>
+        <text x="555" y="155" text-anchor="middle" font-size="10" fill="currentColor">public half of</text>
+        <text x="555" y="169" text-anchor="middle" font-size="10" fill="currentColor">the access key</text>
+        <text x="555" y="188" text-anchor="middle" font-size="10" fill="currentColor">no secret key</text>
+        <line x1="410" y1="180" x2="476" y2="150" stroke="currentColor" />
+        <polygon points="474,145 482,147 477,153" fill="currentColor" />
+      </svg>
+      <figcaption>Both secrets are made on this computer. Only the wrapped vault key and the public half of the access key reach the Store.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>What a backup contains and how it is sent</h2>
+    <p>A backup contains every file the library keeps for good: all identities with their keys, documents, published versions, the history ledger, reviews, people, consent records and the lasting data of plugins. It leaves out what can be rebuilt or does not belong to the library: caches, search indexes, models, logs and temporary files. Nothing outside the library is backed up. Provider keys, other items in the operating system's secret store and the settings of this computer stay on this computer.</p>
+    <p>A backup is made in these steps:</p>
+    <ol>
+      <li><strong>A settled snapshot.</strong> Papyrus walks the library and accepts the result only if no file was added, removed or changed during the walk. Otherwise it discards the attempt, commits nothing and tries again at the next quiet moment.</li>
+      <li><strong>Pieces with secret names.</strong> Each file is split into pieces of at most 4 MiB. A piece's name is an HMAC-SHA256 of its content under the naming key, so the same content is never uploaded twice and the name reveals nothing without the key.</li>
+      <li><strong>Encryption.</strong> Each piece is encrypted with AES-256-GCM under its own key, derived from the content key and the piece's name, with a random nonce.</li>
+      <li><strong>The file list.</strong> Each backup has one list of every file's relative path, size, permissions, SHA-256 and pieces, plus the number of identities and documents. The list is encrypted with AES-256-GCM under its own key, bound to the Vault and to that backup.</li>
+      <li><strong>Upload and commit.</strong> Papyrus asks the Store which pieces it lacks, uploads only those, and then commits the backup with its file list. The Store commits only if every piece the backup lists is stored. A backup can be restored only once it is committed; an interrupted one leaves the previous backup as the newest.</li>
+    </ol>
+    <p>While the Vault is on and Papyrus runs, a backup starts by itself once the library has changed and then stayed unchanged for two minutes, and not more often than every 30 minutes. <strong>Back up now</strong> starts one at once. The Vault page shows what a running backup is doing and how far it has got. A failed backup is shown with a plain reason and retried; it is never silently dropped.</p>
+    <p>Papyrus refuses to back up a file whose name could not be recreated on every operating system Papyrus supports, and says which file it is, rather than leaving it out silently.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="vault-fig2-title" viewBox="0 0 640 230" width="100%">
+        <title id="vault-fig2-title">The backup path: the library is cut into pieces, named and encrypted on this computer, and only missing pieces are sent</title>
+        <rect x="10" y="20" width="380" height="190" rx="10" fill="currentColor" fill-opacity="0.05" stroke="currentColor" />
+        <text x="200" y="42" text-anchor="middle" font-size="14" fill="currentColor">This computer</text>
+        <rect x="25" y="65" width="95" height="60" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="72" y="92" text-anchor="middle" font-size="12" fill="currentColor">Library</text>
+        <text x="72" y="108" text-anchor="middle" font-size="10" fill="currentColor">settled snapshot</text>
+        <rect x="145" y="55" width="110" height="80" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="200" y="78" text-anchor="middle" font-size="11" fill="currentColor">Pieces up to 4 MiB</text>
+        <text x="200" y="96" text-anchor="middle" font-size="10" fill="currentColor">HMAC-SHA256 name</text>
+        <text x="200" y="112" text-anchor="middle" font-size="10" fill="currentColor">AES-256-GCM</text>
+        <rect x="275" y="65" width="100" height="60" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="325" y="90" text-anchor="middle" font-size="11" fill="currentColor">Encrypted</text>
+        <text x="325" y="106" text-anchor="middle" font-size="11" fill="currentColor">file list</text>
+        <line x1="120" y1="95" x2="141" y2="95" stroke="currentColor" />
+        <polygon points="141,91 149,95 141,99" fill="currentColor" />
+        <line x1="255" y1="95" x2="271" y2="95" stroke="currentColor" />
+        <polygon points="271,91 279,95 271,99" fill="currentColor" />
+        <text x="200" y="170" text-anchor="middle" font-size="10" fill="currentColor">vault key and secrets stay here</text>
+        <rect x="450" y="40" width="180" height="150" rx="10" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="540" y="62" text-anchor="middle" font-size="13" fill="currentColor">Papyrus Store</text>
+        <text x="540" y="80" text-anchor="middle" font-size="10" fill="currentColor">Cloudflare, EU jurisdiction</text>
+        <text x="540" y="105" text-anchor="middle" font-size="10" fill="currentColor">encrypted pieces</text>
+        <text x="540" y="121" text-anchor="middle" font-size="10" fill="currentColor">encrypted file lists</text>
+        <text x="540" y="137" text-anchor="middle" font-size="10" fill="currentColor">sizes, counts, times</text>
+        <text x="540" y="153" text-anchor="middle" font-size="10" fill="currentColor">ten newest backups</text>
+        <line x1="390" y1="80" x2="446" y2="80" stroke="currentColor" />
+        <polygon points="446,76 454,80 446,84" fill="currentColor" />
+        <text x="420" y="73" text-anchor="middle" font-size="9" fill="currentColor">which missing?</text>
+        <line x1="390" y1="120" x2="446" y2="120" stroke="currentColor" />
+        <polygon points="446,116 454,120 446,124" fill="currentColor" />
+        <text x="420" y="140" text-anchor="middle" font-size="9" fill="currentColor">only those, HTTPS</text>
+      </svg>
+      <figcaption>Everything is cut, named and encrypted on this computer. The Store is asked which pieces it lacks, and only those are sent.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>What the operator stores and can see</h2>
+    <p>The Papyrus Store is run by the Papyrus project. For each Vault it keeps:</p>
+    <ul>
+      <li>the encrypted pieces and the encrypted file list of each kept backup;</li>
+      <li>the wrapped vault key and the public half of the access key;</li>
+      <li>the identity's fingerprint and public key, and the digest of each connected computer's device token, with the name Papyrus gave that computer when it connected;</li>
+      <li>bookkeeping: sizes, counts, times and the secret names of the pieces;</li>
+      <li>the early-access entry: the fingerprint, the storage space granted and a short note the operator writes to say who the entry is.</li>
+    </ul>
+    <p>The Store holds no content, no file name, no title and no key that can decrypt what it stores. Because pieces are named by keyed hashes, the Store can tell how many pieces a new backup adds or no longer needs, so it can see roughly how much changed and when, but not what. The operator's own tool for the early-access list shows only sizes, counts and times, never content, names, titles or keys.</p>
+    <p>Every Vault's records live in that Vault's own ledger, and its stored objects under that Vault's own prefix. No record, object or piece is shared between Vaults. The only data shared across Vaults is a small directory: identities with their public keys, connection challenges, device-token digests, the early-access list, and which Vault belongs to which fingerprint and access key.</p>
+    <p>A Vault has one writing computer at a time. Uploads, commits and recovery-code changes from any other computer are refused, until the person chooses <strong>Keep backing up from this computer</strong> on the computer that should take over. The Store counts every stored piece once against the Vault's storage space and refuses an upload that would exceed it. It keeps the ten newest committed backups and removes older ones, together with every piece that no kept backup lists. To limit abuse, the Store counts requests per network address and briefly turns away a caller that sends too many.</p>
+  </section>
+
+  <section>
+    <h2>Where the data is stored</h2>
+    <p>The Store runs on Cloudflare. Encrypted pieces and file lists are kept in a Cloudflare R2 bucket in the EU jurisdiction, without public access, under the Vault's own prefix. Each Vault's ledger is also kept in the EU jurisdiction. Requests reach the Store through Cloudflare's network over HTTPS. Because everything stored is encrypted on this computer under keys the Store never receives, the location matters for the bookkeeping more than for the content, which the Store cannot read.</p>
+  </section>
+
+  <section>
+    <h2>Restoring on another computer</h2>
+    <p>On the new computer, the person opens Settings, <strong>Vault</strong>, types or pastes the code under <strong>Restore a library from the Vault</strong>, and chooses <strong>Show the backup</strong>. Papyrus derives the access key from the code and proves it to the Store by signing a single-use challenge. The Store then opens a read-only restore session for 30 minutes, which can read only the wrapped key, the newest backup's file list and its pieces. Papyrus unwraps the vault key, decrypts the file list, and shows when the newest backup was made and how many identities and documents it holds. Nothing in the library changes at this point. A code that opens no Vault is refused with a plain message.</p>
+    <p>Choosing <strong>Restore</strong>, then <strong>Restore and restart</strong>, downloads every piece the file list names into a new library copy on this computer and checks it:</p>
+    <ul>
+      <li>every piece must decrypt and match its keyed name;</li>
+      <li>every file must match its size and SHA-256;</li>
+      <li>a path that would point outside the library, or names something a backup never contains, refuses the whole restore;</li>
+      <li>every identity's key must load and match its fingerprint.</li>
+    </ul>
+    <p>Restored files get owner-only permissions. Only a completely verified copy takes the place of the current library, and Papyrus restarts with it. The library this computer used before is kept as a library copy and never deleted. Any refusal before the switch removes the partial copy and leaves the current library unchanged. After the restore, the vault key is kept in this computer's secret store, and <strong>Keep backing up from this computer</strong> makes the new computer the one that writes into the Vault.</p>
+    <p>A restore brings back the newest committed backup. Anything written on the old computer after that backup is not in it.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="vault-fig3-title" viewBox="0 0 640 200" width="100%">
+        <title id="vault-fig3-title">Restore: the code proves access, the backup is checked in a separate copy, and only then replaces the library</title>
+        <rect x="10" y="60" width="110" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="65" y="90" text-anchor="middle" font-size="12" fill="currentColor">Recovery code</text>
+        <text x="65" y="108" text-anchor="middle" font-size="10" fill="currentColor">typed here</text>
+        <rect x="160" y="60" width="130" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="225" y="84" text-anchor="middle" font-size="11" fill="currentColor">Signed challenge</text>
+        <text x="225" y="100" text-anchor="middle" font-size="10" fill="currentColor">30-minute</text>
+        <text x="225" y="114" text-anchor="middle" font-size="10" fill="currentColor">read-only session</text>
+        <rect x="330" y="60" width="140" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="400" y="84" text-anchor="middle" font-size="11" fill="currentColor">New library copy</text>
+        <text x="400" y="100" text-anchor="middle" font-size="10" fill="currentColor">decrypt, check names,</text>
+        <text x="400" y="114" text-anchor="middle" font-size="10" fill="currentColor">sizes, SHA-256, keys</text>
+        <rect x="510" y="60" width="120" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="570" y="88" text-anchor="middle" font-size="11" fill="currentColor">Switch, restart</text>
+        <text x="570" y="106" text-anchor="middle" font-size="10" fill="currentColor">old library kept</text>
+        <line x1="120" y1="95" x2="156" y2="95" stroke="currentColor" />
+        <polygon points="156,91 164,95 156,99" fill="currentColor" />
+        <line x1="290" y1="95" x2="326" y2="95" stroke="currentColor" />
+        <polygon points="326,91 334,95 326,99" fill="currentColor" />
+        <line x1="470" y1="95" x2="506" y2="95" stroke="currentColor" />
+        <polygon points="506,91 514,95 506,99" fill="currentColor" />
+        <line x1="400" y1="130" x2="400" y2="165" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="400" y="182" text-anchor="middle" font-size="10" fill="currentColor">any failed check: partial copy removed, library unchanged</text>
+      </svg>
+      <figcaption>A restore is checked completely in a separate copy before it replaces anything, and the library that was there before is kept.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Stopping and deleting</h2>
+    <p>The switch <strong>Keep this library in the Vault</strong> stops the backups when it is turned off. The copy in the Vault stays until the person deletes it. <strong>Delete the Vault's copy</strong> asks for confirmation, naming what is removed. Deleting makes the Vault unreachable at once and then removes its wrapped key, file lists, pieces and ledger. Papyrus reports the copy as removed only after the Store confirms that no object and no record of it remains.</p>
+    <p>Disconnecting a computer revokes its device token at the Store, ends every Vault session it opened, and deletes the token from this computer. If the operator removes an identity from the early-access list, its Vault and backups stay and can still be restored, but new connections and new backups are refused.</p>
+    <p>Losing both this computer and the recovery code means the library cannot be restored from the Vault by anyone, the Papyrus project included. This is the consequence of keeping every key on the person's side.</p>
+  </section>
+
+  <section>
+    <h2>What remains with the organisation</h2>
+    <ul>
+      <li>Keeping the recovery code safe and away from this computer, and making a new one when it may have been seen.</li>
+      <li>Deciding whether an encrypted off-site copy held by the Papyrus project on Cloudflare in the EU jurisdiction fits its own policies, and recording that decision.</li>
+      <li>Checking now and then that the Vault page says the backup is up to date, and backing up before moving to another computer.</li>
+      <li>Deleting the Vault's copy when a library should no longer be kept there.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Not yet in Papyrus</h2>
+    <p>The Vault is open by invitation for now. Open sign-up with paid storage plans is planned but not available.</p>
+    <p>A hosted Papyrus service, in which Papyrus itself would run on servers for people rather than on their own computer, is being investigated. It has not shipped, and the Vault described here is a backup only: it never runs Papyrus or opens a library on a server.</p>
+  </section>
+</article>

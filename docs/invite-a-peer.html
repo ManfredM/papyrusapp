@@ -1,0 +1,395 @@
+<article class="peer-invite" data-papyrus-bundled-guide="peer-invitation-v6">
+  <style>
+    .peer-invite {
+      --invite-paper: #f7efd9;
+      --invite-panel: #fffaf0;
+      --invite-ink: #292720;
+      --invite-muted: #766d55;
+      --invite-line: #ddc58c;
+      --invite-signal: #b94127;
+      --invite-signal-soft: #f4ddd4;
+      --invite-success: #50723a;
+      --invite-success-soft: #e5eddc;
+      box-sizing: border-box;
+      max-width: 74rem;
+      margin: 0 auto;
+      overflow: hidden;
+      border: 1px solid var(--invite-line);
+      border-radius: 1.5rem;
+      background: var(--invite-paper);
+      color: var(--invite-ink);
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      box-shadow: 0 1.5rem 4rem rgb(82 60 20 / 12%);
+    }
+
+    .peer-invite__icon {
+      display: inline-block;
+      vertical-align: -0.2em;
+      margin-right: 0.15em;
+      color: var(--invite-signal);
+    }
+    .peer-invite__shot--wide {
+      grid-column: 1 / -1;
+      max-width: 30rem;
+      margin: 0 auto 2.25rem;
+    }
+    .peer-invite__shot--wide figcaption { text-align: center; }
+
+    .peer-invite__shot { margin: 1.75rem 0 0; }
+    .peer-invite__shot img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border: 1px solid var(--invite-line);
+      border-radius: 0.9rem;
+      background: var(--invite-panel);
+    }
+    .peer-invite__shot figcaption {
+      margin-top: 0.6rem;
+      color: var(--invite-muted);
+      font-size: 0.85rem;
+      line-height: 1.5;
+    }
+
+    .peer-invite, .peer-invite * { box-sizing: border-box; }
+    .peer-invite h1, .peer-invite h2, .peer-invite h3, .peer-invite p { margin-top: 0; }
+
+    .peer-invite__hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(16rem, 0.9fr);
+      min-height: 31rem;
+      border-bottom: 1px solid var(--invite-line);
+    }
+
+    .peer-invite__hero-copy {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: clamp(2.25rem, 7vw, 5.75rem);
+    }
+
+    .peer-invite__eyebrow {
+      margin-bottom: 1.5rem;
+      color: var(--invite-signal);
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+    }
+
+    .peer-invite h1 {
+      max-width: 8ch;
+      margin-bottom: 1.5rem;
+      font-size: clamp(3.15rem, 8vw, 6.8rem);
+      font-weight: 850;
+      line-height: 0.9;
+      letter-spacing: -0.065em;
+      text-wrap: balance;
+    }
+
+    .peer-invite__lead {
+      max-width: 38rem;
+      margin-bottom: 1.75rem;
+      color: var(--invite-muted);
+      font-size: clamp(1.08rem, 2vw, 1.35rem);
+      line-height: 1.55;
+    }
+
+    .peer-invite__pill {
+      align-self: flex-start;
+      margin: 0;
+      padding: 0.55rem 0.85rem;
+      border: 1px solid var(--invite-success);
+      border-radius: 999px;
+      background: var(--invite-success-soft);
+      color: var(--invite-success);
+      font-size: 0.75rem;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+
+    .peer-invite__hero-object {
+      position: relative;
+      display: grid;
+      place-items: center;
+      min-height: 24rem;
+      padding: clamp(2rem, 5vw, 4rem);
+      border-left: 1px solid var(--invite-line);
+      background: var(--invite-signal-soft);
+    }
+
+    .peer-invite__document {
+      width: min(100%, 22rem);
+      transform: rotate(2deg);
+      border: 1px solid var(--invite-line);
+      border-radius: 1rem;
+      background: var(--invite-panel);
+      box-shadow: 1rem 1.25rem 0 rgb(185 65 39 / 12%);
+    }
+
+    .peer-invite__document-bar,
+    .peer-invite__document-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.9rem 1rem;
+      color: var(--invite-muted);
+      font-size: 0.74rem;
+      font-weight: 750;
+    }
+
+    .peer-invite__document-bar { border-bottom: 1px solid var(--invite-line); }
+    .peer-invite__document-footer { border-top: 1px solid var(--invite-line); }
+
+    .peer-invite__seal {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--invite-success);
+    }
+
+    .peer-invite__seal::before {
+      content: "✓";
+      display: grid;
+      width: 1.35rem;
+      height: 1.35rem;
+      place-items: center;
+      border-radius: 50%;
+      background: var(--invite-success);
+      color: white;
+      font-size: 0.8rem;
+    }
+
+    .peer-invite__document-body { padding: 2rem 1.5rem 2.25rem; }
+    .peer-invite__document-body small { color: var(--invite-signal); font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
+    .peer-invite__document-body h2 { margin: 0.7rem 0 1rem; font-size: 2rem; line-height: 1; letter-spacing: -0.045em; }
+    .peer-invite__document-body p { margin: 0; color: var(--invite-muted); line-height: 1.5; }
+
+    .peer-invite__section { padding: clamp(2.25rem, 6vw, 5rem); }
+    .peer-invite__section-heading { max-width: 46rem; margin-bottom: 2.25rem; }
+    .peer-invite__section-heading h2 { margin-bottom: 0.7rem; font-size: clamp(2rem, 5vw, 3.6rem); line-height: 1; letter-spacing: -0.045em; }
+    .peer-invite__section-heading p { margin: 0; color: var(--invite-muted); font-size: 1.05rem; line-height: 1.6; }
+
+    .peer-invite__flows {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+    }
+
+    .peer-invite__flow {
+      padding: clamp(1.4rem, 4vw, 2.25rem);
+      border: 1px solid var(--invite-line);
+      border-radius: 1.15rem;
+      background: var(--invite-panel);
+    }
+
+    .peer-invite__flow--recipient { background: var(--invite-success-soft); }
+    .peer-invite__flow-kicker { color: var(--invite-signal); font-size: 0.75rem; font-weight: 850; letter-spacing: 0.14em; text-transform: uppercase; }
+    .peer-invite__flow--recipient .peer-invite__flow-kicker { color: var(--invite-success); }
+    .peer-invite__flow h3 { margin: 0.65rem 0 1.5rem; font-size: 1.65rem; letter-spacing: -0.03em; }
+
+    .peer-invite__steps { margin: 0; padding: 0; list-style: none; counter-reset: invite-step; }
+    .peer-invite__steps li {
+      position: relative;
+      min-height: 3.2rem;
+      padding: 0 0 1.15rem 3.6rem;
+      color: var(--invite-muted);
+      line-height: 1.5;
+      counter-increment: invite-step;
+    }
+    .peer-invite__steps li:last-child { padding-bottom: 0; }
+    .peer-invite__steps li::before {
+      content: counter(invite-step, decimal-leading-zero);
+      position: absolute;
+      top: 0;
+      left: 0;
+      display: grid;
+      width: 2.55rem;
+      height: 2.55rem;
+      place-items: center;
+      border: 1px solid var(--invite-line);
+      border-radius: 0.7rem;
+      background: var(--invite-paper);
+      color: var(--invite-ink);
+      font-size: 0.78rem;
+      font-weight: 850;
+    }
+    .peer-invite__steps strong { color: var(--invite-ink); }
+
+    .peer-invite__trust {
+      display: grid;
+      grid-template-columns: minmax(12rem, 0.65fr) minmax(0, 1.35fr);
+      gap: clamp(1.5rem, 5vw, 4rem);
+      align-items: start;
+      padding: clamp(2.25rem, 6vw, 5rem);
+      background: var(--invite-ink);
+      color: var(--invite-paper);
+    }
+
+    .peer-invite__trust h2 { margin: 0; font-size: clamp(2rem, 5vw, 3.4rem); line-height: 1; letter-spacing: -0.045em; }
+    .peer-invite__trust-copy { display: grid; gap: 1rem; }
+    .peer-invite__trust-copy p { margin: 0; color: #d6ccb3; font-size: 1.02rem; line-height: 1.65; }
+    .peer-invite__trust-copy strong { color: white; }
+
+    .peer-invite__next {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1px;
+      border-top: 1px solid var(--invite-line);
+      background: var(--invite-line);
+    }
+    .peer-invite__next article { padding: 2rem; background: var(--invite-paper); }
+    .peer-invite__next span { color: var(--invite-signal); font-size: 0.72rem; font-weight: 850; letter-spacing: 0.13em; text-transform: uppercase; }
+    .peer-invite__next h3 { margin: 0.75rem 0 0.55rem; font-size: 1.15rem; }
+    .peer-invite__next p { margin: 0; color: var(--invite-muted); line-height: 1.55; }
+
+    @media (max-width: 720px) {
+      .peer-invite { border-radius: 1rem; }
+      .peer-invite__hero, .peer-invite__flows, .peer-invite__trust, .peer-invite__next { grid-template-columns: 1fr; }
+      .peer-invite__hero-object { min-height: 21rem; border-top: 1px solid var(--invite-line); border-left: 0; }
+      .peer-invite__next { gap: 1px; }
+      .peer-invite h1 { font-size: clamp(3rem, 17vw, 5rem); }
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .peer-invite {
+        --invite-paper: #24231f;
+        --invite-panel: #302e28;
+        --invite-ink: #f5edd9;
+        --invite-muted: #c8bda2;
+        --invite-line: #685b3d;
+        --invite-signal: #ef8268;
+        --invite-signal-soft: #4a2d28;
+        --invite-success: #a5cb82;
+        --invite-success-soft: #293923;
+        box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 30%);
+      }
+      .peer-invite__seal::before { color: #182014; }
+      .peer-invite__trust { background: #141411; }
+      .peer-invite__trust-copy p { color: #c8bda2; }
+    }
+  </style>
+
+  <header class="peer-invite__hero">
+    <div class="peer-invite__hero-copy">
+      <p class="peer-invite__eyebrow">Direct sharing · both sides agree</p>
+      <h1>Connect with a peer.</h1>
+      <p class="peer-invite__lead">Send someone an invitation, and from then on the two of you can send documents to each other directly. Nobody else can reach you — not even someone holding a document you signed.</p>
+      <p class="peer-invite__pill">One invitation, used once</p>
+    </div>
+    <div class="peer-invite__hero-object" aria-label="A Papyrus invitation being handed over">
+      <div class="peer-invite__document">
+        <div class="peer-invite__document-bar"><span class="peer-invite__seal">Signed invitation</span><span>Works once</span></div>
+        <div class="peer-invite__document-body">
+          <small>From one person to another</small>
+          <h2>Hello.<br>Let’s stay in contact.</h2>
+          <p>A short line of text you pass along the way you already talk to each other.</p>
+        </div>
+        <div class="peer-invite__document-footer"><span>Expires by itself</span><strong>Yours to withdraw</strong></div>
+      </div>
+    </div>
+  </header>
+
+  <section class="peer-invite__section">
+    <div class="peer-invite__section-heading">
+      <p class="peer-invite__eyebrow">Why an invitation</p>
+      <h2>Being able to read your document<br>is not permission to write to you.</h2>
+      <p>A signed document is made to travel. It gets forwarded, downloaded, posted on a website — and every copy proves who wrote it. That is exactly what it is for. But it also means anyone who ends up holding one could otherwise start putting documents in front of you. An invitation is how you decide who actually gets to.</p>
+    </div>
+
+    <div class="peer-invite__flows">
+      <figure class="peer-invite__shot peer-invite__shot--wide"><img src="{{PEOPLE_TAB_PNG}}" alt="The Papyrus People dialog, with Invite someone, Accept invite, and How connecting works"><figcaption>Both journeys start here: <strong>People</strong> on the rail at the left. <strong>Invite someone</strong> opens the first dialog below; <strong>Accept invite</strong> opens the second.</figcaption></figure>
+
+      <article class="peer-invite__flow">
+        <span class="peer-invite__flow-kicker">For you · inviting someone</span>
+        <h3>Create an invitation and pass it along</h3>
+        <ol class="peer-invite__steps">
+          <li>Open <strong>People</strong> on the Papyrus rail at the left.</li>
+          <li>Choose <strong>Invite someone</strong>. Give the invitation a name so you recognise it later, and — if you like — the person’s email address. Then choose <strong>Create invitation</strong>.</li>
+          <li>Papyrus writes the whole message for you: what this is, what they have to do, and when it stops working. Choose <strong>Write the email</strong> to open it in your own mail program, or <strong>Copy the message</strong> and send it however you two already talk.</li>
+          <li>You send it, not Papyrus. Papyrus has no mail account, contacts no server, and does not keep the address afterwards.</li>
+          <li>When they choose <strong>Accept</strong>, you appear under <strong>Connected</strong> and you can send documents to each other.</li>
+        </ol>
+        <figure class="peer-invite__shot"><img src="{{INVITE_HANDOFF_PNG}}" alt="The Papyrus invitation dialog showing the written message, with Write the email, Copy the message, and more ways to send"><figcaption>Papyrus writes the message. You choose how it travels.</figcaption></figure>
+      </article>
+
+      <article class="peer-invite__flow peer-invite__flow--recipient">
+        <span class="peer-invite__flow-kicker">For them · using your invitation</span>
+        <h3>Accept invite</h3>
+        <ol class="peer-invite__steps">
+          <li>Open <strong>People</strong> on the Papyrus rail at the left.</li>
+          <li>Choose <strong>Accept invite</strong> and paste the invitation you received.</li>
+          <li>Choose <strong>Accept</strong>. That connects you both. Papyrus suggests the name the inviter uses for themselves — keep it or change it, it is only for your device.</li>
+        </ol>
+        <figure class="peer-invite__shot"><img src="{{INVITE_REDEEM_PNG}}" alt="The Papyrus Accept invite dialog, with a place to paste the invitation, a name, and one Accept action"><figcaption>One <strong>Accept</strong> connects you both.</figcaption></figure>
+      </article>
+    </div>
+  </section>
+
+  <section class="peer-invite__section">
+    <div class="peer-invite__section-heading">
+      <p class="peer-invite__eyebrow">The part people trip over</p>
+    </div>
+    <div class="peer-invite__prose">
+      <h2>One Accept connects you both.</h2>
+      <p>
+        You invite. They open <strong>People</strong>, choose <strong>Accept invite</strong>, and
+        press <strong>Accept</strong>. That is their agreement. From then on you can send
+        documents to each other.
+      </p>
+      <p>
+        Later you can stop sending, stop receiving, or <strong>Block</strong> — without asking
+        them again. Receive-off only pauses; you can turn it back on.
+      </p>
+    </div>
+  </section>
+
+  <section class="peer-invite__section">
+    <div class="peer-invite__section-heading">
+      <p class="peer-invite__eyebrow">Good to know</p>
+      <h2>An invitation is used once,<br>and it does not wait forever.</h2>
+      <p>If it is forwarded to somebody else after the first person has used it, it simply does not work for them. If nobody ever uses it, it stops working on its own. And if you change your mind before anyone has, find them under <strong>Waiting</strong> and choose <strong>Take back invitation</strong>.</p>
+    </div>
+
+    <div class="peer-invite__flows">
+      <article class="peer-invite__flow">
+        <span class="peer-invite__flow-kicker">If you publish widely</span>
+        <h3>You can let people ask</h3>
+        <ol class="peer-invite__steps">
+          <li>Handing out invitations one by one works when you know who you are writing to. If you publish for readers you have never met, you can let them ask instead.</li>
+          <li>Open your identities and turn on <strong>Let people I have not met ask to connect</strong>. It is off until you turn it on, and you set it for each identity separately.</li>
+          <li>Someone who asks can send you a short note and nothing else — never a document. It appears at the top of <strong>People</strong>, under <strong>Waiting for you</strong>.</li>
+          <li>Accept them, turn them down, or block them. Only accepting lets anything through.</li>
+        </ol>
+      </article>
+
+      <article class="peer-invite__flow peer-invite__flow--recipient">
+        <span class="peer-invite__flow-kicker">If you change your mind</span>
+        <h3>Ending contact, and blocking</h3>
+        <ol class="peer-invite__steps">
+          <li>Turn <strong>Receive</strong> off to stop someone sending to you. Everything they already sent stays exactly where it is — it is yours. You can turn it back on.</li>
+          <li>Turn <strong>Send</strong> off to stop yourself sending to them. That does not close their way in.</li>
+          <li><strong>Block</strong> is stronger and lasts: nothing from that person reaches you again, not even an invitation of yours they happen to be holding. They are not told.</li>
+          <li>Unblocking does not undo any of it. They are simply a stranger again, until you invite or accept them afresh.</li>
+        </ol>
+      </article>
+    </div>
+  </section>
+
+  <section class="peer-invite__trust">
+    <h2>What this does, and does not, prove.</h2>
+    <div class="peer-invite__trust-copy">
+      <p><strong>The signing identity persists.</strong> However the first file reached you — email, a message, a USB stick — later documents can be recognised as coming from the same signature.</p>
+      <p><strong>The name is yours, and local.</strong> Calling someone “Alice” helps you recognise them on this device. An invitation can suggest a name, but a suggestion is all it is: no name here is proof that a signature belongs to a particular person or organisation.</p>
+      <p><strong>Nothing arrives unasked.</strong> Someone you have not invited or accepted gets nothing through: no document, no comment, no notice that they tried. There is nothing for you to dismiss or clean up.</p>
+    </div>
+  </section>
+
+  <section class="peer-invite__next" aria-label="What happens after you connect">
+    <article><span>01 · Agree</span><h3>Both sides, on purpose</h3><p>An invitation you sent, or a request you accepted. Never simply because someone had a copy of your document.</p></article>
+    <article><span>02 · Exchange</span><h3>Signed versions, directly</h3><p>Once you are connected, documents travel between the two of you whenever you are both online, without a Papyrus-operated document cloud.</p></article>
+    <article><span>03 · Stay in control</span><h3>Rename, pause, block</h3><p>Names stay editable, sending or receiving can be turned off, and blocking lasts until you decide otherwise.</p></article>
+  </section>
+</article>

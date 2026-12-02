@@ -1,0 +1,192 @@
+<article data-papyrus-bundled-guide="white-paper-design-systems-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Design systems for documents</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for designers, IT reviewers and careful users who want to know how a Papyrus document gets its look and keeps it. It explains what a document style contains, how light and dark appearance work, which styles ship, how new styles are made through conversation, what happens to the look when a document is shared or exported, and how imported files and fonts from the web are handled.</p>
+  </header>
+
+  <section>
+    <h2>More than a stylesheet</h2>
+    <p>Papyrus has two separate design systems. One draws the application itself: the rail, the panels, the buttons. The other kind belongs to documents, and that is the subject of this paper. In Papyrus these document design systems are called styles, and a person picks one from the style list in the bar above the document.</p>
+    <p>A stylesheet on its own says how existing markup should look. A Papyrus style says more: it also defines a small set of reusable content elements, each with a fixed structure and a written description of what it is for. An info box in one style is the same kind of thing as an info box in another style; only its appearance differs. This matters because documents in Papyrus are mostly written through conversation. When a person asks for "an info box with the opening hours", the result should be the info box of that document's style, not an improvised box with colours chosen on the spot.</p>
+    <p>When you ask for an info box, the conversation can look up the style of the current document and use that style's own info box. It can list the style's components with their purposes, read a component's template, and then fill the template with the requested text while keeping its structure and class names. A style that defines no components still works: the document is then written with ordinary HTML, and the style's rules remain readable to the conversation.</p>
+  </section>
+
+  <section>
+    <h2>What a style contains</h2>
+    <p>A style is a small package of plain files. It has a manifest that gives the style a label and a description and lists its components, a stylesheet with the design tokens and the rules for ordinary elements, and one HTML template for each component. A single stylesheet with no components is also accepted as a style; it then changes appearance only. Papyrus checks every package when it starts. A malformed manifest or a missing template stops start-up with an error that names the file, rather than being skipped silently.</p>
+    <p>Each shipped style defines the same eleven elements: layout, body typography, heading typography, an accent colour and seven components. The seven components are a title block, an info box, a figure, a pull quote, a checklist, a data table and a bar chart. Because every shipped style has the same set, a document can move from one style to another and every component in it stays styled.</p>
+    <p>Design tokens are named values, written as CSS custom properties: the colour of the paper, of the ink, of headings, of muted text, of lines, of card and table surfaces, of the accent, and the font families for body and headings. Element rules and component rules refer to these names rather than to fixed colours. Changing a token changes every place that uses it.</p>
+    <p>The bar chart is a live component: it draws its chart from values written on the element itself, and its script travels with the document unchanged. The values, a title and an optional unit are attributes on the chart's outer element. When the conversation adds a chart, it changes those values and the surrounding text, never the script. Several charts in one document each draw independently.</p>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="design-systems-fig1-title" viewBox="0 0 640 300" width="100%">
+        <title id="design-systems-fig1-title">Tokens feed element rules and components, which together give the document its look in light and dark appearance</title>
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="20" y="40" width="170" height="220" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <rect x="235" y="40" width="170" height="100" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <rect x="235" y="160" width="170" height="100" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <rect x="450" y="40" width="170" height="220" rx="8" fill="currentColor" fill-opacity="0.10" />
+          <line x1="190" y1="150" x2="230" y2="90" />
+          <line x1="190" y1="150" x2="230" y2="210" />
+          <line x1="405" y1="90" x2="445" y2="140" />
+          <line x1="405" y1="210" x2="445" y2="160" />
+          <path d="M224 85 L232 89 L226 96" />
+          <path d="M224 214 L232 211 L225 203" />
+          <path d="M438 131 L446 140 L435 140" />
+          <path d="M436 160 L446 160 L439 169" />
+          <line x1="35" y1="155" x2="175" y2="155" stroke-dasharray="4 4" />
+        </g>
+        <g fill="currentColor" font-family="sans-serif" font-size="13">
+          <text x="105" y="30" text-anchor="middle" font-weight="bold">Design tokens</text>
+          <text x="35" y="70">Light values</text>
+          <text x="35" y="92" font-size="12">paper, ink, heading,</text>
+          <text x="35" y="110" font-size="12">accent, lines, surfaces,</text>
+          <text x="35" y="128" font-size="12">body and heading fonts</text>
+          <text x="35" y="180">Dark values</text>
+          <text x="35" y="202" font-size="12">the same names,</text>
+          <text x="35" y="220" font-size="12">different colours</text>
+          <text x="35" y="245" font-size="11">chosen by the reader's preference</text>
+          <text x="320" y="30" text-anchor="middle" font-weight="bold">Rules that use the tokens</text>
+          <text x="250" y="68">Foundations</text>
+          <text x="250" y="90" font-size="12">layout, body typography,</text>
+          <text x="250" y="108" font-size="12">heading typography,</text>
+          <text x="250" y="126" font-size="12">accent colour</text>
+          <text x="250" y="188">Components</text>
+          <text x="250" y="210" font-size="12">title block, info box, figure,</text>
+          <text x="250" y="228" font-size="12">pull quote, checklist,</text>
+          <text x="250" y="246" font-size="12">data table, bar chart</text>
+          <text x="535" y="30" text-anchor="middle" font-weight="bold">The document</text>
+          <text x="465" y="68">Text and markup</text>
+          <text x="465" y="90" font-size="12">written by the author</text>
+          <text x="465" y="108" font-size="12">and the conversation</text>
+          <text x="465" y="150">Style rules</text>
+          <text x="465" y="172" font-size="12">copied into the file</text>
+          <text x="465" y="214" font-size="12">Switching appearance</text>
+          <text x="465" y="232" font-size="12">changes token values,</text>
+          <text x="465" y="250" font-size="12">not components</text>
+        </g>
+      </svg>
+      <figcaption>A style in three layers. Only the token layer knows about light and dark; foundations and components refer to token names.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Light and dark at the token level</h2>
+    <p>Each shipped style defines its colour tokens twice, once for light and once for dark appearance, and the switch happens at the token level, so components carry no rules of their own for either appearance. A document follows the light or dark preference of the place where it is read: inside Papyrus, and equally in an ordinary browser when the document is opened as a file.</p>
+    <p>Keeping the switch in one place has two practical effects. A component author writes one set of rules, and the risk that one component looks right in light but unreadable in dark is confined to a single list of values. A style also keeps its character in both appearances rather than simply inverting colours: a warm paper style becomes a dark warm surface, a frosted-glass style floats over a deep background at night and a pale one by day.</p>
+    <p>A shipped style reads well from the width of a phone to that of a laptop, without the page scrolling sideways; a wide table scrolls inside its own frame. This holds in the editor and in the exported file alike, because both render the same document.</p>
+  </section>
+
+  <section>
+    <h2>The styles that ship</h2>
+    <p>Papyrus ships seven document styles: Arctic Current, Electric Pop, Midnight Gold, Nordic Paper, Quiet Archive, Vermilion Press and Violet Orbit. They range from quiet to expressive. Nordic Paper is plain and calm; Quiet Archive is a reading style in the manner of a manuscript; Vermilion Press is a magazine style with a vermilion accent; Midnight Gold works with ivory, navy and gold; Arctic Current uses frosted glass over aurora gradients; Violet Orbit uses deep navy with luminous gradient headings; Electric Pop is a comic-print style with bold outlines and halftone dots.</p>
+    <p>All seven define the same seven components and both appearances. A new document starts with Nordic Paper unless the person has chosen another default.</p>
+    <p>Choosing another style replaces the document's style completely and does not change its content. No word, number or picture is added, removed or moved, and the style belongs to that one document; other documents keep theirs. The change is recorded like any other edit, so <strong>Undo</strong> brings the previous style back.</p>
+  </section>
+
+  <section>
+    <h2>Making a style through conversation</h2>
+    <p>Styles are made and changed in one place, the <strong>Style</strong> workspace on the rail. Its centre shows one card for every style. Each card shows the same example content twice, side by side, once in light and once in dark appearance. Using one shared example makes the comparison fair: differences between cards are differences between styles, not between sample texts. A preview can be enlarged, and scrolling one enlarged preview scrolls the others to the same relative position.</p>
+    <p>There is no form for building a style and no button for a new one. The person describes what they want in the Style conversation beside the cards, for example "Create a new style called Garden Green, starting as a copy of Nordic Paper, with deep green headings". A new style starts as a complete copy of a named style, or from a complete set of definitions; there is never a half-finished style. The same conversation can change one existing style, several, or all of them at once.</p>
+    <p>Every change in the Style conversation names its target: one style, several, or all of them. A request that does not name its target clearly is not quietly widened to more styles than asked for. It is often easier to point than to describe: with comments switched on, a person can select a heading or a table in a preview, choose <strong>Comment</strong>, and send the remark <strong>Only for this style</strong> or <strong>For all styles</strong>. A comment sent for one style can change only that style, and the destination cannot be widened by the content of the preview itself.</p>
+    <p>Nothing reaches documents until the person saves. <strong>Undo</strong> and <strong>Redo</strong> step through the workspace's changes; one conversational request counts as one step, even when it changed several styles. <strong>Save all with new version</strong> publishes every changed style together, and each changed style advances by exactly one version. Unchanged styles keep their version. Saving is atomic: an interruption leaves either the complete previous set or the complete new one, never a mixture. <strong>Discard all</strong> returns to the last saved state after asking.</p>
+    <p>The styles Papyrus ships are never edited in place: each has an editable counterpart, and the shipped original stays as it was. When a later release of Papyrus improves a shipped style, the counterpart is updated only if the person has not changed it; a local change is kept byte for byte.</p>
+    <p>Each card has a menu to show or hide the style in the style list, to choose <strong>Use for new documents</strong>, and to delete it. Use for new documents makes a saved style the default; existing documents keep the style they have. Deleting a style removes it from the list, but documents that already use it keep their appearance. Papyrus asks before deleting, refuses to delete the default or the last remaining style, and the deletion can be undone until the next save.</p>
+    <p>The Style conversation needs a model, like every conversation in Papyrus. With a model run on this computer, the work stays here. With a model run by a company, that company receives your requests and the style you are working on. The conversation changes style definitions; it does not create or insert pictures.</p>
+  </section>
+
+  <section>
+    <h2>Keeping the look when a document leaves</h2>
+    <p>A Papyrus document is stored as one self-contained HTML file. Its content, the rules of its style and any scripts of its live components are all inside that file, and it renders in a modern browser without Papyrus running.</p>
+    <p>A style name alone would not be enough to carry the look: the recipient might not have that style, or might have a different version of it. So when a document is sent, emailed or downloaded, Papyrus writes the current style into the file itself. The rules written are those of the style as currently saved, read at the moment the file is assembled, so a document never leaves with the rules of an earlier style it once had. The file never depends on a style name, on the recipient's copy of Papyrus or on the network to keep its look.</p>
+    <p>A published version is frozen: its bytes, style included, are never rewritten. Later changes to the style, or to the document, produce a new version and leave the earlier one exactly as it was signed. The paper on provenance describes how those frozen versions are signed and checked.</p>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="design-systems-fig2-title" viewBox="0 0 640 220" width="100%">
+        <title id="design-systems-fig2-title">When a document is sent or downloaded, the saved rules of its style are copied into the file, so the recipient needs neither the style nor a network connection</title>
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="20" y="30" width="160" height="70" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <rect x="20" y="130" width="160" height="70" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <rect x="240" y="60" width="170" height="110" rx="8" fill="currentColor" fill-opacity="0.10" />
+          <rect x="470" y="60" width="150" height="110" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <line x1="180" y1="65" x2="235" y2="100" />
+          <line x1="180" y1="165" x2="235" y2="130" />
+          <line x1="410" y1="115" x2="465" y2="115" />
+          <path d="M227 92 L236 101 L224 103" />
+          <path d="M224 127 L236 129 L228 138" />
+          <path d="M457 109 L466 115 L457 121" />
+        </g>
+        <g fill="currentColor" font-family="sans-serif" font-size="13">
+          <text x="100" y="58" text-anchor="middle" font-weight="bold">Document body</text>
+          <text x="100" y="80" text-anchor="middle" font-size="12">text, components, scripts</text>
+          <text x="100" y="158" text-anchor="middle" font-weight="bold">Saved style</text>
+          <text x="100" y="180" text-anchor="middle" font-size="12">current version, read now</text>
+          <text x="325" y="90" text-anchor="middle" font-weight="bold">One HTML file</text>
+          <text x="325" y="112" text-anchor="middle" font-size="12">body and style rules</text>
+          <text x="325" y="130" text-anchor="middle" font-size="12">inside the same file;</text>
+          <text x="325" y="148" text-anchor="middle" font-size="12">a published version is frozen</text>
+          <text x="545" y="98" text-anchor="middle" font-weight="bold">Recipient</text>
+          <text x="545" y="120" text-anchor="middle" font-size="12">any modern browser</text>
+          <text x="545" y="138" text-anchor="middle" font-size="12">or Papyrus; no style</text>
+          <text x="545" y="156" text-anchor="middle" font-size="12">or network needed</text>
+        </g>
+      </svg>
+      <figcaption>The look travels inside the file. A style name is never what is sent.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Importing an HTML file and keeping its look</h2>
+    <p>Many people already have documents as HTML: a page saved from a browser, a report another program produced, a newsletter. Papyrus takes such a file in when it is dropped on the bar at the top of the window. Papyrus reads the dropped file in the window and sends it only to Papyrus on this computer. Its scripts do not run while it is read; they are kept as content of the new document and later run only inside the sandboxed document view, as for any other document. The original file is not changed.</p>
+    <p>The imported document keeps the look written into the file. Style blocks from the file's head and body are kept and marked as imported, and they travel with the document wherever it goes. Papyrus places the style's rules in a lower cascade layer, so the file's own rules win regardless of how specific they are. The imported document also keeps its own width and layout instead of being placed in Papyrus's narrower reading column.</p>
+    <p>Only the look written into the file itself comes along. Papyrus does not fetch stylesheets that the file links to on the web, and no network request is made during import; the status line says when such a link was left out.</p>
+    <p>While a document carries its own look, a <strong>Self-styled</strong> badge says so. Its palette offers the choice to give the document a Papyrus style instead. Papyrus asks first, naming the style. <strong>Yes, use the design</strong> removes only the imported style blocks and leaves the rest of the document as it was; <strong>Keep imported styling</strong> changes nothing. Papyrus does not turn an imported file's look into a reusable style; the imported look stays with that one document.</p>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="design-systems-fig3-title" viewBox="0 0 640 250" width="100%">
+        <title id="design-systems-fig3-title">The imported file's own rules sit above the Papyrus style, which is placed in a lower cascade layer; web fonts are fetched only after consent, through Papyrus, never by the document view</title>
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="20" y="30" width="280" height="50" rx="8" fill="currentColor" fill-opacity="0.12" />
+          <rect x="20" y="95" width="280" height="50" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <rect x="20" y="170" width="280" height="55" rx="8" fill="currentColor" fill-opacity="0.03" stroke-dasharray="4 4" />
+          <rect x="350" y="30" width="270" height="70" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <rect x="350" y="155" width="270" height="70" rx="8" fill="currentColor" fill-opacity="0.06" />
+          <line x1="485" y1="100" x2="485" y2="150" />
+          <path d="M479 142 L485 151 L491 142" />
+          <line x1="300" y1="65" x2="345" y2="65" stroke-dasharray="4 4" />
+        </g>
+        <g fill="currentColor" font-family="sans-serif" font-size="13">
+          <text x="35" y="52" font-weight="bold">The file's own style blocks</text>
+          <text x="35" y="70" font-size="12">unlayered, so they win</text>
+          <text x="35" y="117" font-weight="bold">The chosen Papyrus style</text>
+          <text x="35" y="135" font-size="12">in a lower cascade layer</text>
+          <text x="35" y="192" font-weight="bold">Linked stylesheets on the web</text>
+          <text x="35" y="210" font-size="12">not fetched</text>
+          <text x="365" y="55" font-weight="bold">Document view</text>
+          <text x="365" y="73" font-size="12">may contact no font host itself;</text>
+          <text x="365" y="90" font-size="12">shows fallback fonts until asked</text>
+          <text x="495" y="130" font-size="12">after Load fonts</text>
+          <text x="365" y="180" font-weight="bold">Papyrus on this computer</text>
+          <text x="365" y="198" font-size="12">fetches, checks and caches the font,</text>
+          <text x="365" y="215" font-size="12">then hands it to the view</text>
+        </g>
+      </svg>
+      <figcaption>Left: how an imported look stays in charge. Right: the path a web font takes once the person agrees.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Fonts from the web, behind consent</h2>
+    <p>Some documents, often imported ones, name typefaces that are not inside the file but on a website. Fetching them silently would tell that website that this computer opened the document. Papyrus therefore does not fetch them by itself. No frame in which Papyrus shows a document fetches a font from the internet.</p>
+    <p>When a document names fonts from websites the person has neither allowed nor declined, a bar headed <strong>Fonts from the web</strong> appears above the document and names those websites. <strong>Load fonts</strong> allows them from then on and shows the document again with the real typefaces. <strong>Not now</strong> fetches nothing and keeps fallback fonts until Papyrus is started again. The website learns that this computer asked for the font; it does not receive the document.</p>
+    <p>An allowed font is fetched by Papyrus on this computer, not by the document. Papyrus keeps a font only if its first bytes identify it as WOFF2, WOFF, TrueType or OpenType, whatever the server claims about it. A font larger than 5 MiB is refused. Fonts are kept in a local cache of at most 64 MiB, so a document shown again does not contact the website again. Papyrus hands the font to the document view as embedded data, and the stored document, its version and its content hash do not change.</p>
+    <p>The <strong>Appearance</strong> page of Settings has the group <strong>Web fonts in documents</strong>, with a switch <strong>Always allow web fonts in documents</strong>, off by default, and the list of allowed websites, each with <strong>Forget</strong>. After Forget, the next document that uses that website shows fallback fonts and asks again. Library previews and style previews never fetch web fonts and always show fallback fonts.</p>
+  </section>
+
+  <section>
+    <h2>What remains with the organisation</h2>
+    <p>Papyrus keeps a document's look inside the document and makes changes to styles deliberate, versioned and reversible until saved. Some decisions remain with the people and organisations using it: which styles are approved for which kinds of documents, whether staff may allow fonts from the web and from which websites, whether a model run by a company may be used for style work, and whether imported HTML from outside sources should be accepted at all. A self-contained file also means that whatever is in it, including its style, reaches everyone it is sent to.</p>
+  </section>
+</article>

@@ -1,0 +1,117 @@
+/* GENERATED from design-system/library-palette.css — DO NOT EDIT. Regenerate: scripts/sync-design-system.sh */
+/* REQ-PAP-359 / DET-PAP-352: shared chrome palette; authored frames are isolated. */
+html[data-library-palette="grey"] body {
+  --bg:var(--c-library-grey-workspace); --panel:var(--c-library-grey-panel); --panel-2:var(--c-library-grey-raised);
+  --ink:var(--c-library-grey-ink); --ink-2:var(--c-library-grey-secondary); --dim:var(--c-library-grey-muted);
+  --overlay-surface:var(--c-library-grey-glass);
+  /* Issue #1481: Grey recesses and selects with its own grey, not Classic's sand. */
+  --sunk:var(--c-library-grey-recessed);
+}
+/* Issue #1564: Blue binds its own chrome surfaces and text like Grey. */
+html[data-library-palette="blue"] body {
+  --bg:var(--c-library-blue-workspace); --panel:var(--c-library-blue-panel); --panel-2:var(--c-library-blue-raised);
+  --ink:var(--c-library-blue-ink); --ink-2:var(--c-library-blue-secondary); --dim:var(--c-library-blue-muted);
+  --overlay-surface:var(--c-library-blue-glass);
+  --sunk:var(--c-library-blue-recessed);
+  /* Issue #1764: roles the root mixes from Classic's surfaces re-derive here from
+     Blue's own, so no cream, sand or gold tint survives in Blue. */
+  --surface-insight-connection:color-mix(in srgb, var(--info) 8%, var(--panel));
+  --context-source-active-hover-fill:color-mix(in srgb, var(--badge-neutral-fill) 90%, var(--content-primary));
+  --context-source-parking-hover-fill:color-mix(in srgb, var(--badge-info-fill) 82%, var(--surface-raised));
+  --surface-preview-insight-paper:var(--c-library-blue-note);
+  --surface-preview-insight:color-mix(in srgb, var(--surface-preview-insight-paper) 92%, transparent);
+  /* Issue #1783: hover and the Tooltip resolve on the root from Classic's raised
+     surface and ink; Blue binds them from its own colours. The Tooltip is the
+     deep accent with its on-accent text in light, the pale accent in dark. */
+  --surface-hover:var(--panel-2); --control-context-surface-hover:var(--panel-2);
+  --surface-tooltip:var(--primary-hover); --content-tooltip:var(--on-primary); --edge-tooltip:var(--primary-hover);
+}
+/* Issue #1564: Blue also owns the accent and the lines. It binds on the root element (outranking the
+   dark-mode :root rules) so every role the root derives from --primary follows:
+   selected borders, focus shadows and primary icon actions. */
+html:root[data-library-palette="blue"] {
+  --primary:var(--c-library-blue-accent); --primary-hover:var(--c-library-blue-accent-hover);
+  --on-primary:var(--c-library-blue-on-accent); --primary-soft:var(--c-library-blue-accent-soft);
+  /* Hairlines, dividers and editorial rules are blue too, not sand; the root derives
+     every edge role (quiet, structural, editorial, contextual) from these. */
+  --line:var(--c-library-blue-line); --line-2:var(--c-library-blue-line-2); --rule:var(--c-library-blue-rule);
+  /* Neutral and primary badges ("All identities") are blue too, not sand and rust. */
+  --badge-neutral-fill:var(--c-library-blue-badge-neutral-fill); --badge-neutral-content:var(--c-library-blue-badge-neutral-content);
+  --badge-primary-fill:var(--c-library-blue-badge-primary-fill); --badge-primary-content:var(--c-library-blue-badge-primary-content);
+  /* Issue #1764: focus, status colours and their badges, overlay edge, scrim
+     and window shade come from Blue's own palette too; error stays red. */
+  --focus:var(--c-library-blue-focus);
+  --info:var(--c-library-blue-info); --on-info:var(--c-library-blue-on-info); --info-soft:var(--c-library-blue-info-soft);
+  --live:var(--c-library-blue-live); --on-live:var(--c-library-blue-on-live); --live-soft:var(--c-library-blue-live-soft);
+  --caution:var(--c-library-blue-caution); --on-caution:var(--c-library-blue-on-caution); --caution-soft:var(--c-library-blue-caution-soft);
+  --success:var(--c-library-blue-success); --on-success:var(--c-library-blue-on-success); --success-soft:var(--c-library-blue-success-soft);
+  --badge-info-fill:var(--c-library-blue-badge-info-fill); --badge-info-content:var(--c-library-blue-badge-info-content);
+  --badge-live-fill:var(--c-library-blue-badge-live-fill); --badge-live-content:var(--c-library-blue-badge-live-content);
+  --badge-caution-fill:var(--c-library-blue-badge-caution-fill); --badge-caution-content:var(--c-library-blue-badge-caution-content);
+  --badge-success-fill:var(--c-library-blue-badge-success-fill); --badge-success-content:var(--c-library-blue-badge-success-content);
+  --glass:var(--c-library-blue-glass); --glass-edge:var(--c-library-blue-glass-edge); --scrim:var(--c-library-blue-scrim);
+  --chrome-shade:var(--c-library-blue-chrome-shade);
+  --workspace-grid:none;
+  /* Typeface: the bundled Merriweather Sans leads; the Signal stacks follow. */
+  --font-display:"Merriweather Sans", "Avenir Next", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, var(--font-cjk), sans-serif;
+  --font-ui:"Merriweather Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, var(--font-cjk), sans-serif;
+  /* Shapes: 8px controls and compact surfaces, 12px cards and panels, pill Buttons
+     with a 2px accent outline. */
+  --r-sm:8px; --r:8px; --r-lg:12px;
+  --radius-button:var(--r-pill);
+  --control-button-stroke:var(--stroke-accent);
+  --control-button-edge:var(--primary);
+}
+/* Issue #1764: the Papyrus mark in Blue's colours; its shape is unchanged. */
+html[data-library-palette="blue"] .brand-mark { content:url("papyrus-logo-blue.svg"); }
+html[data-library-palette="blue"][data-mode="dark"] .brand-mark { content:url("papyrus-logo-blue-dark.svg"); }
+@media (prefers-color-scheme: dark) {
+  html[data-library-palette="blue"]:not([data-mode="light"]) .brand-mark { content:url("papyrus-logo-blue-dark.svg"); }
+}
+/* Issue #1764: in dark Blue the Primary Icon mixes re-derive from Blue's own text and raised surface. */
+html[data-library-palette="blue"][data-mode="dark"] body {
+  --control-primary-icon-content:color-mix(in srgb, var(--primary) 40%, var(--content-primary));
+  --control-primary-icon-hover-fill:color-mix(in srgb, var(--primary) 40%, var(--surface-raised));
+  --control-primary-icon-hover-content:color-mix(in srgb, var(--primary) 25%, var(--content-primary));
+  --control-primary-icon-disabled-content:color-mix(in srgb, var(--primary) 55%, var(--content-primary));
+}
+@media (prefers-color-scheme: dark) {
+  html[data-library-palette="blue"]:not([data-mode="light"]) body {
+    --control-primary-icon-content:color-mix(in srgb, var(--primary) 40%, var(--content-primary));
+    --control-primary-icon-hover-fill:color-mix(in srgb, var(--primary) 40%, var(--surface-raised));
+    --control-primary-icon-hover-content:color-mix(in srgb, var(--primary) 25%, var(--content-primary));
+    --control-primary-icon-disabled-content:color-mix(in srgb, var(--primary) 55%, var(--content-primary));
+  }
+}
+html[data-library-palette] body {
+  --surface-workspace:var(--bg); --surface-panel:var(--panel); --surface-raised:var(--panel-2);
+  /* Issue #1481: roles derived from the recessed foundation follow this palette's binding. */
+  --surface-selected:var(--sunk); --surface-recessed:var(--sunk); --control-context-surface-recessed:var(--sunk);
+  /* REQ-PAP-387 (issue #1486): text fields follow this palette's panel. */
+  --surface-text-field:var(--surface-panel);
+  /* Issue #1409: re-derive the frame from this palette's own panel. */
+  --surface-chrome:color-mix(in srgb, var(--chrome-shade) var(--chrome-shade-share), var(--surface-panel));
+  --content-primary:var(--ink); --content-secondary:var(--ink-2); --content-muted:var(--dim);
+  --control-context-surface-workspace:var(--bg); --control-context-surface-panel:var(--panel); --control-context-surface-raised:var(--panel-2);
+  --control-context-content-primary:var(--ink); --control-context-content-secondary:var(--ink-2); --control-context-content-muted:var(--dim);
+  /* Issue #1764: the Button's colour roles follow this palette's own surfaces. */
+  --control-button-surface:var(--surface-raised); --control-button-content:var(--content-primary); --control-button-hover-edge:var(--content-secondary);
+}
+/* Issue #1764: in Blue a secondary Button is outlined in the accent on the panel
+   colour. It follows the shared rule above, which it overrides. */
+html[data-library-palette="blue"] body {
+  --control-button-surface:var(--surface-panel); --control-button-content:var(--primary); --control-button-hover-edge:var(--primary-hover);
+}
+/* REQ-PAP-038 / DET-PAP-009: derive foregrounds in the effective Grey scope. */
+html[data-library-palette="grey"][data-mode="dark"] body {
+  --control-primary-icon-content:color-mix(in srgb, var(--primary) 20%, var(--content-primary));
+  --control-primary-icon-hover-content:color-mix(in srgb, var(--primary) 5%, var(--content-primary));
+  --control-primary-icon-disabled-content:color-mix(in srgb, var(--primary) 35%, var(--content-primary));
+}
+@media (prefers-color-scheme: dark) {
+  html[data-library-palette="grey"]:not([data-mode="light"]) body {
+    --control-primary-icon-content:color-mix(in srgb, var(--primary) 20%, var(--content-primary));
+    --control-primary-icon-hover-content:color-mix(in srgb, var(--primary) 5%, var(--content-primary));
+    --control-primary-icon-disabled-content:color-mix(in srgb, var(--primary) 35%, var(--content-primary));
+  }
+}

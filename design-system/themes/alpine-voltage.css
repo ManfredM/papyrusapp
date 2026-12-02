@@ -1,0 +1,150 @@
+/* Papyrus · Alpine Voltage
+   A token-only alternative theme. Component selectors stay in components.css. */
+
+:root[data-theme="alpine-voltage"] {
+  color-scheme: light;
+
+  --c-alpine-navy:   #071a33;
+  --c-alpine-ice:    #f0f7ff;
+  --c-alpine-azure:  #0077ff;
+  --c-alpine-citrus: #ffd400;
+  --c-alpine-rose:   #e11d48;
+
+  /* Preserve the shared raw-token API while changing its visual vocabulary. */
+  --c-cream: var(--c-alpine-ice);
+  --c-sand: #dcecff;
+  --c-ochre: #b8d7f7;
+  --c-honey: #7fa5ca;
+  --c-green: #0a7c66;
+  --c-ink: var(--c-alpine-navy);
+  --c-rust: var(--c-alpine-rose);
+  --c-lapis: var(--c-alpine-azure);
+  --c-teal: #00a7c4;
+  --c-gold: var(--c-alpine-citrus);
+
+  --bg: #e4f1ff;
+  --panel: var(--c-alpine-ice);
+  --panel-2: #ffffff;
+  --sunk: #dcecff;
+  --ink: var(--c-alpine-navy);
+  --ink-2: #35536f;
+  --dim: #55738f;
+  --line: #d1e1f2;
+  --line-2: #9db9d5;
+  --rule: #7fa5ca;
+
+  --primary: var(--c-alpine-azure);
+  --primary-hover: #0067de;
+  --on-primary: #ffffff;
+  --primary-soft: #d9eaff;
+  --info: #075fca;
+  --on-info: #ffffff;
+  --info-soft: #e1efff;
+  --live: var(--c-alpine-azure);
+  --live-soft: #d9eaff;
+  --caution: var(--c-alpine-citrus);
+  --caution-soft: #fff5bd;
+  --success: #0a7c66;
+  --success-soft: #ddf4ee;
+  --error: var(--c-alpine-rose);
+  --error-hover: #be123c;
+  --on-error: #ffffff;
+  --focus: var(--c-alpine-azure);
+
+  --border-primary: var(--primary);
+  --border-info: var(--info);
+  --border-live: var(--live);
+  --border-caution: #b99600;
+  --border-success: var(--success);
+  --border-error: var(--error);
+  --surface-document: #ffffff;
+  --content-on-strong: #ffffff;
+
+  --r-sm: 7px;
+  --r: 12px;
+  --r-lg: 20px;
+  --glass: rgba(240, 247, 255, 0.74);
+  --glass-edge: rgba(7, 26, 51, 0.14);
+  --scrim: rgba(7, 26, 51, 0.36);
+  --shadow-soft: 0 18px 48px rgba(7, 26, 51, 0.12);
+  --shadow-hard: 0 24px 64px rgba(7, 26, 51, 0.18);
+  --shadow-hard-accent: 0 14px 36px rgba(0, 119, 255, 0.24);
+}
+
+:root[data-theme="alpine-voltage"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg: var(--c-alpine-navy);
+  --panel: #0b223f;
+  --panel-2: #0d2948;
+  --sunk: #051426;
+  --ink: var(--c-alpine-ice);
+  --ink-2: #c3d9ee;
+  --dim: #84a7c8;
+  --line: #173a5b;
+  --line-2: #315b86;
+  --rule: #3c6d9b;
+  --primary: var(--c-alpine-azure);
+  --primary-hover: #1683ff;
+  --on-primary: #ffffff;
+  --primary-soft: #0d3868;
+  --info: #63adff;
+  --on-info: var(--c-alpine-navy);
+  --info-soft: #102f52;
+  --live: var(--c-alpine-azure);
+  --live-soft: #0d3868;
+  --caution: var(--c-alpine-citrus);
+  --caution-soft: #463b04;
+  --success: #42c7a5;
+  --success-soft: #103c38;
+  --error: var(--c-alpine-rose);
+  --error-hover: #fb7185;
+  --on-error: #ffffff;
+  --surface-document: var(--c-alpine-ice);
+  --content-on-strong: #ffffff;
+  --glass: rgba(13, 41, 72, 0.78);
+  --glass-edge: rgba(240, 247, 255, 0.16);
+  --scrim: rgba(2, 10, 20, 0.64);
+  --shadow-soft: 0 20px 54px rgba(0, 0, 0, 0.34);
+  --shadow-hard: 0 28px 72px rgba(0, 0, 0, 0.46);
+  --shadow-hard-accent: 0 16px 42px rgba(0, 119, 255, 0.30);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="alpine-voltage"]:not([data-mode="light"]) {
+    color-scheme: dark;
+    --bg: var(--c-alpine-navy);
+    --panel: #0b223f;
+    --panel-2: #0d2948;
+    --sunk: #051426;
+    --ink: var(--c-alpine-ice);
+    --ink-2: #c3d9ee;
+    --dim: #84a7c8;
+    --line: #173a5b;
+    --line-2: #315b86;
+    --rule: #3c6d9b;
+    --primary: var(--c-alpine-azure);
+    --primary-hover: #1683ff;
+    --on-primary: #ffffff;
+    --primary-soft: #0d3868;
+    --info: #63adff;
+    --on-info: var(--c-alpine-navy);
+    --info-soft: #102f52;
+    --live: var(--c-alpine-azure);
+    --live-soft: #0d3868;
+    --caution: var(--c-alpine-citrus);
+    --caution-soft: #463b04;
+    --success: #42c7a5;
+    --success-soft: #103c38;
+    --error: var(--c-alpine-rose);
+    --error-hover: #fb7185;
+    --on-error: #ffffff;
+    --surface-document: var(--c-alpine-ice);
+    --content-on-strong: #ffffff;
+    --glass: rgba(13, 41, 72, 0.78);
+    --glass-edge: rgba(240, 247, 255, 0.16);
+    --scrim: rgba(2, 10, 20, 0.64);
+    --shadow-soft: 0 20px 54px rgba(0, 0, 0, 0.34);
+    --shadow-hard: 0 28px 72px rgba(0, 0, 0, 0.46);
+    --shadow-hard-accent: 0 16px 42px rgba(0, 119, 255, 0.30);
+  }
+}

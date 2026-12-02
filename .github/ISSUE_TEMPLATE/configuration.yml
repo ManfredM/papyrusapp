@@ -1,0 +1,29 @@
+name: Configuration or installation problem
+description: Get help with a reproducible Papyrus-specific setup problem
+title: "[Config]: "
+labels: [documentation]
+body:
+  - type: markdown
+    attributes:
+      value: Never paste API keys, bearer tokens, private documents, or complete environment dumps. Use SECURITY.md if the problem exposes a secret or vulnerability.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Setup goal and failure
+      description: State what you are configuring, the expected result, and the exact failure.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Include sanitized configuration fields and commands, replacing every secret value.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Papyrus version, operating system, architecture, install method, and provider/model involved.
+    validations:
+      required: true

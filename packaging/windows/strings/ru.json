@@ -1,0 +1,20 @@
+{
+  "menu.file": "&Файл",
+  "menu.print": "&Печать…",
+  "menu.exit": "В&ыход",
+  "menu.edit": "&Правка",
+  "menu.cut": "Выре&зать",
+  "menu.copy": "&Копировать",
+  "menu.paste": "Вст&авить",
+  "menu.selectAll": "Выделить &все",
+  "key.ctrl": "Ctrl",
+  "key.alt": "Alt",
+  "recovery.title": "Papyrus не удалось запустить",
+  "recovery.fallback": "Papyrus не удалось запустить.",
+  "recovery.serverNotReady": "Локальный сервер Papyrus не стал готов к работе.",
+  "recovery.webView2Required": "Требуется среда выполнения Microsoft Edge WebView2.",
+  "recovery.appDataUnavailable": "Локальная папка данных приложений недоступна.",
+  "recovery.webView2InitFailed": "Не удалось запустить WebView2.",
+  "recovery.webView2ControllerFailed": "Не удалось подготовить окно Papyrus.",
+  "recovery.serverNotStarted": "Не удалось запустить PapyrusServer.exe."
+}

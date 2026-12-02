@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "github-tools",
+  "version": "2.0.0",
+  "description": "Review live GitHub repositories with a progressively disclosed Skill and GitHub's official read-only MCP server.",
+  "author": {
+    "name": "Papyrus"
+  },
+  "homepage": "https://github.com/github/github-mcp-server",
+  "repository": "https://github.com/ManfredM/papyrus",
+  "license": "AGPL-3.0-only",
+  "keywords": ["github", "review", "issues", "mcp", "skill"],
+  "extensions": {
+    "com.papyrus.app": {
+      "credentials": [
+        {
+          "server": "github",
+          "id": "github-personal-access-token",
+          "label": "GitHub personal access token",
+          "description": "A fine-grained token used only by GitHub's official local MCP server.",
+          "required": true,
+          "target_env": "GITHUB_PERSONAL_ACCESS_TOKEN"
+        }
+      ]
+    }
+  }
+}

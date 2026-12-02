@@ -1,0 +1,723 @@
+// GENERATED from design-system/dialogs/settings-dialog.js — DO NOT EDIT. Regenerate: scripts/sync-design-system.sh
+// REQ-PAP-280 / DET-PAP-275: shared Settings anatomy; no credential values.
+(function registerSettings(root) {
+  'use strict';
+  // Sizes in units of 1,024, so a 10 GiB space reads 10 GB (DET-PAP-373).
+  function vaultSize(bytes, locale) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let value = Number(bytes) || 0, unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+    return value.toLocaleString(locale || undefined, { maximumFractionDigits: unit ? 1 : 0 }) + ' ' + units[unit];
+  }
+  // REQ-PAP-375 / DET-PAP-373 (issue #1563): the one derivation of a running
+  // backup's indicator, shared by the full render and the in-place update.
+  // Determinate whenever the amount is known; indeterminate only while it is
+  // not yet known and while finishing.
+  function vaultProgressView(model) {
+    const vault = (model && model.vault) || {};
+    if (vault.state !== 'on' || !vault.running) return null;
+    const copy = model.copy || {};
+    const text = (key, fallback) => copy[key] || fallback;
+    const locale = model.locale || undefined;
+    const progress = vault.progress || { phase: 'checking', done: 0, total: 0 };
+    const phase = ['checking', 'sending', 'finishing'].includes(progress.phase) ? progress.phase : 'checking';
+    const total = Math.max(0, Number(progress.total) || 0);
+    const done = Math.max(0, Math.min(Number(progress.done) || 0, total));
+    const fill = (template, values) => String(template).replace(/\{(\w+)\}/g, (match, name) => (values[name] == null ? match : String(values[name])));
+    const count = (value) => Number(value).toLocaleString(locale);
+    const known = total > 0 && phase !== 'finishing';
+    let label;
+    if (phase === 'finishing') label = text('vaultProgressFinishing', 'Finishing');
+    else if (!known) label = text('vaultProgressPreparing', 'Checking your library');
+    else if (phase === 'sending') label = fill(text('vaultProgressSending', 'Sending · {done} of {total}'), { done: vaultSize(done, locale), total: vaultSize(total, locale) });
+    else {
+      const files = text('vaultFileCount', null);
+      label = fill(text('vaultProgressChecking', 'Checking your library · {done} of {files}'), {
+        done: count(done),
+        files: typeof files === 'function' ? files(total) : count(total) + ' ' + (total === 1 ? 'file' : 'files'),
+      });
+    }
+    return { phase, label, value: known ? done : null, max: known ? total : null };
+  }
+  // REQ-PAP-375 / DET-PAP-373 (issue #1566): a restore's indicator, from the
+  // confirmation (the page's own restoring flag) until Papyrus starts again.
+  function vaultRestoreView(model) {
+    const vault = (model && model.vault) || {};
+    const progress = vault.restore_progress || (vault.restoring ? { phase: 'restoring', done: 0, total: 0 } : null);
+    if (!progress) return null;
+    const copy = model.copy || {};
+    const text = (key, fallback) => copy[key] || fallback;
+    const locale = model.locale || undefined;
+    const fill = (template, values) => String(template).replace(/\{(\w+)\}/g, (match, name) => (values[name] == null ? match : String(values[name])));
+    const phase = progress.phase === 'switching' ? 'switching' : 'restoring';
+    const total = Math.max(0, Number(progress.total) || 0);
+    const done = Math.max(0, Math.min(Number(progress.done) || 0, total));
+    const known = phase === 'restoring' && total > 0;
+    const label = phase === 'switching' ? text('vaultRestoreSwitching', 'Switching libraries')
+      : known ? fill(text('vaultRestoreRestoring', 'Restoring · {done} of {total}'), { done: vaultSize(done, locale), total: vaultSize(total, locale) })
+      : text('vaultRestorePreparing', 'Restoring your library');
+    return { phase, label, value: known ? done : null, max: known ? total : null };
+  }
+  // Updates the mounted indicators in place, so a poll does not restart their
+  // sweep (DET-PAP-341). Returns false when the page has to render again:
+  // a compatible indicator is missing, or one is mounted that should not be.
+  function vaultProgressUpdate(container, model, Signal) {
+    const pairs = [[vaultProgressView(model), '[data-vault-backup-progress]'], [vaultRestoreView(model), '[data-vault-restore-progress]']];
+    const found = pairs.map(([view, selector]) => [view, container && container.querySelector ? container.querySelector(selector) : null]);
+    for (const [view, mounted] of found) {
+      if (!view && mounted) return false;
+      if (view && (!mounted || !Signal || !Signal.progress || !Signal.progress.update)) return false;
+    }
+    for (const [view, mounted] of found) {
+      if (view && !Signal.progress.update(mounted, { label: view.label, value: view.value, max: view.max, attributes: { 'aria-label': view.label, 'data-phase': view.phase } })) return false;
+    }
+    return true;
+  }
+  root.PapyrusSettingsVault = Object.freeze({ progressView: vaultProgressView, restoreView: vaultRestoreView, update: vaultProgressUpdate });
+  root.PapyrusSignalDialogs.register('settings-dialog', function renderSettings(options) {
+    const ui = root.PapyrusSignalDialogKit.create(options), model = options.model || {}, copy = model.copy || {};
+    const text = (key, fallback) => copy[key] || fallback;
+    const pages = [
+      { key: 'models', title: text('models', 'AI defaults'), scope: 'current' },
+      { key: 'preparation', title: text('preparation', 'Library preparation'), scope: 'current' },
+      { key: 'usage', title: text('usage', 'Usage'), scope: 'current' },
+      { key: 'providers', title: text('providers', 'Model providers'), scope: 'all' },
+      { key: 'api', title: text('api', 'API keys'), scope: 'all' },
+      { key: 'plugins', title: text('plugins', 'Agent Plugins / MCP'), scope: 'all' },
+      { key: 'connectivity', title: text('connectivity', 'Connectivity'), scope: 'all' },
+      { key: 'storage', title: text('storage', 'Storage and recovery'), scope: 'all' },
+      // REQ-PAP-375 / DET-PAP-373 (issue #1461): the Papyrus Vault, for all identities.
+      { key: 'vault', title: text('vault', 'Vault'), scope: 'all' },
+      // REQ-PAP-415 / DET-PAP-422 (issue #1697): the Papyrus Store, for the current identity.
+      { key: 'store', title: text('store', 'Store'), scope: 'current' },
+      { key: 'tools', title: text('tools', 'Tools'), scope: 'all' },
+      // REQ-PAP-364 / DET-PAP-358 (issue #1092): only where listening is admitted.
+      ...(model.ambientAdmitted ? [{ key: 'ambient', title: text('ambient', 'Ambient listening'), scope: 'all' }] : []),
+      { key: 'appearance', title: text('appearance', 'Appearance'), scope: 'all' },
+      { key: 'language', title: text('language', 'Language'), scope: 'all' },
+      { key: 'introduction', title: text('introduction', 'Introduction'), scope: 'all' },
+      // REQ-PAP-280 / DET-PAP-275 (issue #1395): what Papyrus is built on.
+      { key: 'licenses', title: text('licenses', 'Open-source licenses'), scope: 'all' },
+    ];
+    const scopeLabels = { current: text('scopeCurrent', 'Current identity'), all: text('scopeAll', 'All identities') };
+    const page = model.page || 'api';
+    const selectedPage = pages.find(entry => entry.key === page);
+    if (!selectedPage) throw new TypeError('Unknown Settings destination');
+    const navigation = ui.Signal.node('div', { document: ui.document, className: 'dialog-stack', content: ['current', 'all'].map(scope => ui.recordSection(
+      scopeLabels[scope], pages.filter(entry => entry.scope === scope).map(({ key, title }) => ({
+        id: 'settings-' + key, title, interactive: true, selected: key === page,
+        attributes: { id: 'settings-nav-' + key, 'data-dialog-action': 'navigate', 'data-settings-page': key },
+      })), null, { appearance: 'flush', attributes: { 'data-settings-scope-section': scope } },
+    )) });
+    function settingsModelPicker(actionName, idPrefix, fn, listing, choice, extra) {
+      const opts = extra || {};
+      let picker = null;
+      const dispatch = function (action, payload) {
+        const host = picker && picker.element.closest && picker.element.closest('dialog, #settings-dialog, [data-dialog-catalogue-version]');
+        const actions = (host && host.__papyrusDialogActions) || options.actions || {};
+        const handler = actions[action];
+        if (typeof handler !== 'function') return undefined;
+        try {
+          const result = handler({
+            action,
+            dialog: host || null,
+            model: (host && host.__papyrusDialogModel) || model,
+            control: picker.element,
+            dataset: { ...(picker.element.dataset || {}) },
+            ...payload,
+          });
+          if (result && typeof result.then === 'function' && root.PapyrusDialogControllers?.reportFailure) {
+            return result.catch(error => root.PapyrusDialogControllers.reportFailure(
+              (host && host.closest && host.closest('dialog')) || host || null,
+              options,
+              error,
+            ));
+          }
+          return result;
+        } catch (error) {
+          if (root.PapyrusDialogControllers?.reportFailure) {
+            return root.PapyrusDialogControllers.reportFailure(
+              (host && host.closest && host.closest('dialog')) || host || null,
+              options,
+              error,
+            );
+          }
+          throw error;
+        }
+      };
+      picker = ui.Signal.modelPicker({
+        document: ui.document,
+        function: fn,
+        listing: listing || { function: fn, catalogue_loading: false, providers: [] },
+        choice: choice || null,
+        layout: 'settings',
+        idPrefix,
+        disabled: Boolean(opts.disabled),
+        allowNone: Boolean(opts.allowNone),
+        labels: model.modelPickerLabels || copy.modelPicker || {},
+        attributes: {
+          'data-dialog-action': actionName,
+          'data-dialog-event': 'model-picker',
+          ...(opts.attributes || {}),
+        },
+      }, {
+        choose: nextChoice => dispatch(actionName, { choice: nextChoice, value: nextChoice }),
+        fix: row => dispatch('fix-model-choice', { row, value: row }),
+      });
+      return picker.element;
+    }
+    // Issue #1143: one page anatomy. A page opens with its scope and one lead
+    // sentence; settings follow in frameless titled groups of rows and fields.
+    // A row's switch carries the row title as its accessible name only.
+    const lead = (value) => value ? ui.Signal.node('p', { document: ui.document, text: value, attributes: { 'data-settings-lead': '' } }) : null;
+    const group = (title, supporting, content, actions, attributes) => ui.card({ title, supporting, overflow: 'visible',
+      content: (Array.isArray(content) ? content : [content]).filter(Boolean), actions: actions || [], attributes: { 'data-settings-group': '', ...(attributes || {}) } });
+    const rows = (items, empty) => ui.records(items.filter(Boolean), empty || null, { embedded: true });
+    const switchRow = (id, title, detail, checked, disabled, attributes, extra) => ({ id, title, detail, setting: true, ...(extra || {}),
+      control: ui.Signal.switchControl({ document: ui.document, label: title, labelClassName: 'caption visually-hidden', checked: Boolean(checked), disabled: Boolean(disabled), attributes }) });
+    let detail;
+    let pageLead = null;
+    let pageFeedback = null;
+    let pageBack = null;
+    if (page === 'connectivity') {
+      const pairing = model.pairing;
+      const qr = pairing ? ui.Signal.node('img', { document: ui.document, attributes: {
+        src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(pairing.svg),
+        alt: text('qrAlt', 'Scan this QR code with PapyrusMobile'), width: '280', height: '280',
+        style: 'max-width:100%;height:auto', 'data-companion-qr': '',
+      } }) : null;
+      pageLead = text('pairHelp', 'Open PapyrusMobile and scan the code shown here. Pairing grants read access to all identities and documents on this computer.');
+      const pairingGroup = group(text('pairTitle', 'Connect an iPhone'), null,
+        pairing ? [qr, ui.facts([[text('expires', 'Expires'), model.expiresLabel || String(pairing.expires_at)]], { density: 'compact' })] : null,
+        [pairing ? ui.action('cancel-pairing', text('cancelPairing', 'Cancel pairing'), 'secondary', model.busy) : ui.action('pair', text('showQr', 'Show pairing QR code'), 'primary', model.busy)]);
+      const devices = group(text('devices', 'Paired iPhones'), null, rows((model.devices || []).map(device => ({
+        id: device.fingerprint, title: device.name, setting: true,
+        content: ui.facts([
+          [text('fingerprint', 'Device fingerprint'), ui.Signal.fingerprint({ document: ui.document, value: device.fingerprint, label: text('fingerprint', 'Device fingerprint'), tooltip: device.fingerprint })],
+          [text('pairedAt', 'Paired'), device.pairedLabel || String(device.paired_at)],
+          [text('lastUsed', 'Last used'), device.lastUsedLabel || String(device.last_used)],
+        ], { density: 'compact' }),
+        trailing: ui.action('disconnect', text('disconnect', 'Disconnect'), 'danger-secondary', model.busy, { id: 'settings-disconnect-' + device.fingerprint, 'data-device-fingerprint': device.fingerprint }),
+      })), { title: text('noDevices', 'No paired iPhones'), supporting: text('noDevicesHelp', 'Only a fresh QR scan can authorize a new device.') }));
+      detail = [pairingGroup, devices, group(text('trustTitle', 'Your computer remains in control'), text('trustHelp', 'Each iPhone has its own device identity. Disconnect immediately revokes its access without affecting other phones. iroh encrypts the connection; direct local connections work without internet. Public iroh relay services may assist connectivity when internet is available.'))];
+    } else if (page === 'api') {
+      // Issue #1143: every provider credential in place, no second dialog.
+      const keys = model.providerKeys || { providers: [], copy: {} };
+      const keyCopy = keys.copy || {};
+      const providers = keys.providers || [];
+      pageLead = providers.length && providers.every(provider => provider.mutable === false)
+        ? (keyCopy.readOnlyCaption || 'Read-only credentials supplied by the test environment.')
+        : text('apiHelp', 'Add, change or remove AI-provider credentials. Stored values are never shown.');
+      detail = group(keyCopy.providers || text('apiProviders', 'Providers'), null, rows(providers.map(provider => {
+        const key = provider.providerKey, mutable = provider.mutable !== false, editing = mutable && Boolean(provider.editing), configured = Boolean(provider.configured);
+        const anthropic = key === 'anthropic';
+        const boundary = keyCopy.anthropicBoundary || 'Use an Anthropic API key scoped to Default or another single workspace. All-workspaces keys require a workspace ID and are not supported here.';
+        const act = (name, label, variant, disabled) => ui.action('key-' + name, label, variant, disabled, { 'data-provider-key': key });
+        return ui.credentialRecord({
+          id: 'settings-credential-' + key,
+          title: provider.label,
+          credentialLabel: keyCopy.credentialName || 'Credential name',
+          credentialName: provider.credential,
+          detail: !mutable ? (provider.readOnlyDetail || 'Read-only credential supplied by the test environment.') + (anthropic ? ' ' + boundary : '')
+            : configured && !editing ? (keyCopy.savedValueBoundary || 'Stored securely in ' + (provider.source || 'Keychain') + '. Papyrus never shows the saved value.') + (anthropic ? ' ' + boundary : '')
+            : editing ? (anthropic ? boundary : (keyCopy.entryBoundary || 'Enter the value below. It is cleared from this form after saving.'))
+            : anthropic ? boundary : (keyCopy.noKey || 'No key saved yet.'),
+          status: { text: configured ? (keyCopy.configured || 'Configured') : (keyCopy.needsKey || 'Needs key'), variant: configured ? 'success' : 'caution' },
+          field: !editing ? null : ui.field(keyCopy.apiKey || 'API key', '', configured ? (keyCopy.optionalReplacement || 'Leave empty to keep the saved key.') : (keyCopy.entryHint || 'The value remains readable while you enter it and is cleared after saving.'),
+            { type: 'text', autocomplete: 'off', attributes: { 'data-provider-key': key, 'data-provider-key-input': '', spellcheck: 'false' } }),
+          // A key field opens only for the provider being edited.
+          actions: !mutable ? [] : editing
+            ? [act('discard', keyCopy.discard || 'Discard change'), act(configured ? 'save' : 'add', configured ? (keyCopy.save || 'Save') : (keyCopy.add || 'Add credential'), 'primary')]
+            : configured
+              ? [act('edit', keyCopy.change || 'Change'), act('remove', keyCopy.remove || 'Remove', 'danger-secondary', !provider.removable)]
+              : [act('edit', keyCopy.add || 'Add credential')],
+          attributes: { 'data-dialog-record': 'provider-credential', 'data-provider-key': key },
+        });
+      }), { title: keyCopy.empty || 'No providers', supporting: keyCopy.emptySupporting || 'No AI provider credentials are available.' }));
+    } else if (page === 'providers') {
+      pageLead = text('providersHelp', 'Choose which providers appear in model menus. Saved keys and conversation choices are kept.');
+      const hosted = (model.cloudModels || []).filter(cloud => !['openai','anthropic','xai','gemini'].includes(cloud.provider) && !/^(openai|anthropic|xai|gemini)\//.test(cloud.id));
+      detail = [
+        group(text('providersGroup', 'Providers'), !(model.providers || []).some(provider => provider.enabled) ? text('noProviders', 'Enable a provider in Settings to choose a model.') : null,
+          rows((model.providers || []).map(provider => switchRow(provider.id, provider.title, [(provider.models || []).map(entry => entry.title).join(' · '), provider.error].filter(Boolean).join(' · '), provider.enabled, false,
+            { id: 'settings-provider-' + provider.id, 'data-dialog-action': 'set-provider-visible', 'data-model-provider': provider.id })))),
+        // REQ-PAP-025 (issue #1361): one switch per provider with its own web search.
+        (model.providers || []).some(provider => provider.webSearch) ? group(text('webSearchGroup', 'Web search'), text('webSearchHelp', 'Lets these providers’ models search the web with the provider’s own search. When it’s off, those models can’t use the web.'),
+          rows(model.providers.filter(provider => provider.webSearch).map(provider => switchRow('web-search-' + provider.id, provider.title, null, provider.webSearch.enabled, false,
+            { id: 'settings-web-search-' + provider.id, 'data-dialog-action': 'set-provider-web-search', 'data-web-search-provider': provider.id })))) : null,
+        (model.localModels || []).length ? group(text('nativeModels', 'Papyrus local models'), text('localModelsHelp', 'Choose which supported local models may load when used. Downloaded files and conversations are kept.'),
+          rows(model.localModels.map(local => switchRow(local.id, local.title, local.detail, local.enabled, false, { id: 'settings-local-model-' + local.id, 'data-dialog-action': 'set-local-model-enabled', 'data-local-model': local.id })))) : null,
+        group(text('cloudCatalogue', 'Ollama Cloud models'), model.catalogueError || text('cloudCatalogueHelp', 'Choose which Ollama Cloud models appear in model menus. Refresh to discover current choices; new models start off.'),
+          rows(hosted.map(cloud => switchRow(cloud.id, cloud.title, cloud.detail, cloud.enabled, false, { id: 'settings-cloud-model-' + cloud.id, 'data-dialog-action': 'set-cloud-model-visible', 'data-cloud-model': cloud.id },
+            { trailing: [ui.action('open-model-card', text('modelCard', 'Model card'), 'secondary', !cloud.modelCardUrl, { 'data-cloud-model-card': cloud.id })] }))),
+          [ui.action('refresh-cloud-catalogue', text('refreshCatalogue', 'Refresh models'), 'secondary')]),
+      ];
+    } else if (page === 'models') {
+      const picker = settingsModelPicker('set-default-model', 'settings-default', 'writing', model.writingListing, model.defaultChoice);
+      pageLead = text('defaultHelp', 'Used for new documents in the current identity. Existing conversations keep their own choices.');
+      detail = group(text('defaultModelTitle', 'Writing model'), null, [picker]);
+    } else if (page === 'preparation') {
+      const preparation = model.preparation;
+      const status = preparation && preparation.status;
+      const configuration = status && status.configuration;
+      const prepChoice = 'preparationChoice' in model ? model.preparationChoice : (configuration && configuration.choice) || null;
+      const picker = settingsModelPicker('set-preparation-model', 'settings-preparation', 'library_preparation', model.preparationListing, prepChoice, { disabled: model.busy || !configuration });
+      const prepGroup = (model.preparationListing && Array.isArray(model.preparationListing.providers) ? model.preparationListing.providers : [])
+        .find(entry => Array.isArray(entry.models) && entry.models.some(row => prepChoice && row.ref === prepChoice.model && row.status === 'ready'));
+      const selectionReady = Boolean(prepChoice && prepGroup);
+      const rawPhase = status ? (copy.preparationStates || {})[status.state] || status.state : text('toolsLoading', 'Loading…');
+      const phase = rawPhase ? rawPhase.charAt(0).toUpperCase() + rawPhase.slice(1) : rawPhase;
+      const counts = status && status.eligible !== null ? text('preparationCounts', '{completed} ready · {queued} queued · {failed} failed · {eligible} eligible').replace('{completed}',status.completed).replace('{queued}',status.queued).replace('{failed}',status.failed).replace('{eligible}',status.eligible) : null;
+      pageLead = text('preparationHelp', 'Summarize active saved documents in the current identity. Hosted models receive this content and may incur API charges. Your writing model stays unchanged.');
+      detail = [
+        group(text('preparationEnabled','Automatic summaries'), null, [rows([switchRow('settings-preparation-switch', text('preparationEnabledRow', 'Summarize documents automatically'), null, configuration && configuration.enabled, model.busy || !selectionReady,
+          { id: 'settings-preparation-enabled', 'data-dialog-action': 'set-preparation-enabled' })]), picker]),
+        group(text('preparationStatusTitle', 'Progress'), null, rows([{ id: 'settings-preparation-status-row', title: phase, detail: counts, listAttributes: { id: 'settings-preparation-status', role: 'status' },
+            content: status && status.last_error ? ui.notice({ title: text('preparationProblem','Preparation needs attention'), detail: status.last_error }) : null }]),
+          configuration ? [ui.action('set-preparation-paused', configuration.paused ? text('preparationResume','Resume') : text('preparationPause','Pause'), 'secondary', model.busy || !configuration.enabled), ui.action('retry-preparation',text('preparationRetry','Retry'),'secondary',model.busy || !(status.failed || status.folders?.failed))] : []),
+      ];
+    } else if (page === 'ambient') {
+      // REQ-PAP-364 / DET-PAP-358: feedback model (with the online-provider
+      // notice) and timing: after silence or at a fixed interval.
+      const ambient = model.ambient || null;
+      const disabled = Boolean(model.busy) || !ambient;
+      const feedbackChoice = 'ambientFeedbackChoice' in model ? model.ambientFeedbackChoice : (ambient && ambient.choice) || null;
+      const feedbackListing = model.ambientFeedbackListing || { function: 'ambient_feedback', catalogue_loading: false, providers: [] };
+      const timing = ambient ? ambient.timing : { mode: 'silence', silence_seconds: 3, interval_seconds: 120 };
+      const limits = ambient ? ambient.limits : { silence_seconds: [2, 30], interval_seconds: [60, 300] };
+      const feedbackPicker = settingsModelPicker('set-ambient-model', 'settings-ambient', 'ambient_feedback', feedbackListing, feedbackChoice, { disabled, allowNone: true });
+      const feedbackGroup = feedbackChoice && feedbackChoice.model
+        ? (feedbackListing.providers || []).find(entry => Array.isArray(entry.models) && entry.models.some(row => row.ref === feedbackChoice.model))
+        : null;
+      const chosenRuns = feedbackGroup ? feedbackGroup.runs : null;
+      const chosenProviderSlug = feedbackChoice && feedbackChoice.model ? feedbackChoice.model.split('/')[0] : '';
+      const providerName = (feedbackGroup && feedbackGroup.name)
+        || (root.PapyrusModelProviders && root.PapyrusModelProviders.displayName(chosenProviderSlug))
+        || chosenProviderSlug;
+      const isOnlineFeedback = Boolean(feedbackChoice && feedbackChoice.model)
+        && (chosenRuns ? chosenRuns !== 'this_computer' && chosenRuns !== 'local' : !['papyrus', 'mistralrs', 'prism', 'local'].includes(chosenProviderSlug));
+      const notice = isOnlineFeedback ? ui.notice({ id: 'settings-ambient-cloud-notice', title: text('ambientCloudNotice', 'The transcript is sent to {provider}').replace('{provider}', providerName),
+        detail: text('ambientCloudNoticeHelp', 'Audio never leaves this computer. Choose a model on this computer to keep the transcript here as well.') }) : null;
+      const mode = timing.mode === 'interval' ? 'interval' : 'silence';
+      const timingField = ui.field(text('ambientTiming', 'When to give feedback'), mode, text('ambientTimingHelp', 'Paused time never counts. Both durations are kept when you switch.'), {
+        tagName: 'select', disabled,
+        attributes: { id: 'settings-ambient-timing', 'data-dialog-action': 'set-ambient-timing-mode' },
+        content: [['silence', text('ambientSilence', 'After silence')], ['interval', text('ambientInterval', 'At a fixed interval')]].map(([value, label]) => ui.Signal.node('option', { document: ui.document, text: label, attributes: { value } })),
+      });
+      const timingSelect = timingField.querySelector('select');
+      timingSelect.value = mode;
+      root.PapyrusSelect.enhanceSelect(timingSelect, { document: ui.document, Signal: ui.Signal, underline: true, emphasis: 'regular' });
+      const timingTrigger = timingField.querySelector('.cselect-trigger');
+      timingTrigger.id = 'settings-ambient-timing-trigger';
+      timingTrigger.setAttribute('aria-label', text('ambientTiming', 'When to give feedback'));
+      timingField.querySelector('label').setAttribute('for', timingTrigger.id);
+      const [min, max] = limits[mode + '_seconds'];
+      const seconds = ui.field(mode === 'interval' ? text('ambientIntervalField', 'Time between feedback (seconds)') : text('ambientSilenceField', 'Silence before feedback (seconds)'),
+        String(timing[mode + '_seconds']),
+        (mode === 'interval' ? text('ambientIntervalHelp', 'Feedback is requested this often while Papyrus listens, if something new was said. {min}–{max} seconds.') : text('ambientSilenceHelp', 'Feedback is requested once nobody has spoken for this long. {min}–{max} seconds.')).replace('{min}', min).replace('{max}', max),
+        { type: 'number', disabled, attributes: { id: 'settings-ambient-seconds', 'data-dialog-action': 'set-ambient-timing-seconds', 'data-dialog-event': 'change', 'data-ambient-mode': mode, min, max, step: 1, inputmode: 'numeric' } });
+      if (model.ambientError) seconds.appendChild(ui.Signal.node('p', { document: ui.document, className: 'field-group-error', text: model.ambientError, attributes: { role: 'alert', id: 'settings-ambient-seconds-error' } }));
+      // Issue #1106 / DET-PAP-358: what feedback to offer, for new conversations.
+      const instructionsLimit = ambient && ambient.limits && ambient.limits.instructions_chars || 1000;
+      const locale = (ui.document.documentElement && ui.document.documentElement.lang) || undefined;
+      const counted = (value) => text('ambientInstructionsCount', '{count} of {max} characters')
+        .replace('{count}', Array.from(value).length.toLocaleString(locale)).replace('{max}', instructionsLimit.toLocaleString(locale));
+      const instructionsText = ambient ? ambient.instructions || '' : '';
+      const instructionsField = ui.field(text('ambientInstructions', 'Feedback instructions'), instructionsText,
+        text('ambientInstructionsHelp', 'Say what feedback you want. New conversations start from this; clear it to use Papyrus\'s own instructions.'),
+        { tagName: 'textarea', rows: 5, disabled, attributes: { id: 'settings-ambient-instructions', maxlength: String(instructionsLimit), 'data-dialog-action': 'set-ambient-instructions', 'data-dialog-event': 'change' } });
+      const instructionsCount = ui.Signal.node('p', { document: ui.document, className: 'caption', text: counted(instructionsText), attributes: { id: 'settings-ambient-instructions-count', 'aria-live': 'polite' } });
+      const instructionsArea = instructionsField.querySelector('textarea');
+      if (instructionsArea && typeof instructionsArea.addEventListener === 'function') instructionsArea.addEventListener('input', () => { instructionsCount.textContent = counted(instructionsArea.value); });
+      instructionsField.appendChild(instructionsCount);
+      // Issue #1114: background revision of the transcript, with its own model.
+      const revision = ambient && ambient.revision ? ambient.revision : { enabled: false, choice: null };
+      const microphone = ambient && ambient.microphone ? ambient.microphone : { auto_gain: false, noise_suppression: false };
+      const revisionChoice = 'ambientRevisionChoice' in model ? model.ambientRevisionChoice : revision.choice || null;
+      const revisionListing = model.ambientRevisionListing || { function: 'ambient_revision', catalogue_loading: false, providers: [] };
+      const revisionOff = disabled || !revision.enabled;
+      const revisionPicker = settingsModelPicker('set-ambient-revision-model', 'settings-ambient-revision', 'ambient_revision', revisionListing, revisionChoice, { disabled: revisionOff, allowNone: true });
+      pageLead = text('ambientHelp', 'Papyrus listens to a conversation, writes it down and offers feedback. These choices apply to new conversations.');
+      detail = [
+        group(text('ambientTranscriptTitle', 'Transcript'), null, [rows([
+          switchRow('settings-ambient-diarization-row', text('ambientDiarization', 'Tell speakers apart'), text('ambientDiarizationHelp', 'Applies to new conversations.'), ambient ? ambient.diarization !== false : true, disabled,
+            { id: 'settings-ambient-diarization', 'data-dialog-action': 'set-ambient-diarization' }),
+          switchRow('settings-ambient-revision-row', text('ambientRevision', 'Revise the transcript'), text('ambientRevisionHelp', 'A model corrects misheard words, names and speakers about a minute after they were said. Revised passages are marked, and the original stays viewable.'), revision.enabled, disabled,
+            { id: 'settings-ambient-revision', 'data-dialog-action': 'set-ambient-revision' }),
+        ]), revisionPicker]),
+        // Issue #1369: how the microphone records.
+        group(text('ambientMicrophoneTitle', 'Microphone'), null, rows([
+          switchRow('settings-ambient-auto-gain-row', text('ambientAutoGain', 'Automatic volume'), text('ambientAutoGainHelp', 'Raises quiet voices to an even level. Applies the next time listening opens.'), microphone.auto_gain === true, disabled,
+            { id: 'settings-ambient-auto-gain', 'data-dialog-action': 'set-ambient-auto-gain' }),
+          switchRow('settings-ambient-noise-suppression-row', text('ambientNoiseSuppression', 'Reduce background noise'), text('ambientNoiseSuppressionHelp', 'Filters out steady noise such as fans or hum. Applies the next time listening opens.'), microphone.noise_suppression === true, disabled,
+            { id: 'settings-ambient-noise-suppression', 'data-dialog-action': 'set-ambient-noise-suppression' }),
+        ])),
+        group(text('ambientInstructionsTitle', 'What feedback to give'), null, instructionsField),
+        group(text('ambientModelTitle', 'Feedback model'), text('ambientModelHelp', 'The model that offers feedback while Papyrus listens. Your writing model is not affected.'), [feedbackPicker, notice]),
+        group(text('ambientTimingTitle', 'Feedback timing'), null, [timingField, seconds]),
+        ambient ? null : ui.Signal.node('p', { document: ui.document, text: text('toolsLoading', 'Loading settings…'), attributes: { role: 'status' } }),
+      ].filter(Boolean);
+    } else if (page === 'plugins' && model.pluginView && model.pluginView.state !== 'Library') {
+      // Issue #1143: a plugin screen opens inside the pane. The plugin
+      // composition renders it; its detail column (or single body) is lifted
+      // here, so the plugin owner keeps its anatomy and actions.
+      const view = root.PapyrusSignalDialogs.render('agent-plugins-dialog', { Signal: ui.Signal, document: ui.document, mode: options.mode, state: model.pluginView.state, model: model.pluginView.model || {} });
+      const column = view.querySelector('.dialog-split-view__detail');
+      const scope = column || view.querySelector('.dialog-scroll-body');
+      const footer = column ? column.querySelector('.dialog-split-view__actions .dialog-actions') : Array.from(scope.children).find(part => part.classList.contains('dialog-actions'));
+      const toolbar = column ? column.querySelector('.dialog-split-view__toolbar .dialog-actions') : null;
+      const parts = column
+        ? Array.from(column.querySelectorAll('.dialog-split-view__content, .dialog-split-view__settings-content')).flatMap(region => Array.from(region.children))
+        : Array.from(scope.children).filter(part => part !== footer);
+      const heading = column ? column.querySelector('.dialog-split-view__detail-heading') : null;
+      const viewTitle = view.querySelector('.dialog-titlebar h2, .dialog-titlebar h1, .dialog-titlebar [id$="-title"]');
+      const title = (heading && heading.querySelector('h3') ? heading.querySelector('h3').textContent : '') || (viewTitle ? viewTitle.textContent : '');
+      const badges = heading ? Array.from(heading.querySelectorAll('.badge')) : [];
+      // Issue #1147: the way back is a button at the top of the plugin screen,
+      // one level up: a skill or server returns to its plugin, everything else
+      // to the list. The plugin's trail is all plugins › plugin › child.
+      const trail = Array.isArray(model.pluginView.model && model.pluginView.model.navigation) ? model.pluginView.model.navigation.slice(1) : [];
+      const parent = trail.length > 1 ? trail[trail.length - 2] : null;
+      const back = ui.Signal.button({ document: ui.document, variant: 'quiet', leadingSymbol: 'arrow_back',
+        text: parent ? text('pluginsBackTo', 'Back to {name}').replace('{name}', parent.label) : text('pluginsBackAll', 'Back to all Agent Plugins / MCP'),
+        onClick: (parent ? parent.onClick : model.onPluginsBack) || undefined, attributes: { 'data-plugin-back': parent ? 'plugin' : 'list' } });
+      pageLead = null;
+      pageBack = ui.Signal.actionGroup({ document: ui.document, align: 'start', actions: [back], attributes: { 'data-settings-back': '' } });
+      detail = [toolbar ? ui.Signal.actionGroup({ document: ui.document, actions: Array.from(toolbar.children) }) : null,
+        ui.card({ title, badges, content: parts, actions: footer ? Array.from(footer.children) : [], attributes: { 'data-settings-group': '', 'data-plugin-screen': model.pluginView.state } })].filter(Boolean);
+    } else if (page === 'plugins') {
+      // Issue #1143: the installed plugins in place; one opens inside the pane.
+      const plugins = model.plugins || { items: [] };
+      pageLead = text('pluginsHelp', 'Plugins add assistant skills and MCP servers. Installed code stays off until you enable it.');
+      detail = group(text('pluginsInstalled', 'Installed plugins'), null, rows((plugins.items || []).map(item => ({
+        id: 'settings-plugin-' + item.id, title: item.title, detail: item.detail,
+        status: item.status ? { text: item.status, variant: item.variant || 'outline' } : null,
+        interactive: true, attributes: { 'data-dialog-action': 'open-plugin', 'data-plugin-id': item.id },
+      })), { title: text('pluginsEmpty', 'No plugins installed'), supporting: text('pluginsEmptyHelp', 'Choose an Agent Plugin folder to review it before anything is installed.') }),
+        [ui.action('install-plugin', text('installPlugin', 'Install a plugin'), 'primary')]);
+    } else if (page === 'storage') {
+      // Issue #1143: the library's protection, location and recovery in place.
+      pageLead = text('storageHelp', 'Review library protection, location, verification and recovery.');
+      const storageView = model.storage ? root.PapyrusSignalDialogs.render('storage-dialog', { Signal: ui.Signal, document: ui.document, mode: options.mode, model: { ...model.storage, copy: model.storage.copy || {} } }) : null;
+      const storageBody = storageView ? storageView.querySelector('.dialog-scroll-body') : null;
+      // The storage composition owns its message rules; Settings shows its message.
+      const storageMessage = storageView ? storageView.querySelector('.dialog-titlebar-feedback .snackbar') : null;
+      const storageText = storageMessage && storageMessage.querySelector('.card__supporting');
+      if (storageText && storageText.textContent.trim()) pageFeedback = { text: storageText.textContent.trim(), kind: storageMessage.getAttribute('data-kind') || 'info' };
+      const storageParts = storageBody ? Array.from(storageBody.children) : [];
+      const storageActions = storageParts.find(part => part.classList.contains('dialog-actions'));
+      detail = storageBody
+        ? group(text('storageLibrary', 'Library'), null, storageParts.filter(part => part !== storageActions), storageActions ? Array.from(storageActions.children) : [])
+        : ui.Signal.node('p', { document: ui.document, text: text('toolsLoading', 'Loading settings…'), attributes: { role: 'status' } });
+    } else if (page === 'vault') {
+      // REQ-PAP-375 / DET-PAP-373: exactly one state with its controls; the
+      // restore section is always present. No string names a kind of computer.
+      const vault = model.vault || {};
+      const state = vault.state || 'loading';
+      const busy = Boolean(model.busy || vault.busy);
+      const when = (ms) => ms ? new Date(ms).toLocaleString(model.locale || undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      const count = (value) => Number(value || 0).toLocaleString(model.locale || undefined);
+      const savedOn = (ms) => new Date(ms).toLocaleDateString(model.locale || undefined, { dateStyle: 'medium' });
+      // A count with its noun in the singular or plural form the language
+      // needs; the page's copy formats it, the English below is the fallback.
+      const counted = (format, value, one, other) => typeof format === 'function'
+        ? format(Number(value || 0))
+        : count(value) + ' ' + (Number(value) === 1 ? one : other);
+      const documents = (value) => counted(text('vaultDocumentCount', null), value, 'document', 'documents');
+      const identities = (value) => counted(text('vaultIdentityCount', null), value, 'identity', 'identities');
+      const size = (bytes) => vaultSize(bytes, model.locale);
+      const message = (code, fallback) => ({
+        vault_not_open: text('vaultNotOpen', 'The Vault is not open for you yet.'),
+        vault_kept_elsewhere: text('vaultKeptElsewhere', 'This Vault is now kept by another computer.'),
+        vault_full: text('vaultFull', 'Your Vault is full. Your last backup is still safe.'),
+        no_vault: text('vaultNoVault', 'This code does not open a Vault.'),
+        unreadable: text('vaultUnreadable', 'This backup could not be read safely.'),
+        mistyped: text('vaultMistyped', 'This recovery code is mistyped. Check it and try again.'),
+        running: text('vaultRunning', 'A backup is already running.'),
+        network: text('vaultNetwork', 'The Vault could not be reached. Papyrus tries again by itself.'),
+      })[code] || fallback || text('vaultFailed', 'The Vault could not finish this. Papyrus tries again by itself.');
+      pageLead = text('vaultHelp', 'An encrypted backup of your whole library, locked on this computer before it leaves. Only this computer and your recovery code can open it; the Vault sees sizes and times, nothing else.');
+      // The not-open page already says it, with what to do (DET-PAP-373, issue #1510): no second message.
+      const notOpenRefusal = state === 'not_open' && vault.error && vault.error.error === 'vault_not_open';
+      if (vault.error && !notOpenRefusal) pageFeedback = { text: message(vault.error.error, vault.error.message), kind: 'error' };
+      const warning = text('vaultWarning', 'Papyrus does not keep this code. Nobody can restore your library without this computer or this code, not even Papyrus.');
+      // Approved stage 9: every Vault row is a composite settings row (DET-PAP-373).
+      const vaultRows = (items) => rows(items.filter(Boolean).map((item) => ({ composite: true, setting: true, ...item })));
+      const backupSwitch = (checked) => switchRow('settings-vault-enabled-row', text('vaultKeep', 'Keep this library in the Vault'),
+        text('vaultKeepHelp', 'Papyrus backs up by itself a few minutes after you stop making changes. Turning this off stops backups; the stored copy stays until you delete it.'),
+        checked, busy, { id: 'settings-vault-enabled', 'data-dialog-action': 'vault-toggle' });
+      const groups = [];
+      if (state === 'off') {
+        groups.push(group(text('vaultBackup', 'Backup'), text('vaultOffHelp', 'Turn on the Vault to keep an encrypted backup of every identity, document, signature and saved person.'), [],
+          [ui.action('vault-enable', text('vaultTurnOn', 'Turn on the Vault'), 'primary', busy)]));
+        // REQ-PAP-375: with no Vault kept here, this computer's Store connection can be ended.
+        if (vault.connected) {
+          groups.push(group(text('vaultStore', 'Papyrus Store'), null, [vaultRows([{ id: 'settings-vault-connection', title: text('vaultConnected', 'Connected to the Papyrus Store'),
+            detail: text('vaultConnectedHelp', 'This computer can still reach the Papyrus Store with this identity. Disconnect ends that; turning on the Vault connects again.'),
+            status: { text: text('vaultConnectedStatus', 'Connected'), variant: 'success' },
+            trailing: [ui.action('vault-disconnect', text('vaultDisconnect', 'Disconnect'), 'danger-secondary', busy)] }])]));
+        }
+      } else if (state === 'not_open') {
+        // Access can be granted later; Try again asks the Store again without a restart (DET-PAP-369).
+        // The person sends their whole fingerprint to whoever invited them (DET-PAP-373, issue #1510).
+        const fingerprint = vault.fingerprint || '';
+        const fingerprintLabel = text('vaultFingerprint', 'Your fingerprint');
+        groups.push(group(text('vaultBackup', 'Backup'),
+          text('vaultNotOpenHelp', 'The Vault is open by invitation for now. Send your fingerprint to the person who invited you; once you are added, choose Try again.'),
+          fingerprint ? [vaultRows([{ id: 'settings-vault-fingerprint', title: fingerprintLabel,
+            content: ui.Signal.fingerprint({ document: ui.document, value: fingerprint, full: true, label: fingerprintLabel, attributes: { 'data-vault-fingerprint': '' } }) }])] : [],
+          [ui.action('vault-copy-fingerprint', text('vaultCopy', 'Copy'), 'quiet', busy || !fingerprint), ui.action('vault-enable', text('vaultTryAgain', 'Try again'), 'primary', busy)]));
+      } else if (state === 'recovery_code') {
+        const code = vault.recoveryCode || '';
+        // The code is shown whole and wraps at its hyphens; a title would truncate it.
+        groups.push(group(text('vaultRecoveryCode', 'Recovery code'), warning, [vaultRows([{ id: 'settings-vault-code', title: text('vaultRecoveryCode', 'Recovery code'),
+          detail: text('vaultCodeHelp', 'Write it down or save it somewhere safe that is not this computer. It is shown only now.'),
+          content: ui.Signal.node('code', { document: ui.document, text: code, attributes: { 'data-vault-recovery-code': '' } }) }])],
+          [ui.action('vault-copy-code', text('vaultCopy', 'Copy'), 'quiet', busy || !code), ui.action('vault-save-code', text('vaultSave', 'Save to a file'), 'quiet', busy || !code),
+            ui.action('vault-confirm-code', text('vaultSaved', 'I have saved my recovery code'), 'primary', busy)]));
+      } else if (state === 'on') {
+        const last = vault.last_backup;
+        const failure = vault.failure;
+        const lastStatus = vault.running ? { text: text('vaultBackingUp', 'Backing up'), variant: 'live' }
+          : failure ? { text: text('vaultNotBackedUp', 'Not backed up'), variant: 'caution' }
+          : last ? { text: text('vaultUpToDate', 'Up to date'), variant: 'success' } : null;
+        const lastDetail = failure && !vault.running ? message(failure.code, failure.reason)
+          : last ? text('vaultLastDetail', '{when} · {documents} in {identities}').replace('{when}', when(last.finished_ms)).replace('{documents}', documents(last.documents)).replace('{identities}', identities(last.identities))
+          : text('vaultNoBackupYet', 'No backup yet.');
+        const usage = vault.usage;
+        // Issue #1563: a running backup shows its phase and how far it got.
+        const running = vaultProgressView(model);
+        groups.push(group(text('vaultBackup', 'Backup'), null, [vaultRows([
+          backupSwitch(true),
+          { id: 'settings-vault-last', title: text('vaultLastBackup', 'Last backup'), detail: lastDetail, status: lastStatus,
+            content: running ? ui.Signal.progress({ document: ui.document, value: running.value, max: running.max, label: running.label,
+              attributes: { 'data-vault-backup-progress': '', 'data-phase': running.phase, 'aria-label': running.label } }) : undefined,
+            trailing: [ui.action('vault-back-up', text('vaultBackUpNow', 'Back up now'), 'quiet', busy || Boolean(vault.running))] },
+          usage ? { id: 'settings-vault-space', title: text('vaultSpace', 'Space'), detail: text('vaultSpaceHelp', 'Your early-access space'),
+            content: ui.Signal.progress({ document: ui.document, value: usage.used_bytes, max: usage.quota_bytes,
+              label: text('vaultSpaceUsed', '{used} of {quota} used').replace('{used}', size(usage.used_bytes)).replace('{quota}', size(usage.quota_bytes)) }) } : null,
+        ])]));
+        groups.push(group(text('vaultRecoveryCode', 'Recovery code'), null, [vaultRows([{ id: 'settings-vault-code-saved', title: text('vaultRecoveryCode', 'Recovery code'),
+          detail: vault.code_saved_ms
+            ? text('vaultCodeSavedOn', 'Saved on {date}. Papyrus does not keep it: nobody can restore your library without this computer or this code, not even Papyrus. A new code stops the old one from working.').replace('{date}', savedOn(vault.code_saved_ms))
+            : text('vaultCodeKept', 'Papyrus does not keep it: nobody can restore your library without this computer or this code, not even Papyrus. A new code stops the old one from working.'),
+          status: { text: text('vaultCodeSaved', 'Saved'), variant: 'success' },
+          trailing: [ui.action('vault-new-code', text('vaultNewCode', 'Make a new recovery code'), 'quiet', busy)] }])]));
+      } else if (state === 'kept_elsewhere') {
+        groups.push(group(text('vaultBackup', 'Backup'), vault.restored
+          ? text('vaultRestoredHelp', 'This library was restored from the Vault. Keep backing up from this computer to continue in the same Vault.')
+          : text('vaultKeptElsewhere', 'This Vault is now kept by another computer.'), [],
+          [ui.action('vault-keep', text('vaultKeepHere', 'Keep backing up from this computer'), 'primary', busy)]));
+      } else if (state === 'off_with_copy') {
+        groups.push(group(text('vaultBackup', 'Backup'), null, [vaultRows([backupSwitch(false)])],
+          [ui.action('vault-delete', text('vaultDelete', 'Delete the Vault\'s copy'), 'danger-secondary', busy)]));
+      } else if (state === 'removing') {
+        groups.push(group(text('vaultBackup', 'Backup'), text('vaultRemoving', 'The Vault\'s copy is being removed.'), [
+          ui.Signal.progress({ document: ui.document, label: text('vaultRemoving', 'The Vault\'s copy is being removed.') })]));
+      } else {
+        groups.push(ui.Signal.node('p', { document: ui.document, text: text('toolsLoading', 'Loading settings…'), attributes: { role: 'status' } }));
+      }
+      const inspect = vault.inspect || {};
+      const summary = inspect.summary;
+      // Issue #1566: a running restore shows its progress and locks its controls.
+      const restoring = vaultRestoreView(model);
+      // As in the approved stage: the row names the field, so its label is its accessible name only.
+      const codeField = ui.Signal.field({ document: ui.document, label: text('vaultRecoveryCode', 'Recovery code'), value: inspect.code || '', placeholder: 'PV1-…', disabled: Boolean(restoring),
+        attributes: { id: 'settings-vault-restore-code', autocomplete: 'off', spellcheck: 'false', 'data-dialog-action': 'vault-restore-code' } });
+      groups.push(group(text('vaultRestore', 'Restore a library from the Vault'), null, [vaultRows([
+        { id: 'settings-vault-restore-entry', title: text('vaultRecoveryCode', 'Recovery code'),
+          detail: text('vaultRestoreHelp', 'Enter the code to see what the newest backup holds. Nothing changes until you choose Restore.'),
+          content: codeField, trailing: [ui.action('vault-inspect', text('vaultShow', 'Show the backup'), 'quiet', busy || Boolean(inspect.busy) || Boolean(restoring))] },
+        { id: 'settings-vault-restore', title: text('vaultRestoreAction', 'Restore'),
+          detail: summary
+            ? text('vaultSummary', 'Backup of {when}: {identities}, {documents}.').replace('{when}', when(summary.created_ms)).replace('{identities}', identities(summary.identities)).replace('{documents}', documents(summary.documents))
+            : text('vaultRestoreKeeps', 'Your current library is kept as a library copy, and Papyrus restarts with the restored one.'),
+          content: restoring ? ui.Signal.progress({ document: ui.document, value: restoring.value, max: restoring.max, label: restoring.label,
+            attributes: { 'data-vault-restore-progress': '', 'data-phase': restoring.phase, 'aria-label': restoring.label } }) : undefined,
+          trailing: [ui.Signal.button({ document: ui.document, text: text('vaultRestoreAction', 'Restore'), variant: 'secondary', leadingSymbol: 'replay', disabled: busy || !summary || Boolean(restoring), attributes: { 'data-dialog-action': 'vault-restore' } })] },
+      ])]));
+      detail = groups;
+    } else if (page === 'store') {
+      // REQ-PAP-415: one of four states; the refusal never shows as a code.
+      const store = model.store || {};
+      const view = store.view || null;
+      const busy = Boolean(store.busy);
+      const title = text('storeTitle', 'Papyrus Store');
+      const storeRows = (items) => rows(items.filter(Boolean).map((item) => ({ composite: true, setting: true, ...item })));
+      const fingerprintRow = (full) => view && view.fingerprint ? { id: 'settings-store-fingerprint', title: text('storeFingerprint', 'Your fingerprint'),
+        content: ui.Signal.fingerprint({ document: ui.document, value: view.fingerprint, full, label: text('storeFingerprint', 'Your fingerprint'), attributes: { 'data-store-fingerprint': '' } }) } : null;
+      if (!view) {
+        detail = group(title, null, [ui.Signal.progress({ document: ui.document, label: text('storeLoading', 'Asking the Papyrus Store') })]);
+      } else if (view.state === 'not_connected') {
+        detail = group(title, text('storeIntro', 'The Papyrus Store holds documents people offer for others to use. Anyone can look and get documents without connecting. Connecting lets this identity offer documents once you are invited.'), [],
+          [ui.action('store-connect', text('storeConnect', 'Connect'), 'primary', busy)], { 'data-store-state': 'not_connected' });
+      } else if (view.state === 'not_invited') {
+        detail = group(title, text('storeNotInvitedHelp', 'Offering documents in the Store is by invitation for now. Send your fingerprint to the person who invited you; once you are added, choose Try again.'),
+          [storeRows([fingerprintRow(true)])],
+          [ui.action('store-copy-fingerprint', text('storeCopy', 'Copy'), 'quiet', busy || !view.fingerprint), ui.action('store-connect', text('storeTryAgain', 'Try again'), 'primary', busy)], { 'data-store-state': 'not_invited' });
+      } else if (view.state === 'connected') {
+        const can = view.publisher && view.owner ? text('storeCanBoth', 'This identity can offer documents and review offered documents.')
+          : view.publisher ? text('storeCanOffer', 'This identity can offer documents.')
+          : view.owner ? text('storeCanReview', 'This identity reviews offered documents.')
+          : text('storeCanNothing', 'This identity is connected but not invited to offer documents yet.');
+        detail = group(title, null, [storeRows([
+          { id: 'settings-store-connection', title: text('storeConnected', 'Connected to the Papyrus Store'), detail: can + ' ' + text('storeSameConnection', 'The same connection backs up to the Vault when the Vault is on.'),
+            status: { text: text('storeConnectedStatus', 'Connected'), variant: 'success' }, trailing: [ui.action('store-disconnect', text('storeDisconnect', 'Disconnect'), 'danger-secondary', busy)] },
+          fingerprintRow(false),
+        ])], [], { 'data-store-state': 'connected' });
+      } else {
+        detail = group(title, text('storeUnreachableHelp', 'Papyrus cannot reach the Papyrus Store right now. Check that this computer is online, then try again.'), [],
+          [ui.action('store-retry', text('storeTryAgain', 'Try again'), 'primary', busy)], { 'data-store-state': 'unreachable' });
+      }
+    } else if (page === 'tools') {
+      const settings = model.tools && model.tools.library_search;
+      const illSettings = (model.tools && model.tools.illustrations) || { enabled: null, provider: 'gemini' };
+      const illEffectiveEnabled = illSettings.enabled === null
+        ? (illSettings.provider === 'local' || Boolean(model.geminiConfigured))
+        : Boolean(illSettings.enabled);
+      const disabled = Boolean(model.busy) || !settings;
+      const scopeLabel = text('toolScope', 'Default search scope');
+      const scopeField = ui.field(scopeLabel, settings ? settings.default_scope : 'active', text('toolScopeHelp', 'Current identity means the identity that owns the conversation. All identities searches your library across identities.'), {
+          tagName: 'select', disabled: disabled || !settings.enabled,
+          attributes: { id: 'settings-library-search-scope', 'data-dialog-action': 'set-library-scope' },
+          content: [['active', text('toolScopeActive', 'Current identity')], ['all', text('toolScopeAll', 'All identities')]].map(([value, label]) => ui.Signal.node('option', { document: ui.document, text: label, attributes: { value } })),
+        });
+      const scopeSelect = scopeField.querySelector('select');
+      root.PapyrusSelect.enhanceSelect(scopeSelect, { document: ui.document, Signal: ui.Signal });
+      const scopeTrigger = scopeField.querySelector('.cselect-trigger');
+      scopeTrigger.id = 'settings-library-search-scope-trigger';
+      scopeTrigger.setAttribute('aria-label', scopeLabel);
+      scopeField.querySelector('label').setAttribute('for', scopeTrigger.id);
+
+      const providerLabel = text('illustrationsProvider', 'Illustration model');
+      const providerField = ui.field(providerLabel, illSettings.provider || 'gemini', text('illustrationsProviderHelp', 'Google Gemini picks its current image model automatically. Local FLUX.2 Klein 4B keeps illustration prompts on this computer.'), {
+          tagName: 'select', disabled: disabled || !illEffectiveEnabled,
+          attributes: { id: 'settings-illustrations-provider', 'data-dialog-action': 'set-illustrations-provider' },
+          content: [
+            ['gemini', text('illustrationsProviderGemini', 'Google Gemini (Automatic)')],
+            ['local', text('illustrationsProviderLocal', 'Local (FLUX.2 Klein 4B)')],
+          ].map(([value, label]) => ui.Signal.node('option', { document: ui.document, text: label, attributes: { value } })),
+        });
+      const providerSelect = providerField.querySelector('select');
+      root.PapyrusSelect.enhanceSelect(providerSelect, { document: ui.document, Signal: ui.Signal });
+      const providerTrigger = providerField.querySelector('.cselect-trigger');
+      providerTrigger.id = 'settings-illustrations-provider-trigger';
+      providerTrigger.setAttribute('aria-label', providerLabel);
+      providerField.querySelector('label').setAttribute('for', providerTrigger.id);
+
+      pageLead = text('toolsHelp', 'Tools the AI may use in every conversation.');
+      detail = [
+        group(text('librarySearch', 'Document library search'), null, [rows([
+          switchRow('settings-library-search-row', text('librarySearchEnabled', 'Enable library search'), text('librarySearchHelp', 'Let the AI find saved documents and read relevant passages. Applies to all conversations. Your request can specify a different scope.'), settings && settings.enabled, disabled,
+            { id: 'settings-library-search-enabled', 'data-dialog-action': 'set-library-enabled' })]), scopeField]),
+        group(text('illustrations', 'Document illustrations'), null, [rows([
+          switchRow('settings-illustrations-row', text('illustrationsEnabled', 'Enable document illustrations'), text('illustrationsHelp', 'Let the AI create and revise illustrations directly inside your documents. Turns on with Google Gemini when a Gemini key is added; local writing sessions ask before sending to Google.'), illEffectiveEnabled, disabled,
+            { id: 'settings-illustrations-enabled', 'data-dialog-action': 'set-illustrations-enabled' })]), providerField]),
+        !settings ? ui.Signal.node('p', { document: ui.document, text: text('toolsLoading', 'Loading tool settings…'), attributes: { role: 'status' } }) : null,
+      ].filter(Boolean);
+    } else if (page === 'usage') {
+      const format = (value) => {
+        if (!value || value.coverage === 'unavailable') return text('usageUnavailable', 'Unavailable');
+        const known = String(value.known);
+        return value.coverage === 'partial' ? text('usagePartial', '{value} (partial)').replace('{value}', known) : known;
+      };
+      const usage = model.usage || { input: null, thinking: null, cache: null, output: null, documents: [], scope: {} };
+      const categoryFacts = (row) => ui.facts([
+        [text('usageInput', 'Input'), format(row.input)],
+        [text('usageThinking', 'Thinking'), format(row.thinking)],
+        [text('usageCache', 'Cache'), format(row.cache)],
+        [text('usageOutput', 'Output'), format(row.output)],
+      ], { density: 'compact' });
+      const scopeName = usage.scope && usage.scope.name ? usage.scope.name : text('usageScope', 'Selected identity');
+      pageLead = text('usageHelp', 'Token counts for documents in the selected identity.') + ' ' + text('usageScope', 'Selected identity') + ': ' + scopeName;
+      detail = [group(text('usageOverview', 'Overview'), null, categoryFacts(usage)),
+        group(text('usageDocuments', 'Documents'), null, rows((usage.documents || []).map(document => ({ id: document.id, title: document.title, content: categoryFacts(document) })), { title: text('usageEmpty', 'No documents in this identity yet.') }))];
+    } else if (page === 'appearance') {
+      pageLead = text('appearanceHelp', 'How Papyrus looks on this computer.');
+      const modeContent = model.appearanceOptions
+        ? rows(model.appearanceOptions.map(option => ({ ...option, selected: option.id === model.appearance, interactive: true, attributes: { 'data-dialog-action': 'set-appearance', 'data-appearance': option.id } })))
+        : null;
+      detail = [
+        group(text('appearanceMode', 'Light and dark'), model.appearanceOptions ? null : (model.modeLabel || text('modeHelp', 'Switch the interface between light and dark.')), modeContent, model.appearanceOptions ? [] : [ui.action('toggle-mode', text('toggleMode', 'Switch light / dark'))]),
+        // REQ-PAP-280/359 / UT-PAP-507: Color scheme uses the canonical
+        // selectable records, independent of the light/dark preference.
+        model.paletteOptions ? group(text('libraryPalette', 'Color scheme'), null, rows(model.paletteOptions.map(option => ({ ...option, selected: option.id === model.palette, interactive: true,
+          attributes: { 'data-dialog-action': 'set-library-palette', 'data-library-palette': option.id } })))) : null,
+        // REQ-PAP-388 / DET-PAP-385 (issue #1485): consent to web fonts in documents.
+        model.webFonts ? group(text('webFontsGroup', 'Web fonts in documents'), text('webFontsHelp', 'Fonts a document links to are loaded from the web only with your consent, then kept on this computer.'), rows([
+          switchRow('settings-web-fonts-always-row', text('webFontsAlways', 'Always allow web fonts in documents'), null, model.webFonts.always, model.busy,
+            { id: 'settings-web-fonts-always', 'data-dialog-action': 'set-web-fonts-always' }),
+          // One source per row; Forget is the row's inline Icon button.
+          ...(model.webFonts.sources || []).map(source => ({ id: 'settings-web-font-' + source, title: source,
+            control: ui.Signal.iconButton({ document: ui.document, symbol: 'delete', label: text('webFontsForget', 'Forget') + ' ' + source, variant: 'quiet', tooltip: true, disabled: Boolean(model.busy),
+              attributes: { id: 'settings-web-font-forget-' + source, 'data-dialog-action': 'forget-web-font-source', 'data-web-font-source': source } }) })),
+        ]), [], { 'data-settings-web-fonts': '' }) : null,
+      ].filter(Boolean);
+    } else if (page === 'licenses') {
+      // REQ-PAP-280 / UT-PAP-854 (issue #1395): Papyrus's own license, what it is built on and
+      // the libraries it contains, from the generated notices. A license text opens in place.
+      const data = model.licenses || {};
+      const shown = Number.isInteger(data.shown) && data.shown > 0 ? data.shown : 50;
+      const query = String(data.query || '').trim().toLowerCase();
+      const viewing = data.viewing && data.texts && typeof data.texts[data.viewing] === 'string' ? data.viewing : null;
+      const entries = [data.papyrus, ...(data.components || [])].filter(Boolean);
+      const viewAction = (entry, id) => ui.action('view-license', text('licensesView', 'View license'), 'secondary', false, { 'data-license-key': entry.textKey, 'data-license-id': id });
+      const projectAction = (entry, id) => entry.url ? ui.action('open-license-project', text('licensesProject', 'Project website'), 'secondary', false, { 'data-license-id': id }) : null;
+      // A short license is a Badge; a long expression (some libraries combine several) wraps as text.
+      const badged = license => String(license).length <= 24;
+      const noticeRecord = (entry, id) => ({ id: 'settings-license-' + id, title: entry.name, setting: true, detail: badged(entry.license) ? entry.purpose : entry.purpose + ' ' + entry.license, status: badged(entry.license) ? entry.license : null,
+        trailing: [viewAction(entry, id), projectAction(entry, id)].filter(Boolean), attributes: { 'data-dialog-record': 'license', 'data-license-id': id } });
+      if (viewing) {
+        const owner = entries.find(entry => entry.textKey === viewing);
+        const back = ui.Signal.button({ document: ui.document, variant: 'quiet', leadingSymbol: 'arrow_back', text: text('licensesBack', 'Back to open-source licenses'),
+          attributes: { 'data-dialog-action': 'license-back', 'data-license-back': '' } });
+        pageLead = text('licensesLead', 'Papyrus is built on open-source software. Here is what it uses and under which license.');
+        pageBack = ui.Signal.actionGroup({ document: ui.document, align: 'start', actions: [back], attributes: { 'data-settings-back': '' } });
+        detail = group(owner ? owner.name + ' · ' + owner.license : viewing, null,
+          ui.field(text('licensesText', 'License text'), data.texts[viewing], null, { tagName: 'textarea', rows: 24, attributes: { readonly: '', spellcheck: 'false', 'data-license-text': '', id: 'settings-license-text' } }));
+      } else if (!data.loaded) {
+        pageLead = text('licensesLead', 'Papyrus is built on open-source software. Here is what it uses and under which license.');
+        detail = ui.Signal.node('p', { document: ui.document, text: data.error ? text('licensesFailed', 'The list could not be loaded.') : text('toolsLoading', 'Loading settings…'), attributes: { role: 'status', 'data-license-status': data.error ? 'error' : 'loading' } });
+      } else {
+        pageLead = text('licensesLead', 'Papyrus is built on open-source software. Here is what it uses and under which license.');
+        const libraries = data.libraries || [];
+        const matches = query ? libraries.filter(library => library.name.toLowerCase().includes(query) || String(library.license).toLowerCase().includes(query)) : libraries;
+        const visible = matches.slice(0, shown);
+        const search = ui.field(text('licensesSearch', 'Search libraries'), data.query || '', null,
+          { type: 'text', autocomplete: 'off', attributes: { id: 'settings-license-search', 'data-dialog-action': 'search-licenses', 'data-license-search': '', spellcheck: 'false' } });
+        const libraryRows = rows(visible.map((library, index) => ({ id: 'settings-library-' + index, title: library.name, detail: badged(library.license) ? library.version : library.version + ' · ' + library.license, status: badged(library.license) ? library.license : null,
+          attributes: { 'data-dialog-record': 'library' } })), { title: text('licensesNone', 'No library matches.') });
+        detail = [
+          group('Papyrus', null, rows([noticeRecord(data.papyrus, 'papyrus')])),
+          group(text('licensesBuiltOn', 'Built on'), null, rows((data.components || []).map(entry => noticeRecord(entry, entry.id)))),
+          group(text('licensesLibraries', 'Libraries'), text('licensesLibrariesHelp', '{count} libraries are included in this version of Papyrus.').replace('{count}', String(libraries.length)),
+            [search, libraryRows], matches.length > visible.length ? [ui.action('show-more-licenses', text('licensesMore', 'Show more'))] : [],
+            { 'data-license-matches': String(matches.length), 'data-license-shown': String(visible.length) }),
+        ];
+      }
+    } else if (page === 'language') {
+      pageLead = text('languageHelp', 'The language of menus, buttons and messages. Your documents keep their own language.');
+      detail = group(text('languageChoice', 'Interface language'), null, rows((model.languages || []).map(language => ({ id: language.tag, title: language.name, leading: language.flagSrc ? ui.Signal.node('img', { document: ui.document, className: 'cselect-flag', attributes: { src: language.flagSrc, alt: '', width: '20', height: '15' } }) : null, selected: language.tag === model.locale, interactive: true, attributes: { 'data-dialog-action': 'set-language', 'data-locale': language.tag } }))));
+    } else {
+      pageLead = text('introHelp', 'Replay the guided introduction to Papyrus.');
+      detail = [ui.Signal.actionGroup({ document: ui.document, actions: [ui.action('open-introduction', text('replayIntro', 'Replay introduction'))] }),
+        // REQ-PAP-391 / DET-PAP-391 (issue #1531): reopen What's new where this version has release notes.
+        model.whatsNewAvailable === false ? null : group(text('whatsNew', 'What\'s new'), text('whatsNewHelp', 'See what changed in recent versions of Papyrus.'), null,
+          [ui.action('open-whats-new', text('whatsNewShow', 'Show what\'s new'))], { 'data-settings-whats-new': '' })].filter(Boolean);
+    }
+    const scopeBadge = ui.badge(scopeLabels[selectedPage.scope], 'outline');
+    scopeBadge.setAttribute('data-settings-scope', selectedPage.scope);
+    const detailItems = Array.isArray(detail) ? detail : [detail];
+    // REQ-PAP-368 / DET-PAP-363 (issue #1191): as a workspace, a narrow window
+    // shows the page list or one page; Back returns from a page to the list.
+    const workspace = model.presentation === 'workspace';
+    const compactBack = workspace ? ui.Signal.actionGroup({ document: ui.document, align: 'start', attributes: { 'data-settings-compact-back': '' },
+      actions: [ui.Signal.button({ document: ui.document, text: text('title', 'Settings'), leadingSymbol: 'arrow_back', attributes: { 'data-dialog-action': 'settings-pages', id: 'settings-compact-back' } })] }) : null;
+    return ui.shell({ id: 'settings-dialog', attributes: workspace ? { 'data-settings-compact-view': model.compactView === 'page' ? 'page' : 'list' } : undefined, eyebrow: text('title', 'Settings'), title: selectedPage.title, caption: text('caption', 'Preferences, integrations and connected devices.'), feedback: model.feedback || pageFeedback,
+      content: ui.split({ navigationLabel: text('title', 'Settings'), navigationContent: navigation,
+        detailLabel: selectedPage.title,
+        detailContent: ui.Signal.dialogBody({ document: ui.document, inset: true, rhythm: 'sections', content: [ui.Signal.node('div', { document: ui.document, className: 'dialog-stack', content: [compactBack, pageBack, scopeBadge, lead(pageLead)].filter(Boolean), attributes: { 'data-settings-header': '' } }), ...detailItems].filter(Boolean) }),
+      }), actions: [],
+    });
+  });
+})(typeof window !== 'undefined' ? window : globalThis);

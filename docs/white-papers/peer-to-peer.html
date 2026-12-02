@@ -1,0 +1,239 @@
+<article data-papyrus-bundled-guide="white-paper-peer-to-peer-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Peer-to-peer sharing without a cloud</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for security, network and data-protection reviewers, and for careful users, who want to know how Papyrus sends documents and review comments from one computer to another without a document cloud. It explains identities and keys, invitations, who may send to whom, the encrypted connection and what third parties on the path can see, delivery, review comments and what recipients may fill in.</p>
+  </header>
+
+  <section>
+    <h2>The short answer</h2>
+    <p>Papyrus sends documents directly from the author's Papyrus to the recipient's Papyrus. There is no Papyrus server that stores documents in between, no account and no shared inbox. Three ideas carry the design:</p>
+    <ul>
+      <li><strong>An identity is a key.</strong> The key that signs an identity's documents is also its address on the network.</li>
+      <li><strong>Nobody may send without agreement.</strong> Only an identity the recipient has agreed to, by an invitation or an accepted request, gets anything through. Everyone else is refused before a single byte of what they send is read.</li>
+      <li><strong>Only signed copies travel.</strong> What leaves is a frozen, signed version of the document, carried over an end-to-end encrypted connection and checked again on arrival.</li>
+    </ul>
+    <p>To find each other across home and office networks, two computers use a public discovery and relay service. That service can see that two network addresses talked, and when, but it cannot read what they exchanged. The sections below explain each part and its limits.</p>
+  </section>
+
+  <section>
+    <h2>Identities and addresses</h2>
+    <p>Each Papyrus identity owns an Ed25519 key pair created on this computer; its public key, shown as a 64-character fingerprint, is how the identity is recognised. Papyrus uses the open-source iroh networking library, and the same key serves as the identity's iroh endpoint. The endpoint's public key is therefore identical to the key that signs the identity's documents, and a recipient who checks a signature knows exactly which network identity made it.</p>
+    <p>A person may keep several identities on one computer. Each has its own people, its own inbox and its own permissions, and a document received by one identity is stored only in that identity's library. The identity in use always receives while Papyrus runs. Another identity receives in the background only if its <strong>Keep receiving when not active</strong> setting is on; it is off for every new identity, and an identity with it off is unreachable, exactly as if Papyrus were closed.</p>
+    <p>The names shown for people, such as "Ana" or "Jonas", are labels kept on this computer. They are never proof that a key belongs to a particular person or organisation, and changing one tells nobody else.</p>
+  </section>
+
+  <section>
+    <h2>Who may send to you</h2>
+    <p>A signed document is made to travel: it is forwarded, downloaded and passed on, and every copy names its signer's key. Holding one must not be permission to write to its author. Papyrus therefore separates reading from sending: an identity may deliver to you only if you have agreed to it on this computer.</p>
+    <p>Every incoming connection is decided immediately after the encrypted handshake has authenticated the remote identity, and before any byte of its payload is read. The decision follows a fixed order:</p>
+    <ol>
+      <li>If the identity is on this identity's block list, the connection is refused.</li>
+      <li>If the identity holds this identity's consent, it is admitted.</li>
+      <li>If the connection only presents an invitation or a connection request, it is handled by the rules for those, described below.</li>
+      <li>Anything else is refused.</li>
+    </ol>
+    <p>A refusal is the same short, content-free answer whether the sender is blocked or simply unknown, so a refused sender cannot tell which. A refused connection writes nothing: no document, no inbox row, no review, no request, no record of the sender and no notice to the user. Receiving a document never creates or widens a relationship by itself.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="peer-to-peer-fig1-title" viewBox="0 0 640 300" width="100%">
+        <title id="peer-to-peer-fig1-title">The order in which Papyrus admits or refuses an incoming connection, before reading any of its payload</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <g stroke="currentColor" stroke-width="1.2">
+            <rect x="20" y="20" width="250" height="44" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="20" y="88" width="250" height="40" rx="6" fill="none" />
+            <rect x="20" y="152" width="250" height="40" rx="6" fill="none" />
+            <rect x="20" y="216" width="250" height="40" rx="6" fill="none" />
+            <rect x="380" y="88" width="240" height="40" rx="6" fill="none" stroke-dasharray="5 4" />
+            <rect x="380" y="152" width="240" height="40" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="380" y="216" width="240" height="56" rx="6" fill="none" />
+            <line x1="145" y1="64" x2="145" y2="84" />
+            <line x1="145" y1="128" x2="145" y2="148" />
+            <line x1="145" y1="192" x2="145" y2="212" />
+            <line x1="270" y1="108" x2="376" y2="108" />
+            <line x1="270" y1="172" x2="376" y2="172" />
+            <line x1="270" y1="236" x2="376" y2="236" />
+            <line x1="145" y1="256" x2="145" y2="282" />
+            <line x1="145" y1="282" x2="330" y2="282" />
+            <line x1="330" y1="282" x2="330" y2="108" />
+          </g>
+          <g stroke="none">
+            <path d="M141 84 L145 88 L149 84 Z" />
+            <path d="M141 148 L145 152 L149 148 Z" />
+            <path d="M141 212 L145 216 L149 212 Z" />
+            <path d="M376 104 L380 108 L376 112 Z" />
+            <path d="M376 168 L380 172 L376 176 Z" />
+            <path d="M376 232 L380 236 L376 240 Z" />
+          </g>
+          <text x="32" y="38" font-weight="600">Connection arrives</text>
+          <text x="32" y="55">remote key proven by the handshake</text>
+          <text x="32" y="112">1. On the block list?</text>
+          <text x="32" y="176">2. Holds your consent?</text>
+          <text x="32" y="240">3. Only an invitation or request?</text>
+          <text x="284" y="102">yes</text>
+          <text x="284" y="166">yes</text>
+          <text x="284" y="230">yes</text>
+          <text x="152" y="276">no: 4.</text>
+          <text x="392" y="106" font-weight="600">Refused</text>
+          <text x="392" y="121">same answer, nothing written</text>
+          <text x="392" y="170" font-weight="600">Admitted</text>
+          <text x="392" y="185">then the content is checked</text>
+          <text x="392" y="236" font-weight="600">Invitation or request rules</text>
+          <text x="392" y="252">single use, expiry, off by default;</text>
+          <text x="392" y="266">otherwise refused the same way</text>
+        </g>
+      </svg>
+      <figcaption>Blocking is checked first, so no sequence of actions can leave a blocked identity admitted.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Invitations</h2>
+    <p>The usual way to connect is an invitation. In <strong>People</strong>, one person chooses <strong>Invite someone</strong> and then <strong>Create invitation</strong>. The invitation is a short piece of text signed by the inviting identity. It carries a random invitation id, the inviter's fingerprint and network endpoint, the time it was issued, an absolute expiry, and the name the inviter uses for themselves. The inviter chooses how long it lasts: 1, 7 or 30 days.</p>
+    <p>Papyrus does not send the invitation. It composes a message, and the inviter passes it on through a channel the two already trust, with <strong>Write the email</strong>, which opens their own mail program, or <strong>Copy the message</strong>. An invitation is never placed inside a published document, because a document is made to be forwarded and an invitation inside it would grant permission to everyone holding a copy.</p>
+    <p>The other person chooses <strong>Accept invite</strong>, pastes the text and chooses <strong>Accept</strong>. Their Papyrus presents the invitation to the inviter's Papyrus, which admits it only if the signature is its own, the invitation has not been used, has not expired and has not been withdrawn, and the person accepting is not blocked. On success it marks the invitation used and records consent for that identity. Accepting also grants consent in the other direction on the accepting side, so one exchange connects both ways, and both see the other as <strong>Connected</strong>.</p>
+    <p>An invitation works once. A second use, by anyone, is refused, and concurrent attempts resolve so that at most one succeeds. It stops working at its expiry without anyone doing anything, and until it is used the inviter can withdraw it with <strong>Take back invitation</strong>. The suggested name in an invitation is only a suggestion: it fills an editable field and is never shown as verified.</p>
+  </section>
+
+  <section>
+    <h2>Connection requests</h2>
+    <p>People who publish for readers they have never met can let those readers ask to connect. The <strong>Allow connection requests</strong> setting belongs to one identity and is off until the person turns it on. While it is on, an identity that is neither connected nor blocked may send one request with an optional short note. A request can never carry a document, a review or an attachment.</p>
+    <p>Each requesting identity holds at most one pending request, and the total number of pending requests is bounded, so repeated attempts cannot flood the list. Nothing is approved automatically. The person accepts, declines or blocks each request, and the note is shown as plain, untrusted text.</p>
+  </section>
+
+  <section>
+    <h2>Changing your mind</h2>
+    <p>Each connected person has controls in <strong>People</strong>. <strong>Receive</strong> pauses or resumes that person's deliveries without removing the connection. <strong>Send</strong> stops or resumes sending from this side only. <strong>Block</strong> records the identity on this identity's block list and, in the same step, ends its consent, discards any pending request from it and makes any unused invitation it holds useless. A blocked identity is not told.</p>
+    <p>None of these actions deletes what has already arrived: documents, reviews and the record of what was sent stay where they are. Unblocking restores nothing by itself; the person is a stranger again until a new invitation or request is accepted. All of these decisions are made on this computer and need no agreement from the other side.</p>
+  </section>
+
+  <section>
+    <h2>The encrypted connection, relays and discovery</h2>
+    <p>Papyrus connects two identities with iroh, which carries traffic over QUIC with TLS 1.3 encryption. Both ends prove their keys during the handshake, so each side knows exactly which identity it is talking to, and the connection is end-to-end encrypted between the two computers. Papyrus runs three narrow protocols over such connections, one for signed documents, one for review comments and one for invitations and connection requests, each with a strict size limit.</p>
+    <p>Most computers sit behind a router that does not accept incoming connections, so two of them need help to find each other. Papyrus uses the public discovery and relay service of n0, the company that develops iroh; Papyrus operates neither. Discovery works like this: while an identity can receive, its Papyrus publishes a small record, signed by the identity's key, that says which relay server it can be reached through. The default record names only that relay, not the computer's own network address. When one Papyrus wants to reach another, it looks up that record, makes first contact through the relay, and then tries to establish a direct connection between the two computers. When a direct path cannot be made, traffic continues through the relay.</p>
+    <p>A relay only forwards encrypted packets. It cannot read a document, a comment or an invitation, whether the connection is direct or relayed. What the discovery and relay services can observe is connection metadata: the public keys of the identities involved, which, as above, are also the keys that sign their documents; the network addresses that connect to the relay; when connections happen; and how much encrypted data flows. A reviewer should treat that metadata as visible to n0 when Papyrus shares documents.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="peer-to-peer-fig2-title" viewBox="0 0 640 290" width="100%">
+        <title id="peer-to-peer-fig2-title">Two computers behind routers, the public discovery service and relay that help them meet, and the direct encrypted path between them</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <g stroke="currentColor" stroke-width="1.2">
+            <rect x="20" y="170" width="150" height="70" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="470" y="170" width="150" height="70" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="60" y="20" width="200" height="56" rx="6" fill="none" />
+            <rect x="380" y="20" width="200" height="56" rx="6" fill="none" />
+            <line x1="120" y1="170" x2="140" y2="80" stroke-dasharray="3 3" />
+            <line x1="520" y1="170" x2="500" y2="80" stroke-dasharray="3 3" />
+            <line x1="150" y1="170" x2="400" y2="80" />
+            <line x1="490" y1="170" x2="420" y2="80" />
+            <line x1="170" y1="215" x2="470" y2="215" stroke-width="2.4" />
+          </g>
+          <text x="72" y="42" font-weight="600">Discovery (n0)</text>
+          <text x="72" y="60">endpoint key → its relay</text>
+          <text x="392" y="42" font-weight="600">Relay (n0)</text>
+          <text x="392" y="60">forwards ciphertext only</text>
+          <text x="32" y="194" font-weight="600">Author's Papyrus</text>
+          <text x="32" y="212">behind a router</text>
+          <text x="32" y="230" fill-opacity="0.75">key = network address</text>
+          <text x="482" y="194" font-weight="600">Recipient's Papyrus</text>
+          <text x="482" y="212">behind a router</text>
+          <text x="482" y="230" fill-opacity="0.75">key = network address</text>
+          <text x="214" y="207" font-weight="600">direct QUIC, TLS 1.3</text>
+          <text x="214" y="234">end-to-end encrypted</text>
+          <text x="170" y="120" fill-opacity="0.85">publish and look up</text>
+          <text x="330" y="140" fill-opacity="0.85">first contact; fallback</text>
+          <text x="20" y="272">Visible to n0: identity keys, network addresses, timing, amount of encrypted data. Never content.</text>
+        </g>
+      </svg>
+      <figcaption>The direct path is the goal; the relay carries traffic only when a direct path cannot be made, and it carries ciphertext.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Sending a document</h2>
+    <p>The author opens a document, chooses <strong>Share this document</strong> and turns on each person who should get it. Only people with a working connection can be chosen; a person whose connection cannot carry a delivery stays visible with the reason and a way to fix it in People. Before anything leaves, Papyrus signs the document: it freezes one signed, immutable version, as the paper on versions and provenance describes. Every recipient of that send gets those same frozen bytes, even if the author keeps writing.</p>
+    <p>Papyrus then records one delivery for each recipient on this computer before it tries to connect. Each delivery runs on its own, so one person being offline does not hold up the others. A recipient's Papyrus must be running to receive. If it cannot be reached, the delivery shows <strong>Still trying</strong> and is retried after 15 seconds, then 30, 60 and 120 seconds, and then every five minutes, until it is delivered or the author cancels it. Pending deliveries survive closing Papyrus and switching identity. When Papyrus has no way to reach a person at all, the delivery says <strong>Papyrus does not know how to reach them.</strong> and does not retry.</p>
+    <p>Delivery is direct and online. Papyrus does not hand the document to a third party to hold until the recipient comes online; the document waits on the author's computer instead. Sending the same signed version to the same person again does not add a second entry under <strong>Sent</strong>.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="peer-to-peer-fig3-title" viewBox="0 0 640 220" width="100%">
+        <title id="peer-to-peer-fig3-title">The path of a delivery from the author's signed version through the outgoing queue and the encrypted connection to the recipient's checks and inbox</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <text x="20" y="20" font-weight="600">Author's computer</text>
+          <text x="340" y="20" font-weight="600">Recipient's computer</text>
+          <line x1="320" y1="10" x2="320" y2="210" stroke="currentColor" stroke-dasharray="4 4" />
+          <g stroke="currentColor" stroke-width="1.2">
+            <rect x="20" y="34" width="130" height="50" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="170" y="34" width="130" height="50" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="340" y="34" width="130" height="50" rx="6" fill="none" />
+            <rect x="490" y="34" width="130" height="50" rx="6" fill="none" />
+            <rect x="340" y="120" width="130" height="50" rx="6" fill="none" />
+            <rect x="490" y="120" width="130" height="50" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <line x1="150" y1="59" x2="166" y2="59" />
+            <line x1="300" y1="59" x2="336" y2="59" stroke-width="2.4" />
+            <line x1="470" y1="59" x2="486" y2="59" />
+            <line x1="555" y1="84" x2="555" y2="98" />
+            <line x1="555" y1="98" x2="405" y2="98" />
+            <line x1="405" y1="98" x2="405" y2="116" />
+            <line x1="470" y1="145" x2="486" y2="145" />
+          </g>
+          <g stroke="none">
+            <path d="M166 55 L170 59 L166 63 Z" />
+            <path d="M332 55 L336 59 L332 63 Z" />
+            <path d="M482 55 L486 59 L482 63 Z" />
+            <path d="M401 116 L405 120 L409 116 Z" />
+            <path d="M482 141 L486 145 L482 149 Z" />
+          </g>
+          <text x="30" y="56">Freeze and sign</text>
+          <text x="30" y="73">one version</text>
+          <text x="180" y="56">One delivery per</text>
+          <text x="180" y="73">person; retries</text>
+          <text x="350" y="56">Consent check</text>
+          <text x="350" y="73">before reading</text>
+          <text x="500" y="56">Size limit, then</text>
+          <text x="500" y="73">signature check</text>
+          <text x="350" y="142">Signer and sender</text>
+          <text x="350" y="159">rules; store</text>
+          <text x="500" y="142">Inbox: Open</text>
+          <text x="500" y="159">or Reject</text>
+          <text x="20" y="200" fill-opacity="0.85">Any failed check: a refusal to the sender, nothing stored on the recipient's computer.</text>
+        </g>
+      </svg>
+      <figcaption>The document that arrives is byte for byte the version the author signed.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>When a document arrives</h2>
+    <p>The receiving Papyrus first applies the consent check above. For an admitted connection it accepts at most 64 MiB, checks the signature of the file as described in the provenance paper, and requires the network endpoint named inside the signed file to belong to the same key that signed it. A connected person may also pass on another author's signed document unchanged; it is still checked in full and still attributed to the key that signed it, and a document whose signer is blocked is refused. Any failed check returns a refusal and stores nothing.</p>
+    <p>A verified document waits under <strong>Sharing</strong>, in <strong>Inbox</strong>, with its name, sender, version, size and signer. It does not enter the library until the person decides. <strong>Open</strong> first asks which folder it goes into, with <strong>Save in folder</strong>, and then imports it; <strong>Reject</strong> removes it from the Inbox and adds nothing. Several versions of the same document from the same signer appear as one row showing the latest, and every earlier version stays available.</p>
+    <p>Received documents are untrusted input. Papyrus never serves a received file as a page of its own application; it shows a received document only inside a sandboxed view that is isolated from Papyrus itself. Once opened, a received document is immutable: it cannot be typed into, renamed or changed by the assistant. To work on its content, the person chooses <strong>Create editable clone</strong>.</p>
+  </section>
+
+  <section>
+    <h2>Review comments</h2>
+    <p>A recipient cannot change a received document, but they can comment on it. They choose a passage, write a comment and save it. Comments are private to their computer until the recipient chooses <strong>Share comments</strong> and then <strong>Share review</strong>, which sends every comment not yet shared in one review.</p>
+    <p>A review is a signed package. It names the exact version it was written against, by signer, document id, version and content hash, and each comment names its passage by the passage's durable anchor and a digest of the passage's text as it was read. The commenter signs the whole package with their identity's key. It travels over the same kind of encrypted connection, to the key that signed the document, never to a name. The author's Papyrus accepts it only from an identity it has agreed to, only if the signature belongs to the connected identity, and only if it holds the exact signed version the review refers to.</p>
+    <p>The author finds reviews under <strong>Sharing</strong>, in <strong>Reviews</strong>. Opening a review shows the comments beside the author's own editable document. Each comment says whether its passage is still as the commenter read it, with <strong>On this passage</strong> or <strong>Passage has changed</strong>, and a comment whose passage was removed is still shown with what the commenter saw. <strong>Address</strong> prepares a request to the assistant that quotes the comment, and <strong>Acknowledge</strong> marks it as needing no change. Comments never change a document by themselves.</p>
+  </section>
+
+  <section>
+    <h2>What recipients may fill in</h2>
+    <p>Sometimes an author wants recipients to fill something in: a name, a date, an answer. With <strong>Recipient view</strong> switched on, the author sees the document as recipients will get it and chooses <strong>Open for recipients</strong> or <strong>Lock for recipients</strong> for individual parts. These choices are marks stored in the document itself, so they are part of the signed version and a recipient cannot add, move or remove one without breaking the signature.</p>
+    <p>A recipient can type only into the parts the author opened. What they enter is stored beside the document on their own computer, never in the signed file, and it is never sent, mailed or downloaded with the document. <strong>Clear my entries</strong> removes it and shows the document exactly as signed again. When a newer version arrives, entries for parts that are still open carry over.</p>
+  </section>
+
+  <section>
+    <h2>What remains with the organisation</h2>
+    <ul>
+      <li>Deciding whether the connection metadata that the public discovery and relay service can observe is acceptable for its use, and recording that decision.</li>
+      <li>Passing invitations only through channels it trusts, and confirming once, by a separate channel, which fingerprint belongs to which correspondent.</li>
+      <li>Treating received documents and review notes as untrusted input, even from connected people, since a valid signature says nothing about whether the content is correct or safe.</li>
+      <li>Keeping identity backups and recovery codes safe, because connections are tied to an identity's key.</li>
+      <li>Remembering that a recipient keeps every version they received; a later version does not withdraw an earlier one.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Not yet in Papyrus</h2>
+    <p>Choosing another discovery and relay provider, or running one's own so that connection metadata stays inside an organisation, is foreseen in Papyrus's requirements but cannot be configured in this release. Holding encrypted deliveries for a recipient who is offline is likewise not available: delivery still needs both computers to be running at the same time.</p>
+  </section>
+</article>

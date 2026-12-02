@@ -1,0 +1,52 @@
+<article data-papyrus-bundled-guide="tutorial-web-search-v1">
+  <header>
+    <p><strong>Papyrus tutorial</strong></p>
+    <h1>Let the assistant look things up on the web</h1>
+    <p>Opening hours, a current price, last week's news: some answers are not in your documents. Models from four companies can search the web while they answer. You decide, company by company, whether they may.</p>
+  </header>
+
+  <section>
+    <h2>1. Find the switches</h2>
+    <ol>
+      <li>Choose <strong>Settings</strong> at the bottom of the rail on the left.</li>
+      <li>Choose <strong>Model providers</strong> in the list.</li>
+      <li>Scroll to the heading <strong>Web search</strong>.</li>
+    </ol>
+    <p>There is one switch for each company whose models can search: <strong>OpenAI</strong>, <strong>Anthropic</strong>, <strong>Google Gemini</strong> and <strong>xAI</strong>. All four are on when you start.</p>
+    <figure style="margin:1.5rem 0"><img src="{{IMG:web-search-switches}}" alt="The section Web search in Settings with one switch each for OpenAI, Anthropic, Google Gemini and xAI; the switch for xAI is off" style="display:block;width:100%;height:auto;border-radius:12px;border:1px solid #d9d4c7"><figcaption>One switch per company. Here xAI may not search the web; the other three may.</figcaption></figure>
+  </section>
+
+  <section>
+    <h2>2. Decide for each company</h2>
+    <p>Each switch takes effect as soon as you change it. There is nothing to save.</p>
+    <ul>
+      <li>On: that company's models may search the web when a request calls for it. They use the company's own search.</li>
+      <li>Off: that company's models cannot use the web at all. They answer from what they know, from your document and from the sources you attached.</li>
+    </ul>
+    <p>The switches apply to every document and every identity on this computer. They are not a setting of one conversation.</p>
+  </section>
+
+  <section>
+    <h2>3. See it in the model list</h2>
+    <p>Open a document and choose the model name at the top of its conversation. A model that may search carries <strong>Can search the web</strong> in its line. For a company whose switch is off, those words are gone.</p>
+    <figure style="margin:1.5rem 0"><img src="{{IMG:web-search-list}}" alt="The model list: OpenAI and Anthropic carry the words Can search the web, xAI does not, and the local model Gemma 4 31B does not either" style="display:block;width:100%;height:auto;border-radius:12px;border:1px solid #d9d4c7"><figcaption>The model list after the change. xAI no longer says it can search the web.</figcaption></figure>
+    <p>If the list still shows the old words right after you changed a switch, it catches up the next time you open Papyrus.</p>
+    <p>To have something looked up, choose a model that can search and simply ask. For example: <em>Find the opening hours of the Lisbon tram museum and add them to day two.</em></p>
+  </section>
+
+  <section>
+    <h2>What leaves this computer</h2>
+    <p>A model at a company already receives your request and the parts of the document it needs. With web search on, that company also runs searches for the request. What it looks up is decided by the model from your request, so words from your request can end up in a search.</p>
+    <p>With the switch off, no search is run for that company's models.</p>
+  </section>
+
+  <section>
+    <h2>Good to know</h2>
+    <ul>
+      <li>Models that run on this computer do not search the web. Their line in the model list never says <strong>Can search the web</strong>.</li>
+      <li>Turn a switch off when you work on something confidential with a company model and want to be sure nothing is looked up.</li>
+      <li>An answer that used the web is still an answer to check. Ask for the source if a figure matters.</li>
+    </ul>
+    <p>Next: <em>Speak instead of typing</em>.</p>
+  </section>
+</article>

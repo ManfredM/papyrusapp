@@ -1,0 +1,4790 @@
+{
+ "components": [
+  {
+   "id": "agent-plugins-schemas",
+   "license": "Apache-2.0",
+   "name": "Agent Plugins schemas",
+   "purpose": "Checks that plugins you install are well formed.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://agent-plugins.org"
+  },
+  {
+   "id": "flux2-klein-4b",
+   "license": "Apache-2.0",
+   "name": "FLUX.2 Klein 4B",
+   "purpose": "The AI illustration model that creates and revises pictures on your computer. Downloaded only when you use it.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B"
+  },
+  {
+   "id": "gemma-4",
+   "license": "Apache-2.0",
+   "name": "Gemma 4",
+   "purpose": "The AI model that writes with you on your Mac. Downloaded only when you choose it.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://ai.google.dev/gemma"
+  },
+  {
+   "id": "ggml",
+   "license": "MIT",
+   "name": "ggml",
+   "purpose": "The computing engine underneath the local AI models.",
+   "textKey": "third_party/llama.cpp/LICENSE",
+   "url": "https://github.com/ggml-org/ggml"
+  },
+  {
+   "id": "inkling-2-mini",
+   "license": "Apache-2.0",
+   "name": "Inkling 2 Mini",
+   "purpose": "An AI model for writing on your Mac that can keep very long documents in view. Downloaded only when you choose it.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini"
+  },
+  {
+   "id": "llama-cpp",
+   "license": "MIT",
+   "name": "llama.cpp",
+   "purpose": "Runs AI models on your Mac so your writing stays on your computer.",
+   "textKey": "third_party/llama.cpp/LICENSE",
+   "url": "https://github.com/ggml-org/llama.cpp"
+  },
+  {
+   "id": "material-symbols",
+   "license": "Apache-2.0",
+   "name": "Material Symbols",
+   "purpose": "The icons you see throughout Papyrus.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://github.com/google/material-design-icons"
+  },
+  {
+   "id": "merriweather-sans",
+   "license": "OFL-1.1",
+   "name": "Merriweather Sans",
+   "purpose": "The typeface of the Blue color scheme.",
+   "textKey": "LICENSES/OFL-1.1-Merriweather-Sans.txt",
+   "url": "https://github.com/SorkinType/Merriweather-Sans"
+  },
+  {
+   "id": "muse-glimmer",
+   "license": "Apache-2.0",
+   "name": "Muse Glimmer",
+   "purpose": "Another AI model for writing on your Mac. Downloaded only when you choose it.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF"
+  },
+  {
+   "id": "nemo-speech-cpp",
+   "license": "Apache-2.0",
+   "name": "NeMo-Speech.cpp",
+   "purpose": "Runs the speaker-recognition model on your Mac.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://github.com/NVIDIA/NeMo-Speech.cpp"
+  },
+  {
+   "id": "nemotron-diarization",
+   "license": "OpenMDW-1.1",
+   "name": "NVIDIA Nemotron 3 Diarization",
+   "purpose": "Tells speakers apart when Papyrus listens to a conversation.",
+   "textKey": "docs/nemotron-model-license.txt",
+   "url": "https://huggingface.co/nvidia/Nemotron-3-Diarization"
+  },
+  {
+   "id": "papyrus-shield",
+   "license": "Apache-2.0",
+   "name": "Papyrus privacy model (based on Qwen3 0.6B)",
+   "purpose": "Finds personal details on this computer before you chat with an online model. Downloaded only when you turn on Replace personal details before sending.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://huggingface.co/Qwen/Qwen3-0.6B"
+  },
+  {
+   "id": "prism-llama-cpp",
+   "license": "MIT",
+   "name": "PrismML llama.cpp",
+   "purpose": "Runs the Bonsai 2 model on Macs with Apple Silicon.",
+   "textKey": "LICENSES/Prism-llama.cpp-MIT.txt",
+   "url": "https://github.com/PrismML-Eng/llama.cpp"
+  },
+  {
+   "id": "qwen3-4b",
+   "license": "Apache-2.0",
+   "name": "Qwen3 4B",
+   "purpose": "Reads your illustration description for FLUX.2 Klein 4B on your computer. Downloaded with it on first use.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://huggingface.co/Qwen/Qwen3-4B"
+  },
+  {
+   "id": "sentencepiece",
+   "license": "Apache-2.0",
+   "name": "SentencePiece",
+   "purpose": "Splits text into pieces the speaker-recognition model understands.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://github.com/google/sentencepiece"
+  },
+  {
+   "id": "silero-vad",
+   "license": "MIT",
+   "name": "Silero VAD",
+   "purpose": "Notices when someone is speaking, so a fan or a quiet room is not taken for your voice.",
+   "textKey": "LICENSES/Silero-VAD-MIT.txt",
+   "url": "https://github.com/snakers4/silero-vad"
+  },
+  {
+   "id": "sparkle",
+   "license": "Sparkle license (MIT-style, with bundled notices)",
+   "name": "Sparkle",
+   "purpose": "Checks for Papyrus updates and installs them.",
+   "textKey": "LICENSES/Sparkle-2.9.4.txt",
+   "url": "https://sparkle-project.org"
+  },
+  {
+   "id": "stable-diffusion-cpp",
+   "license": "MIT",
+   "name": "stable-diffusion.cpp",
+   "purpose": "Generates document illustrations on your computer when you choose Local (FLUX.2 Klein 4B).",
+   "textKey": "LICENSES/stable-diffusion.cpp-MIT.txt",
+   "url": "https://github.com/leejet/stable-diffusion.cpp"
+  },
+  {
+   "id": "bonsai-2",
+   "license": "Apache-2.0",
+   "name": "Ternary Bonsai 2",
+   "purpose": "A smaller AI model for writing on your Mac. Downloaded only when you choose it.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf"
+  },
+  {
+   "id": "voxtral",
+   "license": "Apache-2.0",
+   "name": "Voxtral Mini",
+   "purpose": "Turns your speech into text when you dictate or listen. Downloaded when you first use it.",
+   "textKey": "LICENSES/Apache-2.0.txt",
+   "url": "https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602"
+  }
+ ],
+ "libraries": [
+  {
+   "license": "0BSD OR MIT OR Apache-2.0",
+   "name": "adler2",
+   "version": "2.0.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "aead",
+   "version": "0.5.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "aead",
+   "version": "0.6.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "aes",
+   "version": "0.8.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "aes",
+   "version": "0.9.4"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "aes-gcm",
+   "version": "0.10.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "aes-gcm",
+   "version": "0.11.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ahash",
+   "version": "0.8.14"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "aho-corasick",
+   "version": "1.1.5"
+  },
+  {
+   "license": "MIT",
+   "name": "akin",
+   "version": "0.4.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "aligned",
+   "version": "0.4.3"
+  },
+  {
+   "license": "MIT",
+   "name": "aligned-vec",
+   "version": "0.6.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "allocator-api2",
+   "version": "0.2.21"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "android_system_properties",
+   "version": "0.1.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "annotate-snippets",
+   "version": "0.12.18"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "anstream",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "anstyle",
+   "version": "1.0.14"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "anstyle-parse",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "anstyle-query",
+   "version": "1.1.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "anstyle-wincon",
+   "version": "3.0.11"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "anyhow",
+   "version": "1.0.105"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "apodize",
+   "version": "1.0.0"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "approx",
+   "version": "0.5.1"
+  },
+  {
+   "license": "Apache-2.0 WITH LLVM-exception",
+   "name": "ar_archive_writer",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "arbitrary",
+   "version": "1.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "arc-swap",
+   "version": "1.9.5"
+  },
+  {
+   "license": "MIT",
+   "name": "arg_enum_proc_macro",
+   "version": "0.3.4"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "arraydeque",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "arrayvec",
+   "version": "0.7.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "as-any",
+   "version": "0.3.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "as-slice",
+   "version": "0.2.1"
+  },
+  {
+   "license": "MIT",
+   "name": "async-stream",
+   "version": "0.3.6"
+  },
+  {
+   "license": "MIT",
+   "name": "async-stream-impl",
+   "version": "0.3.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "async-trait",
+   "version": "0.1.92"
+  },
+  {
+   "license": "Unlicense",
+   "name": "async_io_stream",
+   "version": "0.3.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "atomic-waker",
+   "version": "1.1.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "attribute-derive",
+   "version": "0.11.0"
+  },
+  {
+   "license": "MIT",
+   "name": "attribute-derive-macro",
+   "version": "0.11.0"
+  },
+  {
+   "license": "0BSD OR Apache-2.0",
+   "name": "audio-codec-algorithms",
+   "version": "0.8.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "audioadapter",
+   "version": "5.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "audioadapter-buffers",
+   "version": "5.2.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "audioadapter-sample",
+   "version": "5.2.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "autocfg",
+   "version": "1.5.1"
+  },
+  {
+   "license": "MIT",
+   "name": "av-scenechange",
+   "version": "0.14.1"
+  },
+  {
+   "license": "BSD-2-Clause",
+   "name": "av1-grain",
+   "version": "0.2.5"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "avif-serialize",
+   "version": "0.8.9"
+  },
+  {
+   "license": "ISC AND (Apache-2.0 OR ISC)",
+   "name": "aws-lc-rs",
+   "version": "1.19.0"
+  },
+  {
+   "license": "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+   "name": "aws-lc-sys",
+   "version": "0.47.0"
+  },
+  {
+   "license": "MIT",
+   "name": "axum",
+   "version": "0.8.9"
+  },
+  {
+   "license": "MIT",
+   "name": "axum-core",
+   "version": "0.5.6"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "backon",
+   "version": "1.6.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "base16ct",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "base64",
+   "version": "0.13.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "base64",
+   "version": "0.22.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "base64",
+   "version": "0.23.1"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "base64ct",
+   "version": "1.8.3"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "bit-set",
+   "version": "0.5.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "bit-set",
+   "version": "0.8.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "bit-vec",
+   "version": "0.6.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "bit-vec",
+   "version": "0.8.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "bit_field",
+   "version": "0.10.4"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "bitflags",
+   "version": "1.3.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "bitflags",
+   "version": "2.13.2"
+  },
+  {
+   "license": "MIT",
+   "name": "bitpacking",
+   "version": "0.9.3"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "bitstream-io",
+   "version": "4.10.0"
+  },
+  {
+   "license": "MIT",
+   "name": "bitvec",
+   "version": "1.1.1"
+  },
+  {
+   "license": "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception",
+   "name": "blake3",
+   "version": "1.8.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "block-buffer",
+   "version": "0.10.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "block-buffer",
+   "version": "0.12.1"
+  },
+  {
+   "license": "MIT",
+   "name": "block2",
+   "version": "0.6.2"
+  },
+  {
+   "license": "MIT",
+   "name": "bm25",
+   "version": "2.3.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "bon",
+   "version": "3.10.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "bon-macros",
+   "version": "3.10.3"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "bs58",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "bstr",
+   "version": "1.14.0"
+  },
+  {
+   "license": "MIT",
+   "name": "built",
+   "version": "0.8.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "bumpalo",
+   "version": "3.20.4"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "bytecount",
+   "version": "0.6.9"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "bytemuck",
+   "version": "1.25.2"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "bytemuck_derive",
+   "version": "1.12.1"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "byteorder",
+   "version": "1.5.0"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "byteorder-lite",
+   "version": "0.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "bytes",
+   "version": "1.12.2"
+  },
+  {
+   "license": "MIT",
+   "name": "cached",
+   "version": "0.56.0"
+  },
+  {
+   "license": "MIT",
+   "name": "cached_proc_macro",
+   "version": "0.25.0"
+  },
+  {
+   "license": "MIT",
+   "name": "cached_proc_macro_types",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "candle-core",
+   "version": "0.11.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "candle-nn",
+   "version": "0.11.0"
+  },
+  {
+   "license": "MIT",
+   "name": "castaway",
+   "version": "0.2.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cc",
+   "version": "1.11.3"
+  },
+  {
+   "license": "MIT",
+   "name": "census",
+   "version": "0.4.2"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "cesu8",
+   "version": "1.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cfg-if",
+   "version": "1.0.5"
+  },
+  {
+   "license": "MIT",
+   "name": "cfg_aliases",
+   "version": "0.2.2"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "cfgrammar",
+   "version": "0.14.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "chacha20",
+   "version": "0.10.2"
+  },
+  {
+   "license": "MIT",
+   "name": "char_str",
+   "version": "0.0.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "chrono",
+   "version": "0.4.45"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cipher",
+   "version": "0.4.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cipher",
+   "version": "0.5.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "clap",
+   "version": "4.6.10"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "clap_builder",
+   "version": "4.6.10"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "clap_derive",
+   "version": "4.6.9"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "clap_lex",
+   "version": "1.1.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cmake",
+   "version": "0.1.58"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "cmov",
+   "version": "0.5.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cobs",
+   "version": "0.3.0"
+  },
+  {
+   "license": "MIT",
+   "name": "collection_literals",
+   "version": "1.0.3"
+  },
+  {
+   "license": "MIT",
+   "name": "color_quant",
+   "version": "1.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "colorchoice",
+   "version": "1.0.5"
+  },
+  {
+   "license": "MIT",
+   "name": "combine",
+   "version": "4.6.9"
+  },
+  {
+   "license": "MIT",
+   "name": "compact_str",
+   "version": "0.10.0"
+  },
+  {
+   "license": "MIT",
+   "name": "compact_str",
+   "version": "0.9.1"
+  },
+  {
+   "license": "MIT",
+   "name": "console",
+   "version": "0.16.6"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "const-oid",
+   "version": "0.10.3"
+  },
+  {
+   "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+   "name": "constant_time_eq",
+   "version": "0.4.2"
+  },
+  {
+   "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+   "name": "constant_time_eq",
+   "version": "0.6.2"
+  },
+  {
+   "license": "MIT",
+   "name": "convert_case",
+   "version": "0.10.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cookie",
+   "version": "0.18.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cookie_store",
+   "version": "0.22.1"
+  },
+  {
+   "license": "MIT",
+   "name": "cordyceps",
+   "version": "0.3.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "core-foundation",
+   "version": "0.10.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "core-foundation",
+   "version": "0.9.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "core-foundation-sys",
+   "version": "0.8.7"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "core_detect",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cpubits",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cpufeatures",
+   "version": "0.2.17"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "cpufeatures",
+   "version": "0.3.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "crc32fast",
+   "version": "1.5.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "crossbeam-channel",
+   "version": "0.5.17"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "crossbeam-deque",
+   "version": "0.8.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "crossbeam-epoch",
+   "version": "0.9.21"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "crossbeam-utils",
+   "version": "0.8.23"
+  },
+  {
+   "license": "MIT",
+   "name": "crossterm",
+   "version": "0.29.0"
+  },
+  {
+   "license": "MIT",
+   "name": "crossterm_winapi",
+   "version": "0.9.1"
+  },
+  {
+   "license": "MIT",
+   "name": "crunchy",
+   "version": "0.2.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "crypto-common",
+   "version": "0.1.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "crypto-common",
+   "version": "0.2.2"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "cssparser",
+   "version": "0.36.0"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "cssparser",
+   "version": "0.38.0"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "cssparser-macros",
+   "version": "0.6.1"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "cssparser-macros",
+   "version": "0.7.1"
+  },
+  {
+   "license": "Unlicense/MIT",
+   "name": "csv",
+   "version": "1.4.0"
+  },
+  {
+   "license": "Unlicense/MIT",
+   "name": "csv-core",
+   "version": "0.1.13"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ctr",
+   "version": "0.10.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ctr",
+   "version": "0.9.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "ctutils",
+   "version": "0.4.8"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "curve25519-dalek",
+   "version": "5.1.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "curve25519-dalek-derive",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT",
+   "name": "darling",
+   "version": "0.11.0"
+  },
+  {
+   "license": "MIT",
+   "name": "darling",
+   "version": "0.20.11"
+  },
+  {
+   "license": "MIT",
+   "name": "darling",
+   "version": "0.23.0"
+  },
+  {
+   "license": "MIT",
+   "name": "darling",
+   "version": "0.24.1"
+  },
+  {
+   "license": "MIT",
+   "name": "darling_core",
+   "version": "0.11.0"
+  },
+  {
+   "license": "MIT",
+   "name": "darling_core",
+   "version": "0.20.11"
+  },
+  {
+   "license": "MIT",
+   "name": "darling_core",
+   "version": "0.23.0"
+  },
+  {
+   "license": "MIT",
+   "name": "darling_core",
+   "version": "0.24.1"
+  },
+  {
+   "license": "MIT",
+   "name": "darling_macro",
+   "version": "0.11.0"
+  },
+  {
+   "license": "MIT",
+   "name": "darling_macro",
+   "version": "0.20.11"
+  },
+  {
+   "license": "MIT",
+   "name": "darling_macro",
+   "version": "0.23.0"
+  },
+  {
+   "license": "MIT",
+   "name": "darling_macro",
+   "version": "0.24.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "dary_heap",
+   "version": "0.3.9"
+  },
+  {
+   "license": "MIT",
+   "name": "data-encoding",
+   "version": "2.11.1"
+  },
+  {
+   "license": "MIT",
+   "name": "data-encoding-macro",
+   "version": "0.1.21"
+  },
+  {
+   "license": "MIT",
+   "name": "data-encoding-macro-internal",
+   "version": "0.1.19"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "datasketches",
+   "version": "0.5.0"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "defmac",
+   "version": "0.1.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "der",
+   "version": "0.8.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "deranged",
+   "version": "0.5.9"
+  },
+  {
+   "license": "MIT",
+   "name": "derive-new",
+   "version": "0.7.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "derive_builder",
+   "version": "0.20.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "derive_builder_core",
+   "version": "0.20.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "derive_builder_macro",
+   "version": "0.20.2"
+  },
+  {
+   "license": "MIT",
+   "name": "derive_more",
+   "version": "2.1.1"
+  },
+  {
+   "license": "MIT",
+   "name": "derive_more-impl",
+   "version": "2.1.1"
+  },
+  {
+   "license": "MIT",
+   "name": "derivre",
+   "version": "0.3.13"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "deunicode",
+   "version": "1.6.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "diatomic-waker",
+   "version": "0.2.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "digest",
+   "version": "0.10.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "digest",
+   "version": "0.11.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "dirs",
+   "version": "6.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "dirs-sys",
+   "version": "0.5.0"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "dispatch2",
+   "version": "0.3.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "displaydoc",
+   "version": "0.2.7"
+  },
+  {
+   "license": "MIT",
+   "name": "dlopen2",
+   "version": "0.8.2"
+  },
+  {
+   "license": "0BSD",
+   "name": "doctest-file",
+   "version": "1.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "document-features",
+   "version": "0.2.12"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "downcast-rs",
+   "version": "2.0.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "drop_bomb",
+   "version": "0.1.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "dtoa",
+   "version": "1.0.11"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "dtoa-short",
+   "version": "0.3.5"
+  },
+  {
+   "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+   "name": "dunce",
+   "version": "1.0.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "dyn-clone",
+   "version": "1.0.20"
+  },
+  {
+   "license": "MIT",
+   "name": "dyn-stack",
+   "version": "0.13.2"
+  },
+  {
+   "license": "MIT",
+   "name": "dyn-stack-macros",
+   "version": "0.1.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "ed25519",
+   "version": "3.0.0"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "ed25519-dalek",
+   "version": "3.0.0"
+  },
+  {
+   "license": "ISC",
+   "name": "ego-tree",
+   "version": "0.11.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "either",
+   "version": "1.19.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "embedded-io",
+   "version": "0.4.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "embedded-io",
+   "version": "0.6.1"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "encode_unicode",
+   "version": "1.0.0"
+  },
+  {
+   "license": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+   "name": "encoding_rs",
+   "version": "0.8.44"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "encoding_rs_io",
+   "version": "0.1.8"
+  },
+  {
+   "license": "MIT",
+   "name": "endian-type",
+   "version": "0.2.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "enum-as-inner",
+   "version": "0.6.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "enum-assoc",
+   "version": "1.4.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "enumflags2",
+   "version": "0.7.12"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "enumflags2_derive",
+   "version": "0.7.12"
+  },
+  {
+   "license": "MIT",
+   "name": "equator",
+   "version": "0.4.2"
+  },
+  {
+   "license": "MIT",
+   "name": "equator-macro",
+   "version": "0.4.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "equivalent",
+   "version": "1.0.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "erased-serde",
+   "version": "0.4.11"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "errno",
+   "version": "0.3.15"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "esaxx-rs",
+   "version": "0.1.10"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "exr",
+   "version": "1.74.3"
+  },
+  {
+   "license": "MIT",
+   "name": "extended",
+   "version": "0.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "fancy-regex",
+   "version": "0.13.0"
+  },
+  {
+   "license": "MIT",
+   "name": "fancy-regex",
+   "version": "0.14.0"
+  },
+  {
+   "license": "MIT",
+   "name": "fancy-regex",
+   "version": "0.20.2"
+  },
+  {
+   "license": "zlib-acknowledgement OR MIT",
+   "name": "fastdivide",
+   "version": "0.4.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "fastrand",
+   "version": "2.5.0"
+  },
+  {
+   "license": "MIT",
+   "name": "fax",
+   "version": "0.2.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "fdeflate",
+   "version": "0.3.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0 OR BSD-1-Clause",
+   "name": "fiat-crypto",
+   "version": "0.3.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "find-msvc-tools",
+   "version": "0.1.15"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "fixedbitset",
+   "version": "0.5.9"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "flate2",
+   "version": "1.1.11"
+  },
+  {
+   "license": "MIT",
+   "name": "float8",
+   "version": "0.7.0"
+  },
+  {
+   "license": "Apache-2.0 / MIT",
+   "name": "fnv",
+   "version": "1.0.7"
+  },
+  {
+   "license": "Zlib",
+   "name": "foldhash",
+   "version": "0.1.5"
+  },
+  {
+   "license": "Zlib",
+   "name": "foldhash",
+   "version": "0.2.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "form_urlencoded",
+   "version": "1.2.3"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "frostem",
+   "version": "1.20260821.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "fs4",
+   "version": "0.13.1"
+  },
+  {
+   "license": "MIT",
+   "name": "fs_extra",
+   "version": "1.3.0"
+  },
+  {
+   "license": "MIT",
+   "name": "funty",
+   "version": "2.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures",
+   "version": "0.3.34"
+  },
+  {
+   "license": "MIT",
+   "name": "futures-buffered",
+   "version": "0.2.14"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures-channel",
+   "version": "0.3.34"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures-core",
+   "version": "0.3.34"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures-executor",
+   "version": "0.3.34"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures-io",
+   "version": "0.3.34"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "futures-lite",
+   "version": "2.6.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures-macro",
+   "version": "0.3.34"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures-sink",
+   "version": "0.3.34"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures-task",
+   "version": "0.3.34"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "futures-util",
+   "version": "0.3.34"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "fxhash",
+   "version": "0.2.1"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "galil-seiferas",
+   "version": "0.1.5"
+  },
+  {
+   "license": "MIT",
+   "name": "gemm",
+   "version": "0.19.0"
+  },
+  {
+   "license": "MIT",
+   "name": "gemm-c32",
+   "version": "0.19.0"
+  },
+  {
+   "license": "MIT",
+   "name": "gemm-c64",
+   "version": "0.19.0"
+  },
+  {
+   "license": "MIT",
+   "name": "gemm-common",
+   "version": "0.19.0"
+  },
+  {
+   "license": "MIT",
+   "name": "gemm-f16",
+   "version": "0.19.0"
+  },
+  {
+   "license": "MIT",
+   "name": "gemm-f32",
+   "version": "0.19.0"
+  },
+  {
+   "license": "MIT",
+   "name": "gemm-f64",
+   "version": "0.19.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "generator",
+   "version": "0.8.12"
+  },
+  {
+   "license": "MIT",
+   "name": "generic-array",
+   "version": "0.14.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "get-size-derive2",
+   "version": "0.11.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "get-size2",
+   "version": "0.11.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "getopts",
+   "version": "0.2.24"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "getrandom",
+   "version": "0.2.17"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "getrandom",
+   "version": "0.3.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "getrandom",
+   "version": "0.4.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "ghash",
+   "version": "0.5.1"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "ghash",
+   "version": "0.6.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "gif",
+   "version": "0.14.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "gloo-timers",
+   "version": "0.3.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "granit-parser",
+   "version": "2.2.0"
+  },
+  {
+   "license": "MIT",
+   "name": "h2",
+   "version": "0.4.21"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "half",
+   "version": "2.7.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hashbrown",
+   "version": "0.12.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hashbrown",
+   "version": "0.15.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hashbrown",
+   "version": "0.16.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hashbrown",
+   "version": "0.17.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "heck",
+   "version": "0.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hermit-abi",
+   "version": "0.5.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hex",
+   "version": "0.4.3"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "hf-hub",
+   "version": "0.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hkdf",
+   "version": "0.13.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hmac",
+   "version": "0.13.0"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "hound",
+   "version": "3.5.1"
+  },
+  {
+   "license": "MIT",
+   "name": "html2text",
+   "version": "0.17.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "html5ever",
+   "version": "0.40.1"
+  },
+  {
+   "license": "Apache-2.0 / MIT / MPL-2.0",
+   "name": "htmlescape",
+   "version": "0.3.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "http",
+   "version": "1.5.0"
+  },
+  {
+   "license": "MIT",
+   "name": "http-body",
+   "version": "1.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "http-body-util",
+   "version": "0.1.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "httparse",
+   "version": "1.10.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "httpdate",
+   "version": "1.0.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "hybrid-array",
+   "version": "0.4.15"
+  },
+  {
+   "license": "MIT",
+   "name": "hyper",
+   "version": "1.13.0"
+  },
+  {
+   "license": "Apache-2.0 OR ISC OR MIT",
+   "name": "hyper-rustls",
+   "version": "0.27.10"
+  },
+  {
+   "license": "MIT",
+   "name": "hyper-util",
+   "version": "0.1.21"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "iana-time-zone",
+   "version": "0.1.65"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "iana-time-zone-haiku",
+   "version": "0.1.2"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "icu_collections",
+   "version": "2.4.0"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "icu_locale_core",
+   "version": "2.4.0"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "icu_normalizer",
+   "version": "2.4.0"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "icu_normalizer_data",
+   "version": "2.4.0"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "icu_properties",
+   "version": "2.4.0"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "icu_properties_data",
+   "version": "2.4.0"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "icu_provider",
+   "version": "2.4.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "ident_case",
+   "version": "1.0.1"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "identity-hash",
+   "version": "0.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "idna",
+   "version": "1.1.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "idna_adapter",
+   "version": "1.2.2"
+  },
+  {
+   "license": "MIT",
+   "name": "igd-next",
+   "version": "0.18.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "image",
+   "version": "0.25.10"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "image-webp",
+   "version": "0.2.4"
+  },
+  {
+   "license": "CC0-1.0 OR Apache-2.0",
+   "name": "imgref",
+   "version": "1.12.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "indexmap",
+   "version": "1.9.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "indexmap",
+   "version": "2.14.2"
+  },
+  {
+   "license": "MIT",
+   "name": "indicatif",
+   "version": "0.18.6"
+  },
+  {
+   "license": "BSD-2-Clause",
+   "name": "Inflector",
+   "version": "0.11.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "inout",
+   "version": "0.1.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "inout",
+   "version": "0.2.6"
+  },
+  {
+   "license": "MIT",
+   "name": "interpolate_name",
+   "version": "0.2.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "interpolator",
+   "version": "0.5.0"
+  },
+  {
+   "license": "0BSD OR Apache-2.0",
+   "name": "interprocess",
+   "version": "2.4.9"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "inventory",
+   "version": "0.3.25"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "ipconfig",
+   "version": "0.3.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ipnet",
+   "version": "2.12.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "iroh",
+   "version": "1.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "iroh-base",
+   "version": "1.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "iroh-dns",
+   "version": "1.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "iroh-metrics",
+   "version": "1.0.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "iroh-metrics-derive",
+   "version": "1.0.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "iroh-relay",
+   "version": "1.5.0"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "is-macro",
+   "version": "0.3.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "is_terminal_polyfill",
+   "version": "1.70.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "itertools",
+   "version": "0.14.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "itertools",
+   "version": "0.15.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "itoa",
+   "version": "1.0.19"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff",
+   "version": "0.2.46"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff",
+   "version": "1.0.3"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff-core",
+   "version": "0.1.8"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff-core",
+   "version": "1.0.2"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff-static",
+   "version": "0.2.46"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff-static",
+   "version": "1.0.3"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff-tzdb",
+   "version": "0.1.10"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff-tzdb",
+   "version": "1.0.0"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff-tzdb-platform",
+   "version": "0.1.3"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "jiff-tzdb-platform",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT",
+   "name": "jiter",
+   "version": "0.19.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "jni",
+   "version": "0.21.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "jni",
+   "version": "0.22.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "jni-macros",
+   "version": "0.22.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "jni-sys",
+   "version": "0.3.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "jni-sys",
+   "version": "0.4.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "jni-sys-macros",
+   "version": "0.4.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "jobserver",
+   "version": "0.1.35"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "js-sys",
+   "version": "0.3.107"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "landlock",
+   "version": "0.4.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "lazy_static",
+   "version": "1.5.1"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "lebe",
+   "version": "0.5.3"
+  },
+  {
+   "license": "MIT",
+   "name": "levenshtein_automata",
+   "version": "0.2.1"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "lexical-parse-float",
+   "version": "1.0.6"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "lexical-parse-integer",
+   "version": "1.0.6"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "lexical-util",
+   "version": "1.0.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "libc",
+   "version": "0.2.191"
+  },
+  {
+   "license": "(MIT OR Apache-2.0) AND NCSA",
+   "name": "libfuzzer-sys",
+   "version": "0.4.13"
+  },
+  {
+   "license": "MIT",
+   "name": "libm",
+   "version": "0.2.16"
+  },
+  {
+   "license": "MIT",
+   "name": "libredox",
+   "version": "0.1.25"
+  },
+  {
+   "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+   "name": "linux-raw-sys",
+   "version": "0.12.1"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "litemap",
+   "version": "0.8.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "litrs",
+   "version": "1.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "llguidance",
+   "version": "1.9.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "lock_api",
+   "version": "0.4.14"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "log",
+   "version": "0.4.35"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "lol_html",
+   "version": "3.0.3"
+  },
+  {
+   "license": "MIT",
+   "name": "loom",
+   "version": "0.7.3"
+  },
+  {
+   "license": "MIT",
+   "name": "loop9",
+   "version": "0.1.5"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "lrtable",
+   "version": "0.14.2"
+  },
+  {
+   "license": "MIT",
+   "name": "lru",
+   "version": "0.18.5"
+  },
+  {
+   "license": "MIT",
+   "name": "lru",
+   "version": "0.19.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0 OR Zlib",
+   "name": "lru-slab",
+   "version": "0.1.3"
+  },
+  {
+   "license": "MIT",
+   "name": "lz4_flex",
+   "version": "0.14.2"
+  },
+  {
+   "license": "MIT",
+   "name": "mac-addr",
+   "version": "0.3.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT OR Zlib",
+   "name": "macro_rules_attribute",
+   "version": "0.2.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT OR Zlib",
+   "name": "macro_rules_attribute-proc_macro",
+   "version": "0.2.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "manyhow",
+   "version": "0.14.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "manyhow-macros",
+   "version": "0.14.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "markup5ever",
+   "version": "0.40.0"
+  },
+  {
+   "license": "MIT",
+   "name": "matchers",
+   "version": "0.2.0"
+  },
+  {
+   "license": "MIT AND BSD-3-Clause",
+   "name": "matchit",
+   "version": "0.8.4"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "matrixmultiply",
+   "version": "0.3.11"
+  },
+  {
+   "license": "MIT",
+   "name": "maybe-rayon",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT",
+   "name": "measure_time",
+   "version": "0.9.0"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "memchr",
+   "version": "2.8.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "memmap2",
+   "version": "0.9.12"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "memo-map",
+   "version": "0.3.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "mime",
+   "version": "0.3.18"
+  },
+  {
+   "license": "MIT",
+   "name": "mime_guess",
+   "version": "2.0.5"
+  },
+  {
+   "license": "BlueOak-1.0.0",
+   "name": "minicbor",
+   "version": "2.3.1"
+  },
+  {
+   "license": "BlueOak-1.0.0",
+   "name": "minicbor-serde",
+   "version": "0.7.2"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "minijinja",
+   "version": "2.24.0"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "minijinja-contrib",
+   "version": "2.24.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "minimal-lexical",
+   "version": "0.2.1"
+  },
+  {
+   "license": "MIT OR Zlib OR Apache-2.0",
+   "name": "miniz_oxide",
+   "version": "0.8.9"
+  },
+  {
+   "license": "MIT OR Zlib OR Apache-2.0",
+   "name": "miniz_oxide",
+   "version": "0.9.1"
+  },
+  {
+   "license": "MIT",
+   "name": "mio",
+   "version": "1.2.5"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs-audio",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs-code-exec",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs-core",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs-macros",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs-mcp",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs-quant",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs-sandbox",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "mistralrs-vision",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "monostate",
+   "version": "0.1.18"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "monostate-impl",
+   "version": "0.1.18"
+  },
+  {
+   "license": "MIT AND Python-2.0.1",
+   "name": "monty",
+   "version": "1.7.0"
+  },
+  {
+   "license": "MIT",
+   "name": "monty-alloc",
+   "version": "1.7.0"
+  },
+  {
+   "license": "MIT",
+   "name": "monty-macros",
+   "version": "1.7.0"
+  },
+  {
+   "license": "MIT",
+   "name": "monty-types",
+   "version": "1.7.0"
+  },
+  {
+   "license": "BSD-3-Clause OR Apache-2.0",
+   "name": "moxcms",
+   "version": "0.8.1"
+  },
+  {
+   "license": "MIT",
+   "name": "multer",
+   "version": "3.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "multiversion",
+   "version": "0.8.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "multiversion-macros",
+   "version": "0.8.1"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "multiversion_no_op",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT",
+   "name": "murmurhash32",
+   "version": "0.4.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "n0-dns-resolver",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "n0-error",
+   "version": "1.0.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "n0-error-macros",
+   "version": "1.0.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "n0-future",
+   "version": "0.3.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "n0-watcher",
+   "version": "1.0.1"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "nalgebra",
+   "version": "0.33.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ndk-context",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT",
+   "name": "netdev",
+   "version": "0.47.0"
+  },
+  {
+   "license": "MIT",
+   "name": "netlink-packet-core",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "netlink-packet-route",
+   "version": "0.33.0"
+  },
+  {
+   "license": "MIT",
+   "name": "netlink-proto",
+   "version": "0.13.0"
+  },
+  {
+   "license": "MIT",
+   "name": "netlink-sys",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "netwatch",
+   "version": "0.20.2"
+  },
+  {
+   "license": "MIT",
+   "name": "new_debug_unreachable",
+   "version": "1.0.6"
+  },
+  {
+   "license": "MIT",
+   "name": "nibble_vec",
+   "version": "0.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "nix",
+   "version": "0.31.4"
+  },
+  {
+   "license": "MIT",
+   "name": "nix",
+   "version": "0.32.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "no_std_io2",
+   "version": "0.9.4"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "nohash-hasher",
+   "version": "0.2.0"
+  },
+  {
+   "license": "MIT",
+   "name": "nom",
+   "version": "7.1.3"
+  },
+  {
+   "license": "MIT",
+   "name": "nom",
+   "version": "8.0.0"
+  },
+  {
+   "license": "MIT",
+   "name": "noop_proc_macro",
+   "version": "0.3.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "noq",
+   "version": "1.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "noq-proto",
+   "version": "1.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "noq-udp",
+   "version": "1.5.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "ntapi",
+   "version": "0.4.3"
+  },
+  {
+   "license": "MIT",
+   "name": "nu-ansi-term",
+   "version": "0.50.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "num-bigint",
+   "version": "0.4.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "num-complex",
+   "version": "0.4.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "num-conv",
+   "version": "0.2.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "num-derive",
+   "version": "0.4.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "num-integer",
+   "version": "0.1.47"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "num-rational",
+   "version": "0.4.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "num-traits",
+   "version": "0.2.19"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "num_cpus",
+   "version": "1.17.0"
+  },
+  {
+   "license": "BSD-3-Clause OR MIT OR Apache-2.0",
+   "name": "num_enum",
+   "version": "0.7.6"
+  },
+  {
+   "license": "BSD-3-Clause OR MIT OR Apache-2.0",
+   "name": "num_enum_derive",
+   "version": "0.7.6"
+  },
+  {
+   "license": "MIT",
+   "name": "objc2",
+   "version": "0.6.5"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "objc2-core-foundation",
+   "version": "0.3.2"
+  },
+  {
+   "license": "MIT",
+   "name": "objc2-encode",
+   "version": "4.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "objc2-foundation",
+   "version": "0.3.2"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "objc2-io-kit",
+   "version": "0.3.2"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "objc2-open-directory",
+   "version": "0.3.2"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "objc2-security",
+   "version": "0.3.2"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "objc2-system-configuration",
+   "version": "0.3.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "object",
+   "version": "0.39.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "once_cell",
+   "version": "1.21.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "once_cell_polyfill",
+   "version": "1.70.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "oneshot",
+   "version": "0.1.13"
+  },
+  {
+   "license": "MIT",
+   "name": "onig",
+   "version": "6.5.3"
+  },
+  {
+   "license": "MIT",
+   "name": "onig_sys",
+   "version": "69.9.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "opaque-debug",
+   "version": "0.3.1"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "openai-harmony",
+   "version": "0.0.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "openssl-probe",
+   "version": "0.2.2"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "option-ext",
+   "version": "0.2.0"
+  },
+  {
+   "license": "MIT",
+   "name": "ordered-float",
+   "version": "5.5.1"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "ordermap",
+   "version": "1.2.2"
+  },
+  {
+   "license": "MIT",
+   "name": "ownedbytes",
+   "version": "0.9.0"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "packedvec",
+   "version": "1.2.5"
+  },
+  {
+   "license": "MIT",
+   "name": "papaya",
+   "version": "0.2.5"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "parking",
+   "version": "2.2.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "parking_lot",
+   "version": "0.12.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "parking_lot_core",
+   "version": "0.9.12"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "paste",
+   "version": "1.0.15"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "pastey",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "pastey",
+   "version": "0.2.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "pem-rfc7468",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "percent-encoding",
+   "version": "2.3.2"
+  },
+  {
+   "license": "Unlicense",
+   "name": "pharos",
+   "version": "0.5.3"
+  },
+  {
+   "license": "MIT",
+   "name": "phf",
+   "version": "0.11.3"
+  },
+  {
+   "license": "MIT",
+   "name": "phf",
+   "version": "0.13.1"
+  },
+  {
+   "license": "MIT",
+   "name": "phf",
+   "version": "0.14.0"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_codegen",
+   "version": "0.11.3"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_codegen",
+   "version": "0.13.1"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_codegen",
+   "version": "0.14.0"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_generator",
+   "version": "0.11.3"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_generator",
+   "version": "0.13.1"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_generator",
+   "version": "0.14.0"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_macros",
+   "version": "0.13.1"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_macros",
+   "version": "0.14.0"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_shared",
+   "version": "0.11.3"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_shared",
+   "version": "0.13.1"
+  },
+  {
+   "license": "MIT",
+   "name": "phf_shared",
+   "version": "0.14.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "pin-project",
+   "version": "1.2.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "pin-project-internal",
+   "version": "1.2.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "pin-project-lite",
+   "version": "0.2.18"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "pkcs8",
+   "version": "0.11.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "pkg-config",
+   "version": "0.3.34"
+  },
+  {
+   "license": "MIT",
+   "name": "plist",
+   "version": "1.10.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "png",
+   "version": "0.18.1"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "polyval",
+   "version": "0.6.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "polyval",
+   "version": "0.7.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "portable-atomic",
+   "version": "1.15.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "portable-atomic-util",
+   "version": "0.2.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "portmapper",
+   "version": "0.20.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "postcard",
+   "version": "1.2.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "postcard-derive",
+   "version": "0.2.3"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "potential_utf",
+   "version": "0.1.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "powerfmt",
+   "version": "0.2.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ppv-lite86",
+   "version": "0.2.21"
+  },
+  {
+   "license": "MIT",
+   "name": "precomputed-hash",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "prettyplease",
+   "version": "0.3.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "primal-check",
+   "version": "0.3.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "proc-macro-crate",
+   "version": "3.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "proc-macro-utils",
+   "version": "0.10.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "proc-macro2",
+   "version": "1.0.107"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "process-wrap",
+   "version": "10.0.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "profiling",
+   "version": "1.0.18"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "profiling-procmacros",
+   "version": "1.0.18"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "psm",
+   "version": "0.1.32"
+  },
+  {
+   "license": "MIT",
+   "name": "pulp",
+   "version": "0.22.3"
+  },
+  {
+   "license": "MIT",
+   "name": "pulp-wasm-simd-flag",
+   "version": "0.1.1"
+  },
+  {
+   "license": "BSD-3-Clause OR Apache-2.0",
+   "name": "pxfm",
+   "version": "0.1.30"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "pyo3",
+   "version": "0.30.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "pyo3-build-config",
+   "version": "0.30.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "pyo3-ffi",
+   "version": "0.30.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "pyo3-macros",
+   "version": "0.30.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "pyo3-macros-backend",
+   "version": "0.30.1"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "qoi",
+   "version": "0.4.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "qrcode",
+   "version": "0.15.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "quick-error",
+   "version": "2.0.1"
+  },
+  {
+   "license": "MIT",
+   "name": "quick-xml",
+   "version": "0.42.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "quinn",
+   "version": "0.11.12"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "quinn-proto",
+   "version": "0.11.19"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "quinn-udp",
+   "version": "0.5.16"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "quote",
+   "version": "1.0.47"
+  },
+  {
+   "license": "MIT",
+   "name": "quote-use",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "quote-use-macros",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
+   "name": "r-efi",
+   "version": "5.3.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
+   "name": "r-efi",
+   "version": "6.0.0"
+  },
+  {
+   "license": "MIT",
+   "name": "radium",
+   "version": "0.7.0"
+  },
+  {
+   "license": "MIT",
+   "name": "radix_trie",
+   "version": "0.3.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand",
+   "version": "0.10.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand",
+   "version": "0.8.8"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand",
+   "version": "0.9.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_chacha",
+   "version": "0.3.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_chacha",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_core",
+   "version": "0.10.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_core",
+   "version": "0.6.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_core",
+   "version": "0.9.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_distr",
+   "version": "0.4.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_distr",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_isaac",
+   "version": "0.4.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rand_pcg",
+   "version": "0.10.3"
+  },
+  {
+   "license": "BSD-2-Clause",
+   "name": "rav1e",
+   "version": "0.8.1"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "ravif",
+   "version": "0.13.0"
+  },
+  {
+   "license": "MIT",
+   "name": "raw-cpuid",
+   "version": "11.6.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "rawpointer",
+   "version": "0.2.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rayon",
+   "version": "1.12.0"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "rayon-cond",
+   "version": "0.4.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rayon-core",
+   "version": "1.13.0"
+  },
+  {
+   "license": "MIT",
+   "name": "realfft",
+   "version": "3.5.1"
+  },
+  {
+   "license": "MIT",
+   "name": "reborrow",
+   "version": "0.5.5"
+  },
+  {
+   "license": "0BSD",
+   "name": "recvmsg",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT",
+   "name": "redox_syscall",
+   "version": "0.5.18"
+  },
+  {
+   "license": "MIT",
+   "name": "redox_users",
+   "version": "0.5.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ref-cast",
+   "version": "1.0.27"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ref-cast-impl",
+   "version": "1.0.27"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "regex",
+   "version": "1.13.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "regex-automata",
+   "version": "0.4.19"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "regex-syntax",
+   "version": "0.8.12"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "reqwest",
+   "version": "0.12.28"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "reqwest",
+   "version": "0.13.5"
+  },
+  {
+   "license": "MIT",
+   "name": "rgb",
+   "version": "0.8.53"
+  },
+  {
+   "license": "Apache-2.0 AND ISC",
+   "name": "ring",
+   "version": "0.17.14"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "rmcp",
+   "version": "3.11.0"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "rmcp-macros",
+   "version": "3.11.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rubato",
+   "version": "5.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "ruff_python_ast",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT",
+   "name": "ruff_python_codegen",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT",
+   "name": "ruff_python_literal",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT",
+   "name": "ruff_python_parser",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT",
+   "name": "ruff_python_stdlib",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT",
+   "name": "ruff_python_trivia",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT",
+   "name": "ruff_source_file",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT",
+   "name": "ruff_text_size",
+   "version": "0.0.21"
+  },
+  {
+   "license": "(MIT OR Apache-2.0) AND Unicode-DFS-2016",
+   "name": "ruff_unicode_names2",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ruff_unicode_names2_generator",
+   "version": "0.0.21"
+  },
+  {
+   "license": "MIT",
+   "name": "rust-mcp-schema",
+   "version": "0.9.6"
+  },
+  {
+   "license": "MIT/BSD-3-Clause",
+   "name": "rust-stemmers",
+   "version": "1.2.0"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "rustc-hash",
+   "version": "1.1.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "rustc-hash",
+   "version": "2.1.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rustc_version",
+   "version": "0.4.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rustfft",
+   "version": "6.4.1"
+  },
+  {
+   "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+   "name": "rustix",
+   "version": "1.1.6"
+  },
+  {
+   "license": "Apache-2.0 OR ISC OR MIT",
+   "name": "rustls",
+   "version": "0.23.46"
+  },
+  {
+   "license": "Apache-2.0 OR ISC OR MIT",
+   "name": "rustls-native-certs",
+   "version": "0.8.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rustls-pki-types",
+   "version": "1.16.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rustls-platform-verifier",
+   "version": "0.7.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rustls-platform-verifier-android",
+   "version": "0.2.0"
+  },
+  {
+   "license": "ISC",
+   "name": "rustls-webpki",
+   "version": "0.103.17"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "rustversion",
+   "version": "1.0.23"
+  },
+  {
+   "license": "Apache-2.0 OR BSL-1.0",
+   "name": "ryu",
+   "version": "1.0.23"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "safe_arch",
+   "version": "0.7.4"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "safe_arch",
+   "version": "1.2.0"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "safetensors",
+   "version": "0.8.0"
+  },
+  {
+   "license": "Unlicense/MIT",
+   "name": "same-file",
+   "version": "1.0.6"
+  },
+  {
+   "license": "MIT",
+   "name": "schannel",
+   "version": "0.1.30"
+  },
+  {
+   "license": "MIT",
+   "name": "schemars",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT",
+   "name": "schemars",
+   "version": "1.2.3"
+  },
+  {
+   "license": "MIT",
+   "name": "schemars_derive",
+   "version": "1.2.3"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "scoped-tls",
+   "version": "1.0.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "scopeguard",
+   "version": "1.2.0"
+  },
+  {
+   "license": "ISC",
+   "name": "scraper",
+   "version": "0.29.0"
+  },
+  {
+   "license": "Apache-2.0 OR BSD-3-Clause",
+   "name": "seccompiler",
+   "version": "0.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "security-framework",
+   "version": "3.7.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "security-framework-sys",
+   "version": "2.17.0"
+  },
+  {
+   "license": "MIT",
+   "name": "seize",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "selectors",
+   "version": "0.37.0"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "selectors",
+   "version": "0.41.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "semver",
+   "version": "1.0.28"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "send_wrapper",
+   "version": "0.6.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "seq-macro",
+   "version": "0.3.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde",
+   "version": "1.0.229"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde-big-array",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde-saphyr",
+   "version": "2.2.0"
+  },
+  {
+   "license": "MIT",
+   "name": "serde-tuple-vec-map",
+   "version": "1.0.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_bytes",
+   "version": "0.11.19"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_core",
+   "version": "1.0.229"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_derive",
+   "version": "1.0.229"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_derive_internals",
+   "version": "0.30.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_json",
+   "version": "1.0.154"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_norway",
+   "version": "0.9.42"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_path_to_error",
+   "version": "0.1.20"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "serde_plain",
+   "version": "1.0.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_spanned",
+   "version": "1.1.3"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "serde_urlencoded",
+   "version": "0.7.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_with",
+   "version": "3.25.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "serde_with_macros",
+   "version": "3.25.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "serdect",
+   "version": "0.4.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "servo_arc",
+   "version": "0.4.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "servo_arc",
+   "version": "0.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "sha1",
+   "version": "0.10.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "sha1",
+   "version": "0.11.0"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "sha1_smol",
+   "version": "1.0.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "sha2",
+   "version": "0.10.9"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "sha2",
+   "version": "0.11.1"
+  },
+  {
+   "license": "MIT",
+   "name": "sharded-slab",
+   "version": "0.1.7"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "shlex",
+   "version": "2.0.1"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "signal-hook",
+   "version": "0.3.18"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "signal-hook-mio",
+   "version": "0.2.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "signal-hook-registry",
+   "version": "1.4.8"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "signature",
+   "version": "3.0.0"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "simba",
+   "version": "0.9.1"
+  },
+  {
+   "license": "MIT",
+   "name": "simd-adler32",
+   "version": "0.3.10"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "simd_cesu8",
+   "version": "1.2.0"
+  },
+  {
+   "license": "MIT",
+   "name": "simd_helpers",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "simdutf8",
+   "version": "0.1.5"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "similar",
+   "version": "3.2.1"
+  },
+  {
+   "license": "MIT",
+   "name": "simple-dns",
+   "version": "0.13.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "siphasher",
+   "version": "1.0.4"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "sketches-ddsketch",
+   "version": "0.4.2"
+  },
+  {
+   "license": "MIT",
+   "name": "slab",
+   "version": "0.4.12"
+  },
+  {
+   "license": "Zlib",
+   "name": "slotmap",
+   "version": "1.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "smallvec",
+   "version": "1.16.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "socket2",
+   "version": "0.6.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "sorted-index-buffer",
+   "version": "0.2.1"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "sparsevec",
+   "version": "0.2.2"
+  },
+  {
+   "license": "MIT",
+   "name": "speedate",
+   "version": "0.18.0"
+  },
+  {
+   "license": "BSD-2-Clause",
+   "name": "spez",
+   "version": "0.1.2"
+  },
+  {
+   "license": "MIT",
+   "name": "spin",
+   "version": "0.10.1"
+  },
+  {
+   "license": "MIT",
+   "name": "spin",
+   "version": "0.9.9"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "spki",
+   "version": "0.8.1"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "spm_precompiled",
+   "version": "0.1.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "stable_deref_trait",
+   "version": "1.2.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "stacker",
+   "version": "0.1.25"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "static_assertions",
+   "version": "1.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "statrs",
+   "version": "0.18.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "stop-words",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "strength_reduce",
+   "version": "0.2.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "string_cache",
+   "version": "0.11.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "string_cache_codegen",
+   "version": "0.11.2"
+  },
+  {
+   "license": "MIT",
+   "name": "strsim",
+   "version": "0.10.0"
+  },
+  {
+   "license": "MIT",
+   "name": "strsim",
+   "version": "0.11.1"
+  },
+  {
+   "license": "MIT",
+   "name": "strum",
+   "version": "0.27.2"
+  },
+  {
+   "license": "MIT",
+   "name": "strum",
+   "version": "0.28.0"
+  },
+  {
+   "license": "MIT",
+   "name": "strum_macros",
+   "version": "0.27.2"
+  },
+  {
+   "license": "MIT",
+   "name": "strum_macros",
+   "version": "0.28.0"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "subtle",
+   "version": "2.6.1"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-bundle-flac",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-bundle-mp3",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-codec-pcm",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-codec-vorbis",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-core",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-format-isomp4",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-format-ogg",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-format-riff",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-metadata",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MPL-2.0",
+   "name": "symphonia-utils-xiph",
+   "version": "0.5.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "syn",
+   "version": "1.0.109"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "syn",
+   "version": "2.0.119"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "syn",
+   "version": "3.0.10"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "sync_wrapper",
+   "version": "1.0.2"
+  },
+  {
+   "license": "MIT",
+   "name": "synstructure",
+   "version": "0.14.0"
+  },
+  {
+   "license": "MIT",
+   "name": "sysctl",
+   "version": "0.6.0"
+  },
+  {
+   "license": "MIT",
+   "name": "sysinfo",
+   "version": "0.40.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "system-configuration",
+   "version": "0.7.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "system-configuration",
+   "version": "0.8.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "system-configuration-sys",
+   "version": "0.6.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tantivy",
+   "version": "0.27.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tantivy-bitpacker",
+   "version": "0.27.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tantivy-columnar",
+   "version": "0.27.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tantivy-common",
+   "version": "0.27.0"
+  },
+  {
+   "license": "Unlicense/MIT",
+   "name": "tantivy-fst",
+   "version": "0.5.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tantivy-query-grammar",
+   "version": "0.27.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tantivy-sstable",
+   "version": "0.27.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tantivy-stacker",
+   "version": "0.27.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tantivy-tokenizer-api",
+   "version": "0.7.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tap",
+   "version": "1.0.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "target-features",
+   "version": "0.1.6"
+  },
+  {
+   "license": "Apache-2.0 WITH LLVM-exception",
+   "name": "target-lexicon",
+   "version": "0.13.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "tempfile",
+   "version": "3.27.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "tendril",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "terminal_size",
+   "version": "0.4.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "thin-vec",
+   "version": "0.2.21"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "thiserror",
+   "version": "1.0.69"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "thiserror",
+   "version": "2.0.21"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "thiserror-impl",
+   "version": "1.0.69"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "thiserror-impl",
+   "version": "2.0.21"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "thread_local",
+   "version": "1.1.10"
+  },
+  {
+   "license": "MIT",
+   "name": "tiff",
+   "version": "0.11.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "time",
+   "version": "0.3.55"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "time-core",
+   "version": "0.1.9"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "time-macros",
+   "version": "0.2.32"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "tinystr",
+   "version": "0.8.5"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "tinyvec",
+   "version": "1.13.3"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "tokenizers",
+   "version": "0.21.4"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "tokenizers",
+   "version": "0.22.2"
+  },
+  {
+   "license": "MIT",
+   "name": "tokio",
+   "version": "1.54.1"
+  },
+  {
+   "license": "MIT",
+   "name": "tokio-macros",
+   "version": "2.7.2"
+  },
+  {
+   "license": "MIT",
+   "name": "tokio-rayon",
+   "version": "2.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "tokio-rustls",
+   "version": "0.26.6"
+  },
+  {
+   "license": "MIT",
+   "name": "tokio-stream",
+   "version": "0.1.19"
+  },
+  {
+   "license": "MIT",
+   "name": "tokio-tungstenite",
+   "version": "0.28.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tokio-tungstenite",
+   "version": "0.29.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tokio-util",
+   "version": "0.7.20"
+  },
+  {
+   "license": "MIT",
+   "name": "tokio-websockets",
+   "version": "0.13.3"
+  },
+  {
+   "license": "MIT",
+   "name": "toktrie",
+   "version": "1.9.1"
+  },
+  {
+   "license": "MIT",
+   "name": "toktrie_hf_tokenizers",
+   "version": "1.9.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "toml",
+   "version": "0.9.12+spec-1.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "toml_datetime",
+   "version": "0.7.5+spec-1.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "toml_datetime",
+   "version": "1.1.3+spec-1.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "toml_edit",
+   "version": "0.25.21+spec-1.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "toml_parser",
+   "version": "1.1.7+spec-1.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "toml_writer",
+   "version": "1.2.0+spec-1.1.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tower",
+   "version": "0.5.3"
+  },
+  {
+   "license": "MIT",
+   "name": "tower-http",
+   "version": "0.6.11"
+  },
+  {
+   "license": "MIT",
+   "name": "tower-layer",
+   "version": "0.3.3"
+  },
+  {
+   "license": "MIT",
+   "name": "tower-service",
+   "version": "0.3.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "tqdm",
+   "version": "0.8.1"
+  },
+  {
+   "license": "MIT",
+   "name": "tracing",
+   "version": "0.1.44"
+  },
+  {
+   "license": "MIT",
+   "name": "tracing-attributes",
+   "version": "0.1.31"
+  },
+  {
+   "license": "MIT",
+   "name": "tracing-core",
+   "version": "0.1.36"
+  },
+  {
+   "license": "MIT",
+   "name": "tracing-log",
+   "version": "0.2.0"
+  },
+  {
+   "license": "MIT",
+   "name": "tracing-subscriber",
+   "version": "0.3.23"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "transpose",
+   "version": "0.2.3"
+  },
+  {
+   "license": "MIT",
+   "name": "try-lock",
+   "version": "0.2.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "tungstenite",
+   "version": "0.28.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "tungstenite",
+   "version": "0.29.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "typed-path",
+   "version": "0.13.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "typeid",
+   "version": "1.0.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "typenum",
+   "version": "1.20.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "typetag",
+   "version": "0.2.23"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "typetag-impl",
+   "version": "0.2.23"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "unchecked-index",
+   "version": "0.2.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "unicase",
+   "version": "2.10.0"
+  },
+  {
+   "license": "Apache-2.0",
+   "name": "unicode-general-category",
+   "version": "1.1.0"
+  },
+  {
+   "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+   "name": "unicode-ident",
+   "version": "1.0.27"
+  },
+  {
+   "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+   "name": "unicode-normalization",
+   "version": "0.1.26"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "unicode-normalization-alignments",
+   "version": "0.1.12"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "unicode-segmentation",
+   "version": "1.13.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "unicode-width",
+   "version": "0.2.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "unicode-xid",
+   "version": "0.2.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "unicode_categories",
+   "version": "0.1.1"
+  },
+  {
+   "license": "(MIT OR Apache-2.0) AND Unicode-DFS-2016",
+   "name": "unicode_names2",
+   "version": "4.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "unicode_names2_generator",
+   "version": "4.0.0"
+  },
+  {
+   "license": "MIT",
+   "name": "unit-prefix",
+   "version": "0.5.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "universal-hash",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "universal-hash",
+   "version": "0.6.1"
+  },
+  {
+   "license": "MIT",
+   "name": "unsafe-libyaml-norway",
+   "version": "0.2.15"
+  },
+  {
+   "license": "ISC",
+   "name": "untrusted",
+   "version": "0.9.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "unwrap-infallible",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ureq",
+   "version": "3.5.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "ureq-proto",
+   "version": "0.7.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "url",
+   "version": "2.5.9"
+  },
+  {
+   "license": "MIT",
+   "name": "urlencoding",
+   "version": "2.1.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "utf-8",
+   "version": "0.7.6"
+  },
+  {
+   "license": "Unlicense/MIT",
+   "name": "utf8-ranges",
+   "version": "1.0.5"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "utf8-zero",
+   "version": "0.8.1"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "utf8_iter",
+   "version": "1.1.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "utf8parse",
+   "version": "0.2.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "utf_types",
+   "version": "1.0.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "utoipa",
+   "version": "5.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "utoipa-gen",
+   "version": "5.5.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "uuid",
+   "version": "0.8.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "uuid",
+   "version": "1.29.3"
+  },
+  {
+   "license": "BSD-2-Clause",
+   "name": "v_frame",
+   "version": "0.3.9"
+  },
+  {
+   "license": "MIT",
+   "name": "valuable",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT",
+   "name": "variantly",
+   "version": "0.4.0"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "version_check",
+   "version": "0.9.5"
+  },
+  {
+   "license": "Zlib OR MIT OR Apache-2.0",
+   "name": "visibility",
+   "version": "0.1.1"
+  },
+  {
+   "license": "Apache-2.0/MIT",
+   "name": "vob",
+   "version": "3.0.6"
+  },
+  {
+   "license": "Unlicense/MIT",
+   "name": "walkdir",
+   "version": "2.5.1"
+  },
+  {
+   "license": "MIT",
+   "name": "want",
+   "version": "0.3.2"
+  },
+  {
+   "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+   "name": "wasi",
+   "version": "0.11.1+wasi-snapshot-preview1"
+  },
+  {
+   "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+   "name": "wasip2",
+   "version": "1.0.4+wasi-0.2.12"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "wasm-bindgen",
+   "version": "0.2.130"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "wasm-bindgen-futures",
+   "version": "0.4.80"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "wasm-bindgen-macro",
+   "version": "0.2.130"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "wasm-bindgen-macro-support",
+   "version": "0.2.130"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "wasm-bindgen-shared",
+   "version": "0.2.130"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "wasm-streams",
+   "version": "0.4.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "wasm-streams",
+   "version": "0.5.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "web-sys",
+   "version": "0.3.107"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "web-time",
+   "version": "1.1.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "web_atoms",
+   "version": "0.3.0"
+  },
+  {
+   "license": "CDLA-Permissive-2.0",
+   "name": "webpki-root-certs",
+   "version": "1.0.12"
+  },
+  {
+   "license": "CDLA-Permissive-2.0",
+   "name": "webpki-roots",
+   "version": "1.0.12"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "weezl",
+   "version": "0.1.12"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "wide",
+   "version": "0.7.33"
+  },
+  {
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "name": "wide",
+   "version": "1.7.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "widestring",
+   "version": "1.2.1"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "winapi",
+   "version": "0.3.9"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "winapi-i686-pc-windows-gnu",
+   "version": "0.4.0"
+  },
+  {
+   "license": "Unlicense OR MIT",
+   "name": "winapi-util",
+   "version": "0.1.11"
+  },
+  {
+   "license": "MIT/Apache-2.0",
+   "name": "winapi-x86_64-pc-windows-gnu",
+   "version": "0.4.0"
+  },
+  {
+   "license": "MIT",
+   "name": "windowfunctions",
+   "version": "0.1.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows",
+   "version": "0.62.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-collections",
+   "version": "0.3.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-core",
+   "version": "0.100.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-core",
+   "version": "0.62.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-future",
+   "version": "0.3.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-implement",
+   "version": "0.100.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-implement",
+   "version": "0.60.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-interface",
+   "version": "0.100.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-interface",
+   "version": "0.59.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-link",
+   "version": "0.100.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-link",
+   "version": "0.2.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-numerics",
+   "version": "0.3.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-registry",
+   "version": "0.6.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-result",
+   "version": "0.100.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-result",
+   "version": "0.4.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-strings",
+   "version": "0.100.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-strings",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-sys",
+   "version": "0.45.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-sys",
+   "version": "0.52.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-sys",
+   "version": "0.59.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-sys",
+   "version": "0.61.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-targets",
+   "version": "0.42.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-targets",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows-threading",
+   "version": "0.2.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_aarch64_gnullvm",
+   "version": "0.42.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_aarch64_gnullvm",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_aarch64_msvc",
+   "version": "0.42.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_aarch64_msvc",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_i686_gnu",
+   "version": "0.42.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_i686_gnu",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_i686_gnullvm",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_i686_msvc",
+   "version": "0.42.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_i686_msvc",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_x86_64_gnu",
+   "version": "0.42.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_x86_64_gnu",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_x86_64_gnullvm",
+   "version": "0.42.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_x86_64_gnullvm",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_x86_64_msvc",
+   "version": "0.42.2"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "windows_x86_64_msvc",
+   "version": "0.52.6"
+  },
+  {
+   "license": "MIT",
+   "name": "winnow",
+   "version": "0.7.15"
+  },
+  {
+   "license": "MIT",
+   "name": "winnow",
+   "version": "1.0.5"
+  },
+  {
+   "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+   "name": "wit-bindgen",
+   "version": "0.57.1"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "wmi",
+   "version": "0.18.4"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "writeable",
+   "version": "0.6.4"
+  },
+  {
+   "license": "Unlicense",
+   "name": "ws_stream_wasm",
+   "version": "0.7.5"
+  },
+  {
+   "license": "MIT",
+   "name": "wyz",
+   "version": "0.5.1"
+  },
+  {
+   "license": "MIT",
+   "name": "xml-rs",
+   "version": "0.8.29"
+  },
+  {
+   "license": "MIT",
+   "name": "xmltree",
+   "version": "0.10.3"
+  },
+  {
+   "license": "MIT",
+   "name": "y4m",
+   "version": "0.8.0"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "yoke",
+   "version": "0.8.4"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "yoke-derive",
+   "version": "0.8.4"
+  },
+  {
+   "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+   "name": "zerocopy",
+   "version": "0.8.65"
+  },
+  {
+   "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+   "name": "zerocopy-derive",
+   "version": "0.8.65"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "zerofrom",
+   "version": "0.1.8"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "zerofrom-derive",
+   "version": "0.1.8"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "zeroize",
+   "version": "1.9.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "zeroize_derive",
+   "version": "1.5.0"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "zerotrie",
+   "version": "0.2.5"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "zerovec",
+   "version": "0.11.9"
+  },
+  {
+   "license": "Unicode-3.0",
+   "name": "zerovec-derive",
+   "version": "0.11.7"
+  },
+  {
+   "license": "MIT",
+   "name": "zip",
+   "version": "9.8.2"
+  },
+  {
+   "license": "Zlib",
+   "name": "zlib-rs",
+   "version": "0.6.9"
+  },
+  {
+   "license": "MIT",
+   "name": "zmij",
+   "version": "1.0.23"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "zstd",
+   "version": "0.14.5"
+  },
+  {
+   "license": "BSD-3-Clause",
+   "name": "zstd-safe",
+   "version": "8.4.0"
+  },
+  {
+   "license": "BSD-3-Clause AND BSD-2-Clause",
+   "name": "zstd-sys",
+   "version": "2.2.0+zstd.1.6.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0 OR Zlib",
+   "name": "zune-core",
+   "version": "0.5.3"
+  },
+  {
+   "license": "MIT OR Apache-2.0 OR Zlib",
+   "name": "zune-inflate",
+   "version": "0.2.54"
+  },
+  {
+   "license": "MIT OR Apache-2.0 OR Zlib",
+   "name": "zune-jpeg",
+   "version": "0.5.15"
+  }
+ ],
+ "papyrus": {
+  "license": "AGPL-3.0-only",
+  "name": "Papyrus",
+  "purpose": "The app you are using. Its source code is open under the GNU Affero General Public License.",
+  "textKey": "LICENSES/AGPL-3.0-only.txt",
+  "url": null
+ },
+ "schema": 1,
+ "texts": {
+  "LICENSES/AGPL-3.0-only.txt": "                    GNU AFFERO GENERAL PUBLIC LICENSE\n                       Version 3, 19 November 2007\n\n Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>\n Everyone is permitted to copy and distribute verbatim copies\n of this license document, but changing it is not allowed.\n\n                            Preamble\n\n  The GNU Affero General Public License is a free, copyleft license for\nsoftware and other kinds of works, specifically designed to ensure\ncooperation with the community in the case of network server software.\n\n  The licenses for most software and other practical works are designed\nto take away your freedom to share and change the works.  By contrast,\nour General Public Licenses are intended to guarantee your freedom to\nshare and change all versions of a program--to make sure it remains free\nsoftware for all its users.\n\n  When we speak of free software, we are referring to freedom, not\nprice.  Our General Public Licenses are designed to make sure that you\nhave the freedom to distribute copies of free software (and charge for\nthem if you wish), that you receive source code or can get it if you\nwant it, that you can change the software or use pieces of it in new\nfree programs, and that you know you can do these things.\n\n  Developers that use our General Public Licenses protect your rights\nwith two steps: (1) assert copyright on the software, and (2) offer\nyou this License which gives you legal permission to copy, distribute\nand/or modify the software.\n\n  A secondary benefit of defending all users' freedom is that\nimprovements made in alternate versions of the program, if they\nreceive widespread use, become available for other developers to\nincorporate.  Many developers of free software are heartened and\nencouraged by the resulting cooperation.  However, in the case of\nsoftware used on network servers, this result may fail to come about.\nThe GNU General Public License permits making a modified version and\nletting the public access it on a server without ever releasing its\nsource code to the public.\n\n  The GNU Affero General Public License is designed specifically to\nensure that, in such cases, the modified source code becomes available\nto the community.  It requires the operator of a network server to\nprovide the source code of the modified version running there to the\nusers of that server.  Therefore, public use of a modified version, on\na publicly accessible server, gives the public access to the source\ncode of the modified version.\n\n  An older license, called the Affero General Public License and\npublished by Affero, was designed to accomplish similar goals.  This is\na different license, not a version of the Affero GPL, but Affero has\nreleased a new version of the Affero GPL which permits relicensing under\nthis license.\n\n  The precise terms and conditions for copying, distribution and\nmodification follow.\n\n                       TERMS AND CONDITIONS\n\n  0. Definitions.\n\n  \"This License\" refers to version 3 of the GNU Affero General Public License.\n\n  \"Copyright\" also means copyright-like laws that apply to other kinds of\nworks, such as semiconductor masks.\n\n  \"The Program\" refers to any copyrightable work licensed under this\nLicense.  Each licensee is addressed as \"you\".  \"Licensees\" and\n\"recipients\" may be individuals or organizations.\n\n  To \"modify\" a work means to copy from or adapt all or part of the work\nin a fashion requiring copyright permission, other than the making of an\nexact copy.  The resulting work is called a \"modified version\" of the\nearlier work or a work \"based on\" the earlier work.\n\n  A \"covered work\" means either the unmodified Program or a work based\non the Program.\n\n  To \"propagate\" a work means to do anything with it that, without\npermission, would make you directly or secondarily liable for\ninfringement under applicable copyright law, except executing it on a\ncomputer or modifying a private copy.  Propagation includes copying,\ndistribution (with or without modification), making available to the\npublic, and in some countries other activities as well.\n\n  To \"convey\" a work means any kind of propagation that enables other\nparties to make or receive copies.  Mere interaction with a user through\na computer network, with no transfer of a copy, is not conveying.\n\n  An interactive user interface displays \"Appropriate Legal Notices\"\nto the extent that it includes a convenient and prominently visible\nfeature that (1) displays an appropriate copyright notice, and (2)\ntells the user that there is no warranty for the work (except to the\nextent that warranties are provided), that licensees may convey the\nwork under this License, and how to view a copy of this License.  If\nthe interface presents a list of user commands or options, such as a\nmenu, a prominent item in the list meets this criterion.\n\n  1. Source Code.\n\n  The \"source code\" for a work means the preferred form of the work\nfor making modifications to it.  \"Object code\" means any non-source\nform of a work.\n\n  A \"Standard Interface\" means an interface that either is an official\nstandard defined by a recognized standards body, or, in the case of\ninterfaces specified for a particular programming language, one that\nis widely used among developers working in that language.\n\n  The \"System Libraries\" of an executable work include anything, other\nthan the work as a whole, that (a) is included in the normal form of\npackaging a Major Component, but which is not part of that Major\nComponent, and (b) serves only to enable use of the work with that\nMajor Component, or to implement a Standard Interface for which an\nimplementation is available to the public in source code form.  A\n\"Major Component\", in this context, means a major essential component\n(kernel, window system, and so on) of the specific operating system\n(if any) on which the executable work runs, or a compiler used to\nproduce the work, or an object code interpreter used to run it.\n\n  The \"Corresponding Source\" for a work in object code form means all\nthe source code needed to generate, install, and (for an executable\nwork) run the object code and to modify the work, including scripts to\ncontrol those activities.  However, it does not include the work's\nSystem Libraries, or general-purpose tools or generally available free\nprograms which are used unmodified in performing those activities but\nwhich are not part of the work.  For example, Corresponding Source\nincludes interface definition files associated with source files for\nthe work, and the source code for shared libraries and dynamically\nlinked subprograms that the work is specifically designed to require,\nsuch as by intimate data communication or control flow between those\nsubprograms and other parts of the work.\n\n  The Corresponding Source need not include anything that users\ncan regenerate automatically from other parts of the Corresponding\nSource.\n\n  The Corresponding Source for a work in source code form is that\nsame work.\n\n  2. Basic Permissions.\n\n  All rights granted under this License are granted for the term of\ncopyright on the Program, and are irrevocable provided the stated\nconditions are met.  This License explicitly affirms your unlimited\npermission to run the unmodified Program.  The output from running a\ncovered work is covered by this License only if the output, given its\ncontent, constitutes a covered work.  This License acknowledges your\nrights of fair use or other equivalent, as provided by copyright law.\n\n  You may make, run and propagate covered works that you do not\nconvey, without conditions so long as your license otherwise remains\nin force.  You may convey covered works to others for the sole purpose\nof having them make modifications exclusively for you, or provide you\nwith facilities for running those works, provided that you comply with\nthe terms of this License in conveying all material for which you do\nnot control copyright.  Those thus making or running the covered works\nfor you must do so exclusively on your behalf, under your direction\nand control, on terms that prohibit them from making any copies of\nyour copyrighted material outside their relationship with you.\n\n  Conveying under any other circumstances is permitted solely under\nthe conditions stated below.  Sublicensing is not allowed; section 10\nmakes it unnecessary.\n\n  3. Protecting Users' Legal Rights From Anti-Circumvention Law.\n\n  No covered work shall be deemed part of an effective technological\nmeasure under any applicable law fulfilling obligations under article\n11 of the WIPO copyright treaty adopted on 20 December 1996, or\nsimilar laws prohibiting or restricting circumvention of such\nmeasures.\n\n  When you convey a covered work, you waive any legal power to forbid\ncircumvention of technological measures to the extent such circumvention\nis effected by exercising rights under this License with respect to\nthe covered work, and you disclaim any intention to limit operation or\nmodification of the work as a means of enforcing, against the work's\nusers, your or third parties' legal rights to forbid circumvention of\ntechnological measures.\n\n  4. Conveying Verbatim Copies.\n\n  You may convey verbatim copies of the Program's source code as you\nreceive it, in any medium, provided that you conspicuously and\nappropriately publish on each copy an appropriate copyright notice;\nkeep intact all notices stating that this License and any\nnon-permissive terms added in accord with section 7 apply to the code;\nkeep intact all notices of the absence of any warranty; and give all\nrecipients a copy of this License along with the Program.\n\n  You may charge any price or no price for each copy that you convey,\nand you may offer support or warranty protection for a fee.\n\n  5. Conveying Modified Source Versions.\n\n  You may convey a work based on the Program, or the modifications to\nproduce it from the Program, in the form of source code under the\nterms of section 4, provided that you also meet all of these conditions:\n\n    a) The work must carry prominent notices stating that you modified\n    it, and giving a relevant date.\n\n    b) The work must carry prominent notices stating that it is\n    released under this License and any conditions added under section\n    7.  This requirement modifies the requirement in section 4 to\n    \"keep intact all notices\".\n\n    c) You must license the entire work, as a whole, under this\n    License to anyone who comes into possession of a copy.  This\n    License will therefore apply, along with any applicable section 7\n    additional terms, to the whole of the work, and all its parts,\n    regardless of how they are packaged.  This License gives no\n    permission to license the work in any other way, but it does not\n    invalidate such permission if you have separately received it.\n\n    d) If the work has interactive user interfaces, each must display\n    Appropriate Legal Notices; however, if the Program has interactive\n    interfaces that do not display Appropriate Legal Notices, your\n    work need not make them do so.\n\n  A compilation of a covered work with other separate and independent\nworks, which are not by their nature extensions of the covered work,\nand which are not combined with it such as to form a larger program,\nin or on a volume of a storage or distribution medium, is called an\n\"aggregate\" if the compilation and its resulting copyright are not\nused to limit the access or legal rights of the compilation's users\nbeyond what the individual works permit.  Inclusion of a covered work\nin an aggregate does not cause this License to apply to the other\nparts of the aggregate.\n\n  6. Conveying Non-Source Forms.\n\n  You may convey a covered work in object code form under the terms\nof sections 4 and 5, provided that you also convey the\nmachine-readable Corresponding Source under the terms of this License,\nin one of these ways:\n\n    a) Convey the object code in, or embodied in, a physical product\n    (including a physical distribution medium), accompanied by the\n    Corresponding Source fixed on a durable physical medium\n    customarily used for software interchange.\n\n    b) Convey the object code in, or embodied in, a physical product\n    (including a physical distribution medium), accompanied by a\n    written offer, valid for at least three years and valid for as\n    long as you offer spare parts or customer support for that product\n    model, to give anyone who possesses the object code either (1) a\n    copy of the Corresponding Source for all the software in the\n    product that is covered by this License, on a durable physical\n    medium customarily used for software interchange, for a price no\n    more than your reasonable cost of physically performing this\n    conveying of source, or (2) access to copy the\n    Corresponding Source from a network server at no charge.\n\n    c) Convey individual copies of the object code with a copy of the\n    written offer to provide the Corresponding Source.  This\n    alternative is allowed only occasionally and noncommercially, and\n    only if you received the object code with such an offer, in accord\n    with subsection 6b.\n\n    d) Convey the object code by offering access from a designated\n    place (gratis or for a charge), and offer equivalent access to the\n    Corresponding Source in the same way through the same place at no\n    further charge.  You need not require recipients to copy the\n    Corresponding Source along with the object code.  If the place to\n    copy the object code is a network server, the Corresponding Source\n    may be on a different server (operated by you or a third party)\n    that supports equivalent copying facilities, provided you maintain\n    clear directions next to the object code saying where to find the\n    Corresponding Source.  Regardless of what server hosts the\n    Corresponding Source, you remain obligated to ensure that it is\n    available for as long as needed to satisfy these requirements.\n\n    e) Convey the object code using peer-to-peer transmission, provided\n    you inform other peers where the object code and Corresponding\n    Source of the work are being offered to the general public at no\n    charge under subsection 6d.\n\n  A separable portion of the object code, whose source code is excluded\nfrom the Corresponding Source as a System Library, need not be\nincluded in conveying the object code work.\n\n  A \"User Product\" is either (1) a \"consumer product\", which means any\ntangible personal property which is normally used for personal, family,\nor household purposes, or (2) anything designed or sold for incorporation\ninto a dwelling.  In determining whether a product is a consumer product,\ndoubtful cases shall be resolved in favor of coverage.  For a particular\nproduct received by a particular user, \"normally used\" refers to a\ntypical or common use of that class of product, regardless of the status\nof the particular user or of the way in which the particular user\nactually uses, or expects or is expected to use, the product.  A product\nis a consumer product regardless of whether the product has substantial\ncommercial, industrial or non-consumer uses, unless such uses represent\nthe only significant mode of use of the product.\n\n  \"Installation Information\" for a User Product means any methods,\nprocedures, authorization keys, or other information required to install\nand execute modified versions of a covered work in that User Product from\na modified version of its Corresponding Source.  The information must\nsuffice to ensure that the continued functioning of the modified object\ncode is in no case prevented or interfered with solely because\nmodification has been made.\n\n  If you convey an object code work under this section in, or with, or\nspecifically for use in, a User Product, and the conveying occurs as\npart of a transaction in which the right of possession and use of the\nUser Product is transferred to the recipient in perpetuity or for a\nfixed term (regardless of how the transaction is characterized), the\nCorresponding Source conveyed under this section must be accompanied\nby the Installation Information.  But this requirement does not apply\nif neither you nor any third party retains the ability to install\nmodified object code on the User Product (for example, the work has\nbeen installed in ROM).\n\n  The requirement to provide Installation Information does not include a\nrequirement to continue to provide support service, warranty, or updates\nfor a work that has been modified or installed by the recipient, or for\nthe User Product in which it has been modified or installed.  Access to a\nnetwork may be denied when the modification itself materially and\nadversely affects the operation of the network or violates the rules and\nprotocols for communication across the network.\n\n  Corresponding Source conveyed, and Installation Information provided,\nin accord with this section must be in a format that is publicly\ndocumented (and with an implementation available to the public in\nsource code form), and must require no special password or key for\nunpacking, reading or copying.\n\n  7. Additional Terms.\n\n  \"Additional permissions\" are terms that supplement the terms of this\nLicense by making exceptions from one or more of its conditions.\nAdditional permissions that are applicable to the entire Program shall\nbe treated as though they were included in this License, to the extent\nthat they are valid under applicable law.  If additional permissions\napply only to part of the Program, that part may be used separately\nunder those permissions, but the entire Program remains governed by\nthis License without regard to the additional permissions.\n\n  When you convey a copy of a covered work, you may at your option\nremove any additional permissions from that copy, or from any part of\nit.  (Additional permissions may be written to require their own\nremoval in certain cases when you modify the work.)  You may place\nadditional permissions on material, added by you to a covered work,\nfor which you have or can give appropriate copyright permission.\n\n  Notwithstanding any other provision of this License, for material you\nadd to a covered work, you may (if authorized by the copyright holders of\nthat material) supplement the terms of this License with terms:\n\n    a) Disclaiming warranty or limiting liability differently from the\n    terms of sections 15 and 16 of this License; or\n\n    b) Requiring preservation of specified reasonable legal notices or\n    author attributions in that material or in the Appropriate Legal\n    Notices displayed by works containing it; or\n\n    c) Prohibiting misrepresentation of the origin of that material, or\n    requiring that modified versions of such material be marked in\n    reasonable ways as different from the original version; or\n\n    d) Limiting the use for publicity purposes of names of licensors or\n    authors of the material; or\n\n    e) Declining to grant rights under trademark law for use of some\n    trade names, trademarks, or service marks; or\n\n    f) Requiring indemnification of licensors and authors of that\n    material by anyone who conveys the material (or modified versions of\n    it) with contractual assumptions of liability to the recipient, for\n    any liability that these contractual assumptions directly impose on\n    those licensors and authors.\n\n  All other non-permissive additional terms are considered \"further\nrestrictions\" within the meaning of section 10.  If the Program as you\nreceived it, or any part of it, contains a notice stating that it is\ngoverned by this License along with a term that is a further\nrestriction, you may remove that term.  If a license document contains\na further restriction but permits relicensing or conveying under this\nLicense, you may add to a covered work material governed by the terms\nof that license document, provided that the further restriction does\nnot survive such relicensing or conveying.\n\n  If you add terms to a covered work in accord with this section, you\nmust place, in the relevant source files, a statement of the\nadditional terms that apply to those files, or a notice indicating\nwhere to find the applicable terms.\n\n  Additional terms, permissive or non-permissive, may be stated in the\nform of a separately written license, or stated as exceptions;\nthe above requirements apply either way.\n\n  8. Termination.\n\n  You may not propagate or modify a covered work except as expressly\nprovided under this License.  Any attempt otherwise to propagate or\nmodify it is void, and will automatically terminate your rights under\nthis License (including any patent licenses granted under the third\nparagraph of section 11).\n\n  However, if you cease all violation of this License, then your\nlicense from a particular copyright holder is reinstated (a)\nprovisionally, unless and until the copyright holder explicitly and\nfinally terminates your license, and (b) permanently, if the copyright\nholder fails to notify you of the violation by some reasonable means\nprior to 60 days after the cessation.\n\n  Moreover, your license from a particular copyright holder is\nreinstated permanently if the copyright holder notifies you of the\nviolation by some reasonable means, this is the first time you have\nreceived notice of violation of this License (for any work) from that\ncopyright holder, and you cure the violation prior to 30 days after\nyour receipt of the notice.\n\n  Termination of your rights under this section does not terminate the\nlicenses of parties who have received copies or rights from you under\nthis License.  If your rights have been terminated and not permanently\nreinstated, you do not qualify to receive new licenses for the same\nmaterial under section 10.\n\n  9. Acceptance Not Required for Having Copies.\n\n  You are not required to accept this License in order to receive or\nrun a copy of the Program.  Ancillary propagation of a covered work\noccurring solely as a consequence of using peer-to-peer transmission\nto receive a copy likewise does not require acceptance.  However,\nnothing other than this License grants you permission to propagate or\nmodify any covered work.  These actions infringe copyright if you do\nnot accept this License.  Therefore, by modifying or propagating a\ncovered work, you indicate your acceptance of this License to do so.\n\n  10. Automatic Licensing of Downstream Recipients.\n\n  Each time you convey a covered work, the recipient automatically\nreceives a license from the original licensors, to run, modify and\npropagate that work, subject to this License.  You are not responsible\nfor enforcing compliance by third parties with this License.\n\n  An \"entity transaction\" is a transaction transferring control of an\norganization, or substantially all assets of one, or subdividing an\norganization, or merging organizations.  If propagation of a covered\nwork results from an entity transaction, each party to that\ntransaction who receives a copy of the work also receives whatever\nlicenses to the work the party's predecessor in interest had or could\ngive under the previous paragraph, plus a right to possession of the\nCorresponding Source of the work from the predecessor in interest, if\nthe predecessor has it or can get it with reasonable efforts.\n\n  You may not impose any further restrictions on the exercise of the\nrights granted or affirmed under this License.  For example, you may\nnot impose a license fee, royalty, or other charge for exercise of\nrights granted under this License, and you may not initiate litigation\n(including a cross-claim or counterclaim in a lawsuit) alleging that\nany patent claim is infringed by making, using, selling, offering for\nsale, or importing the Program or any portion of it.\n\n  11. Patents.\n\n  A \"contributor\" is a copyright holder who authorizes use under this\nLicense of the Program or a work on which the Program is based.  The\nwork thus licensed is called the contributor's \"contributor version\".\n\n  A contributor's \"essential patent claims\" are all patent claims\nowned or controlled by the contributor, whether already acquired or\nhereafter acquired, that would be infringed by some manner, permitted\nby this License, of making, using, or selling its contributor version,\nbut do not include claims that would be infringed only as a\nconsequence of further modification of the contributor version.  For\npurposes of this definition, \"control\" includes the right to grant\npatent sublicenses in a manner consistent with the requirements of\nthis License.\n\n  Each contributor grants you a non-exclusive, worldwide, royalty-free\npatent license under the contributor's essential patent claims, to\nmake, use, sell, offer for sale, import and otherwise run, modify and\npropagate the contents of its contributor version.\n\n  In the following three paragraphs, a \"patent license\" is any express\nagreement or commitment, however denominated, not to enforce a patent\n(such as an express permission to practice a patent or covenant not to\nsue for patent infringement).  To \"grant\" such a patent license to a\nparty means to make such an agreement or commitment not to enforce a\npatent against the party.\n\n  If you convey a covered work, knowingly relying on a patent license,\nand the Corresponding Source of the work is not available for anyone\nto copy, free of charge and under the terms of this License, through a\npublicly available network server or other readily accessible means,\nthen you must either (1) cause the Corresponding Source to be so\navailable, or (2) arrange to deprive yourself of the benefit of the\npatent license for this particular work, or (3) arrange, in a manner\nconsistent with the requirements of this License, to extend the patent\nlicense to downstream recipients.  \"Knowingly relying\" means you have\nactual knowledge that, but for the patent license, your conveying the\ncovered work in a country, or your recipient's use of the covered work\nin a country, would infringe one or more identifiable patents in that\ncountry that you have reason to believe are valid.\n\n  If, pursuant to or in connection with a single transaction or\narrangement, you convey, or propagate by procuring conveyance of, a\ncovered work, and grant a patent license to some of the parties\nreceiving the covered work authorizing them to use, propagate, modify\nor convey a specific copy of the covered work, then the patent license\nyou grant is automatically extended to all recipients of the covered\nwork and works based on it.\n\n  A patent license is \"discriminatory\" if it does not include within\nthe scope of its coverage, prohibits the exercise of, or is\nconditioned on the non-exercise of one or more of the rights that are\nspecifically granted under this License.  You may not convey a covered\nwork if you are a party to an arrangement with a third party that is\nin the business of distributing software, under which you make payment\nto the third party based on the extent of your activity of conveying\nthe work, and under which the third party grants, to any of the\nparties who would receive the covered work from you, a discriminatory\npatent license (a) in connection with copies of the covered work\nconveyed by you (or copies made from those copies), or (b) primarily\nfor and in connection with specific products or compilations that\ncontain the covered work, unless you entered into that arrangement,\nor that patent license was granted, prior to 28 March 2007.\n\n  Nothing in this License shall be construed as excluding or limiting\nany implied license or other defenses to infringement that may\notherwise be available to you under applicable patent law.\n\n  12. No Surrender of Others' Freedom.\n\n  If conditions are imposed on you (whether by court order, agreement or\notherwise) that contradict the conditions of this License, they do not\nexcuse you from the conditions of this License.  If you cannot convey a\ncovered work so as to satisfy simultaneously your obligations under this\nLicense and any other pertinent obligations, then as a consequence you may\nnot convey it at all.  For example, if you agree to terms that obligate you\nto collect a royalty for further conveying from those to whom you convey\nthe Program, the only way you could satisfy both those terms and this\nLicense would be to refrain entirely from conveying the Program.\n\n  13. Remote Network Interaction; Use with the GNU General Public License.\n\n  Notwithstanding any other provision of this License, if you modify the\nProgram, your modified version must prominently offer all users\ninteracting with it remotely through a computer network (if your version\nsupports such interaction) an opportunity to receive the Corresponding\nSource of your version by providing access to the Corresponding Source\nfrom a network server at no charge, through some standard or customary\nmeans of facilitating copying of software.  This Corresponding Source\nshall include the Corresponding Source for any work covered by version 3\nof the GNU General Public License that is incorporated pursuant to the\nfollowing paragraph.\n\n  Notwithstanding any other provision of this License, you have\npermission to link or combine any covered work with a work licensed\nunder version 3 of the GNU General Public License into a single\ncombined work, and to convey the resulting work.  The terms of this\nLicense will continue to apply to the part which is the covered work,\nbut the work with which it is combined will remain governed by version\n3 of the GNU General Public License.\n\n  14. Revised Versions of this License.\n\n  The Free Software Foundation may publish revised and/or new versions of\nthe GNU Affero General Public License from time to time.  Such new versions\nwill be similar in spirit to the present version, but may differ in detail to\naddress new problems or concerns.\n\n  Each version is given a distinguishing version number.  If the\nProgram specifies that a certain numbered version of the GNU Affero General\nPublic License \"or any later version\" applies to it, you have the\noption of following the terms and conditions either of that numbered\nversion or of any later version published by the Free Software\nFoundation.  If the Program does not specify a version number of the\nGNU Affero General Public License, you may choose any version ever published\nby the Free Software Foundation.\n\n  If the Program specifies that a proxy can decide which future\nversions of the GNU Affero General Public License can be used, that proxy's\npublic statement of acceptance of a version permanently authorizes you\nto choose that version for the Program.\n\n  Later license versions may give you additional or different\npermissions.  However, no additional obligations are imposed on any\nauthor or copyright holder as a result of your choosing to follow a\nlater version.\n\n  15. Disclaimer of Warranty.\n\n  THERE IS NO WARRANTY FOR THE PROGRAM, TO THE EXTENT PERMITTED BY\nAPPLICABLE LAW.  EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT\nHOLDERS AND/OR OTHER PARTIES PROVIDE THE PROGRAM \"AS IS\" WITHOUT WARRANTY\nOF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO,\nTHE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR\nPURPOSE.  THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE PROGRAM\nIS WITH YOU.  SHOULD THE PROGRAM PROVE DEFECTIVE, YOU ASSUME THE COST OF\nALL NECESSARY SERVICING, REPAIR OR CORRECTION.\n\n  16. Limitation of Liability.\n\n  IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN WRITING\nWILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MODIFIES AND/OR CONVEYS\nTHE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES, INCLUDING ANY\nGENERAL, SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE\nUSE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED TO LOSS OF\nDATA OR DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD\nPARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS),\nEVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF\nSUCH DAMAGES.\n\n  17. Interpretation of Sections 15 and 16.\n\n  If the disclaimer of warranty and limitation of liability provided\nabove cannot be given local legal effect according to their terms,\nreviewing courts shall apply local law that most closely approximates\nan absolute waiver of all civil liability in connection with the\nProgram, unless a warranty or assumption of liability accompanies a\ncopy of the Program in return for a fee.\n\n                     END OF TERMS AND CONDITIONS\n\n            How to Apply These Terms to Your New Programs\n\n  If you develop a new program, and you want it to be of the greatest\npossible use to the public, the best way to achieve this is to make it\nfree software which everyone can redistribute and change under these terms.\n\n  To do so, attach the following notices to the program.  It is safest\nto attach them to the start of each source file to most effectively\nstate the exclusion of warranty; and each file should have at least\nthe \"copyright\" line and a pointer to where the full notice is found.\n\n    <one line to give the program's name and a brief idea of what it does.>\n    Copyright (C) <year>  <name of author>\n\n    This program is free software: you can redistribute it and/or modify\n    it under the terms of the GNU Affero General Public License as published by\n    the Free Software Foundation, either version 3 of the License, or\n    (at your option) any later version.\n\n    This program is distributed in the hope that it will be useful,\n    but WITHOUT ANY WARRANTY; without even the implied warranty of\n    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the\n    GNU Affero General Public License for more details.\n\n    You should have received a copy of the GNU Affero General Public License\n    along with this program.  If not, see <https://www.gnu.org/licenses/>.\n\nAlso add information on how to contact you by electronic and paper mail.\n\n  If your software can interact with users remotely through a computer\nnetwork, you should also make sure that it provides a way for users to\nget its source.  For example, if your program is a web application, its\ninterface could display a \"Source\" link that leads users to an archive\nof the code.  There are many ways you could offer source, and different\nsolutions will be better for different programs; see section 13 for the\nspecific requirements.\n\n  You should also get your employer (if you work as a programmer) or school,\nif any, to sign a \"copyright disclaimer\" for the program, if necessary.\nFor more information on this, and how to apply and follow the GNU AGPL, see\n<https://www.gnu.org/licenses/>.\n",
+  "LICENSES/Apache-2.0.txt": "Apache License\n\nVersion 2.0, January 2004\n\nhttp://www.apache.org/licenses/\n\nTERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n1. Definitions.\n\n\"License\" shall mean the terms and conditions for use, reproduction, and distribution as defined by Sections 1 through 9 of this document.\n\n\"Licensor\" shall mean the copyright owner or entity authorized by the copyright owner that is granting the License.\n\n\"Legal Entity\" shall mean the union of the acting entity and all other entities that control, are controlled by, or are under common control with that entity. For the purposes of this definition, \"control\" means (i) the power, direct or indirect, to cause the direction or management of such entity, whether by contract or otherwise, or (ii) ownership of fifty percent (50%) or more of the outstanding shares, or (iii) beneficial ownership of such entity.\n\n\"You\" (or \"Your\") shall mean an individual or Legal Entity exercising permissions granted by this License.\n\n\"Source\" form shall mean the preferred form for making modifications, including but not limited to software source code, documentation source, and configuration files.\n\n\"Object\" form shall mean any form resulting from mechanical transformation or translation of a Source form, including but not limited to compiled object code, generated documentation, and conversions to other media types.\n\n\"Work\" shall mean the work of authorship, whether in Source or Object form, made available under the License, as indicated by a copyright notice that is included in or attached to the work (an example is provided in the Appendix below).\n\n\"Derivative Works\" shall mean any work, whether in Source or Object form, that is based on (or derived from) the Work and for which the editorial revisions, annotations, elaborations, or other modifications represent, as a whole, an original work of authorship. For the purposes of this License, Derivative Works shall not include works that remain separable from, or merely link (or bind by name) to the interfaces of, the Work and Derivative Works thereof.\n\n\"Contribution\" shall mean any work of authorship, including the original version of the Work and any modifications or additions to that Work or Derivative Works thereof, that is intentionally submitted to Licensor for inclusion in the Work by the copyright owner or by an individual or Legal Entity authorized to submit on behalf of the copyright owner. For the purposes of this definition, \"submitted\" means any form of electronic, verbal, or written communication sent to the Licensor or its representatives, including but not limited to communication on electronic mailing lists, source code control systems, and issue tracking systems that are managed by, or on behalf of, the Licensor for the purpose of discussing and improving the Work, but excluding communication that is conspicuously marked or otherwise designated in writing by the copyright owner as \"Not a Contribution.\"\n\n\"Contributor\" shall mean Licensor and any individual or Legal Entity on behalf of whom a Contribution has been received by Licensor and subsequently incorporated within the Work.\n\n2. Grant of Copyright License. Subject to the terms and conditions of this License, each Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare Derivative Works of, publicly display, publicly perform, sublicense, and distribute the Work and such Derivative Works in Source or Object form.\n\n3. Grant of Patent License. Subject to the terms and conditions of this License, each Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable (except as stated in this section) patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer the Work, where such license applies only to those patent claims licensable by such Contributor that are necessarily infringed by their Contribution(s) alone or by combination of their Contribution(s) with the Work to which such Contribution(s) was submitted. If You institute patent litigation against any entity (including a cross-claim or counterclaim in a lawsuit) alleging that the Work or a Contribution incorporated within the Work constitutes direct or contributory patent infringement, then any patent licenses granted to You under this License for that Work shall terminate as of the date such litigation is filed.\n\n4. Redistribution. You may reproduce and distribute copies of the Work or Derivative Works thereof in any medium, with or without modifications, and in Source or Object form, provided that You meet the following conditions:\n\nYou must give any other recipients of the Work or Derivative Works a copy of this License; and\nYou must cause any modified files to carry prominent notices stating that You changed the files; and\nYou must retain, in the Source form of any Derivative Works that You distribute, all copyright, patent, trademark, and attribution notices from the Source form of the Work, excluding those notices that do not pertain to any part of the Derivative Works; and\nIf the Work includes a \"NOTICE\" text file as part of its distribution, then any Derivative Works that You distribute must include a readable copy of the attribution notices contained within such NOTICE file, excluding those notices that do not pertain to any part of the Derivative Works, in at least one of the following places: within a NOTICE text file distributed as part of the Derivative Works; within the Source form or documentation, if provided along with the Derivative Works; or, within a display generated by the Derivative Works, if and wherever such third-party notices normally appear. The contents of the NOTICE file are for informational purposes only and do not modify the License. You may add Your own attribution notices within Derivative Works that You distribute, alongside or as an addendum to the NOTICE text from the Work, provided that such additional attribution notices cannot be construed as modifying the License.\n\nYou may add Your own copyright statement to Your modifications and may provide additional or different license terms and conditions for use, reproduction, or distribution of Your modifications, or for any such Derivative Works as a whole, provided Your use, reproduction, and distribution of the Work otherwise complies with the conditions stated in this License.\n5. Submission of Contributions. Unless You explicitly state otherwise, any Contribution intentionally submitted for inclusion in the Work by You to the Licensor shall be under the terms and conditions of this License, without any additional terms or conditions. Notwithstanding the above, nothing herein shall supersede or modify the terms of any separate license agreement you may have executed with Licensor regarding such Contributions.\n\n6. Trademarks. This License does not grant permission to use the trade names, trademarks, service marks, or product names of the Licensor, except as required for reasonable and customary use in describing the origin of the Work and reproducing the content of the NOTICE file.\n\n7. Disclaimer of Warranty. Unless required by applicable law or agreed to in writing, Licensor provides the Work (and each Contributor provides its Contributions) on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the Work and assume any risks associated with Your exercise of permissions under this License.\n\n8. Limitation of Liability. In no event and under no legal theory, whether in tort (including negligence), contract, or otherwise, unless required by applicable law (such as deliberate and grossly negligent acts) or agreed to in writing, shall any Contributor be liable to You for damages, including any direct, indirect, special, incidental, or consequential damages of any character arising as a result of this License or out of the use or inability to use the Work (including but not limited to damages for loss of goodwill, work stoppage, computer failure or malfunction, or any and all other commercial damages or losses), even if such Contributor has been advised of the possibility of such damages.\n\n9. Accepting Warranty or Additional Liability. While redistributing the Work or Derivative Works thereof, You may choose to offer, and charge a fee for, acceptance of support, warranty, indemnity, or other liability obligations and/or rights consistent with this License. However, in accepting such obligations, You may act only on Your own behalf and on Your sole responsibility, not on behalf of any other Contributor, and only if You agree to indemnify, defend, and hold each Contributor harmless for any liability incurred by, or claims asserted against, such Contributor by reason of your accepting any such warranty or additional liability.\n\nEND OF TERMS AND CONDITIONS\n",
+  "LICENSES/OFL-1.1-Merriweather-Sans.txt": "Copyright 2019 The Merriweather Project Authors (https://github.com/SorkinType/Merriweather-Sans)\nwith Reserved Font Name 'Merriweather'\n\nMerriweather is a trademark of Sorkin Type Co.\n\nThis Font Software is licensed under the SIL Open Font License, Version 1.1.\n\nThis license is copied below, and is also available with a FAQ at: http://scripts.sil.org/OFL\n\n\n-----------------------------------------------------------\nSIL OPEN FONT LICENSE Version 1.1 - 26 February 2007\n-----------------------------------------------------------\n\nPREAMBLE\nThe goals of the Open Font License (OFL) are to stimulate worldwide\ndevelopment of collaborative font projects, to support the font creation\nefforts of academic and linguistic communities, and to provide a free and\nopen framework in which fonts may be shared and improved in partnership\nwith others.\n\nThe OFL allows the licensed fonts to be used, studied, modified and\nredistributed freely as long as they are not sold by themselves. The\nfonts, including any derivative works, can be bundled, embedded, \nredistributed and/or sold with any software provided that any reserved\nnames are not used by derivative works. The fonts and derivatives,\nhowever, cannot be released under any other type of license. The\nrequirement for fonts to remain under this license does not apply\nto any document created using the fonts or their derivatives.\n\nDEFINITIONS\n\"Font Software\" refers to the set of files released by the Copyright\nHolder(s) under this license and clearly marked as such. This may\ninclude source files, build scripts and documentation.\n\n\"Reserved Font Name\" refers to any names specified as such after the\ncopyright statement(s).\n\n\"Original Version\" refers to the collection of Font Software components as\ndistributed by the Copyright Holder(s).\n\n\"Modified Version\" refers to any derivative made by adding to, deleting,\nor substituting -- in part or in whole -- any of the components of the\nOriginal Version, by changing formats or by porting the Font Software to a\nnew environment.\n\n\"Author\" refers to any designer, engineer, programmer, technical\nwriter or other person who contributed to the Font Software.\n\nPERMISSION & CONDITIONS\nPermission is hereby granted, free of charge, to any person obtaining\na copy of the Font Software, to use, study, copy, merge, embed, modify,\nredistribute, and sell modified and unmodified copies of the Font\nSoftware, subject to the following conditions:\n\n1) Neither the Font Software nor any of its individual components,\nin Original or Modified Versions, may be sold by itself.\n\n2) Original or Modified Versions of the Font Software may be bundled,\nredistributed and/or sold with any software, provided that each copy\ncontains the above copyright notice and this license. These can be\nincluded either as stand-alone text files, human-readable headers or\nin the appropriate machine-readable metadata fields within text or\nbinary files as long as those fields can be easily viewed by the user.\n\n3) No Modified Version of the Font Software may use the Reserved Font\nName(s) unless explicit written permission is granted by the corresponding\nCopyright Holder. This restriction only applies to the primary font name as\npresented to the users.\n\n4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font\nSoftware shall not be used to promote, endorse or advertise any\nModified Version, except to acknowledge the contribution(s) of the\nCopyright Holder(s) and the Author(s) or with their explicit written\npermission.\n\n5) The Font Software, modified or unmodified, in part or in whole,\nmust be distributed entirely under this license, and must not be\ndistributed under any other license. The requirement for fonts to\nremain under this license does not apply to any document created\nusing the Font Software.\n\nTERMINATION\nThis license becomes null and void if any of the above conditions are\nnot met.\n\nDISCLAIMER\nTHE FONT SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\nEXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF\nMERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT\nOF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE\nCOPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,\nINCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL\nDAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING\nFROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM\nOTHER DEALINGS IN THE FONT SOFTWARE.\n",
+  "LICENSES/Prism-llama.cpp-MIT.txt": "MIT License\n\nCopyright (c) 2023-2026 The ggml authors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
+  "LICENSES/Silero-VAD-MIT.txt": "MIT License\n\nCopyright (c) 2020-present Silero Team\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
+  "LICENSES/Sparkle-2.9.4.txt": "Copyright (c) 2006-2013 Andy Matuschak.\nCopyright (c) 2009-2013 Elgato Systems GmbH.\nCopyright (c) 2011-2014 Kornel Lesiński.\nCopyright (c) 2015-2017 Mayur Pawashe.\nCopyright (c) 2014 C.W. Betts.\nCopyright (c) 2014 Petroules Corporation.\nCopyright (c) 2014 Big Nerd Ranch.\nAll rights reserved.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of\nthis software and associated documentation files (the \"Software\"), to deal in\nthe Software without restriction, including without limitation the rights to\nuse, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software is furnished to do so,\nsubject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS\nFOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR\nCOPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER\nIN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN\nCONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n=================\nEXTERNAL LICENSES\n=================\n\nbspatch.c and bsdiff.c, from bsdiff 4.3 <http://www.daemonology.net/bsdiff/>:\n\nCopyright 2003-2005 Colin Percival\nAll rights reserved\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted providing that the following conditions are met:\n1. Redistributions of source code must retain the above copyright notice, this\n   list of conditions and the following disclaimer.\n2. Redistributions in binary form must reproduce the above copyright notice,\n   this list of conditions and the following disclaimer in the documentation\n   and/or other materials provided with the distribution.\n\nTHIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR IMPLIED\nWARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF\nMERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO\nEVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,\nEXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT\nOF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS\nINTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN\nCONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING\nIN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY\nOF SUCH DAMAGE.\n\n--\n\nsais.c and sais.h, from sais-lite (2010/08/07)\n<https://sites.google.com/site/yuta256/sais>:\n\nCopyright (c) 2008-2010 Yuta Mori All Rights Reserved.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of\nthis software and associated documentation files (the \"Software\"), to deal in\nthe Software without restriction, including without limitation the rights to\nuse, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software is furnished to do so,\nsubject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS\nFOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR\nCOPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER\nIN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN\nCONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n--\n\nPortable C implementation of Ed25519, from https://github.com/orlp/ed25519\n\nCopyright (c) 2015 Orson Peters <orsonpeters@gmail.com>\n\nThis software is provided 'as-is', without any express or implied warranty. In\nno event will the authors be held liable for any damages arising from the use of\nthis software.\n\nPermission is granted to anyone to use this software for any purpose, including\ncommercial applications, and to alter it and redistribute it freely, subject to\nthe following restrictions:\n\n1. The origin of this software must not be misrepresented; you must not claim\n   that you wrote the original software. If you use this software in a product,\n   an acknowledgment in the product documentation would be appreciated but is\n   not required.\n2. Altered source versions must be plainly marked as such, and must not be\n   misrepresented as being the original software.\n3. This notice may not be removed or altered from any source distribution.\n\n--\n\nSUSignatureVerifier.m:\n\nCopyright (c) 2011 Mark Hamlin.\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted providing that the following conditions are met:\n1. Redistributions of source code must retain the above copyright notice, this\n   list of conditions and the following disclaimer.\n2. Redistributions in binary form must reproduce the above copyright notice,\n   this list of conditions and the following disclaimer in the documentation\n   and/or other materials provided with the distribution.\n\nTHIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR IMPLIED\nWARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF\nMERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO\nEVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,\nEXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT\nOF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS\nINTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN\nCONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING\nIN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY\nOF SUCH DAMAGE.\n",
+  "LICENSES/stable-diffusion.cpp-MIT.txt": "MIT License\n\nCopyright (c) 2023 leejet\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
+  "docs/nemotron-model-license.txt": "OpenMDW License Agreement, version 1.1 (OpenMDW-1.1)\n\nBy exercising rights granted to you under this agreement, you accept and agree to its terms.\n\nAs used in this agreement, “Model Materials” means the materials provided to you under this agreement, consisting of: (1) one or more machine learning models (including architecture and parameters); and (2) all related artifacts (including associated data, documentation and software) that are provided to you hereunder.\n\nSubject to your compliance with this agreement, permission is hereby granted, free of charge, to deal in the Model Materials without restriction, including under all copyright, patent, database, and trade secret rights included or embodied therein.\n\nIf you distribute any portion of the Model Materials, you shall retain in your distribution (1) a copy of this agreement, and (2) all copyright notices and other notices of origin included in the Model Materials that are applicable to your distribution.\n\nIf you file, maintain, or voluntarily participate in a lawsuit against any person or entity asserting that the Model Materials directly or indirectly infringe any patent or copyright, then all rights and grants made to you hereunder are terminated, unless that lawsuit was in response to a corresponding lawsuit first brought against you.\n\nThis agreement does not impose any restrictions or obligations with respect to any use, modification, or sharing of any outputs generated by using the Model Materials.\n\nTHE MODEL MATERIALS ARE PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NONINFRINGEMENT, ACCURACY, OR THE ABSENCE OF LATENT OR OTHER DEFECTS OR ERRORS, WHETHER OR NOT DISCOVERABLE, ALL TO THE GREATEST EXTENT PERMISSIBLE UNDER APPLICABLE LAW.\n\nYOU ARE SOLELY RESPONSIBLE FOR (1) CLEARING RIGHTS OF OTHER PERSONS THAT MAY APPLY TO THE MODEL MATERIALS OR ANY USE THEREOF, INCLUDING WITHOUT LIMITATION ANY PERSON’S COPYRIGHTS OR OTHER RIGHTS INCLUDED OR EMBODIED IN THE MODEL MATERIALS; (2) OBTAINING ANY NECESSARY CONSENTS, PERMISSIONS OR OTHER RIGHTS REQUIRED FOR ANY USE OF THE MODEL MATERIALS; OR (3) PERFORMING ANY DUE DILIGENCE OR UNDERTAKING ANY OTHER INVESTIGATIONS INTO THE MODEL MATERIALS OR ANYTHING INCORPORATED OR EMBODIED THEREIN.\n\nIN NO EVENT SHALL THE PROVIDERS OF THE MODEL MATERIALS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE MODEL MATERIALS, THE USE THEREOF OR OTHER DEALINGS THEREIN.\n\nSource: https://openmdw.ai/license/1-1/\nCopyright The Linux Foundation and its contributors. Site contents licensed under CC-BY-4.0.\n",
+  "third_party/llama.cpp/LICENSE": "MIT License\n\nCopyright (c) 2023-2026 The ggml authors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+ }
+}

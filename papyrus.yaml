@@ -1,0 +1,520 @@
+# Papyrus configuration (REQ-PAP-023). Deployment values live here, not in
+# Rust defaults. Required fields must remain explicit. Environment variables
+# supply only secret values under the names declared below.
+
+schema_version: 6
+
+server:
+  port: 7407
+  data_dir: ./data
+
+dictation:
+  enabled: true
+  # accurate uses the published weights; efficient uses four-bit runtime
+  # quantization of the same multilingual streaming model.
+  model: accurate
+
+llm:
+  # Compatibility example for a user-selected third-party model. Papyrus provides
+  # inference capability only; the user obtains weights from the publisher under
+  # its terms, and first use downloads them into the user's Hugging Face cache.
+  label: Gemma 4 31B
+  blurb: Highest quality available offline.
+  provider: mistralrs
+  model: mistralrs-community/gemma-4-31B-it-UQFF
+  revision: 91a6449956e3ebb7cd80686dac843385fe931b02
+  uqff: afq4-0.uqff
+  quantization: none
+  device: auto
+  max_tokens: 4096
+  web_search: false
+  # This checkpoint's weights carry a vision encoder, so it can look at pictures
+  # from folders attached to a chat (REQ-PAP-127). An animated GIF is delivered
+  # as film rather than as its first frame. Nothing is transmitted: the model
+  # runs inside Papyrus, so the file is handed over locally and recorded, never
+  # uploaded (REQ-PAP-129). Each type below is verified end to end against these
+  # weights; do not add one that has not been.
+  #
+  # No audio type is listed on purpose: this checkpoint's configuration has no
+  # audio section, so its weights cannot hear. A local model that can may
+  # declare audio/flac, audio/mpeg, audio/ogg or audio/wav here.
+  capabilities:
+    file_upload:
+      mime_types: [image/png, image/jpeg, image/webp, image/gif]
+  # No `context_window` here on purpose (REQ-PAP-123). The ordinary helper
+  # starts from this GGUF's trained window (262144) and may shrink it when
+  # this Mac hasn't enough memory. Papyrus therefore shows token counts
+  # without a share rather than claiming a window the helper may have reduced.
+  # `max_tokens` below is used only by `--native-engine mistralrs`; the
+  # ordinary helper does not send a reply-length cap.
+  tool_loop:
+    max_iterations: 60
+    max_identical_calls: 3
+    max_stale_reads: 6
+    max_no_progress_writes: 3
+    # Keep long editing sessions light in-process: past this size, the oldest
+    # completed tool steps are elided from what is resent (REQ-PAP-021, #346).
+    max_request_chars: 100000
+  # Run the model directly inside Papyrus:
+  #   provider: mistralrs
+  #   model: Qwen/Qwen3-4B       # Hugging Face id or local model directory
+  #   revision: main             # pin an immutable revision for releases
+  #   quantization: auto-4bit    # auto-4bit | none
+  #   device: auto               # auto | cpu
+  #   max_tokens: 4096
+  # Or Ollama Cloud (hosted — document content is sent to ollama.com):
+  #   provider: ollama-cloud
+  #   model: gpt-oss:120b
+  #   url: https://ollama.com
+  #   api_key_env: PAPYRUS_OLLAMA_API_KEY
+  #   web_search: false
+  # Additional models you can switch to from the model picker (REQ-PAP-040 / REQ-PAP-429).
+  # Each is a full model entry with an explicit label. A cloud model whose key
+  # is absent remains visible but disabled in the picker; startup continues.
+  #
+  # Order matters (REQ-PAP-101): the picker lists models in exactly the order
+  # written here — the entry above first, then each alternative — so put the
+  # most capable models at the top. There is no rank or priority field;
+  # reordering these lines is the only way to reorder the picker.
+  #
+  # The picker groups models into Cloud and Local automatically from `provider`,
+  # so labels carry no "· cloud" suffix. The optional `blurb` is one short
+  # sentence shown under the label; leave it out and Papyrus describes the model
+  # from what it knows (web search, file support, local readiness) instead.
+  #
+  # REQ-PAP-354: OpenAI/Anthropic/Google use automatic task routing; xAI
+  # discovers its latest eligible families. Do not pin concrete IDs, effort
+  # or context limits for these providers. OpenAI/Anthropic/Google MIME lists below
+  # describe Papyrus's approved adapter contract; discovery never adds a file
+  # format merely because a new version has a familiar name.
+  # Google routes across its current Argon, Pro, Flash and Flash Lite families.
+  # Explicit models for providers without hosted discovery remain configured.
+  # Explicit choices keep their declared order; discovered models follow
+  # deterministic catalogue order rather than an invented parameter ranking.
+  #
+  # `context_window` (REQ-PAP-123, optional): how many tokens the model holds in
+  # one request. Papyrus shows, after each answer, what share of it that answer
+  # used. Declare it only where you know the figure applies to the request
+  # Papyrus actually makes — a wrong number here becomes a wrong share on
+  # screen, and no declaration simply shows the token counts instead. The two
+  # Ollama providers need no declaration at all: Papyrus sends the window itself
+  # (`options.num_ctx`, 16384 by default) and reports exactly what it sent, so
+  # declaring one here changes the request too.
+  alternatives:
+    - label: Muse Glimmer 30B
+      blurb: Local model that can look at pictures.
+      provider: mistralrs
+      model: meta-models/Muse-Glimmer-30B-GGUF
+      revision: 70bf1b61ac09f91b24d39038091b41c582bc5d7a
+      quantization: none
+      device: auto
+      # `max_tokens` is used only by `--native-engine mistralrs`. Ordinary
+      # writing starts from this GGUF's trained window (131072) and may shrink
+      # it when memory is short; replies are not capped at this field.
+      max_tokens: 4096
+      web_search: false
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 3
+        max_stale_reads: 6
+        max_no_progress_writes: 3
+        max_request_chars: 100000
+    - label: Bonsai 2 27B
+      blurb: Local reasoning and vision model. Quality qualification is pending.
+      provider: prism
+      model: prism-ml/Ternary-Bonsai-2-27B-gguf
+      web_search: false
+      context_window: 32768
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 3
+        max_stale_reads: 6
+        max_no_progress_writes: 3
+        max_request_chars: 100000
+    - label: Qwen 3.8 27B
+      blurb: Local model that can look at pictures.
+      provider: mistralrs
+      model: ggml-org/Qwen3.8-27B-GGUF
+      revision: c1869413dece09109e55b7dcc2c77ef382b0d0bd
+      quantization: none
+      device: auto
+      # `max_tokens` is used only by `--native-engine mistralrs`. Ordinary
+      # writing starts from this GGUF's trained window and may shrink it
+      # when memory is short; replies are not capped at this field.
+      max_tokens: 4096
+      web_search: false
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 3
+        max_stale_reads: 6
+        max_no_progress_writes: 3
+        max_request_chars: 100000
+    - label: Inkling 2 Mini
+      blurb: Local model that can look at pictures and keep very long documents in view. Quality qualification is pending.
+      provider: mistralrs
+      model: ggml-org/Inkling-2-Mini-GGUF
+      revision: e8a2cecf0e78914f07cc27b9be711a9b2c7561d9
+      quantization: none
+      device: auto
+      # `max_tokens` is used only by `--native-engine mistralrs`. Ordinary
+      # writing starts from this GGUF's trained window (1048576) with the
+      # pin's launch profile and lets memory fitting shrink it no lower than
+      # 524288 (docs/inkling2-mini-checkpoint.json, issue #1676). No
+      # `context_window` is declared because the live window depends on the Mac.
+      max_tokens: 4096
+      web_search: false
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 3
+        max_stale_reads: 6
+        max_no_progress_writes: 3
+        # Stays below the 524288-token floor (about four characters a token).
+        max_request_chars: 1500000
+    - label: OpenAI
+      blurb: Automatically selects the latest eligible OpenAI model for the task.
+      provider: openai
+      discovery: automatic
+      url: https://api.openai.com
+      api_key_env: PAPYRUS_OPENAI_API_KEY
+      web_search: true
+      capabilities:
+        file_upload:
+          mime_types:
+            - application/pdf
+            - application/json
+            - text/plain
+            - text/markdown
+            - text/csv
+            - text/html
+            - text/css
+            - text/javascript
+            - image/jpeg
+            - image/png
+            - image/webp
+      tool_loop:
+        # REQ-PAP-021: shared hosted allowance (UT-PAP-354).
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
+    - label: Anthropic
+      blurb: Automatically selects the latest eligible Claude model and effort for the task.
+      provider: anthropic
+      discovery: automatic
+      url: https://api.anthropic.com
+      api_key_env: PAPYRUS_ANTHROPIC_API_KEY
+      web_search: true
+      capabilities:
+        file_upload:
+          mime_types:
+            - application/pdf
+            - application/json
+            - text/plain
+            - text/markdown
+            - text/csv
+            - text/html
+            - text/css
+            - text/javascript
+            - image/jpeg
+            - image/png
+            - image/gif
+            - image/webp
+      tool_loop:
+        # REQ-PAP-021: shared hosted allowance (UT-PAP-354).
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
+    - label: xAI
+      blurb: Discovers the newest eligible chat and coding models.
+      provider: xai
+      discovery: latest
+      url: https://api.x.ai
+      api_key_env: PAPYRUS_XAI_API_KEY
+      # Catalogue metadata must prove authoring support (generation method for
+      # Google; text input/output and release timestamp for xAI). It does not
+      # prove effort, search or retained-state support, so current discoveries
+      # use provider defaults without inheriting versioned claims.
+      web_search: false
+      # REQ-PAP-088 / issue #1195: what Papyrus's xAI adapter delivers — JPEG/PNG
+      # inline, other types as temporary document files (48 MB maximum). Every
+      # discovered Grok inherits this; one whose catalogue record lists no image
+      # input drops the image types.
+      capabilities:
+        file_upload:
+          mime_types:
+            - application/pdf
+            - application/json
+            - text/plain
+            - text/markdown
+            - text/csv
+            - text/html
+            - text/css
+            - text/javascript
+            - text/x-python
+            - text/x-java-source
+            - text/x-c++src
+            - image/jpeg
+            - image/png
+      tool_loop:
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+    - label: Kimi K3
+      blurb: Handles very long documents, images, and video.
+      provider: moonshot
+      model: kimi-k3
+      url: https://api.moonshot.ai
+      api_key_env: PAPYRUS_MOONSHOT_API_KEY
+      # Moonshot's integration documentation states 1,048,576 tokens for K3.
+      context_window: 1048576
+      # Moonshot currently advises against production web search for K3.
+      web_search: false
+      # Reasoning effort (K3 reasoning_effort; Moonshot's default is max, and
+      # Papyrus requests max when this key is absent). Declare
+      # `thinking_level: low` or `high` to trade reasoning depth for speed
+      # and cost on this entry.
+      # K3 accepts inline images and temporary Files API video references.
+      # Papyrus deletes each remote video object after the response attempt.
+      capabilities:
+        file_upload:
+          mime_types:
+            - image/jpeg
+            - image/png
+            - image/webp
+            - image/gif
+            - video/mp4
+            - video/mpeg
+            - video/quicktime
+            - video/x-msvideo
+            - video/x-flv
+            - video/mpg
+            - video/webm
+            - video/x-ms-wmv
+            - video/3gpp
+      tool_loop:
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+    - label: DeepSeek V4 Pro
+      blurb: Frontier reasoning for long documents.
+      provider: deepseek
+      model: deepseek-v4-pro
+      url: https://api.deepseek.com
+      api_key_env: PAPYRUS_DEEPSEEK_API_KEY
+      context_window: 1048576
+      web_search: false
+      thinking_level: max
+      tool_loop:
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+    - label: Google Gemini
+      blurb: Selects a current Gemini model for each task.
+      provider: gemini
+      discovery: automatic
+      url: https://generativelanguage.googleapis.com
+      api_key_env: PAPYRUS_GEMINI_API_KEY
+      # Catalogue metadata must prove authoring support (generation method for
+      # Google; text input/output and release timestamp for xAI). It does not
+      # prove effort, search or retained-state support, so current discoveries
+      # use provider defaults without inheriting versioned claims.
+      web_search: false
+      # REQ-PAP-024/084/088: this explicit Papyrus adapter contract belongs
+      # to the provider Auto entry; discovered Gemini models inherit it (#1195).
+      capabilities:
+        file_upload:
+          mime_types:
+            - application/pdf
+            - image/png
+            - image/jpeg
+            - image/webp
+      tool_loop:
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+    - label: Kimi K2.7 Code
+      blurb: Tuned for code and structured markup.
+      provider: ollama-cloud
+      model: kimi-k2.7-code:cloud
+      url: https://ollama.com
+      api_key_env: PAPYRUS_OLLAMA_API_KEY
+      web_search: false
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 4
+        max_stale_reads: 8
+        max_no_progress_writes: 5
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+    - label: GLM 5.2
+      blurb: Strong general-purpose reasoning.
+      provider: ollama-cloud
+      model: glm-5.2:cloud
+      url: https://ollama.com
+      api_key_env: PAPYRUS_OLLAMA_API_KEY
+      web_search: false
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 4
+        max_stale_reads: 8
+        max_no_progress_writes: 5
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+    - label: DeepSeek Flash
+      blurb: Fast answers that can look at pictures.
+      provider: deepseek
+      model: deepseek-flash
+      url: https://api.deepseek.com
+      api_key_env: PAPYRUS_DEEPSEEK_API_KEY
+      context_window: 1048576
+      web_search: false
+      thinking_level: max
+      capabilities:
+        file_upload:
+          mime_types:
+            - image/jpeg
+            - image/png
+            - image/gif
+            - image/webp
+      tool_loop:
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+    - label: Nemotron 3 Super
+      blurb: Balanced quality and speed.
+      provider: ollama-cloud
+      model: nemotron-3-super:cloud
+      url: https://ollama.com
+      api_key_env: PAPYRUS_OLLAMA_API_KEY
+      web_search: false
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 4
+        max_stale_reads: 8
+        max_no_progress_writes: 5
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+    - label: gpt-oss 120b
+      blurb: Open-weight generalist.
+      provider: ollama-cloud
+      model: gpt-oss:120b
+      url: https://ollama.com
+      api_key_env: PAPYRUS_OLLAMA_API_KEY
+      web_search: false
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 4
+        max_stale_reads: 8
+        max_no_progress_writes: 5
+        max_request_chars: 0 # request shaping for this provider is issue #350 scope
+  # Current and historical explicitly configured identities (DET-PAP-106).
+  # Discovery declarations ship with this version; they supply live choices
+  # from the provider catalogue, rather than a model retirement list.
+  # Launch-time reconciliation derives retirement from this explicit ledger: an identity listed
+  # here but absent from `alternatives` above was shipped once and later
+  # removed, so it is deleted from an installed Application Support file. A
+  # model the user added themselves appears in neither place and always
+  # survives. Adding a model means adding its row here too — a unit test
+  # holds every current alternative to a row — and removing a model needs no
+  # edit here at all: the row left behind is what retires it. The list only
+  # grows. The server ignores this key at runtime, and the reconciliation
+  # strips it from installed files — it is migration data, not configuration.
+  shipped:
+    - provider: prism
+      model: prism-ml/Ternary-Bonsai-2-27B-gguf
+    - provider: mistralrs
+      model: meta-models/Muse-Glimmer-30B-GGUF
+    - provider: mistralrs
+      model: ggml-org/Qwen3.8-27B-GGUF
+    - provider: mistralrs
+      model: ggml-org/Inkling-2-Mini-GGUF
+    - provider: openai
+      discovery: automatic
+    - provider: anthropic
+      discovery: automatic
+    - provider: moonshot
+      model: kimi-k3
+    - provider: deepseek
+      model: deepseek-v4-pro
+    - provider: deepseek
+      model: deepseek-flash
+    - provider: ollama-cloud
+      model: kimi-k2.7-code:cloud
+    - provider: ollama-cloud
+      model: glm-5.2:cloud
+    - provider: ollama-cloud
+      model: nemotron-3-super:cloud
+    - provider: ollama-cloud
+      model: gpt-oss:120b
+    - provider: ollama
+      model: llama3.2
+    - provider: ollama
+      model: gemma4:31b
+    - provider: xai
+      discovery: latest
+    - provider: gemini
+      discovery: latest
+    - provider: gemini
+      discovery: automatic
+
+editing:
+  # Permissive by default: the stable-id editing tools are trusted and the
+  # model is the lever, not more validation rules. Set true to reject edits
+  # that would place an element where HTML doesn't allow it (e.g. a <p> where
+  # a <tr> is required) instead of applying them.
+  strict_html: false
+
+sources:
+  # What one `search_files` call over an attached folder may cost (REQ-PAP-152).
+  # A search stops at the first of these it reaches, says which one it was, and
+  # hands back a cursor to continue with — it never runs on unbounded, and it
+  # never truncates silently. Raise them for large trees at the price of a
+  # slower answer; the model is unaffected either way, because an incomplete
+  # answer looks the same to it whatever ended it.
+  search:
+    # How much of the tree one call may walk.
+    max_directories: 5000
+    max_files: 20000
+    # Total file bytes one call may read, and the size above which a single
+    # file is passed over unread and counted rather than searched.
+    max_bytes: 67108864
+    max_file_bytes: 8388608
+    # Matches one call may return, and how long it may spend finding them.
+    max_matches: 200
+    max_elapsed_ms: 3000
+    # Ceiling on the serialized result. Must stay below the 256 KiB `file_read`
+    # cap: search summarizes, it is not a second way to read a file whole.
+    max_result_bytes: 131072
+    # A longer matching line is returned cut at this length and marked as cut,
+    # rather than omitted or returned entire.
+    max_line_bytes: 512
+    # Most surrounding lines a caller may ask for around each match.
+    max_context_lines: 5
+    # A pattern longer than this, or one whose compiled form exceeds this many
+    # bytes, is refused before any file is opened. Matching itself needs no
+    # limit of this kind: the engine never backtracks, so no pattern can make
+    # searching cost more than the text it searches (DD-095).
+    max_pattern_bytes: 1024
+    max_pattern_program_bytes: 1048576

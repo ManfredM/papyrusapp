@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Papyrus · Design Reference</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/components.css">
+<script>
+  document.documentElement.dataset.theme =
+    localStorage.getItem('papyrus-theme') || 'aurora';
+</script>
+<style>
+  /* Design reference (REQ-PAP-038) — everything below renders FROM the tokens. */
+  * { box-sizing: border-box; }
+  /* REQ-PAP-228 / DET-PAP-268: Signal owns the inherited component font. */
+  body { margin:0; color:var(--ink); background:var(--bg); padding: clamp(1rem, 4vw, 3rem); }
+  header.page { display:flex; align-items:baseline; gap:1rem; flex-wrap:wrap; margin-bottom:2rem; }
+  header.page h1 { font-size:1.4rem; letter-spacing:0.08em; margin:0; }
+  header.page .scheme-note { color:var(--dim); font-size:0.85rem; }
+  header.page select { font:inherit; padding:0.3rem 0.6rem; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel-solid); color:var(--ink); }
+  /* REQ-PAP-357 / DET-PAP-350: page decoration cannot alter component anatomy. */
+  .design-reference-section { margin-bottom:2.5rem; max-width:64rem; }
+  .design-reference-section > h2 { font-size:0.85rem; letter-spacing:0.14em; text-transform:uppercase; color:var(--dim); border-bottom:1px solid var(--line); padding-bottom:0.4rem; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:0.75rem; }
+  .swatch { border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; background:var(--panel-solid); }
+  .swatch .chip { height:56px; }
+  .swatch .meta { padding:0.45rem 0.6rem; font-size:0.72rem; }
+  .swatch .meta b { display:block; font-family:ui-monospace, Menlo, monospace; font-weight:600; }
+  .swatch .meta span { color:var(--dim); font-family:ui-monospace, Menlo, monospace; }
+  .type-sample { margin:0.6rem 0; }
+  .type-sample small { display:block; color:var(--dim); font-size:0.72rem; font-family:ui-monospace, Menlo, monospace; margin-bottom:0.15rem; }
+  .row { display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center; }
+  .space-box { background:var(--primary); opacity:0.85; border-radius:3px; }
+  .radius-box, .shadow-box { width:120px; height:64px; background:var(--panel-solid); border:1px solid var(--line); display:flex; align-items:center; justify-content:center; font-size:0.72rem; color:var(--dim); }
+  .panel-demo { padding:1rem 1.25rem; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); box-shadow:var(--shadow); max-width:340px; }
+  html[data-theme="aurora"] .panel-demo { -webkit-backdrop-filter:var(--blur); backdrop-filter:var(--blur); }
+  .dialog-contract { color:var(--dim); font:0.72rem ui-monospace,Menlo,monospace; overflow-wrap:anywhere; }
+  .document-viewport-reference { block-size:var(--measure-preview); max-width:var(--measure-canvas); }
+  /* Constructor specimens (REQ-PAP-038, issue #469): shared with the gallery. */
+  .constructor-grid > .card { display: flex; flex-direction: column; gap: var(--space-control); min-width: 0; overflow: hidden; }
+  /* DET-PAP-282: floating workspace menus must remain visible outside the specimen Card. */
+  .constructor-grid > .card[data-signal-component="workspaceSwitcher"] { overflow: visible; }
+  .constructor-grid__comparison { grid-column: 1 / -1; }
+  .dialog-split-view-specimen { height: min(34rem, 76vh); margin-inline: auto; }
+  .constructor-specimen__header { display: grid; gap: var(--space-related); align-items: start; padding-bottom: var(--space-related); border-bottom: var(--stroke-structural) solid var(--edge-quiet); }
+  .constructor-specimen__name { margin: 0; font-size: var(--type-heading); line-height: var(--leading-heading); }
+  .constructor-specimen__owner { color: var(--content-muted); font-size: var(--type-micro); overflow-wrap: anywhere; }
+  .constructor-variant-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-control); min-width: 0; }
+  .constructor-variant-list > * { min-width: 0; }
+  .constructor-variant { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-control); align-items: center; min-width: 0; }
+  .constructor-variant-list--caption-below .constructor-variant { grid-template-columns: minmax(0, 1fr); align-items: stretch; justify-items: stretch; }
+  .constructor-variant__label { color: var(--content-muted); font-size: var(--type-caption); line-height: var(--line-supporting); }
+  /* Icon inventory (REQ-PAP-038 / DD-021): the complete chrome icon set. */
+  .icon-cell { border:1px solid var(--line); border-radius:var(--radius); background:var(--panel-solid); padding:0.7rem 0.5rem 0.55rem; display:flex; flex-direction:column; align-items:center; gap:0.35rem; text-align:center; color:var(--ink); }
+  .icon-cell svg { width:26px; height:26px; }
+  .icon-cell b { font-family:ui-monospace, Menlo, monospace; font-size:0.74rem; font-weight:600; }
+  .icon-cell span { color:var(--dim); font-size:0.68rem; }
+</style>
+<link rel="stylesheet" href="/library-tree-workspace.css">
+</head>
+<body>
+<header class="page">
+  <h1>PAPYRUS · DESIGN REFERENCE</h1>
+  <label>Theme
+    <select id="theme">
+      <option value="aurora">Aurora</option>
+      <option value="prestige">Prestige</option>
+      <option value="nebula">Nebula</option>
+    </select>
+  </label>
+  <span class="scheme-note">Color scheme follows the OS (<span id="scheme"></span>). Flat colors only — no gradients (DD-022). Icons: Material 3 (DD-021).</span>
+</header>
+
+<section class="design-reference-section">
+  <h2>Color tokens</h2>
+  <div class="grid" id="colors"></div>
+</section>
+
+<section class="design-reference-section">
+  <h2>Inline name editing</h2>
+  <p style="color:var(--dim);font-size:0.8rem;margin:0 0 0.9rem;max-width:60ch">Names change where they are displayed. The editable-label display state is the name only. The shared editor replaces it with official <b>check</b> and <b>close</b> decisions and a reserved inline error that keeps a refused value in context. The official Material <b>edit</b> symbol remains in the icon inventory and is not a persistent name cue.</p>
+  <p class="dialog-contract">.editable-label · .editable-label__text · .inline-name-edit · .inline-name-edit__field · .inline-name-edit__actions · .inline-name-edit__error</p>
+</section>
+
+<section class="design-reference-section">
+  <h2>Typography</h2>
+  <div id="type"></div>
+</section>
+
+<section class="design-reference-section">
+  <h2>Identity fingerprint</h2>
+  <p class="caption">Quiet identity metadata has no visible label, surface, or copy action. Hover or focus each value for its context.</p>
+  <div class="stack">
+    <code class="identity-fingerprint" tabindex="0" data-info-tooltip="Identity fingerprint" aria-label="Identity fingerprint: bcaac09e6fa44fc3126428d72ca238be511afc6f655407065f60e1380224a411">bcaac09e…0224a411</code>
+    <code class="identity-fingerprint identity-fingerprint--full" tabindex="0" data-info-tooltip="Full identity fingerprint" aria-label="Full identity fingerprint: bcaac09e6fa44fc3126428d72ca238be511afc6f655407065f60e1380224a411">bcaac09e6fa44fc3126428d72ca238be511afc6f655407065f60e1380224a411</code>
+  </div>
+</section>
+
+<section class="design-reference-section">
+  <h2>Spacing · Radius · Shadow · Blur</h2>
+  <div class="row" id="spacing"></div>
+  <div class="row" style="margin-top:1rem">
+    <div class="radius-box" style="border-radius:var(--radius)">radius</div>
+    <div class="shadow-box" style="box-shadow:var(--shadow)">shadow</div>
+    <div class="panel-demo">panel + blur (Aurora glass)</div>
+  </div>
+</section>
+
+<section class="design-reference-section">
+  <h2>Components</h2>
+  <p style="color:var(--dim);font-size:0.8rem;max-width:60ch">Every component sample below renders from the shipped Signal constructors through the shared specimen module — the identical code path the application and the design-system gallery use (REQ-PAP-038). Hand-authored component anatomy is forbidden on this page.</p>
+  <h3 style="margin:1.5rem 0 0.5rem">Badge: optional icons and independent actions</h3>
+  <p style="color:var(--dim);font-size:0.8rem;max-width:60ch">Badge has one general-purpose anatomy. Its label and surface stay informational; an optional leading icon may remain inert or become an action, and either logical-end action owns its own hover, focus, press, Tooltip, and activation.</p>
+  <h3 style="margin:1.5rem 0 0.5rem">Document viewport</h3>
+  <p style="color:var(--dim);font-size:0.8rem;max-width:60ch">The host canvas uses the whole remaining pane. Ordinary documents preserve readable measure inside their own design; wide documents may use every available pixel.</p>
+  <div class="document-viewport document-viewport-reference">
+    <iframe class="document-viewport__canvas" title="Full-pane document viewport fixture" srcdoc="<main><h1>Wide dashboard</h1><p>The document owns its internal readable measure.</p></main>"></iframe>
+  </div>
+  <h3 style="margin:1.5rem 0 0.5rem">Pills: action versus information</h3>
+  <p style="color:var(--dim);font-size:0.8rem;max-width:60ch">Only a real action receives hover, focus, and the shared localized tooltip. Composite pills apply that state solely to their action; a nested removal action is itself one compact circle using the section-11 Material 3 close icon in every state, and informational status remains quiet.</p>
+  <div class="row" style="margin-bottom:1rem">
+    <span class="badge badge--outline badge--action"><span class="badge__label">Inactive</span><button class="badge__action" type="button" aria-label="Use this identity" data-action-tooltip="Use this identity"><svg data-material-symbol="chevron_right" viewBox="0 -960 960 960" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg></button></span>
+    <span class="badge badge--info">Active</span>
+    <span class="badge badge--outline badge--action"><span class="badge__label">Protokoll</span><button class="badge__action badge__action--danger" type="button" aria-label="Remove Protokoll" data-action-tooltip="Remove Protokoll"><svg data-material-symbol="close" viewBox="0 -960 960 960" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/></svg></button></span>
+    <span class="badge badge--outline badge--leading badge--leading-action badge--action"><button class="badge__action badge__action--leading" type="button" aria-label="Open project location" data-action-tooltip="Reveal project location"><svg data-material-symbol="folder" viewBox="0 -960 960 960" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M160-160q-33 0-56.5-23.5T80-240v-480q0-33 23.5-56.5T160-800h240l80 80h320q33 0 56.5 23.5T880-640v400q0 33-23.5 56.5T800-160H160Zm0-80h640v-400H447l-80-80H160v480Zm0 0v-480 480Z"/></svg></button><span class="badge__label">Project</span><button class="badge__action badge__action--danger" type="button" aria-label="Remove project" data-action-tooltip="Detach project"><svg data-material-symbol="close" viewBox="0 -960 960 960" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/></svg></button></span>
+    <span class="badge badge--outline">Initial version</span>
+  </div>
+  <p class="dialog-contract">.badge · .badge--leading · .badge--leading-action · .badge--action · .badge__leading · .badge__label · .badge__action · .badge__action--leading · .badge__action--danger · [data-action-tooltip] · .action-tooltip</p>
+  <div class="constructor-grid" style="display:grid;gap:0.75rem;margin-top:1.5rem">
+    <div class="card" data-signal-component="node" data-signal-name="Safe node"></div>
+    <div class="card" data-signal-component="button" data-signal-name="Button"></div>
+    <div class="card" data-signal-component="materialIcon" data-signal-name="Material icon"></div>
+    <div class="card" data-signal-component="iconButton" data-signal-name="Icon button"></div>
+    <div class="card" data-signal-component="actionMenu" data-signal-name="Action menu"></div>
+    <div class="card" data-signal-component="floatingAction" data-signal-name="Floating action"></div>
+    <div class="card" data-signal-component="badge" data-signal-name="Badge"></div>
+    <div class="card" data-signal-component="tooltip" data-signal-name="Tooltip"></div>
+    <div class="card" data-signal-component="editableLabel" data-signal-name="Editable label"></div>
+    <div class="card" data-signal-component="fingerprint" data-signal-name="Identity fingerprint"></div>
+    <div class="card" data-signal-component="snackbar" data-signal-name="Snackbar"></div>
+    <div class="card" data-signal-component="banner" data-signal-name="Banner"></div>
+    <div class="card" data-signal-component="progress" data-signal-name="Progress indicator"></div>
+    <div class="card" data-signal-component="field" data-signal-name="Field"></div>
+    <div class="card" data-signal-component="fieldGroup" data-signal-name="Field group"></div>
+    <div class="card" data-signal-component="switchControl" data-signal-name="Switch"></div>
+    <div class="card" data-signal-component="card" data-signal-name="Canonical Card"></div>
+    <div class="card" data-signal-component="summaryText" data-signal-name="Summary text"></div>
+    <div class="card" data-signal-component="turnNote" data-signal-name="Turn note"></div>
+    <div class="card" data-signal-component="contextLane" data-signal-name="Context lane"></div>
+    <div class="card" data-signal-component="factsGrid" data-signal-name="Facts grid"></div>
+    <div class="card" data-signal-component="list" data-signal-name="List"></div>
+    <div class="card" data-signal-component="listItem" data-signal-name="List item"></div>
+    <div class="card" data-signal-component="listSection" data-signal-name="Collection section"></div>
+    <div class="card" data-signal-component="listTile" data-signal-name="List tile"></div>
+    <div class="card" data-signal-component="listEmpty" data-signal-name="Empty-list guidance"></div>
+    <div class="card" data-signal-component="workspaceSwitcher" data-signal-name="Workspace switcher"></div>
+    <div class="card" data-signal-component="navigationRail" data-signal-name="Navigation rail"></div>
+    <div class="card" data-signal-component="skillPicker" data-signal-name="Skill picker"></div>
+    <div class="card" data-signal-component="commentCompose" data-signal-name="Comment compose"></div>
+    <div class="card" data-signal-component="reviewPane" data-signal-name="Review pane"></div>
+    <div class="card" data-signal-component="composer" data-signal-name="Chat composer"></div>
+    <div class="card" data-signal-component="chatPane" data-signal-name="Chat"></div>
+    <div class="card constructor-grid__wide" data-signal-component="modelPicker" data-signal-name="Model picker"></div>
+    <div class="card" data-signal-component="folderMark" data-signal-name="Folder mark"></div>
+    <div class="card" data-signal-component="folderCreate" data-signal-name="Folder create"></div>
+    <div class="card" data-signal-component="folderPicker" data-signal-name="Folder picker"></div>
+    <div class="card constructor-grid__comparison" data-signal-component="headerBar" data-signal-name="Header bar"></div>
+    <div class="card constructor-grid__wide" data-signal-component="pageHeader" data-signal-name="Page header"></div>
+      <div class="card" data-signal-component="navigationHeading" data-signal-name="Navigation heading"></div>
+    <div class="card constructor-grid__comparison" data-signal-component="footerBar" data-signal-name="Footer bar"></div>
+    <div class="card" data-signal-component="actionGroup" data-signal-name="Action group"></div>
+    <div class="card" data-signal-component="dialogTitlebar" data-signal-name="Dialog title bar"></div>
+    <div class="card" data-signal-component="dialogBody" data-signal-name="Dialog body"></div>
+    <div class="card" data-signal-component="dialogToolbar" data-signal-name="Dialog toolbar"></div>
+    <div class="card" data-signal-component="dialogConfirmation" data-signal-name="Dialog confirmation"></div>
+    <div class="card constructor-grid__comparison" data-signal-component="dialogShell" data-signal-name="Complete dialog"></div>
+    <div class="card constructor-grid__comparison" data-signal-component="dialogSplitView" data-signal-name="Responsive split dialog"></div>
+    <div class="card" data-signal-component="disclosure" data-signal-name="Disclosure"></div>
+    <div class="card" data-signal-component="floatingPanel" data-signal-name="Floating panel"></div>
+    <div class="card" data-signal-component="spotlight" data-signal-name="Spotlight"></div>
+    <div class="card" data-signal-component="inlineEditable" data-signal-name="Inline editable text"></div>
+    <div class="card" data-signal-component="scrollRegion" data-signal-name="Scroll region"></div>
+    <div class="card" data-signal-component="timeline" data-signal-name="Timeline"></div>
+    <div class="card" data-signal-component="timelineRow" data-signal-name="Timeline row"></div>
+    <div class="card" data-signal-component="paneSeparator" data-signal-name="Pane separator"></div>
+    <div class="card" data-signal-component="selectControl" data-signal-name="Themed select" data-signal-owner="PapyrusSelect.enhanceSelect"></div>
+    <div class="card" data-signal-component="previewSurface" data-signal-name="Preview surface"></div>
+      <div class="card" data-signal-component="referencePreview" data-signal-name="Reference preview"></div>
+      <div class="card" data-signal-component="referenceGraph" data-signal-name="Reference graph"></div>
+      <div class="card constructor-grid__wide" data-signal-component="previewCollection" data-signal-name="Preview collection"></div>
+      <div class="card" data-signal-component="insightPanel" data-signal-name="Insight panel"></div>
+      <div class="card constructor-grid__wide" data-signal-component="folderStrip" data-signal-name="Folder strip"></div>
+      <div class="card constructor-grid__wide" data-signal-component="previewSpace" data-signal-name="Preview space"></div>
+      <div class="card constructor-grid__wide" data-signal-component="previewRegion" data-signal-name="Preview region"></div>
+      <div class="card constructor-grid__wide" data-signal-component="previewMap" data-signal-name="Preview map"></div>
+      <div class="card" data-signal-component="previewFooter" data-signal-name="Preview footer"></div>
+      <div class="card" data-signal-component="previewOverlay" data-signal-name="Preview overlay"></div>
+      <div class="card" data-signal-component="overviewNavigator" data-signal-name="Overview navigator"></div>
+      <div class="card constructor-grid__wide" data-signal-component="librarySpace" data-signal-name="Library space"></div>
+      <div class="card constructor-grid__wide" data-signal-component="libraryTreeWorkspace" data-signal-name="Library tree workspace"></div>
+      <div class="card" data-signal-component="regionContents" data-signal-name="Region contents"></div>
+      <div class="card constructor-grid__wide" data-signal-component="documentView" data-signal-name="Document view"></div>
+  </div>
+  <div class="constructor-grid" id="canonical-card-variations" style="display:grid;gap:0.75rem;margin-top:1rem"></div>
+</section>
+
+<section class="design-reference-section">
+  <h2>Icons</h2>
+  <p style="color:var(--dim);font-size:0.8rem;margin:0 0 0.9rem;max-width:60ch">Material Symbols, <b>outlined</b> variant, embedded as inline SVG with <code style="font-family:ui-monospace,Menlo,monospace">fill="currentColor"</code> so they follow the ink token (DD-021). This is the complete set the app chrome uses — add a new icon here.</p>
+  <div class="grid" id="material-icon-gallery" data-icon-gallery-variant="cell">
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M240-400h320v-80H240v80Zm0-120h480v-80H240v80Zm0-120h480v-80H240v80ZM80-80v-720q0-33 23.5-56.5T160-880h640q33 0 56.5 23.5T880-800v480q0 33-23.5 56.5T800-240H240L80-80Zm126-240h594v-480H160v525l46-45Zm-46 0v-480 480Z"/></svg><b>chat</b><span>Dialog · comment</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M160-160q-33 0-56.5-23.5T80-240v-480q0-33 23.5-56.5T160-800h640q33 0 56.5 23.5T880-720v480q0 33-23.5 56.5T800-160H160Zm320-280L160-640v400h640v-400L480-440Zm0-80 320-200H160l320 200ZM160-640v-80 480-400Z"/></svg><b>mail</b><span>Send by email</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M640-640v-120H320v120h-80v-200h480v200h-80Zm-480 80h640-640Zm560 100q17 0 28.5-11.5T760-500q0-17-11.5-28.5T720-540q-17 0-28.5 11.5T680-500q0 17 11.5 28.5T720-460Zm-80 260v-160H320v160h320Zm80 80H240v-160H80v-240q0-51 35-85.5t85-34.5h560q51 0 85.5 34.5T880-520v240H720v160Zm80-240v-160q0-17-11.5-28.5T760-560H200q-17 0-28.5 11.5T160-520v160h80v-80h480v80h80Z"/></svg><b>print</b><span>Print the document</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M440-320v-326L336-542l-56-58 200-200 200 200-56 58-104-104v326h-80ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg><b>upload_file</b><span>Import a dropped file</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M680-80q-50 0-85-35t-35-85q0-6 3-28L282-392q-16 15-37 23.5t-45 8.5q-50 0-85-35t-35-85q0-50 35-85t85-35q24 0 45 8.5t37 23.5l281-164q-2-7-2.5-13.5T560-760q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35q-24 0-45-8.5T598-672L317-508q2 7 2.5 13.5t.5 14.5q0 8-.5 14.5T317-452l281 164q16-15 37-23.5t45-8.5q50 0 85 35t35 85q0 50-35 85t-85 35Zm0-80q17 0 28.5-11.5T720-200q0-17-11.5-28.5T680-240q-17 0-28.5 11.5T640-200q0 17 11.5 28.5T680-160ZM200-440q17 0 28.5-11.5T240-480q0-17-11.5-28.5T200-520q-17 0-28.5 11.5T160-480q0 17 11.5 28.5T200-440Zm508.5-291.5Q720-743 720-760t-11.5-28.5Q697-800 680-800t-28.5 11.5Q640-777 640-760t11.5 28.5Q663-720 680-720t28.5-11.5ZM680-200ZM200-480Zm480-280Z"/></svg><b>share</b><span>Peers and received documents</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M480-120q-150 0-255-105T120-480q0-150 105-255t255-105q14 0 27.5 1t26.5 3q-41 29-65.5 75.5T444-660q0 90 63 153t153 63q55 0 101-24.5t75-65.5q2 13 3 26.5t1 27.5q0 150-105 255T480-120Zm0-80q88 0 158-48.5T740-375q-20 5-40 8t-40 3q-123 0-209.5-86.5T364-660q0-20 3-40t8-40q-78 32-126.5 102T200-480q0 116 82 198t198 82Zm-10-270Z"/></svg><b>dark_mode</b><span>Light / dark</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M440-440H200v-80h240v-240h80v240h240v80H520v240h-80v-240Z"/></svg><b>add</b><span>New document</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z"/></svg><b>check</b><span>Save inline name · selected item</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/></svg><b>close</b><span>Cancel inline name</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M480-360 280-560h400L480-360Z"/></svg><b>arrow_drop_down</b><span>Select caret</span></div>
+    <div class="icon-cell"><svg data-material-symbol="chevron_left" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M560-240 320-480l240-240 56 56-184 184 184 184-56 56Z"/></svg><b>chevron_left</b><span>Earlier items in a scrollable collection</span></div>
+    <div class="icon-cell"><svg data-material-symbol="chevron_right" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg><b>chevron_right</b><span>Later items in a scrollable collection</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 32.5-156t88-127Q256-817 330-848.5T488-880q80 0 151 27.5t124.5 76q53.5 48.5 85 115T880-518q0 115-70 176.5T640-280h-74q-9 0-12.5 5t-3.5 11q0 12 15 34.5t15 51.5q0 50-27.5 74T480-80Zm0-400Zm-177 23q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm120-160q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm200 0q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm120 160q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17ZM480-160q9 0 14.5-5t5.5-13q0-14-15-33t-15-57q0-42 29-67t71-25h70q66 0 113-38.5T800-518q0-121-92.5-201.5T488-800q-136 0-232 93t-96 227q0 133 93.5 226.5T480-160Z"/></svg><b>palette</b><span>Self-styled · imported design</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M160-160q-33 0-56.5-23.5T80-240v-480q0-33 23.5-56.5T160-800h240l80 80h320q33 0 56.5 23.5T880-640v400q0 33-23.5 56.5T800-160H160Zm0-80h640v-400H447l-80-80H160v480Zm0 0v-480 480Z"/></svg><b>folder</b><span>Chat directory source</span></div>
+    <div class="icon-cell"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M0-240v-63q0-43 44-70t116-27q13 0 25 .5t23 2.5q-14 21-21 44t-7 48v65H0Zm240 0v-65q0-32 17.5-58.5T307-410q32-20 76.5-30t96.5-10q53 0 97.5 10t76.5 30q32 20 49 46.5t17 58.5v65H240Zm540 0v-65q0-26-6.5-49T754-397q11-2 22.5-2.5t23.5-.5q72 0 116 26.5t44 70.5v63H780Zm-455-80h311q-10-20-55.5-35T480-370q-55 0-100.5 15T325-320ZM160-440q-33 0-56.5-23.5T80-520q0-34 23.5-57t56.5-23q34 0 57 23t23 57q0 33-23 56.5T160-440Zm640 0q-33 0-56.5-23.5T720-520q0-34 23.5-57t56.5-23q34 0 57 23t23 57q0 33-23 56.5T800-440Zm-320-40q-50 0-85-35t-35-85q0-51 35-85.5t85-34.5q51 0 85.5 34.5T600-600q0 50-34.5 85T480-480Zm0-80q17 0 28.5-11.5T520-600q0-17-11.5-28.5T480-640q-17 0-28.5 11.5T440-600q0 17 11.5 28.5T480-560Zm1 240Zm-1-280Z"/></svg><b>groups</b><span>People · connections and identities</span></div>
+  </div>
+</section>
+
+<script src="/markdown.js"></script>
+<script src="/model-providers.js"></script>
+<script src="/signal-components.js"></script>
+<script src="/inline-name-edit.js"></script>
+<script src="/list-interactions.js"></script>
+<script src="/action-tooltip.js"></script>
+<script src="/select-control.js"></script>
+<script src="/flags.js"></script>
+<script src="/reference-layout.js"></script><script src="/reference-components.js"></script>
+<script src="/library-tree-workspace.js"></script>
+<script src="/constructor-specimens.js"></script>
+<script>
+(() => {
+  const themeEl = document.getElementById('theme');
+  themeEl.value = document.documentElement.dataset.theme;
+  themeEl.onchange = () => {
+    document.documentElement.dataset.theme = themeEl.value;
+    localStorage.setItem('papyrus-theme', themeEl.value);
+    render();
+  };
+  document.getElementById('scheme').textContent =
+    matchMedia('(prefers-color-scheme: dark)').matches ? 'currently dark' : 'currently light';
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { location.reload(); });
+
+  const TOKENS = ['--bg','--panel','--panel-solid','--line','--ink','--dim','--primary','--secondary','--on-primary'];
+  function render() {
+    const cs = getComputedStyle(document.documentElement);
+    const colors = document.getElementById('colors');
+    colors.innerHTML = '';
+    for (const t of TOKENS) {
+      const val = cs.getPropertyValue(t).trim();
+      if (!val) continue;
+      const d = document.createElement('div');
+      d.className = 'swatch';
+      d.innerHTML = '<div class="chip" style="background:' + val + '"></div>' +
+        '<div class="meta"><b>' + t + '</b><span>' + val + '</span></div>';
+      colors.appendChild(d);
+    }
+    const type = document.getElementById('type');
+    type.innerHTML = '';
+    const samples = [
+      ['App font — resolved: ' + cs.getPropertyValue('--font-body').trim().split(',')[0], 'The quick brown fox jumps over the lazy dog', '1rem/400'],
+      ['Heading', 'Papyrus Workspace', '1.4rem/700'],
+      ['Body', 'Documents are living HTML — the canvas shows exactly what the artifact does.', '0.95rem/400'],
+      ['Meta / dim', 'editorial · 2026-07-03 · archived', '0.78rem/400 dim'],
+    ];
+    for (const [label, text, spec] of samples) {
+      const d = document.createElement('div');
+      d.className = 'type-sample';
+      const [size, weight] = spec.split('/');
+      d.innerHTML = '<small>' + label + ' · ' + spec + '</small>' +
+        '<div style="font-size:' + size + ';font-weight:' + (weight.split(' ')[0]) + ';' +
+        (spec.includes('dim') ? 'color:var(--dim);' : '') + '">' + text + '</div>';
+      type.appendChild(d);
+    }
+    const spacing = document.getElementById('spacing');
+    spacing.innerHTML = '';
+    for (const [name, rem] of [['0.25rem',0.25],['0.5rem',0.5],['0.75rem',0.75],['1rem',1],['1.5rem',1.5],['2rem',2],['3rem',3]]) {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'text-align:center;font-size:0.7rem;color:var(--dim)';
+      wrap.innerHTML = '<div class="space-box" style="width:' + rem + 'rem;height:' + rem + 'rem"></div>' + name;
+      spacing.appendChild(wrap);
+    }
+  }
+  render();
+})();
+</script>
+</body>
+</html>

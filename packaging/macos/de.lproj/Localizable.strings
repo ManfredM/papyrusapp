@@ -1,0 +1,33 @@
+/* Papyrus macOS shell — German (issue #136, DET-PAP-080).
+   Matches the German web catalog. "Papyrus" is a product name — kept as-is. */
+"Quit Papyrus" = "Papyrus beenden";
+"Missing %@." = "%@ fehlt.";
+"Papyrus Recovery" = "Papyrus-Wiederherstellung";
+"Papyrus could not start" = "Papyrus konnte nicht starten";
+"The local editor service stopped before Papyrus was ready. You can still check for and install a signed update." = "Der lokale Editordienst wurde beendet, bevor Papyrus bereit war. Sie können weiterhin nach einem signierten Update suchen und es installieren.";
+"Check for Updates" = "Nach Updates suchen";
+"Check for Updates…" = "Nach Updates suchen…";
+"File" = "Ablage";
+"Print…" = "Drucken…";
+"Edit" = "Bearbeiten";
+"Cut" = "Ausschneiden";
+"Copy" = "Kopieren";
+"Paste" = "Einfügen";
+"Select All" = "Alles auswählen";
+
+/* Automatic library conversion at startup. */
+"Opening Papyrus…" = "Papyrus wird geöffnet…";
+"Converting your library…" = "Deine Bibliothek wird konvertiert…";
+"This happens once. Please wait until conversion finishes." = "Dies geschieht einmalig. Bitte warte, bis die Konvertierung abgeschlossen ist.";
+"Preparing your workspace…" = "Dein Arbeitsbereich wird vorbereitet…";
+"%llu of %llu objects · %llu%%" = "%llu von %llu Objekten · %llu%%";
+
+/* Required startup checks before workspace readiness. */
+"Checking your library…" = "Deine Bibliothek wird geprüft…";
+"Catching up with recent changes…" = "Letzte Änderungen werden nachgeholt…";
+"Papyrus is reading what changed in your library while it was closed. This can take a few minutes." = "Papyrus liest, was sich in deiner Bibliothek geändert hat, während es geschlossen war. Das kann einige Minuten dauern.";
+
+/* Joining an iCloud library at startup (issue #1309). */
+"Getting your iCloud library…" = "Deine iCloud-Bibliothek wird geladen…";
+"Bringing your documents to this Mac…" = "Deine Dokumente werden auf diesen Mac übertragen…";
+"Your library from “%@”, last changed %@" = "Deine Bibliothek von „%@“, zuletzt geändert %@";

@@ -1,0 +1,845 @@
+  // REQ-PAP-363 (issue #1092): set from /api/node at startup.
+  let ambientListeningAdmitted = false;
+  // REQ-PAP-368 / DET-PAP-363 (issue #1191): Settings is a workspace. `var`, so
+  // the shell's rail can read it before this fragment has run.
+  var settingsVisible = false;
+  // REQ-PAP-280 / DET-PAP-275 (issue #1395): the Open-source licenses page. The notices are an
+  // embedded, generated file; a license text opens in place and Back returns to the same spot.
+  const licensePage = { loaded: false, error: false, data: null, query: '', shown: 50, viewing: null, focusSearch: false, listScroll: null, scrollTo: null };
+  // An empty message makes the dialog show its localized generic failure text.
+  const licenseFailure = () => new Error('');
+  const licenseFlow = () => document.querySelector('.dialog-split-view__detail-flow');
+  const licenseEntry = id => id === 'papyrus' ? licensePage.data?.papyrus : licensePage.data?.components.find(entry => entry.id === id);
+  // REQ-PAP-391 / DET-PAP-391 (issue #1531): What's new after an update. The
+  // releases since 0.17.0 that this version knows, for the Settings entry.
+  let whatsNewReleases = [];
+  function whatsNewDate(published) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(published || ''));
+    if (!match) return '';
+    try {
+      return new Intl.DateTimeFormat(localeStore.get(), { dateStyle: 'long', timeZone: 'UTC' })
+        .format(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))));
+    } catch (_) { return ''; }
+  }
+  // Resolves once the dialog is closed (Close, its title bar's close or
+  // Escape); every close records the running version as seen.
+  function openWhatsNew(releases, caption) {
+    return new Promise(resolve => {
+      let finished = false;
+      const model = { caption, releases: releases.map(release => ({ ...release, published: whatsNewDate(release.published) })) };
+      const dialog = replaceApprovedDialog('whats-new-dialog', releases.length > 1 ? 'Skipped versions' : 'Latest release', model);
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        api('/whats-new/seen', { method: 'POST' }).catch(() => {}).finally(resolve);
+      };
+      window.PapyrusDialogControllers.configure(dialog, { close: () => { if (dialog.open) dialog.close(); finish(); } });
+      dialog.showModal();
+    });
+  }
+  // At startup: show what is new since the version last used, if anything.
+  async function showPendingWhatsNew() {
+    let state;
+    try { state = await api('/whats-new'); } catch (_) { return; }
+    whatsNewReleases = Array.isArray(state?.releases) ? state.releases : [];
+    if (Array.isArray(state?.pending) && state.pending.length) {
+      await openWhatsNew(state.pending, t('whatsNew.updated', { version: state.version }));
+    }
+  }
+  settingsPages.owners.licenses = {
+    model: () => ({ licenses: { loaded: licensePage.loaded, error: licensePage.error, ...(licensePage.data || {}),
+      query: licensePage.query, shown: licensePage.shown, viewing: licensePage.viewing, focusSearch: licensePage.focusSearch } }),
+    actions: {
+      'search-licenses'({ value }) {
+        Object.assign(licensePage, { query: String(value || ''), shown: 50, focusSearch: true });
+        settingsPages.rerender('licenses');
+      },
+      'show-more-licenses'() {
+        Object.assign(licensePage, { shown: licensePage.shown + 50, focusSearch: false });
+        settingsPages.rerender('licenses');
+      },
+      'view-license'({ dataset }) {
+        if (!licensePage.data || typeof licensePage.data.texts[dataset.licenseKey] !== 'string') throw licenseFailure();
+        licensePage.listScroll = licenseFlow()?.scrollTop ?? 0;
+        Object.assign(licensePage, { viewing: dataset.licenseKey, focusSearch: false, scrollTo: 0 });
+        settingsPages.rerender('licenses');
+      },
+      'license-back'() {
+        Object.assign(licensePage, { viewing: null, focusSearch: false, scrollTo: licensePage.listScroll });
+        settingsPages.rerender('licenses');
+      },
+      'open-license-project'({ dataset }) {
+        // The destination comes from the generated notices, never from the page.
+        const url = new URL(licenseEntry(dataset.licenseId)?.url || 'about:blank');
+        if (url.protocol !== 'https:' || url.username || url.password) throw licenseFailure();
+        window.open(url.href, '_blank', 'noopener,noreferrer');
+      },
+    },
+    afterRender() {
+      if (licensePage.scrollTo == null) return;
+      const flow = licenseFlow();
+      if (flow) flow.scrollTop = licensePage.scrollTo;
+      licensePage.scrollTo = null;
+    },
+    async open() {
+      Object.assign(licensePage, { query: '', shown: 50, viewing: null, focusSearch: false, scrollTo: null });
+      if (licensePage.loaded) return;
+      try {
+        const response = await fetch('/open-source-notices.json');
+        if (!response.ok) throw new Error('notices unavailable');
+        licensePage.data = await response.json();
+        Object.assign(licensePage, { loaded: true, error: false });
+      } catch (error) { Object.assign(licensePage, { loaded: false, error: true }); }
+    },
+  };
+  // REQ-PAP-375 / DET-PAP-373 (issue #1461): Settings › Vault. The recovery
+  // code lives only in this page's memory between Turn on and the
+  // confirmation; no route returns it again.
+  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, error: null, poll: null, restoring: false };
+  const vaultRender = () => { if (settingsPages.isOpen('vault')) settingsPages.rerender('vault'); };
+  function vaultRefusal(error) {
+    const problem = error?.problem || {};
+    return { error: problem.error || error?.code || 'failed', message: problem.message || error?.message || '' };
+  }
+  // Everything of the page state but the running backup's amount.
+  const vaultStructure = (view) => JSON.stringify({ ...(view || {}), progress: view?.progress ? view.progress.phase : null,
+    restore_progress: view?.restore_progress ? view.restore_progress.phase : null });
+  function vaultSchedulePoll() {
+    clearTimeout(vaultPage.poll);
+    if (!vaultPage.view || !(vaultPage.view.running || vaultPage.view.state === 'removing' || vaultPage.restoring || vaultPage.view.restore_progress)) return;
+    vaultPage.poll = setTimeout(async () => {
+      if (!settingsPages.isOpen('vault')) return;
+      const before = vaultStructure(vaultPage.view);
+      try { vaultPage.view = await api('/vault'); } catch (error) { /* the next open reads again */ }
+      // REQ-PAP-375 / DET-PAP-373 (issue #1563): a poll that changes only the
+      // backup's progress updates the mounted indicator in place (DET-PAP-341).
+      const model = { ...settingsPages.owners.vault.model(), ...(settingsPages.copy ? settingsPages.copy() : {}) };
+      if (!(before === vaultStructure(vaultPage.view) && window.PapyrusSettingsVault?.update(document.getElementById('settings-dialog'), model, Signal))) vaultRender();
+      vaultSchedulePoll();
+    }, 2000);
+  }
+  async function vaultCall(path, body) {
+    vaultPage.error = null;
+    try {
+      const result = await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+      const page = result?.page || (result && result.state ? result : null);
+      if (page) vaultPage.view = page;
+      return result || {};
+    } catch (error) {
+      vaultPage.error = vaultRefusal(error);
+      try { vaultPage.view = await api('/vault'); } catch (ignored) { /* keep the last view */ }
+      return null;
+    } finally {
+      vaultRender();
+      vaultSchedulePoll();
+    }
+  }
+  settingsPages.owners.vault = {
+    model: () => ({ vault: { ...(vaultPage.view || {}), recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
+    actions: {
+      async 'vault-enable'() {
+        const result = await vaultCall('/vault/enable');
+        if (result?.recovery_code) { vaultPage.recoveryCode = result.recovery_code; vaultRender(); }
+      },
+      async 'vault-copy-code'() {
+        if (!vaultPage.recoveryCode) return;
+        await navigator.clipboard.writeText(vaultPage.recoveryCode);
+        status(t('vault.copied'));
+      },
+      async 'vault-copy-fingerprint'() {
+        const identityFingerprint = vaultPage.view?.fingerprint;
+        if (!identityFingerprint) return;
+        await navigator.clipboard.writeText(identityFingerprint);
+        status(t('vault.fingerprintCopied'));
+      },
+      'vault-save-code'() {
+        if (!vaultPage.recoveryCode) return;
+        const blob = new Blob([t('vault.codeFile') + '\n\n' + vaultPage.recoveryCode + '\n'], { type: 'text/plain' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'papyrus-vault-recovery-code.txt';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      },
+      async 'vault-confirm-code'() {
+        const result = await vaultCall('/vault/confirm-recovery-code');
+        if (result) { vaultPage.recoveryCode = null; vaultRender(); }
+      },
+      async 'vault-back-up'() { await vaultCall('/vault/backup'); },
+      async 'vault-disconnect'() { await vaultCall('/vault/disconnect'); },
+      async 'vault-new-code'() {
+        const confirmed = await appConfirm(t('vault.newCodeConfirm'), t('vault.newCodeConfirmYes'), t('action.cancel'), 'primary', false, t('vault.newCodeConfirmTitle'));
+        if (!confirmed) return;
+        const result = await vaultCall('/vault/recovery-code');
+        if (result?.recovery_code) { vaultPage.recoveryCode = result.recovery_code; vaultRender(); }
+      },
+      async 'vault-toggle'({ checked }) { await vaultCall(checked ? '/vault/on' : '/vault/off'); },
+      async 'vault-delete'() {
+        const confirmed = await appConfirm(t('vault.deleteConfirm'), t('vault.deleteConfirmYes'), t('action.cancel'), 'danger-primary', false, t('vault.deleteConfirmTitle'));
+        if (!confirmed) return;
+        await vaultCall('/vault/delete');
+      },
+      async 'vault-keep'() { await vaultCall('/vault/writer'); },
+      'vault-restore-code'({ value }) { vaultPage.inspect = { code: String(value || ''), summary: null, busy: false }; },
+      async 'vault-inspect'() {
+        const code = document.getElementById('settings-vault-restore-code')?.value ?? vaultPage.inspect.code;
+        vaultPage.inspect = { code, summary: null, busy: true };
+        vaultRender();
+        const summary = await vaultCall('/vault/inspect', { code });
+        vaultPage.inspect = { code, summary: summary && summary.created_ms !== undefined ? summary : null, busy: false };
+        vaultRender();
+      },
+      async 'vault-restore'() {
+        if (!vaultPage.inspect.summary) return;
+        const confirmed = await appConfirm(t('vault.restoreConfirm'), t('vault.restoreConfirmYes'), t('action.cancel'), 'primary', false, t('vault.restoreConfirmTitle'));
+        if (!confirmed) return;
+        // Issue #1566: the page follows the restore from the confirmation on.
+        vaultPage.restoring = true;
+        vaultRender();
+        vaultSchedulePoll();
+        const result = await vaultCall('/vault/restore');
+        if (result?.relaunching) { awaitLibraryRelaunch(); return; }
+        vaultPage.restoring = false;
+        vaultRender();
+      },
+    },
+    async open() {
+      vaultPage.error = null;
+      try { vaultPage.view = await api('/vault'); } catch (error) { vaultPage.view = null; vaultPage.error = vaultRefusal(error); }
+      vaultSchedulePoll();
+    },
+    close() { clearTimeout(vaultPage.poll); vaultPage.inspect = { code: '', summary: null, busy: false }; },
+  };
+  // REQ-PAP-415 / DET-PAP-422 (issue #1697): Settings › Store for the current identity.
+  const storePageState = { view: null, busy: false };
+  const storeSettingsRender = () => { if (settingsPages.isOpen('store')) settingsPages.rerender('store'); };
+  async function storeSettingsCall(path, method = 'POST') {
+    storePageState.busy = true; storeSettingsRender();
+    try {
+      storePageState.view = await api(path, { method });
+      if (typeof refreshStoreStatus === 'function') refreshStoreStatus().catch(() => {});
+    } catch (error) {
+      status(typeof storeRefusal === 'function' ? storeRefusal(error) : error.message, true);
+    } finally { storePageState.busy = false; storeSettingsRender(); }
+  }
+  settingsPages.owners.tools = {
+    model: () => ({ geminiConfigured: providerKeys.some(key => key.provider === 'gemini' && key.configured) }),
+    async open() {
+      try { providerKeys = await api('/provider-keys'); }
+      catch {}
+    },
+  };
+  settingsPages.owners.store = {
+    model: () => ({ store: { view: storePageState.view, busy: storePageState.busy } }),
+    actions: {
+      'store-connect': () => storeSettingsCall('/store/connect'),
+      'store-retry': () => storeSettingsCall('/store', 'GET'),
+      async 'store-disconnect'() {
+        const confirmed = await appConfirm(t('store.disconnectConfirm'), t('store.disconnect'), t('action.cancel'), 'danger-primary', false, t('store.disconnectTitle'));
+        if (confirmed) await storeSettingsCall('/store/disconnect');
+      },
+      async 'store-copy-fingerprint'() {
+        const value = storePageState.view?.fingerprint;
+        if (!value) return;
+        await navigator.clipboard.writeText(value);
+        status(t('vault.fingerprintCopied'));
+      },
+    },
+    async open() { storePageState.view = null; storeSettingsRender(); await storeSettingsCall('/store', 'GET'); },
+    close() {},
+  };
+  // REQ-PAP-280 / DET-PAP-275: application behavior for the canonical Settings
+  // composition. Activation is explicit; header adoption follows design approval.
+  function initializeSettings() {
+    const copy = {
+      title: t('settings.title'),
+      preparation: t('preparation.title'),
+      preparationModel: t('preparation.model'),
+      preparationHelp: t('preparation.help'),
+      preparationEnabled: t('preparation.enabled'),
+      preparationLocal: t('preparation.local'),
+      preparationProblem: t('preparation.problem'),
+      preparationCounts: t('preparation.counts', { completed: '{completed}', queued: '{queued}', failed: '{failed}', eligible: '{eligible}' }),
+      preparationPause: t('preparation.pause'),
+      preparationResume: t('preparation.resume'),
+      preparationRetry: t('storage.retry'),
+      preparationStates: Object.fromEntries(['not_configured','disabled','discovering','preparing','up_to_date','paused','waiting','partial','failed'].map(state => [state,t('preparation.state.'+state)])),
+      scopeCurrent: t('settings.scopeCurrent'),
+      scopeAll: t('settings.scopeAll'),
+      models: t('settings.models'),
+      providers: t('settings.providers'),
+      providersHelp: t('settings.providersHelp'),
+      nativeModels: t('settings.nativeModels'),
+      localModelsHelp: t('settings.localModelsHelp'),
+      modelCard: t('settings.modelCard'),
+      cloudCatalogue: t('settings.cloudCatalogue'),
+      cloudCatalogueHelp: t('settings.cloudCatalogueHelp'),
+      refreshCatalogue: t('settings.refreshCatalogue'),
+      providerSaveFailed: t('settings.providerSaveFailed'),
+      hiddenSelection: t('settings.hiddenSelection', { value: '{value}' }),
+      noProviders: t('settings.noProviders'),
+      defaultHelp: t('settings.defaultHelp'),
+      defaultSaveFailed: t('settings.defaultSaveFailed'),
+      caption: t('settings.caption'),
+      api: t('settings.api'),
+      plugins: t('settings.plugins'),
+      connectivity: t('settings.connectivity'),
+      storage: t('settings.storage'),
+      usage: t('settings.usage'),
+      tools: t('settings.tools'),
+      ambient: t('ambient.title'),
+      ambientModelTitle: t('ambient.modelTitle'),
+      ambientModelHelp: t('ambient.modelHelp'),
+      ambientCloudNotice: t('ambient.cloudNotice', { provider: '{provider}' }),
+      ambientCloudNoticeHelp: t('ambient.cloudNoticeHelp'),
+      ambientTimingTitle: t('ambient.timingTitle'),
+      ambientDiarization: t('ambient.diarization'),
+      ambientDiarizationHelp: t('ambient.diarizationHelp'),
+      // Issue #1369: the microphone switches.
+      ambientMicrophoneTitle: t('ambient.microphoneTitle'),
+      ambientAutoGain: t('ambient.autoGain'),
+      ambientAutoGainHelp: t('ambient.autoGainHelp'),
+      ambientNoiseSuppression: t('ambient.noiseSuppression'),
+      ambientNoiseSuppressionHelp: t('ambient.noiseSuppressionHelp'),
+      ambientRevisionTitle: t('ambient.revisionTitle'),
+      ambientRevision: t('ambient.revision'),
+      ambientRevisionHelp: t('ambient.revisionHelp'),
+      ambientInstructionsTitle: t('ambient.instructionsTitle'),
+      ambientInstructions: t('ambient.instructions'),
+      ambientInstructionsHelp: t('ambient.instructionsHelp'),
+      ambientInstructionsCount: t('ambient.instructionsCount', { count: '{count}', max: '{max}' }),
+      ambientTiming: t('ambient.timing'),
+      ambientTimingHelp: t('ambient.timingHelp'),
+      ambientSilence: t('ambient.silence'),
+      ambientInterval: t('ambient.interval'),
+      ambientSilenceField: t('ambient.silenceField'),
+      ambientIntervalField: t('ambient.intervalField'),
+      ambientSilenceHelp: t('ambient.silenceHelp', { min: '{min}', max: '{max}' }),
+      ambientIntervalHelp: t('ambient.intervalHelp', { min: '{min}', max: '{max}' }),
+      librarySearch: t('settings.librarySearch'),
+      librarySearchHelp: t('settings.librarySearchHelp'),
+      librarySearchEnabled: t('settings.librarySearchEnabled'),
+      toolScope: t('settings.toolScope'),
+      toolScopeHelp: t('settings.toolScopeHelp'),
+      toolScopeActive: t('settings.toolScopeActive'),
+      toolScopeAll: t('settings.toolScopeAll'),
+      toolsLoading: t('settings.toolsLoading'),
+      invalidTools: t('settings.invalidTools'),
+      illustrations: t('settings.illustrations'),
+      illustrationsEnabled: t('settings.illustrationsEnabled'),
+      illustrationsHelp: t('settings.illustrationsHelp'),
+      illustrationsProvider: t('settings.illustrationsProvider'),
+      illustrationsProviderHelp: t('settings.illustrationsProviderHelp'),
+      illustrationsProviderGemini: t('settings.illustrationsProviderGemini'),
+      illustrationsProviderLocal: t('settings.illustrationsProviderLocal'),
+      usageHelp: t('settings.usageHelp'),
+      usageScope: t('settings.usageScope'),
+      usageInput: t('settings.usageInput'),
+      usageThinking: t('settings.usageThinking'),
+      usageCache: t('settings.usageCache'),
+      usageOutput: t('settings.usageOutput'),
+      usageUnavailable: t('settings.usageUnavailable'),
+      usagePartial: t('settings.usagePartial', { value: '{value}' }),
+      usageEmpty: t('settings.usageEmpty'),
+      usageDocuments: t('settings.usageDocuments'),
+      usageOverview: t('settings.usageOverview'),
+      appearance: t('settings.appearance'),
+      libraryPalette: t('library.palette'),
+      language: t('settings.language'),
+      introduction: t('settings.introduction'),
+      licenses: t('settings.licenses'),
+      licensesLead: t('settings.licensesLead'),
+      licensesBuiltOn: t('settings.licensesBuiltOn'),
+      licensesLibraries: t('settings.licensesLibraries'),
+      licensesLibrariesHelp: t('settings.licensesLibrariesHelp', { count: '{count}' }),
+      licensesSearch: t('settings.licensesSearch'),
+      licensesMore: t('settings.licensesMore'),
+      licensesView: t('settings.licensesView'),
+      licensesProject: t('settings.licensesProject'),
+      licensesBack: t('settings.licensesBack'),
+      licensesNone: t('settings.licensesNone'),
+      licensesText: t('settings.licensesText'),
+      licensesFailed: t('settings.licensesFailed'),
+      qrAlt: t('settings.qrAlt'),
+      pairTitle: t('settings.pairTitle'),
+      pairHelp: t('settings.pairHelp'),
+      expires: t('settings.expires'),
+      cancelPairing: t('settings.cancelPairing'),
+      showQr: t('settings.showQr'),
+      devices: t('settings.devices'),
+      fingerprint: t('settings.fingerprint'),
+      pairedAt: t('settings.pairedAt'),
+      lastUsed: t('settings.lastUsed'),
+      disconnect: t('settings.disconnect'),
+      noDevices: t('settings.noDevices'),
+      noDevicesHelp: t('settings.noDevicesHelp'),
+      trustTitle: t('settings.trustTitle'),
+      trustHelp: t('settings.trustHelp'),
+      apiHelp: t('settings.apiHelp'),
+      apiProviders: t('settings.apiProviders'),
+      pluginsHelp: t('settings.pluginsHelp'),
+      pluginsInstalled: t('settings.pluginsInstalled'),
+      pluginsEmpty: t('settings.pluginsEmpty'),
+      pluginsEmptyHelp: t('settings.pluginsEmptyHelp'),
+      installPlugin: t('settings.installPlugin'),
+      pluginsBackAll: t('settings.pluginsBackAll'),
+      pluginsBackTo: t('settings.pluginsBackTo', { name: '{name}' }),
+      storageHelp: t('settings.storageHelp'),
+      storageLibrary: t('settings.storageLibrary'),
+      vault: t('settings.vault'),
+      vaultBackUpNow: t('settings.vaultBackUpNow'),
+      vaultBackingUp: t('settings.vaultBackingUp'),
+      // Issue #1563: a running backup's phase and amount.
+      vaultProgressChecking: t('settings.vaultProgressChecking', { done: '{done}', files: '{files}' }),
+      vaultFileCount: (count) => t('settings.vaultFileCount', { count }),
+      vaultProgressSending: t('settings.vaultProgressSending', { done: '{done}', total: '{total}' }),
+      vaultProgressPreparing: t('settings.vaultProgressPreparing'),
+      vaultProgressFinishing: t('settings.vaultProgressFinishing'),
+      // Issue #1566: a restore's phase and amount.
+      vaultRestoreRestoring: t('settings.vaultRestoreRestoring', { done: '{done}', total: '{total}' }),
+      vaultRestorePreparing: t('settings.vaultRestorePreparing'),
+      vaultRestoreSwitching: t('settings.vaultRestoreSwitching'),
+      vaultBackup: t('settings.vaultBackup'),
+      vaultCodeHelp: t('settings.vaultCodeHelp'),
+      vaultCodeSaved: t('settings.vaultCodeSaved'),
+      vaultCopy: t('settings.vaultCopy'),
+      vaultDelete: t('settings.vaultDelete'),
+      vaultFailed: t('settings.vaultFailed'),
+      vaultFull: t('settings.vaultFull'),
+      vaultHelp: t('settings.vaultHelp'),
+      vaultKeep: t('settings.vaultKeep'),
+      vaultKeepHelp: t('settings.vaultKeepHelp'),
+      vaultKeepHere: t('settings.vaultKeepHere'),
+      vaultKeptElsewhere: t('settings.vaultKeptElsewhere'),
+      vaultLastBackup: t('settings.vaultLastBackup'),
+      vaultCodeSavedOn: t('settings.vaultCodeSavedOn', { date: '{date}' }),
+      vaultCodeKept: t('settings.vaultCodeKept'),
+      vaultStore: t('settings.vaultStore'),
+      vaultConnected: t('settings.vaultConnected'),
+      vaultConnectedHelp: t('settings.vaultConnectedHelp'),
+      vaultConnectedStatus: t('settings.vaultConnectedStatus'),
+      vaultDisconnect: t('settings.vaultDisconnect'),
+      vaultDocumentCount: (count) => t('settings.vaultDocumentCount', { count }),
+      vaultIdentityCount: (count) => t('settings.vaultIdentityCount', { count }),
+      vaultLastDetail: t('settings.vaultLastDetail', { when: '{when}', documents: '{documents}', identities: '{identities}' }),
+      vaultMistyped: t('settings.vaultMistyped'),
+      vaultNetwork: t('settings.vaultNetwork'),
+      vaultNewCode: t('settings.vaultNewCode'),
+      vaultNoBackupYet: t('settings.vaultNoBackupYet'),
+      vaultNoVault: t('settings.vaultNoVault'),
+      vaultNotBackedUp: t('settings.vaultNotBackedUp'),
+      vaultNotOpen: t('settings.vaultNotOpen'),
+      store: t('settings.store'),
+      storeTitle: t('settings.storeTitle'),
+      storeLoading: t('settings.storeLoading'),
+      storeIntro: t('settings.storeIntro'),
+      storeConnect: t('settings.storeConnect'),
+      storeNotInvitedHelp: t('settings.storeNotInvitedHelp'),
+      storeCopy: t('settings.storeCopy'),
+      storeTryAgain: t('settings.storeTryAgain'),
+      storeFingerprint: t('settings.storeFingerprint'),
+      storeCanBoth: t('settings.storeCanBoth'),
+      storeCanOffer: t('settings.storeCanOffer'),
+      storeCanReview: t('settings.storeCanReview'),
+      storeCanNothing: t('settings.storeCanNothing'),
+      storeSameConnection: t('settings.storeSameConnection'),
+      storeConnected: t('settings.storeConnected'),
+      storeConnectedStatus: t('settings.storeConnectedStatus'),
+      storeDisconnect: t('settings.storeDisconnect'),
+      storeUnreachableHelp: t('settings.storeUnreachableHelp'),
+      vaultOffHelp: t('settings.vaultOffHelp'),
+      vaultRecoveryCode: t('settings.vaultRecoveryCode'),
+      vaultRemoving: t('settings.vaultRemoving'),
+      vaultRestore: t('settings.vaultRestore'),
+      vaultRestoreAction: t('settings.vaultRestoreAction'),
+      vaultRestoreHelp: t('settings.vaultRestoreHelp'),
+      vaultRestoreKeeps: t('settings.vaultRestoreKeeps'),
+      vaultRestoredHelp: t('settings.vaultRestoredHelp'),
+      vaultRunning: t('settings.vaultRunning'),
+      vaultSave: t('settings.vaultSave'),
+      vaultSaved: t('settings.vaultSaved'),
+      vaultShow: t('settings.vaultShow'),
+      vaultSpace: t('settings.vaultSpace'),
+      vaultSpaceHelp: t('settings.vaultSpaceHelp'),
+      vaultSpaceUsed: t('settings.vaultSpaceUsed', { used: '{used}', quota: '{quota}' }),
+      vaultSummary: t('settings.vaultSummary', { when: '{when}', identities: '{identities}', documents: '{documents}' }),
+      vaultTryAgain: t('settings.vaultTryAgain'),
+      vaultNotOpenHelp: t('settings.vaultNotOpenHelp'),
+      vaultFingerprint: t('settings.vaultFingerprint'),
+      vaultTurnOn: t('settings.vaultTurnOn'),
+      vaultUnreadable: t('settings.vaultUnreadable'),
+      vaultUpToDate: t('settings.vaultUpToDate'),
+      vaultWarning: t('settings.vaultWarning'),
+      providersGroup: t('settings.providersGroup'),
+      webSearchGroup: t('settings.webSearchGroup'),
+      webSearchHelp: t('settings.webSearchHelp'),
+      defaultModelTitle: t('settings.defaultModelTitle'),
+      preparationEnabledRow: t('preparation.enabledRow'),
+      preparationStatusTitle: t('preparation.statusTitle'),
+      ambientHelp: t('ambient.settingsHelp'),
+      ambientTranscriptTitle: t('ambient.transcriptTitle'),
+      toolsHelp: t('settings.toolsHelp'),
+      appearanceHelp: t('settings.appearanceHelp'),
+      appearanceMode: t('settings.appearanceMode'),
+      webFontsGroup: t('settings.webFontsGroup'),
+      webFontsHelp: t('settings.webFontsHelp'),
+      webFontsAlways: t('settings.webFontsAlways'),
+      webFontsForget: t('settings.webFontsForget'),
+      languageHelp: t('settings.languageHelp'),
+      languageChoice: t('settings.languageChoice'),
+      modeHelp: t('settings.modeHelp'),
+      toggleMode: t('settings.toggleMode'),
+      introHelp: t('settings.introHelp'),
+      replayIntro: t('settings.replayIntro'),
+      whatsNew: t('settings.whatsNew'),
+      whatsNewHelp: t('settings.whatsNewHelp'),
+      whatsNewShow: t('settings.whatsNewShow'),
+      invalidStatus: t('settings.invalidStatus'),
+      expired: t('settings.expired'),
+      consumed: t('settings.consumed'),
+      closing: t('settings.closing'),
+      invalidQr: t('settings.invalidQr'),
+      cancelled: t('settings.cancelled'),
+      unknownDevice: t('settings.unknownDevice'),
+      disconnected: t('settings.disconnected'),
+      actionFailed: t('settings.actionFailed'),
+    };
+    let dialog = el('settings-dialog');
+    let closing = null;
+    const settingsHost = el('settings-workspace');
+    if (!dialog || !settingsHost) throw new Error('Settings mount is missing');
+    // At 960px and below the workspace shows the page list or one page.
+    let compactView = 'list';
+    // REQ-PAP-364 / DET-PAP-358 (issue #1092): a refused duration that stays visible until the next valid change.
+    let ambientError = null;
+    const ambientState = () => controller.snapshot().ambient;
+    async function ensurePageListings(page) {
+      if (typeof loadModelListing !== 'function') return false;
+      const fns = page === 'models' || page === 'providers' ? ['writing']
+        : page === 'preparation' ? ['library_preparation']
+        : page === 'ambient' ? ['ambient_feedback', 'ambient_revision']
+        : [];
+      if (!fns.length) return false;
+      const before = fns.map(fn => JSON.stringify(modelListings[fn] || null));
+      await Promise.all(fns.map(fn => loadModelListing(fn).catch(() => null)));
+      return fns.some((fn, i) => JSON.stringify(modelListings[fn] || null) !== before[i]);
+    }
+    let modelPickerSavesInFlight = 0;
+    const runModelPickerSave = async (task) => {
+      modelPickerSavesInFlight += 1;
+      try { return await task; }
+      finally { modelPickerSavesInFlight = Math.max(0, modelPickerSavesInFlight - 1); }
+    };
+    const actions = {
+      'fix-model-choice': ({ row }) => typeof fixModelChoice === 'function' ? fixModelChoice(row) : undefined,
+      'set-ambient-model': ({ choice }) => {
+        if (!ambientState()) return;
+        return runModelPickerSave(controller.setAmbient({ model: choice || null }));
+      },
+      // Issue #1114: background revision of the transcript, with its own model.
+      'set-ambient-revision': ({ checked }) => {
+        if (!ambientState()) return;
+        return controller.setAmbient({ revision_enabled: Boolean(checked) });
+      },
+      'set-ambient-revision-model': ({ choice }) => {
+        if (!ambientState()) return;
+        return runModelPickerSave(controller.setAmbient({ revision_model: choice || null }));
+      },
+      // Issue #1369: applied the next time the workspace opens the microphone.
+      'set-ambient-auto-gain': ({ checked }) => {
+        if (!ambientState()) return;
+        return controller.setAmbient({ auto_gain: Boolean(checked) });
+      },
+      'set-ambient-noise-suppression': ({ checked }) => {
+        if (!ambientState()) return;
+        return controller.setAmbient({ noise_suppression: Boolean(checked) });
+      },
+      'set-ambient-diarization': ({ checked }) => {
+        if (!ambientState()) return;
+        return controller.setAmbient({ diarization: Boolean(checked) });
+      },
+      // Issue #1106: saved when the field is left; a blank text restores the default.
+      'set-ambient-instructions': ({ value }) => {
+        const ambient = ambientState();
+        if (!ambient || String(value) === ambient.instructions) return;
+        return controller.setAmbient({ instructions: String(value) });
+      },
+      'set-ambient-timing-mode': ({ value }) => {
+        const ambient = ambientState();
+        if (!ambient || !['silence', 'interval'].includes(value)) return;
+        ambientError = null;
+        return controller.setAmbient({ timing: { ...ambient.timing, mode: value } });
+      },
+      'set-ambient-timing-seconds': ({ value }) => {
+        const ambient = ambientState();
+        if (!ambient) return;
+        const mode = ambient.timing.mode, [min, max] = ambient.limits[mode + '_seconds'], seconds = Number(value);
+        if (!/^\d+$/.test(String(value).trim()) || seconds < min || seconds > max) {
+          ambientError = t('ambient.rangeError', { min, max, saved: ambient.timing[mode + '_seconds'] });
+          render(controller.snapshot()); return;
+        }
+        ambientError = null;
+        return controller.setAmbient({ timing: { ...ambient.timing, [mode + '_seconds']: seconds } });
+      },
+      'set-default-model': async ({ choice }) => {
+        try { await setDefaultModelChoice(choice); if (!dialog.querySelector('.cselect-menu:not([hidden])')) render(controller.snapshot()); }
+        catch (error) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.defaultSaveFailed } }); }
+      },
+      'set-provider-visible': async ({ dataset, checked }) => {
+        try { await setModelProviderVisible(dataset.modelProvider, checked); render(controller.snapshot()); }
+        catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.providerSaveFailed } }); }
+      },
+      'set-provider-web-search': async ({ dataset, checked }) => {
+        try { await setProviderWebSearch(dataset.webSearchProvider, checked); render(controller.snapshot()); }
+        catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.providerSaveFailed } }); }
+      },
+      'open-model-card': ({ dataset }) => {
+        try { openCloudModelCard(dataset.cloudModelCard); }
+        catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.actionFailed } }); }
+      },
+      'set-cloud-model-visible': async ({ dataset, checked }) => {
+        try { await setCloudModelVisible(dataset.cloudModel, checked); render(controller.snapshot()); }
+        catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.providerSaveFailed } }); }
+      },
+      'set-local-model-enabled': async ({ dataset, checked }) => {
+        try { await setLocalModelEnabled(dataset.localModel, checked); render(controller.snapshot()); }
+        catch (error) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: error.message || copy.providerSaveFailed } }); }
+      },
+      'refresh-cloud-catalogue': async () => {
+        try { const result = await api('/models/refresh', { method: 'POST' }); await loadModels(); render({ ...controller.snapshot(), feedback: result.error ? { kind: 'error', text: result.error } : null }); }
+        catch (error) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: error.message || copy.actionFailed } }); }
+      },
+      'set-library-enabled': ({ checked }) => controller.setLibrarySearch({ enabled: checked }),
+      'set-preparation-model': ({ choice }) => {
+        return runModelPickerSave(controller.setPreparation(choice
+          ? { model: choice, thinking: choice.thinking ?? null, language: localeStore.get() }
+          : { model: null, thinking: null, enabled: false, language: localeStore.get() }));
+      },
+      'set-preparation-enabled': ({ checked }) => controller.setPreparation({ enabled: checked, language:localeStore.get() }),
+      'set-preparation-paused': () => controller.setPreparation({ paused: !controller.snapshot().preparation.status.configuration.paused, language:localeStore.get() }),
+      'retry-preparation': () => controller.retryPreparation(),
+      'set-library-scope': ({ value }) => controller.setLibrarySearch({ default_scope: value }),
+      'set-illustrations-enabled': ({ checked }) => controller.setIllustrations({ enabled: checked }),
+      'set-illustrations-provider': ({ value }) => controller.setIllustrations({ provider: value }),
+      // The page renders at once; an in-place owner then loads and re-renders it.
+      'settings-pages': () => { compactView = 'list'; render(controller.snapshot()); },
+      navigate: async ({ dataset }) => {
+        const page = dataset.settingsPage, previous = controller.snapshot().page;
+        compactView = 'page';
+        const leaving = page !== previous ? settingsPages.owners[previous]?.close?.() : null;
+        const navigated = controller.navigate(page);
+        // Choosing the current page from the compact list changes nothing in the
+        // controller, so show that page here (issue #1191).
+        if (page === previous) render(controller.snapshot());
+        await leaving;
+        const listingChanged = await ensurePageListings(page);
+        if (settingsPages.owners[page]?.open) { await settingsPages.owners[page].open(); }
+        if ((settingsPages.owners[page]?.open || listingChanged) && !dialog.querySelector('.cselect-menu:not([hidden])')) {
+          settingsPages.rerender(page);
+        }
+        return navigated;
+      },
+      pair: () => controller.pair(),
+      'cancel-pairing': () => controller.cancelPairing(),
+      disconnect: ({ dataset }) => controller.disconnect(dataset.deviceFingerprint),
+      'toggle-mode': () => { headerHooks.mode(); render(controller.snapshot()); },
+      'set-appearance': ({ dataset }) => {
+        const mode = dataset.appearance;
+        if (!['system', 'light', 'dark'].includes(mode)) throw new Error('Unknown appearance');
+        if (mode === 'system') localStorage.removeItem('papyrus-mode');
+        else localStorage.setItem('papyrus-mode', mode);
+        if (mode === 'system') delete document.documentElement.dataset.mode;
+        else document.documentElement.dataset.mode = mode;
+        if (current) renderCanvas(false);
+        window.PapyrusDesignWorkspace?.refreshAppearance();
+        render(controller.snapshot());
+      },
+      // REQ-PAP-388 / DET-PAP-385 item 6: consent to web fonts in documents.
+      'set-web-fonts-always': async ({ checked }) => {
+        const stored = webFonts.preference();
+        try { await webFonts.setPreference({ always: Boolean(checked), sources: stored.sources }); render(controller.snapshot()); }
+        catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: t('webFonts.saveFailed') } }); }
+      },
+      'forget-web-font-source': async ({ dataset }) => {
+        const stored = webFonts.preference();
+        try { await webFonts.setPreference({ always: stored.always, sources: stored.sources.filter(source => source !== dataset.webFontSource) }); render(controller.snapshot()); }
+        catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: t('webFonts.saveFailed') } }); }
+      },
+      'set-library-palette': ({dataset}) => {
+        const palette=dataset.libraryPalette;
+        if(!['grey','classic','blue'].includes(palette))throw new Error('Unknown color scheme');
+        // REQ-PAP-359 / UT-PAP-660: failed persistence leaves live chrome and
+        // query untouched. A native query-free URL remains query-free.
+        localStorage.setItem('papyrus-library-palette',palette);
+        const url=new URL(location.href);
+        if(url.searchParams.has('palette')){
+          url.searchParams.set('palette',palette);
+          history.replaceState(null,'',url.pathname+url.search+url.hash);
+        }
+        document.documentElement.dataset.libraryPalette=palette;
+        // Issue #1764: the tab icon follows the scheme; Blue has its own colours.
+        const icon=document.querySelector('link[rel="icon"]');
+        if(icon)icon.href=palette==='blue'?'/favicon-blue.svg':'/favicon.svg';
+        render(controller.snapshot());
+      },
+      'set-language': async ({ dataset }) => {
+        if (!window.PapyrusI18n.REGISTRY.some(entry => entry.tag === dataset.locale)) throw new Error('Unknown language');
+        // REQ-PAP-355 / UT-PAP-653: retain the visible prior locale and Settings
+        // when its identity-owned preparation configuration cannot be saved.
+        await synchronizeLibrarySummaryLanguage(dataset.locale);
+        await close();
+        localeStore.set(dataset.locale);
+        location.reload();
+      },
+      'open-introduction': async () => { await close(); headerHooks.firstOpen(); },
+      'open-whats-new': async () => { await close(); await openWhatsNew(whatsNewReleases, t('whatsNew.reopened')); },
+    };
+    function render(state) {
+      if (modelPickerSavesInFlight > 0 && dialog.querySelector('.cselect-menu:not([hidden])')) {
+        return;
+      }
+      // REQ-PAP-353 / DET-PAP-346: retain the current viewport on same-page
+      // updates, including asynchronous saves and their failure feedback.
+      const scrollSelectors = ['.dialog-split-view__detail-flow', '.dialog-split-view__navigation-content'];
+      const scrollPositions = settingsVisible && dialog.__papyrusDialogModel?.page === state.page
+        ? scrollSelectors.map(selector => {
+          const region = dialog.querySelector(selector);
+          return region ? { selector, top: region.scrollTop, left: region.scrollLeft } : null;
+        }).filter(Boolean) : [];
+      // Issue #1143: an in-place page's owner supplies its model and actions.
+      const owner = settingsPages.owners[state.page];
+      const ownerModel = owner ? owner.model() : {};
+      const ownerActions = owner ? (typeof owner.actions === 'function' ? owner.actions() : owner.actions) : {};
+      const model = {
+        ...state,
+        ...ownerModel,
+        feedback: state.feedback || ownerModel.feedback || null,
+        providers: state.page === 'providers' ? providersWithWebSearch(modelProvidersSnapshot()) : [],
+        cloudModels: state.page === 'providers' ? cloudModelsSnapshot() : [],
+        localModels: state.page === 'providers' ? localModelsSnapshot() : [],
+        catalogueError: modelCatalogue.find(model => model.catalogue_error)?.catalogue_error || null,
+        ambientAdmitted: ambientListeningAdmitted,
+        whatsNewAvailable: whatsNewReleases.length > 0,
+        writingListing: state.page === 'models' ? (modelListings.writing || { function: 'writing', catalogue_loading: false, providers: [] }) : null,
+        defaultChoice: newDocumentDefault,
+        preparationListing: state.page === 'preparation' ? (modelListings.library_preparation || { function: 'library_preparation', catalogue_loading: false, providers: [] }) : null,
+        preparationChoice: state.page === 'preparation' ? (() => {
+          const cfg = state.preparation?.status?.configuration;
+          if (!cfg || !cfg.model) return null;
+          const raw = typeof cfg.model === 'object' ? { ...cfg.model } : { model: cfg.model };
+          if (cfg.thinking && !raw.thinking) raw.thinking = cfg.thinking;
+          return DocumentWorkspace.cleanChoice(raw);
+        })() : null,
+        ambientFeedbackListing: state.page === 'ambient' ? (modelListings.ambient_feedback || { function: 'ambient_feedback', catalogue_loading: false, providers: [] }) : null,
+        ambientFeedbackChoice: state.page === 'ambient' ? DocumentWorkspace.cleanChoice(state.ambient?.model) : null,
+        ambientRevisionListing: state.page === 'ambient' ? (modelListings.ambient_revision || { function: 'ambient_revision', catalogue_loading: false, providers: [] }) : null,
+        ambientRevisionChoice: state.page === 'ambient' ? DocumentWorkspace.cleanChoice(state.ambient?.revision?.model) : null,
+        ambientError: state.page === 'ambient' ? ambientError : null,
+        modelPickerLabels: typeof modelPickerLabels === 'function' ? modelPickerLabels() : {},
+        copy,
+        presentation: 'workspace', compactView,
+        className: 'dialog--extra-wide', closeLabel: t('action.close'),
+        modeLabel: t(effectiveMode() === 'dark' ? 'statusmsg.darkMode' : 'statusmsg.lightMode'),
+        appearance: document.documentElement.dataset.mode || 'system',
+        palette: ['classic','blue'].includes(document.documentElement.dataset.libraryPalette)?document.documentElement.dataset.libraryPalette:'grey',
+        webFonts: state.page === 'appearance' ? webFonts.preference() : null,
+        paletteOptions: [
+          {id:'grey',title:t('library.paletteGrey'),detail:t('library.paletteGreyHelp')},
+          {id:'classic',title:t('library.paletteClassic'),detail:t('library.paletteClassicHelp')},
+          // Issue #1564: Blue, with its own blue accent.
+          {id:'blue',title:t('library.paletteBlue'),detail:t('library.paletteBlueHelp')},
+        ],
+        appearanceOptions: [
+          { id: 'system', title: t('appearance.system'), detail: t('appearance.systemHelp') },
+          { id: 'light', title: t('appearance.light'), detail: t('appearance.lightHelp') },
+          { id: 'dark', title: t('appearance.dark'), detail: t('appearance.darkHelp') },
+        ],
+        locale: localeStore.get(),
+        languages: window.PapyrusI18n.REGISTRY.map(({ tag, name }) => ({ tag, name,
+          flagSrc: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(window.PapyrusFlags.markup(tag).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')),
+        })),
+        expiresLabel: state.pairing ? fmtDateTime(new Date(state.pairing.expires_at * 1000)) : null,
+        devices: state.devices.map(device => ({
+          ...device,
+          pairedLabel: fmtDateTime(new Date(device.paired_at * 1000)),
+          lastUsedLabel: fmtDateTime(new Date(device.last_used * 1000)),
+        })),
+      };
+      dialog = window.PapyrusDialogControllers.transition(dialog, {
+        Signal, document, id: 'settings-dialog', mode: 'application', model,
+        actions: { ...ownerActions, ...actions }, dismiss: close,
+        reportError: () => {}, // The registry owns visible action-failure feedback.
+        errorMessage: owner?.errorMessage || copy.actionFailed,
+      });
+      // Restore after transition's focus restoration, which may itself scroll.
+      for (const { selector, top, left } of scrollPositions) {
+        const region = dialog.querySelector(selector);
+        if (region) { region.scrollTop = top; region.scrollLeft = left; }
+      }
+      // An owner may place focus once the page is mounted (REQ-PAP-290: the
+      // storage choice focuses Keep this Mac's library).
+      owner?.afterRender?.();
+    }
+    const controller = window.PapyrusCompanionSettings.create({ api, render, copy });
+    prefersDark?.addEventListener('change', () => {
+      if (!document.documentElement.dataset.mode) {
+        if (current) renderCanvas(false);
+        window.PapyrusDesignWorkspace?.refreshAppearance();
+      }
+    });
+    settingsPages.isOpen = page => Boolean(settingsVisible && controller.snapshot().page === page);
+    settingsPages.rerender = page => { if (settingsPages.isOpen(page)) render(controller.snapshot()); };
+    // Issue #1563: the page copy and locale for an in-place update outside a render.
+    settingsPages.copy = () => ({ copy, locale: document.documentElement.lang || undefined });
+    // REQ-PAP-368 / DET-PAP-363: entering hides the conversation beside it;
+    // leaving restores it untouched and returns to the workspace underneath.
+    // The chat drawer hides while Settings shows and returns as it was on leaving.
+    let chatDrawerBeforeSettings = false;
+    function showSettingsWorkspace(visible) {
+      if (visible && !settingsVisible) chatDrawerBeforeSettings = document.body.classList.contains('chat-open');
+      settingsVisible = visible;
+      settingsHost.hidden = !visible;
+      document.body.classList.toggle('settings-workspace-open', visible);
+      if (visible) setDrawers(false, false);
+      else if (chatDrawerBeforeSettings) { chatDrawerBeforeSettings = false; setDrawers(false, true); }
+      renderHeader();
+    }
+    // A caller that hid its own modal to show Settings gets it back on leaving.
+    let leaveCallbacks = [];
+    // Leaving performs what closing the Dialog did: pairing is cancelled and the
+    // page's owner closes.
+    async function close() {
+      if (closing) return closing;
+      const page = controller.snapshot().page;
+      closing = controller.close().then(async () => {
+        showSettingsWorkspace(false); await settingsPages.owners[page]?.close?.();
+        const callbacks = leaveCallbacks; leaveCallbacks = [];
+        for (const callback of callbacks) callback();
+      });
+      try { await closing; } finally { closing = null; }
+    }
+    async function open(page, options = {}) {
+      // REQ-PAP-395: People and Settings are never visible together.
+      if (typeof peopleVisible !== 'undefined' && peopleVisible) headerHooks.leavePeople?.();
+      if (typeof sharingVisible !== 'undefined' && sharingVisible) headerHooks.leaveSharing?.();
+      // Issue #1731 (REQ-PAP-418): Settings opens in the Store's place, never over it.
+      if (typeof storeVisible !== 'undefined' && storeVisible) headerHooks.leaveStore?.();
+      if (typeof options.onLeave === 'function') leaveCallbacks.push(options.onLeave);
+      if (closing) await closing;
+      const previous = controller.snapshot().page;
+      if (settingsVisible && page && page !== previous) await settingsPages.owners[previous]?.close?.();
+      await ensurePageListings(page || previous);
+      await settingsPages.owners[page || previous]?.open?.();
+      // A deep link opens its page; the rail opens on the page list.
+      compactView = page ? 'page' : 'list';
+      const pending = controller.open(page);
+      if (!settingsVisible) showSettingsWorkspace(true);
+      await pending;
+    }
+    headerHooks.settings = () => open();
+    // Issue #1092: the ambient workspace links straight to its own page.
+    headerHooks.settingsPage = (page, options) => open(page, options);
+    headerHooks.leaveSettings = () => close();
+    return { open, close, controller, getDialog: () => dialog };
+  }

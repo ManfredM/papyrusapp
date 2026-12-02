@@ -1,0 +1,32 @@
+/* Papyrus macOS shell — Brazilian Portuguese: machine-translated pending native review (issue #136) — wrong or unnatural wording is a bug: report it and it will be fixed. "Papyrus" is a product name — never translated. */
+"Quit Papyrus" = "Sair do Papyrus";
+"Missing %@." = "%@ não encontrado.";
+"Papyrus Recovery" = "Recuperação do Papyrus";
+"Papyrus could not start" = "O Papyrus não pôde iniciar";
+"The local editor service stopped before Papyrus was ready. You can still check for and install a signed update." = "O serviço local do editor parou antes de o Papyrus ficar pronto. Você ainda pode buscar e instalar uma atualização assinada.";
+"Check for Updates" = "Buscar atualizações";
+"Check for Updates…" = "Buscar atualizações…";
+"File" = "Arquivo";
+"Print…" = "Imprimir…";
+"Edit" = "Editar";
+"Cut" = "Recortar";
+"Copy" = "Copiar";
+"Paste" = "Colar";
+"Select All" = "Selecionar Tudo";
+
+/* Automatic library conversion at startup. */
+"Opening Papyrus…" = "Abrindo o Papyrus…";
+"Converting your library…" = "Convertendo sua biblioteca…";
+"This happens once. Please wait until conversion finishes." = "Isso acontece apenas uma vez. Aguarde a conclusão da conversão.";
+"Preparing your workspace…" = "Preparando seu espaço de trabalho…";
+"%llu of %llu objects · %llu%%" = "%llu de %llu objetos · %llu%%";
+
+/* Required startup checks before workspace readiness. */
+"Checking your library…" = "Verificando sua biblioteca…";
+"Catching up with recent changes…" = "Atualizando com as alterações recentes…";
+"Papyrus is reading what changed in your library while it was closed. This can take a few minutes." = "O Papyrus está lendo o que mudou na sua biblioteca enquanto estava fechado. Isso pode levar alguns minutos.";
+
+/* Joining an iCloud library at startup (issue #1309). */
+"Getting your iCloud library…" = "Obtendo sua biblioteca do iCloud…";
+"Bringing your documents to this Mac…" = "Trazendo seus documentos para este Mac…";
+"Your library from “%@”, last changed %@" = "Sua biblioteca de “%@”, última alteração em %@";

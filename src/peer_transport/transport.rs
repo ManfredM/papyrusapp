@@ -1,0 +1,1086 @@
+//! Peer endpoint lifecycle, admission dispatch, delivery, and connection control.
+
+use futures::FutureExt;
+use std::path::Path;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use iroh::{endpoint::presets, Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
+
+use crate::consent::{Admission, ConsentOrigin, ConsentStore, SignedInvitation};
+use crate::ledger::identity::NodeIdentity;
+use crate::ledger::PeerIntroduction;
+use crate::p2p::{OutboundEvidence, PeerStore, ReceivedArtifact};
+use crate::reviews::{ReviewStore, MAX_REVIEW_BYTES, REVIEW_ALPN};
+
+use super::node::{ArrivalNotify, P2pNode};
+use super::protocol::{
+    decode_frame, encode_frame, Ack, ConnectAck, ConnectRequest, P2pError, ReviewAck, ALPN,
+    CONNECT_ALPN, INTRODUCTION_VERSION, MAX_ACK_BYTES, MAX_ARTIFACT_BYTES, MAX_CONNECT_BYTES,
+    PROTOCOL, REFUSED_CODE, REFUSED_DETAIL, REFUSED_REASON,
+};
+
+/// REQ-PAP-011 / issue #1004: a loopback relay for the offline system suite.
+/// Set once by bootstrap only under `--test-provider-environment`; a normal
+/// launch never sets it and keeps the public n0 relay and discovery.
+static TEST_RELAY: std::sync::OnceLock<RelayUrl> = std::sync::OnceLock::new();
+/// The suite's stand-in for n0 discovery: each bound endpoint publishes its id
+/// here, and only published ids are dialled through the test relay. A
+/// never-published endpoint then fails at once, as it does on the real network.
+static TEST_DIRECTORY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Route every network endpoint of this process through `url` instead of n0,
+/// publishing and resolving endpoint ids through `directory`. Callers must only
+/// do this under `--test-provider-environment`.
+pub fn use_test_relay(url: &str, directory: &std::path::Path) -> Result<(), String> {
+    let url: RelayUrl = url
+        .parse()
+        .map_err(|error| format!("invalid test relay URL {url}: {error}"))?;
+    if TEST_RELAY.set(url).is_ok() && TEST_DIRECTORY.set(directory.to_path_buf()).is_ok() {
+        Ok(())
+    } else {
+        Err("the test relay is already set".into())
+    }
+}
+
+fn publish_test_endpoint(id: EndpointId) {
+    if TEST_RELAY.get().is_none() {
+        return;
+    }
+    if let Some(directory) = TEST_DIRECTORY.get() {
+        let _ = std::fs::create_dir_all(directory);
+        let _ = std::fs::write(directory.join(id.to_string()), b"");
+    }
+}
+
+fn test_endpoint_published(id: &EndpointId) -> bool {
+    TEST_DIRECTORY
+        .get()
+        .is_some_and(|directory| directory.join(id.to_string()).is_file())
+}
+
+/// The network builder: n0 in the product, the loopback relay in the suite.
+fn network_builder() -> iroh::endpoint::Builder {
+    match TEST_RELAY.get() {
+        Some(url) => Endpoint::builder(presets::Minimal)
+            .relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from(url.clone()))),
+        None => Endpoint::builder(presets::N0),
+    }
+}
+
+/// Without discovery, a peer known only by endpoint id is reached through the
+/// one shared test relay, which routes by id (issue #1004).
+fn with_test_relay(addr: EndpointAddr) -> EndpointAddr {
+    let published = test_endpoint_published(&addr.id);
+    relay_fallback(addr, TEST_RELAY.get(), published)
+}
+
+fn relay_fallback(addr: EndpointAddr, relay: Option<&RelayUrl>, published: bool) -> EndpointAddr {
+    match relay {
+        Some(url) if published && addr.relay_urls().next().is_none() => {
+            addr.with_relay_url(url.clone())
+        }
+        _ => addr,
+    }
+}
+
+impl P2pNode {
+    pub async fn bind(identity: &NodeIdentity, data_dir: &Path) -> Result<Self, P2pError> {
+        Self::bind_with_builder(identity, data_dir, network_builder(), None, true, false).await
+    }
+
+    /// Bind with an arrival hook, for endpoints supervised across identity
+    /// profiles (DET-PAP-113).
+    pub async fn bind_notified(
+        identity: &NodeIdentity,
+        data_dir: &Path,
+        notify: ArrivalNotify,
+    ) -> Result<Self, P2pError> {
+        Self::bind_with_builder(
+            identity,
+            data_dir,
+            network_builder(),
+            Some(notify),
+            true,
+            false,
+        )
+        .await
+    }
+
+    /// Deterministic local-only endpoint for the real two-node transport test.
+    #[doc(hidden)]
+    pub async fn bind_local(identity: &NodeIdentity, data_dir: &Path) -> Result<Self, P2pError> {
+        Self::bind_with_builder(
+            identity,
+            data_dir,
+            Endpoint::builder(presets::Minimal),
+            None,
+            false,
+            false,
+        )
+        .await
+    }
+
+    /// Local-only variant of [`P2pNode::bind_notified`], for supervisor tests.
+    #[doc(hidden)]
+    pub async fn bind_local_notified(
+        identity: &NodeIdentity,
+        data_dir: &Path,
+        notify: ArrivalNotify,
+    ) -> Result<Self, P2pError> {
+        Self::bind_with_builder(
+            identity,
+            data_dir,
+            Endpoint::builder(presets::Minimal),
+            Some(notify),
+            false,
+            false,
+        )
+        .await
+    }
+
+    /// REQ-PAP-346: local runtime readiness does not depend on relay discovery.
+    pub(crate) async fn bind_runtime(
+        identity: &NodeIdentity,
+        data_dir: &Path,
+        notify: Option<ArrivalNotify>,
+        local_only: bool,
+    ) -> Result<Self, P2pError> {
+        let builder = if local_only {
+            Endpoint::builder(presets::Minimal)
+        } else {
+            network_builder()
+        };
+        Self::bind_with_builder(identity, data_dir, builder, notify, !local_only, true).await
+    }
+
+    async fn bind_with_builder(
+        identity: &NodeIdentity,
+        data_dir: &Path,
+        builder: iroh::endpoint::Builder,
+        notify: Option<ArrivalNotify>,
+        wait_relay: bool,
+        defer_readiness: bool,
+    ) -> Result<Self, P2pError> {
+        let secret = SecretKey::from_bytes(&identity.secret_seed());
+        if secret.public().to_string() != identity.fingerprint() {
+            return Err(P2pError::Invalid(
+                "iroh endpoint key differs from signing identity".into(),
+            ));
+        }
+        let endpoint = builder
+            .secret_key(secret)
+            .alpns(vec![
+                ALPN.to_vec(),
+                REVIEW_ALPN.to_vec(),
+                CONNECT_ALPN.to_vec(),
+            ])
+            .bind()
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        publish_test_endpoint(endpoint.id());
+        // N0 endpoints need a home relay (and published paths) before a
+        // stranger can dial them from an invitation. Local-only tests use
+        // Minimal and skip this wait (DET-PAP-211, issue #524).
+        if !defer_readiness {
+            let _ = wait_for_addressable(&endpoint, wait_relay).await;
+        }
+        let node = Self {
+            endpoint,
+            wait_relay,
+            drain: Default::default(),
+            store: PeerStore::new(data_dir.to_path_buf())?,
+            reviews: ReviewStore::new(data_dir)
+                .map_err(|error| P2pError::Invalid(error.to_string()))?,
+            consent: ConsentStore::new(data_dir.to_path_buf())
+                .map_err(|error| P2pError::Invalid(error.to_string()))?,
+            accept_requests: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            notify,
+        };
+        node.spawn_accept_loop();
+        Ok(node)
+    }
+
+    pub fn consent(&self) -> &ConsentStore {
+        &self.consent
+    }
+
+    /// Whether unknown identities may knock. Off unless the user opens it.
+    pub fn accept_requests(&self) -> bool {
+        self.accept_requests
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn set_accept_requests(&self, enabled: bool) {
+        self.accept_requests
+            .store(enabled, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn introduction(&self) -> PeerIntroduction {
+        PeerIntroduction {
+            version: INTRODUCTION_VERSION,
+            protocol: PROTOCOL.to_string(),
+            endpoint: self.endpoint.id().to_string(),
+        }
+    }
+
+    pub fn endpoint_id(&self) -> String {
+        self.endpoint.id().to_string()
+    }
+
+    /// Close the transport endpoint. After this the accept loop drains and the
+    /// node identity is no longer reachable; used when another identity
+    /// profile becomes active (DET-PAP-060).
+    fn close_future(&self) -> futures::future::Shared<futures::future::BoxFuture<'static, ()>> {
+        self.drain
+            .get_or_init(|| {
+                let endpoint = self.endpoint.clone();
+                async move { endpoint.close().await }.boxed().shared()
+            })
+            .clone()
+    }
+
+    pub async fn shutdown(&self) {
+        self.close_future().await;
+    }
+
+    /// REQ-PAP-346: the first poll closes QUIC admission and connections before
+    /// iroh waits for peer acknowledgements. Retain and finish that same future.
+    pub(crate) fn begin_shutdown(&self) {
+        let drain = self.close_future();
+        if drain.clone().now_or_never().is_none() {
+            tokio::spawn(drain);
+        }
+    }
+    pub fn store(&self) -> &PeerStore {
+        &self.store
+    }
+
+    pub fn reviews(&self) -> &ReviewStore {
+        &self.reviews
+    }
+
+    fn spawn_accept_loop(&self) {
+        let endpoint = self.endpoint.clone();
+        let store = self.store.clone();
+        let reviews = self.reviews.clone();
+        let consent = self.consent.clone();
+        let accept_requests = self.accept_requests.clone();
+        let notify = self.notify.clone();
+        let local_identity = self.endpoint.id().to_string();
+        tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let store = store.clone();
+                let reviews = reviews.clone();
+                let consent = consent.clone();
+                let accept_requests = accept_requests.clone();
+                let notify = notify.clone();
+                let local_identity = local_identity.clone();
+                tokio::spawn(async move {
+                    let mut connecting = match incoming.accept() {
+                        Ok(value) => value,
+                        Err(_) => return,
+                    };
+                    let alpn = match connecting.alpn().await {
+                        Ok(value) => value,
+                        Err(_) => return,
+                    };
+                    let connection = match connecting.await {
+                        Ok(value) => value,
+                        Err(_) => return,
+                    };
+                    let remote = connection.remote_id();
+
+                    // The admission gate (DET-PAP-119). This is the earliest
+                    // point at which the remote *identity* exists — iroh's
+                    // pre-handshake filter sees only an address — and it still
+                    // precedes `accept_bi()`, so a refused sender transfers no
+                    // payload byte. ALPN dispatch happens only on the far side,
+                    // so a protocol added later is unreachable from an
+                    // unconsented identity rather than admitted by omission.
+                    // REQ-PAP-143 first, then REQ-PAP-144: one blocklist —
+                    // the peer registry's, which also detaches the saved peer —
+                    // consulted before consent is looked at, so no ordering of
+                    // user actions can leave a blocked identity admitted.
+                    let remote_id = remote.to_string();
+                    let admission = match store.is_blocked_checked(&remote_id) {
+                        Ok(true) => Admission::Blocked,
+                        Ok(false) => consent.admit(&remote_id).unwrap_or(Admission::Unknown),
+                        // Unreadable blocklist: refuse. Admitting on a damaged
+                        // file would silently let in everyone it used to keep out.
+                        Err(_) => Admission::Blocked,
+                    };
+                    match admission {
+                        Admission::Consented if alpn != CONNECT_ALPN => {}
+                        // Every control-channel connection is handled, blocked
+                        // included, so the refusal a blocked identity sees is
+                        // the handler's constant acknowledgement rather than a
+                        // transport-level close — otherwise the two cases are
+                        // trivially distinguishable from outside. The store
+                        // refuses a blocked redemption and a blocked request on
+                        // its own, so nothing is granted by routing here.
+                        _ if alpn == CONNECT_ALPN => {
+                            handle_connect(
+                                connection,
+                                &consent,
+                                &store,
+                                &local_identity,
+                                &remote.to_string(),
+                                accept_requests.load(std::sync::atomic::Ordering::SeqCst),
+                            )
+                            .await;
+                            return;
+                        }
+                        Admission::Consented | Admission::Unknown | Admission::Blocked => {
+                            refuse(&connection);
+                            return;
+                        }
+                    }
+
+                    let (mut send, mut recv) = match connection.accept_bi().await {
+                        Ok(value) => value,
+                        Err(_) => return,
+                    };
+                    if alpn == ALPN {
+                        let result = match recv.read_to_end(MAX_ARTIFACT_BYTES + 8).await {
+                            Ok(framed) => decode_frame(&framed)
+                                .and_then(|artifact| store.accept_received(artifact, &remote)),
+                            Err(e) => Err(P2pError::Network(e.to_string())),
+                        };
+                        // The arrival hook fires before the acknowledgement,
+                        // so a sender's completed send implies the observer
+                        // saw the arrival (DET-PAP-113).
+                        if result.is_ok() {
+                            if let Some(notify) = notify.as_ref() {
+                                notify();
+                            }
+                        }
+                        let ack = match result {
+                            Ok(received) => Ack {
+                                ok: true,
+                                detail: "verified artifact stored".into(),
+                                received: Some(received),
+                            },
+                            Err(e) => Ack {
+                                ok: false,
+                                detail: e.to_string(),
+                                received: None,
+                            },
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&ack) {
+                            let _ = send.write_all(&bytes).await;
+                        }
+                        let _ = send.finish();
+                        let _ = send.stopped().await;
+                        connection.close(0u32.into(), b"artifact acknowledged");
+                    } else if alpn == REVIEW_ALPN {
+                        let result = match recv.read_to_end(MAX_REVIEW_BYTES + 1).await {
+                            Ok(bytes) if bytes.len() <= MAX_REVIEW_BYTES => reviews
+                                .accept_received(&bytes, &remote.to_string(), &local_identity)
+                                .map_err(|error| P2pError::Invalid(error.to_string())),
+                            Ok(_) => Err(P2pError::Invalid(
+                                "review envelope exceeds the 1 MiB limit".into(),
+                            )),
+                            Err(error) => Err(P2pError::Network(error.to_string())),
+                        };
+                        let ack = match result {
+                            Ok(received) => ReviewAck {
+                                ok: true,
+                                detail: "verified review stored".into(),
+                                envelope_id: Some(received.envelope.payload.envelope_id),
+                            },
+                            Err(error) => ReviewAck {
+                                ok: false,
+                                detail: error.to_string(),
+                                envelope_id: None,
+                            },
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&ack) {
+                            let _ = send.write_all(&bytes).await;
+                        }
+                        let _ = send.finish();
+                        let _ = send.stopped().await;
+                        connection.close(0u32.into(), b"review acknowledged");
+                    }
+                });
+            }
+        });
+    }
+
+    pub async fn send(
+        &self,
+        peer_identity: &str,
+        artifact: &[u8],
+    ) -> Result<ReceivedArtifact, P2pError> {
+        if artifact.len() > MAX_ARTIFACT_BYTES {
+            return Err(P2pError::Invalid(
+                "artifact exceeds the 64 MiB limit".into(),
+            ));
+        }
+        let peer = self.store.peer(peer_identity)?;
+        if peer.send_suspended {
+            return Err(P2pError::Invalid(
+                "sending to this person is turned off".into(),
+            ));
+        }
+        let addr = addr_from_endpoint_and_paths(&peer.endpoint, &peer.paths, false)?;
+        self.send_to_addr(addr, artifact).await
+    }
+
+    #[doc(hidden)]
+    pub async fn send_to_addr(
+        &self,
+        addr: EndpointAddr,
+        artifact: &[u8],
+    ) -> Result<ReceivedArtifact, P2pError> {
+        if artifact.len() > MAX_ARTIFACT_BYTES {
+            return Err(P2pError::Invalid(
+                "artifact exceeds the 64 MiB limit".into(),
+            ));
+        }
+        let connection = self
+            .endpoint
+            .connect(with_test_relay(addr), ALPN)
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        let (mut send, mut recv) = connection
+            .open_bi()
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        let framed = encode_frame(artifact);
+        send.write_all(&framed)
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        send.finish()
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        let response = recv
+            .read_to_end(MAX_ACK_BYTES)
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        connection.close(0u32.into(), b"artifact delivered");
+        let ack: Ack = serde_json::from_slice(&response)?;
+        if !ack.ok {
+            return Err(P2pError::Invalid(ack.detail));
+        }
+        ack.received
+            .ok_or_else(|| P2pError::Invalid("peer acknowledgement omitted receipt".into()))
+    }
+
+    /// REQ-PAP-078 / DET-PAP-048: direct authenticated review delivery under a
+    /// separate ALPN. The peer is still addressed by complete fingerprint.
+    pub async fn send_review(
+        &self,
+        peer_identity: &str,
+        envelope: &[u8],
+    ) -> Result<String, P2pError> {
+        if envelope.len() > MAX_REVIEW_BYTES {
+            return Err(P2pError::Invalid(
+                "review envelope exceeds the 1 MiB limit".into(),
+            ));
+        }
+        let peer = self.store.peer(peer_identity)?;
+        let endpoint_id = EndpointId::from_str(&peer.endpoint).map_err(|error| {
+            P2pError::Invalid(format!("saved peer endpoint is invalid: {error}"))
+        })?;
+        self.send_review_to_addr(endpoint_id.into(), envelope).await
+    }
+
+    #[doc(hidden)]
+    pub async fn send_review_to_addr(
+        &self,
+        addr: EndpointAddr,
+        envelope: &[u8],
+    ) -> Result<String, P2pError> {
+        if envelope.len() > MAX_REVIEW_BYTES {
+            return Err(P2pError::Invalid(
+                "review envelope exceeds the 1 MiB limit".into(),
+            ));
+        }
+        let connection = self
+            .endpoint
+            .connect(with_test_relay(addr), REVIEW_ALPN)
+            .await
+            .map_err(|error| P2pError::Network(error.to_string()))?;
+        let (mut send, mut recv) = connection
+            .open_bi()
+            .await
+            .map_err(|error| P2pError::Network(error.to_string()))?;
+        send.write_all(envelope)
+            .await
+            .map_err(|error| P2pError::Network(error.to_string()))?;
+        send.finish()
+            .map_err(|error| P2pError::Network(error.to_string()))?;
+        let response = recv
+            .read_to_end(MAX_ACK_BYTES)
+            .await
+            .map_err(|error| P2pError::Network(error.to_string()))?;
+        connection.close(0u32.into(), b"review delivered");
+        let ack: ReviewAck = serde_json::from_slice(&response)?;
+        if !ack.ok {
+            return Err(P2pError::Invalid(ack.detail));
+        }
+        ack.envelope_id
+            .ok_or_else(|| P2pError::Invalid("peer acknowledgement omitted review id".into()))
+    }
+
+    /// Present an invitation the peer issued to us (DET-PAP-121). Always an
+    /// explicit user action; never performed automatically.
+    /// Use an invitation somebody gave *me*. `reciprocate` opens the return
+    /// direction in the same act (REQ-PAP-150); the returned flag says whether
+    /// it actually did.
+    pub async fn redeem_invitation(
+        &self,
+        token: &SignedInvitation,
+        reciprocate: bool,
+    ) -> Result<bool, P2pError> {
+        self.redeem_invitation_named(token, reciprocate, "").await
+    }
+
+    /// REQ-PAP-149 / DET-PAP-211: suggest this acceptor's own profile name.
+    pub async fn redeem_invitation_named(
+        &self,
+        token: &SignedInvitation,
+        reciprocate: bool,
+        acceptor_name: &str,
+    ) -> Result<bool, P2pError> {
+        let addr =
+            addr_from_endpoint_and_paths(&token.payload.endpoint, &token.payload.paths, true)?;
+        self.redeem_invitation_to_addr_named(addr, token, reciprocate, acceptor_name)
+            .await
+    }
+
+    /// Address-explicit redemption, for the local-only transport used by the
+    /// two-node tests, which has no discovery to resolve a bare endpoint id.
+    #[doc(hidden)]
+    pub async fn redeem_invitation_to_addr(
+        &self,
+        addr: EndpointAddr,
+        token: &SignedInvitation,
+        reciprocate: bool,
+    ) -> Result<bool, P2pError> {
+        self.redeem_invitation_to_addr_named(addr, token, reciprocate, "")
+            .await
+    }
+
+    async fn redeem_invitation_to_addr_named(
+        &self,
+        addr: EndpointAddr,
+        token: &SignedInvitation,
+        reciprocate: bool,
+        acceptor_name: &str,
+    ) -> Result<bool, P2pError> {
+        let encoded = token
+            .encode()
+            .map_err(|e| P2pError::Invalid(e.to_string()))?;
+        // An invitation that did not work is the user's own business, so unlike
+        // the knock this refusal is reported (DET-PAP-141).
+        let ack = self
+            .send_connect(addr.clone(), &ConnectRequest::Redeem { token: encoded })
+            .await?;
+        if !ack.ok {
+            return Err(P2pError::Invalid(ack.detail));
+        }
+        // Symmetry from the other side: having been let in, record the issuer
+        // as somewhere to send. The invitation carries their endpoint, and the
+        // name the issuer uses for themselves — a starting point the user can
+        // rename at any time, never a verified claim about who they are.
+        //
+        // DET-PAP-137: the same write records *why* this is a destination that
+        // works. `send_connect` returned Ok, and it does so only after the
+        // issuing node redeemed the token and granted consent — so the
+        // redemption's success is direct evidence that we are admitted, and it
+        // was previously being thrown away. Not conditional on `reciprocate`,
+        // which governs the **return** direction and says nothing about this
+        // one.
+        self.store.connect_peer_named(
+            &token.payload.issuer,
+            &token.payload.endpoint,
+            &crate::consent::usable_suggested_name(&token.payload.display_name),
+            OutboundEvidence::Admitted,
+        )?;
+        let _ = self
+            .store
+            .record_peer_paths(&token.payload.issuer, &token.payload.paths);
+        // DD-147: Accepted is best-effort. Redeem must return once the token
+        // is used; waiting on a second dial made Accept hang in the browser.
+        let mut receipt = ConnectRequest::Accepted {
+            invitation_id: token.payload.invitation_id.clone(),
+            acceptor: self.endpoint_id(),
+            name: crate::consent::usable_suggested_name(acceptor_name),
+            paths: self.invitation_paths(),
+        };
+        let sender = self.clone();
+        let receipt_addr = addr.clone();
+        tokio::spawn(async move {
+            let Ok(paths) = sender.ready_invitation_paths().await else {
+                return;
+            };
+            if let ConnectRequest::Accepted {
+                paths: receipt_paths,
+                ..
+            } = &mut receipt
+            {
+                *receipt_paths = paths;
+            }
+            let _ = tokio::time::timeout(
+                Duration::from_secs(8),
+                sender.send_connect(receipt_addr, &receipt),
+            )
+            .await;
+        });
+        if !reciprocate {
+            return Ok(false);
+        }
+        // REQ-PAP-150 / DET-PAP-128: the return direction, when the user asked
+        // for it. Inbound consent is held by the node that *receives*, and for
+        // this direction that node is this one — so opening it is a local
+        // write, not a message. Nothing is sent, and the issuer learns of it
+        // only by successfully delivering later.
+        //
+        // Blocking outranks it (REQ-PAP-147). A damaged blocklist is an error
+        // rather than a quiet "nobody is blocked", so this refuses to grant
+        // rather than failing open — and the redemption itself still stands,
+        // because it has already been recorded on the issuer's node and cannot
+        // be recalled from here.
+        if self.store.is_blocked_checked(&token.payload.issuer)? {
+            return Ok(false);
+        }
+        self.consent
+            .grant(
+                &token.payload.issuer,
+                ConsentOrigin::Reciprocal {
+                    invitation_id: token.payload.invitation_id.clone(),
+                },
+            )
+            .map_err(|e| P2pError::Invalid(e.to_string()))?;
+        Ok(true)
+    }
+
+    /// Ask an identity to connect. Only reaches them if they have opened that
+    /// door for the identity being addressed.
+    pub async fn request_connection(
+        &self,
+        peer_fingerprint: &str,
+        note: &str,
+    ) -> Result<(), P2pError> {
+        let paths = self
+            .store
+            .peer(peer_fingerprint)
+            .map(|peer| peer.paths)
+            .unwrap_or_default();
+        let addr = addr_from_endpoint_and_paths(peer_fingerprint, &paths, false)?;
+        self.request_connection_to_addr(addr, peer_fingerprint, note)
+            .await
+    }
+
+    /// Address-explicit knock, for the local-only transport used by tests.
+    #[doc(hidden)]
+    pub async fn request_connection_to_addr(
+        &self,
+        addr: EndpointAddr,
+        peer_fingerprint: &str,
+        note: &str,
+    ) -> Result<(), P2pError> {
+        let ack = self
+            .send_connect(
+                addr,
+                &ConnectRequest::Request {
+                    endpoint: self.endpoint.id().to_string(),
+                    note: note.to_string(),
+                },
+            )
+            .await?;
+        // REQ-PAP-078 (issue #307): the answer is not reported. The surface had
+        // been printing the wire refusal verbatim — telling a sender the state
+        // of a door two lines under its own promise that Papyrus cannot tell a
+        // refusal from an unanswered request, in untranslated protocol
+        // vocabulary. What is withheld is not replaced by a claim either: a
+        // refused knock was never queued, so it stamps nothing below.
+        if !ack.ok {
+            return Ok(());
+        }
+        // DET-PAP-137: the ask happened, so the outbound direction is no longer
+        // known shut — REQ-PAP-146's approval is silent, and this is the only
+        // trace of the act that could have opened it. Never a claim that it
+        // *was* approved. Recorded here rather than in the route so the
+        // evidence follows the act itself and cannot be lost by a second
+        // caller forgetting it; it stamps only an identity already in the
+        // registry, because an entry means somewhere this user may send and an
+        // unanswered request has made nobody that. A failure to record leaves
+        // the request sent and the row at its weaker state, so it never costs
+        // the user the ask.
+        let _ = self.store.record_request_sent(peer_fingerprint);
+        Ok(())
+    }
+
+    /// DET-PAP-141 (issue #307): returns the acknowledgement rather than turning
+    /// a negative one into an error, because what a refusal *means* differs by
+    /// caller. A refused knock is a fact about the recipient's door, which
+    /// REQ-PAP-144 makes deliberately indistinguishable from silence; a refused
+    /// redemption is the user's own invitation not working, which they must be
+    /// told. A transport failure is neither, and still errors here.
+    pub(crate) async fn send_connect(
+        &self,
+        addr: EndpointAddr,
+        message: &ConnectRequest,
+    ) -> Result<ConnectAck, P2pError> {
+        let bytes = serde_json::to_vec(message)?;
+        if bytes.len() > MAX_CONNECT_BYTES {
+            return Err(P2pError::Invalid("connection message is too large".into()));
+        }
+        let connection = self
+            .endpoint
+            .connect(with_test_relay(addr), CONNECT_ALPN)
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        let (mut send, mut recv) = connection
+            .open_bi()
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        send.write_all(&bytes)
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        send.finish()
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        let response = recv
+            .read_to_end(MAX_ACK_BYTES)
+            .await
+            .map_err(|e| P2pError::Network(e.to_string()))?;
+        connection.close(0u32.into(), b"connection message delivered");
+        let ack: ConnectAck = serde_json::from_slice(&response)?;
+        Ok(ack)
+    }
+
+    #[doc(hidden)]
+    pub fn endpoint_addr(&self) -> EndpointAddr {
+        self.endpoint.addr()
+    }
+
+    /// Paths to embed in an issued invitation so the redeemer can dial without
+    /// an address lookup (DET-PAP-211, issue #524).
+    pub fn invitation_paths(&self) -> Vec<String> {
+        encode_invitation_paths(&self.endpoint.addr())
+    }
+
+    /// An explicit invitation owns its network wait; it never blocks local startup.
+    pub async fn ready_invitation_paths(&self) -> Result<Vec<String>, P2pError> {
+        wait_for_addressable(&self.endpoint, self.wait_relay).await
+    }
+}
+
+/// One refusal for every rejected connection. Identical bytes and identical
+/// control flow for blocked and uninvited identities, with no extra I/O on
+/// either path, so neither the wire nor the timing distinguishes them. Writes
+/// nothing, fires no arrival hook, and records nothing attributable to the
+/// refused identity (DET-PAP-119).
+#[cfg(test)]
+static DISCOVERY_WAITS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, usize>>,
+> = std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
+impl P2pNode {
+    pub(crate) fn discovery_waits(&self) -> usize {
+        *DISCOVERY_WAITS
+            .lock()
+            .unwrap()
+            .get(&self.endpoint_id())
+            .unwrap_or(&0)
+    }
+}
+
+async fn wait_for_addressable(
+    endpoint: &Endpoint,
+    wait_relay: bool,
+) -> Result<Vec<String>, P2pError> {
+    #[cfg(test)]
+    {
+        *DISCOVERY_WAITS
+            .lock()
+            .unwrap()
+            .entry(endpoint.id().to_string())
+            .or_default() += 1;
+    }
+    if endpoint.is_closed() {
+        return Err(P2pError::Network(
+            "This identity is no longer connected. Select it and retry.".into(),
+        ));
+    }
+    if wait_relay {
+        let _ = tokio::time::timeout(Duration::from_secs(12), endpoint.online()).await;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let paths = encode_invitation_paths(&endpoint.addr());
+        if !endpoint.is_closed() && !paths.is_empty() {
+            return Ok(paths);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(P2pError::Network(
+        "Connection paths are not ready. Check your network and retry creating the invitation."
+            .into(),
+    ))
+}
+
+pub(crate) fn encode_invitation_paths(addr: &EndpointAddr) -> Vec<String> {
+    addr.addrs.iter().map(ToString::to_string).collect()
+}
+
+fn encode_connection_paths(connection: &iroh::endpoint::Connection) -> Vec<String> {
+    connection
+        .paths()
+        .iter()
+        .map(|path| path.remote_addr().to_string())
+        .filter(|path| path.starts_with("relay:") || path.starts_with("ip:"))
+        .collect()
+}
+
+fn is_public_relay_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_unspecified()
+                && !ip.is_multicast()
+                && !ip.is_broadcast()
+                && !ip.is_documentation()
+                && ip.octets()[0] != 0
+                && ip.octets()[0] < 224
+                && !(ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+                && !(ip.octets()[0] == 198 && (18..=19).contains(&ip.octets()[1]))
+                && !(ip.octets()[0] == 192 && ip.octets()[1] == 0 && ip.octets()[2] == 0)
+                && !(ip.octets()[0] == 192 && ip.octets()[1] == 88 && ip.octets()[2] == 99)
+        }
+        std::net::IpAddr::V6(ip) => ip
+            .to_ipv4_mapped()
+            .map(|v| is_public_relay_ip(std::net::IpAddr::V4(v)))
+            .unwrap_or(
+                (0x2000..0x4000).contains(&ip.segments()[0])
+                    && !(ip.segments()[0] == 0x2001
+                        && (ip.segments()[1] < 0x0200 || ip.segments()[1] == 0x0db8))
+                    && ip.segments()[0] != 0x2002
+                    && !(ip.segments()[0] == 0x3fff && ip.segments()[1] < 0x1000)
+                    && !ip.is_loopback()
+                    && !ip.is_unspecified()
+                    && !ip.is_multicast()
+                    && !ip.is_unique_local()
+                    && !ip.is_unicast_link_local(),
+            ),
+    }
+}
+
+pub(crate) fn validate_peer_relay(url: &str) -> Result<RelayUrl, P2pError> {
+    let relay: RelayUrl = url
+        .parse()
+        .map_err(|e| P2pError::Invalid(format!("invitation relay is invalid: {e}")))?;
+    if TEST_RELAY.get().is_some_and(|test_url| test_url == &relay) {
+        return Ok(relay);
+    }
+    let parsed = reqwest::Url::parse(&relay.to_string())
+        .map_err(|e| P2pError::Invalid(format!("invitation relay URL is invalid: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(P2pError::Invalid("peer relay URL must use HTTPS".into()));
+    }
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| P2pError::Invalid("peer relay URL has no host".into()))?;
+    let bare_host = host.trim_matches(['[', ']']);
+    if bare_host.eq_ignore_ascii_case("localhost")
+        || bare_host.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return Err(P2pError::Invalid(
+            "peer relay URL must not target localhost".into(),
+        ));
+    }
+    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
+        if !is_public_relay_ip(ip) {
+            return Err(P2pError::Invalid(
+                "peer relay URL must not target a private or non-routable IP".into(),
+            ));
+        }
+    }
+    Ok(relay)
+}
+
+fn addr_from_endpoint_and_paths(
+    endpoint: &str,
+    paths: &[String],
+    require_paths: bool,
+) -> Result<EndpointAddr, P2pError> {
+    let id = EndpointId::from_str(endpoint)
+        .map_err(|e| P2pError::Invalid(format!("invitation endpoint is invalid: {e}")))?;
+    let mut addr = EndpointAddr::new(id);
+    for path in paths {
+        if let Some(url) = path.strip_prefix("relay:") {
+            let relay = validate_peer_relay(url)?;
+            addr = addr.with_relay_url(relay);
+        } else if let Some(ip) = path.strip_prefix("ip:") {
+            let socket: SocketAddr = ip
+                .parse()
+                .map_err(|e| P2pError::Invalid(format!("invitation address is invalid: {e}")))?;
+            addr = addr.with_ip_addr(socket);
+        }
+    }
+    if addr.is_empty() && require_paths {
+        return Err(P2pError::Invalid(
+            "invitation has no addressing information".into(),
+        ));
+    }
+    Ok(addr)
+}
+
+fn refuse(connection: &iroh::endpoint::Connection) {
+    connection.close(REFUSED_CODE.into(), REFUSED_REASON);
+}
+
+/// The connection-control handler (DET-PAP-121). Reached only from the gate,
+/// for an identity that is not blocked.
+async fn handle_connect(
+    connection: iroh::endpoint::Connection,
+    consent: &ConsentStore,
+    store: &PeerStore,
+    local_identity: &str,
+    remote: &str,
+    accept_requests: bool,
+) {
+    // Blocked identities reach here so their refusal is the handler's constant
+    // acknowledgement rather than a transport close (they would otherwise be
+    // distinguishable). Nothing is granted: this refuses before either path.
+    let blocked = store.is_blocked(remote);
+    let Ok((mut send, mut recv)) = connection.accept_bi().await else {
+        return;
+    };
+    // An overrun is a refusal, with nothing partially stored.
+    let ok = match recv.read_to_end(MAX_CONNECT_BYTES + 1).await {
+        Ok(bytes) if bytes.len() <= MAX_CONNECT_BYTES => {
+            match serde_json::from_slice::<ConnectRequest>(&bytes) {
+                Ok(_) if blocked => false,
+                Ok(ConnectRequest::Redeem { token }) => SignedInvitation::decode(&token)
+                    .and_then(|token| {
+                        consent.redeem_invitation(local_identity, &token, remote, blocked)
+                    })
+                    .map(|()| {
+                        // A connection is mutual: the person just let in also
+                        // becomes somewhere this user can send, so a reply
+                        // needs no second introduction (REQ-PAP-067). Unnamed,
+                        // so the user can name them; a failure to record the
+                        // outbound side never revokes the consent just granted.
+                        let _ = store.connect_peer(remote, remote);
+                        // The live Redeem connection already has the acceptor's
+                        // dialable paths. Record them now so later send does
+                        // not wait on the best-effort Accepted receipt (#524).
+                        let _ =
+                            store.record_peer_paths(remote, &encode_connection_paths(&connection));
+                    })
+                    .is_ok(),
+                // The switch is consulted here rather than cached, so turning
+                // it on or off takes effect on the next connection.
+                Ok(ConnectRequest::Request { endpoint, note }) => {
+                    accept_requests
+                        && consent
+                            .submit_request(remote, &endpoint, &note, blocked)
+                            .is_ok()
+                }
+                Ok(ConnectRequest::Accepted {
+                    invitation_id,
+                    acceptor: _,
+                    name,
+                    paths,
+                }) => {
+                    // Receipt records evidence and dialable paths at most once
+                    // while inbound consent remains active (DD-147 / issue #1856).
+                    // Unknown, replayed, or mismatched receipts stay silent.
+                    let known = consent
+                        .consume_accepted_receipt(&invitation_id, remote)
+                        .unwrap_or(false);
+                    if !known {
+                        false
+                    } else {
+                        // REQ-PAP-149: a remote suggestion is not permission
+                        // to replace a name this user has already assigned.
+                        let suggested = store
+                            .peer(remote)
+                            .ok()
+                            .filter(|peer| !peer.label.trim().is_empty())
+                            .map(|peer| peer.label)
+                            .unwrap_or_else(|| crate::consent::usable_suggested_name(&name));
+                        let _ = store.connect_peer_named(
+                            remote,
+                            remote,
+                            &suggested,
+                            OutboundEvidence::Admitted,
+                        );
+                        let _ = store.record_peer_paths(remote, &paths);
+                        true
+                    }
+                }
+                Err(_) => false,
+            }
+        }
+        _ => false,
+    };
+    let ack = ConnectAck {
+        ok,
+        detail: if ok {
+            "accepted".into()
+        } else {
+            REFUSED_DETAIL.into()
+        },
+    };
+    if let Ok(bytes) = serde_json::to_vec(&ack) {
+        let _ = send.write_all(&bytes).await;
+    }
+    let _ = send.finish();
+    let _ = send.stopped().await;
+    connection.close(0u32.into(), b"connection message acknowledged");
+}
+
+#[cfg(test)]
+mod test_relay_tests {
+    use super::*;
+
+    #[test]
+    fn it_pap_281_dials_add_the_test_relay_only_when_none_is_known() {
+        // CONFORMANCE: REQ-PAP-011 / IT-PAP-281
+        // COUNTEREXAMPLE: a peer known only by endpoint id cannot be reached
+        // without n0 discovery, or a recorded relay is replaced by the test one.
+        let id = SecretKey::generate().public();
+        let test: RelayUrl = "http://127.0.0.1:3340".parse().unwrap();
+        let recorded: RelayUrl = "https://relay.example".parse().unwrap();
+        let bare = relay_fallback(EndpointAddr::new(id), Some(&test), true);
+        assert_eq!(
+            bare.relay_urls().cloned().collect::<Vec<_>>(),
+            vec![test.clone()]
+        );
+        let known = relay_fallback(
+            EndpointAddr::new(id).with_relay_url(recorded.clone()),
+            Some(&test),
+            true,
+        );
+        assert_eq!(
+            known.relay_urls().cloned().collect::<Vec<_>>(),
+            vec![recorded]
+        );
+        let ip: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let direct = relay_fallback(EndpointAddr::new(id).with_ip_addr(ip), Some(&test), true);
+        assert_eq!(
+            direct.relay_urls().cloned().collect::<Vec<_>>(),
+            vec![test.clone()]
+        );
+        // A never-published endpoint gets no address, so the dial fails at once
+        // as it does through n0 discovery.
+        assert!(relay_fallback(EndpointAddr::new(id), Some(&test), false).is_empty());
+        assert!(
+            relay_fallback(EndpointAddr::new(id), None, true)
+                .relay_urls()
+                .next()
+                .is_none(),
+            "the product adds nothing"
+        );
+    }
+}

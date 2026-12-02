@@ -1,0 +1,21 @@
+# Papyrus licensing
+
+Papyrus contains material under more than one license:
+
+- The Papyrus core and all repository material not expressly covered by another license
+  are Copyright © 2026 Manfred Müller and licensed under the GNU Affero General Public
+  License version 3 only (`AGPL-3.0-only`). The complete text is in
+  `LICENSES/AGPL-3.0-only.txt`.
+- The open design packages in `designs/` are Copyright © 2026 Manfred Müller and licensed
+  under the MIT License. The complete text is in `LICENSES/MIT.txt` and a directory-level
+  notice appears at `designs/LICENSE`.
+- Third-party dependencies and assets retain their own licenses.
+- Model weights are not bundled with Papyrus and retain their own licenses.
+
+Commercial licenses for the Papyrus core may be available separately from Manfred Müller.
+Commercial licensing does not change the rights already granted for an AGPL-licensed copy.
+
+Documents created with Papyrus belong to their authors and are not subject to Papyrus's
+software licenses merely because Papyrus created or edited them.
+
+See `LICENSING.md` for the authoritative file-to-license mapping and explanatory policy.

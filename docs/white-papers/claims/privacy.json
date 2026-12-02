@@ -1,0 +1,229 @@
+{
+  "paper": "privacy",
+  "claims": [
+    {
+      "quote": "Keys are entered in Settings under API keys; on macOS, Papyrus keeps them in the Keychain and never in a document.",
+      "requirements": [
+        "REQ-PAP-064"
+      ]
+    },
+    {
+      "quote": "The editor itself, its documents and its designs work with no network connection.",
+      "requirements": [
+        "REQ-PAP-NF-002"
+      ]
+    },
+    {
+      "quote": "In the model list they say \"this machine\"; with one of them, the request and the document are processed here.",
+      "requirements": [
+        "REQ-PAP-102",
+        "REQ-PAP-057"
+      ]
+    },
+    {
+      "quote": "Dictation turns speech into text on this computer, and the sound is never sent to any company, relay or remote service.",
+      "requirements": [
+        "REQ-PAP-164",
+        "REQ-PAP-165"
+      ]
+    },
+    {
+      "quote": "Recording begins only when the person chooses Start, and the sound stays on this computer.",
+      "requirements": [
+        "REQ-PAP-363"
+      ]
+    },
+    {
+      "quote": "Names and paths of folders attached to the chat are sent; a file's content is sent only when the model reads it, and each read is shown in the conversation.",
+      "requirements": [
+        "REQ-PAP-083"
+      ]
+    },
+    {
+      "quote": "A file goes to the model as a file only after the person approves the upload in a dialog that names the file, its size and the company.",
+      "requirements": [
+        "REQ-PAP-084"
+      ]
+    },
+    {
+      "quote": "Papyrus never falls back to a company's model on its own.",
+      "requirements": [
+        "REQ-PAP-NF-003",
+        "REQ-PAP-285"
+      ]
+    },
+    {
+      "quote": "The switches start on. With a company's switch off, no request of that company's models carries a search tool.",
+      "requirements": [
+        "REQ-PAP-025"
+      ]
+    },
+    {
+      "quote": "Turn off: the first time in a chat, Papyrus asks before it opens a website, with Don't allow and Allow for this chat; with that company's web search switch off, these website tools are withheld too.",
+      "requirements": [
+        "REQ-PAP-272",
+        "REQ-PAP-025"
+      ]
+    },
+    {
+      "quote": "What is sent: an ordinary request for the picture, with no cookies, no credentials and no referring page.",
+      "requirements": [
+        "REQ-PAP-248"
+      ]
+    },
+    {
+      "quote": "To whom: only people the identity has connected with, directly from this Papyrus to theirs, over an end-to-end encrypted connection.",
+      "requirements": [
+        "REQ-PAP-011",
+        "REQ-PAP-067",
+        "REQ-PAP-144"
+      ]
+    },
+    {
+      "quote": "Nobody can deliver a document without a connection the person accepted, and Allow connection requests is off until turned on.",
+      "requirements": [
+        "REQ-PAP-144",
+        "REQ-PAP-146"
+      ]
+    },
+    {
+      "quote": "What is sent: the identity's public key, the computer's network address and, when no direct path can be made, encrypted traffic that the relay cannot read.",
+      "requirements": [
+        "REQ-PAP-011"
+      ]
+    },
+    {
+      "quote": "While Papyrus runs, the identity in use stays reachable this way. Turn off: quit Papyrus; for other identities, turn off Keep receiving when not active in Identity settings.",
+      "requirements": [
+        "REQ-PAP-139",
+        "REQ-PAP-141"
+      ]
+    },
+    {
+      "quote": "To whom: only a phone paired by scanning the single-use QR code from Settings, Connectivity, Show pairing QR code, over its own encrypted iroh connection.",
+      "requirements": [
+        "REQ-PAP-276"
+      ]
+    },
+    {
+      "quote": "What is sent: the names of identities, the lists of documents and the complete documents the phone asks for, read-only; no provider keys, paths or model settings.",
+      "requirements": [
+        "REQ-PAP-278"
+      ]
+    },
+    {
+      "quote": "Turn off: do not pair a phone; Disconnect beside a paired phone removes its access at once.",
+      "requirements": [
+        "REQ-PAP-277"
+      ]
+    },
+    {
+      "quote": "To whom: the Papyrus Store, run by Papyrus's publisher on Cloudflare, with storage in Cloudflare's EU jurisdiction.",
+      "requirements": [
+        "REQ-PAP-373",
+        "REQ-PAP-376",
+        "REQ-PAP-390"
+      ]
+    },
+    {
+      "quote": "Papyrus checks at start and then every hour.",
+      "requirements": [
+        "REQ-PAP-061",
+        "REQ-PAP-137"
+      ]
+    },
+    {
+      "quote": "A chat model on this computer is downloaded only after the person approves it.",
+      "requirements": [
+        "REQ-PAP-063"
+      ]
+    },
+    {
+      "quote": "The speech model for dictation and listening is fetched once, in the background, when there is room for it.",
+      "requirements": [
+        "REQ-PAP-166",
+        "REQ-PAP-169"
+      ]
+    },
+    {
+      "quote": "Papyrus asks with Load fonts and Not now; Settings, Appearance, Web fonts in documents holds the switch Always allow web fonts in documents and the list of allowed hosts, each with Forget.",
+      "requirements": [
+        "REQ-PAP-388"
+      ]
+    },
+    {
+      "quote": "What is sent: the written transcript, never the sound, to the feedback model.",
+      "requirements": [
+        "REQ-PAP-363",
+        "REQ-PAP-364"
+      ]
+    },
+    {
+      "quote": "Turn off: plugins install disabled and run only when enabled under Settings, Agent Plugins / MCP, where they can be disabled or removed.",
+      "requirements": [
+        "REQ-PAP-211",
+        "REQ-PAP-216",
+        "REQ-PAP-043"
+      ]
+    },
+    {
+      "quote": "Papyrus has no mail account and sends no mail.",
+      "requirements": [
+        "REQ-PAP-045"
+      ]
+    },
+    {
+      "quote": "Every key that encrypts or names stored data is derived from the vault key, which never leaves this computer unencrypted.",
+      "requirements": [
+        "REQ-PAP-371"
+      ]
+    },
+    {
+      "quote": "Each file is split into chunks, and each chunk is encrypted with AES-256-GCM before upload.",
+      "requirements": [
+        "REQ-PAP-372"
+      ]
+    },
+    {
+      "quote": "The Store keeps the ten newest backups and removes older ones.",
+      "requirements": [
+        "REQ-PAP-373"
+      ]
+    },
+    {
+      "quote": "The Store keeps fingerprints, the access key's public half, sizes, counts, times and chunk names; it holds no content, file name, title or key that can decrypt them.",
+      "requirements": [
+        "REQ-PAP-373"
+      ]
+    },
+    {
+      "quote": "Deleting the Vault's copy makes it unreachable at once, and Papyrus reports the copy as removed only after the Store confirms that nothing of it remains.",
+      "requirements": [
+        "REQ-PAP-373",
+        "REQ-PAP-375"
+      ]
+    },
+    {
+      "quote": "Pictures in a document are not sent to a model as text; a model looks at a picture only through an explicit, approved step.",
+      "requirements": [
+        "REQ-PAP-162",
+        "REQ-PAP-163"
+      ]
+    },
+    {
+      "quote": "With xAI, Papyrus asks the service not to store the conversation, and with Google Gemini it uses the stateless mode by default, so no conversation is kept there between requests by Papyrus's choice.",
+      "requirements": [
+        "REQ-PAP-058",
+        "REQ-PAP-024"
+      ]
+    },
+    {
+      "quote": "Papyrus is a general writing tool that lets an organisation choose a model; it shows which company serves each model and how many tokens each answer used.",
+      "requirements": [
+        "REQ-PAP-101",
+        "REQ-PAP-102",
+        "REQ-PAP-124"
+      ]
+    }
+  ]
+}

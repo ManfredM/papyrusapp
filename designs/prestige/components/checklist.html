@@ -1,0 +1,42 @@
+<ul class="pap-checklist" data-pap-state-key="checklist">
+  <li><label><input type="checkbox"> An open item</label></li>
+  <li><label><input type="checkbox"> Another open item</label></li>
+  <li><label><input type="checkbox"> A third item</label></li>
+</ul>
+<script>
+(function () {
+  "use strict";
+  // What the reader ticks is part of the document (REQ-PAP-174): it is saved
+  // into the document itself, so it is still ticked when the document is
+  // reopened, and it travels with the document when it is sent.
+  //
+  function saved() {
+    return papyrus.state.get();
+  }
+  function store(path, value) {
+    return papyrus.state.set(path, value);
+  }
+  function start() {
+    document.querySelectorAll(".pap-checklist[data-pap-state-key]:not([data-pap-init])").forEach(function (list) {
+      list.setAttribute("data-pap-init", "1");
+      var key = list.dataset.papStateKey || "checklist";
+      var boxes = Array.prototype.slice.call(list.querySelectorAll('input[type="checkbox"]'));
+      var ticked = saved()[key];
+      if (!Array.isArray(ticked)) { ticked = []; }
+      boxes.forEach(function (box, i) { box.checked = !!ticked[i]; });
+      list.addEventListener("change", function (event) {
+        if (!event.target || event.target.type !== "checkbox") { return; }
+        store(key, boxes.map(function (box) { return box.checked; })).then(function (result) {
+          // Never leave a tick looking saved when it was refused.
+          list.toggleAttribute("data-pap-unsaved", !(result && result.saved));
+        });
+      });
+    });
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", start);
+  } else {
+    start();
+  }
+})();
+</script>

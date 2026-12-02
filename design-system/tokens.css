@@ -1,0 +1,879 @@
+/* ============================================================================
+   PAPYRUS · "SIGNAL" — quiet surfaces and sans-serif application chrome.
+   Source of truth for the application chrome; synchronized into static/.
+
+   Palette: papyrus & nature tones for surfaces, Egyptian-painting accents for
+   meaning. Structure via hairline rules and tone; depth carries navigation.
+   ============================================================================ */
+
+/* Issue #1764 / REQ-PAP-359: the one bundled chrome typeface, used only by the
+   Blue color scheme. The file is the upstream Merriweather Sans variable font,
+   unchanged (SIL Open Font License 1.1, Reserved Font Name "Merriweather"), and
+   is served by Papyrus itself; a browser downloads it only when a rule names it. */
+@font-face {
+  font-family: "Merriweather Sans";
+  src: url("fonts/MerriweatherSans-Variable.ttf") format("truetype");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Reference navigation: bounded graph and miniature document viewport. */
+  --reference-graph-inline: 1080px;
+  --reference-graph-block: 720px;
+  --reference-preview-block: 167px;
+  --reference-document-inline: 720px;
+  --reference-document-block: 850px;
+  --reference-preview-scale: .225;
+  /* REQ-PAP-357: a miniature-sized card, never a flexible full-width tile. */
+  --reference-flow-inline: calc(var(--reference-document-inline) * var(--reference-preview-scale) + 2 * (var(--space-related) + var(--stroke-structural)));
+  /* REQ-PAP-357: bounded content cards and their informational annotation. */
+  --reference-content-inline: 174px;
+  --radius-preview-card: var(--r-lg);
+  --position-preview-archive-inline: 4%;
+  --position-preview-archive-block: 12%;
+  --space-preview-archive-scale: 2.5cqw;
+  --type-preview-archive-scale: 7cqw;
+  --weight-preview-archive: 500;
+  --angle-preview-archive: -5deg;
+  --measure-preview-column-block: 36rem;
+  --measure-insight-block: 12rem;
+  --measure-folder-picker: 28rem;
+  /* REQ-PAP-357: two compact previews and canonical nested-region insets. */
+  --measure-preview-region: calc(2 * var(--reference-flow-inline) + 3 * var(--space-content) + 2 * var(--stroke-structural));
+  /* REQ-PAP-357: fitted metadata-weighted overview; readable Card anatomy stays fixed. */
+  --measure-preview-map-block: 40rem;
+  --space-preview-map-gutter: calc(var(--space-related) / 2);
+  --measure-preview-map-label-inline: 160px;
+  --preview-map-label-block-share: .4;
+  /* REQ-PAP-357: semantic detail changes; document dimensions do not. */
+  --measure-preview-footer-block: 56px;
+  /* Cached text blends over media; contextual controls stay fully opaque. */
+  --surface-preview-insight-paper: color-mix(in srgb, var(--c-gold) 38%, var(--surface-raised));
+  --surface-preview-insight: color-mix(in srgb, var(--surface-preview-insight-paper) 92%, transparent);
+  --angle-preview-insight: 0deg;
+  --measure-preview-overlay-actions-block: calc(var(--control-icon-size) + 2 * (var(--space-hairline) + var(--stroke-structural)));
+  --measure-insight-drag-threshold: 5px;
+  --reference-actionable-block: calc(var(--reference-document-block) * var(--reference-preview-scale) + var(--measure-preview-footer-block) + var(--space-related) + 2 * (var(--space-related) + var(--stroke-structural)));
+  --measure-library-label-inline: 88px;
+  --measure-library-label-block: 42px;
+  --measure-library-brief-inline: 224px;
+  --measure-library-brief-block: 132px;
+  --library-brief-lines: 2;
+  /* REQ-PAP-357: one compact screen-space inset at every depth and zoom. */
+  --space-library-region-inset: var(--space-hairline);
+  --measure-library-empty-inline: 160px;
+  --type-region-name-min: var(--type-micro);
+  --type-region-name-max: var(--type-title);
+  --region-name-lines: 2;
+  --measure-overview-inline: 192px;
+  --measure-overview-min-inline: 128px;
+  --measure-overview-map-block: 112px;
+  --measure-overview-chrome-block: 82px;
+  --overview-inline-share: .36;
+  --overview-navigation-step: .2;
+  --measure-overview-drag-threshold: 5px;
+  --measure-insight-inline: 320px;
+  --motion-insight-right-origin: -100%;
+  --motion-insight-left-origin: 100%;
+  /* REQ-PAP-357: spatial navigation, separate from control surface styling. */
+  --measure-preview-space-block: 42rem;
+  --perspective-preview-space: 1200px;
+  --depth-preview-ancestor: -520px;
+  --depth-preview-focus: 24px;
+  --offset-preview-ancestor: -160px;
+  --angle-preview-ancestor: 8deg;
+  --opacity-preview-ancestor: .24;
+  --preview-space-level: 1; /* Camera-local ancestor depth, set per retained plane. */
+
+  color-scheme: light;
+
+  /* ---- raw palette (source of truth, shown as-is in the gallery) ---- */
+  --c-cream: #f6f0df;   /* Cremeweiss */
+  --c-sand:  #e8d8b0;   /* Sandbeige  */
+  --c-ochre: #d9b37e;   /* Ockergelb  */
+  --c-honey: #b4854a;   /* Honigbraun */
+  --c-green: #6e8f4b;   /* Papyrusgrün */
+  --c-ink:   #2c2a24;   /* Tintenschwarz */
+  --c-rust:  #ab4028;   /* Rotbraun — pulled toward red (less brown) */
+  --c-lapis: #26619c;   /* Lapisblau */
+  --c-teal:  #3aa6a0;   /* Türkis */
+  --c-gold:  #c9a227;   /* Gold */
+
+  /* ---- surfaces (papyrus & nature tones) ---- */
+  --bg:      #f0e8d0;   /* the desk — a touch deeper than the page */
+  --panel:   var(--c-cream);   /* surface / card */
+  --panel-2: #ffffff;          /* highest surface (inputs, active field) */
+  --sunk:    var(--c-sand);    /* recessed wells */
+
+  /* ---- ink ---- */
+  --ink:   var(--c-ink);
+  --ink-2: #57513f;   /* secondary text */
+  --dim:   #7a6f4e;   /* muted / captions */
+
+  /* ---- lines (thin, quiet) ---- */
+  --line:   #e6dbba;   /* hairline */
+  --line-2: #dcc79b;   /* stronger divider (ochre-tinted) */
+  --rule:   #cdbb8d;   /* editorial rule — a quiet tone, not black */
+
+  /* ---- semantic colors ----
+     Components consume meaning, never a hue name. Literal color names belong
+     only to the raw --c-* palette above. */
+  --primary:       var(--c-rust);
+  --primary-hover: #8f3320;
+  --on-primary:    #fbf2ea;
+  --primary-soft:  #efd7cd;
+  --info:          var(--c-lapis);  --on-info:      #ffffff;  --info-soft:    #dbe5f0;
+  --live:          var(--c-teal);   --on-live:      #ffffff;  --live-soft:    #d8ecea;
+  --caution:       var(--c-gold);   --on-caution:   #2b250d;  --caution-soft: #f1e7c4;
+  --success:       var(--c-green);  --on-success:   #142009;  --success-soft: #e1e8d2;
+  --error:         #cc3320;         --error-hover:  #a9231c;  --on-error: #fff3f0;  --error-soft: #f3d5cf;
+  --focus:         var(--info);
+
+  /* ---- Badge-specific tonal fills ----
+     Compact status text keeps strong internal contrast without turning every
+     status into a full-strength colour block. Each pair clears 4.5:1; each
+     fill remains perceptibly separate from every permitted Signal surface. */
+  --badge-primary-fill:    #e6b5a8;  --badge-primary-content:    #742817;
+  --badge-info-fill:       #abcbe5;  --badge-info-content:       #174b7a;
+  --badge-live-fill:       #9fd3cf;  --badge-live-content:       #145b57;
+  --badge-caution-fill:    #e1c049;  --badge-caution-content:    #5b4700;
+  --badge-success-fill:    #b4c99d;  --badge-success-content:    #36551f;
+  --badge-error-fill:      #ebb4aa;  --badge-error-content:      #852017;
+  --badge-neutral-fill:    #d4c6a3;  --badge-neutral-content:    #4d4534;
+
+  /* ---- semantic border colors ----
+     Edge meaning is named independently from fill and text color. Components
+     consume these roles so border contrast can evolve without selector churn. */
+  --border-primary: var(--primary); /* primary / selected */
+  --border-info:    var(--info);    /* factual / received */
+  --border-live:    var(--live);    /* in progress / connected */
+  --border-caution: var(--caution); /* modified / reversible warning */
+  --border-success: var(--success); /* completed / verified */
+  --border-error:   var(--error);   /* failed / destructive */
+
+  /* ---- type (all sans-serif — no serifs; system faces, except the bundled
+     Merriweather Sans that the Blue scheme selects, issue #1764) ---- */
+  /* CJK-capable system faces are appended before the generic `sans-serif`
+     (issue #136, DET-PAP-083). Latin/Cyrillic glyphs still resolve to the named
+     Latin faces; Japanese/Chinese/Korean glyphs, which none of those cover,
+     resolve to a deliberately chosen CJK face (PingFang/Hiragino/YaHei/Malgun/
+     Noto) instead of silently falling through to an arbitrary browser default —
+     so mixed-script headings stay coherent. */
+  --font-cjk:     "PingFang SC", "Hiragino Sans", "Yu Gothic", "Microsoft YaHei", "Malgun Gothic", "Noto Sans CJK SC", "Noto Sans CJK";
+  --font-display: "Avenir Next", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, var(--font-cjk), sans-serif;
+  --font-ui:      system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, var(--font-cjk), sans-serif;
+  --font-mono:    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --text-3xs: 0.5625rem;
+  --text-2xs: 0.625rem;
+  --text-xs:  0.6875rem;
+  --text-sm:  0.78rem;
+  --text-md:  0.84rem;
+  --text-md-plus: 0.94rem;
+  --text-lg:  1.00rem;
+  --text-xl:  1.25rem;
+  --text-2xl: clamp(2rem, 1.4rem + 2.4vw, 3.1rem);
+
+  --tracking-wide:  0.14em;    /* micro-labels */
+  --tracking-tight: -0.025em;  /* display */
+  --leading-tight:  1.12;
+  --leading-body:   1.4;
+
+  /* ---- spacing (4pt) ---- */
+  --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
+  --s5: 24px; --s6: 32px; --s7: 48px; --s8: 64px;
+
+  /* ---- geometry ---- */
+  --r-xs:   4px;
+  --r-sm:   6px;
+  --r:      10px;
+  --r-lg:   16px;
+  --r-pill: 999px;
+
+  --border:   1px;     /* default control border — hairline */
+  --border-2: 1.5px;   /* emphatic border */
+
+  /* ---- breakpoints ---- media queries use the literal px (CSS can't read a
+     var() in a media condition); these tokens are the reference + for JS. ---- */
+  --bp-small-phone: 420px; /* peer dialog actions become uniformly full width */
+  --bp-narrow: 520px; /* narrow controls stack and dialogs fill the viewport */
+  --bp-sm:      600px; /* phone ceiling — single column below this */
+  --bp-gallery: 760px; /* design-reference tables collapse below this width */
+  --bp-workspace: 850px; /* design workspace stacks chat below the board */
+  --bp-md:      960px; /* side panels become drawers at or below this width */
+  --bp-md-open: 961px; /* inclusive companion: persistent panel begins here */
+  --bp-lg:     1280px; /* max comfortable content measure */
+
+  /* ---- reusable measures and application depth ---- */
+  --measure-sm: 9rem;
+  --measure-fact: 13rem;
+  --measure-fact-compact: 6.5rem;
+  --measure-tooltip: 18rem;
+  --measure-md: 22rem;
+  --viewport-inline: 100vw;
+  --viewport-scroll: 45vh;
+  --z-content: 1;
+  --z-control: 3;
+  --z-raised: 5;
+  --z-sticky: 20;
+  --z-floating: 30;
+  --z-popover: 40;
+  --z-header: 50;
+  --z-scrim: 60;
+  --z-drawer: 70;
+  --z-switcher: 80;
+  --z-modal: 90;
+  /* REQ-PAP-210 / DET-PAP-190: hints paint above chrome in their own host. */
+  --z-tooltip: 100;
+
+  /* ---- elevation ---- flat by design: no shadows, structure via line + tone ---- */
+  --shadow-soft: none;
+  --shadow-hard: none;
+  --shadow-hard-accent: none;
+
+  /* ---- motion ---- */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);   /* decelerate — for entrances */
+  --dur:  180ms;
+  --dur-tooltip: 350ms;
+  --dur-slow: 320ms;
+
+  /* ---- depth ---- flat base surfaces; frosted glass ONLY for transient
+     overlays that float above content (the document selector, menus). ---- */
+  --blur-subtle: blur(6px) saturate(115%);
+  --glass-blur: blur(16px) saturate(140%);
+  --glass:      rgba(251, 249, 243, 0.90);   /* near-opaque cream: content behind may tint, never muddy (issue #485) */
+  --glass-edge: rgba(35, 32, 26, 0.12);
+  --scrim:      rgba(35, 32, 26, 0.30);       /* dims the content behind an overlay */
+
+  /* ---- semantic component API -------------------------------------------
+     Foundations above answer “how much / which value?”. Components use only
+     these aliases, which answer “what job does this value perform?”. */
+
+  /* surfaces, content and structural edges */
+  --surface-workspace: var(--bg);
+  --surface-panel:     var(--panel);
+  --surface-raised:    var(--panel-2);
+  --surface-hover:     var(--panel-2);
+  --surface-selected:  var(--sunk);
+  --surface-tooltip:   var(--content-primary);
+  --surface-recessed:  var(--sunk);
+  /* Issue #1409: the window frame around the inset sheets — the panel shaded
+     with ink in light and with black in dark (shade values per mode below). */
+  --chrome-shade:       var(--c-ink);
+  --chrome-shade-share: 9%;
+  --surface-chrome:    color-mix(in srgb, var(--chrome-shade) var(--chrome-shade-share), var(--surface-panel));
+  --content-primary:   var(--ink);
+  --content-tooltip:   var(--surface-raised);
+  --content-secondary: var(--ink-2);
+  --content-muted:     var(--dim);
+  --content-error:     #a9231c;
+  --edge-quiet:        var(--line);
+  --edge-structural:   var(--line-2);
+  --edge-tooltip:      var(--content-primary);
+  --edge-insight-connection: var(--info);
+  --surface-insight-connection: color-mix(in srgb, var(--info) 8%, var(--panel));
+  /* Issue #1484 / REQ-PAP-385: Recipient view marks the parts recipients can fill in. */
+  --edge-reader-open:  var(--info);
+  --surface-reader-open: color-mix(in srgb, var(--info) 12%, transparent);
+  --state-reader-dim-opacity: 0.55;
+  --edge-editorial:    var(--rule);
+
+  /* Contextual controls retain their ordinary theme colors inside a linked
+     Information region. Resolve these aliases at the theme root, before the
+     region replaces inherited content/surface roles. */
+  --control-context-surface-workspace: var(--surface-workspace);
+  --control-context-surface-panel: var(--surface-panel);
+  --control-context-surface-raised: var(--surface-raised);
+  --control-context-surface-hover: var(--surface-hover);
+  --control-context-surface-recessed: var(--surface-recessed);
+  --control-context-content-primary: var(--content-primary);
+  --control-context-content-secondary: var(--content-secondary);
+  --control-context-content-muted: var(--content-muted);
+  --control-context-edge-quiet: var(--edge-quiet);
+  --control-context-edge-structural: var(--edge-structural);
+  --control-context-border-primary: var(--border-primary);
+
+  /* typography roles */
+  --font-heading: var(--font-display);
+  --font-body:    var(--font-ui);
+  --font-code:    var(--font-mono);
+  --type-status:  var(--text-3xs);
+  --type-micro:   var(--text-2xs);
+  --type-caption: var(--text-xs);
+  --type-control: var(--text-sm);
+  --type-body:    var(--text-md);
+  /* Conversation reading and authored input intentionally share a larger
+     readable size; surrounding controls continue to use --type-control. */
+  --type-chat-message: 0.9rem;
+  --type-chat-composer: 0.9rem;
+  --type-heading: var(--text-md-plus);
+  --type-lead:    var(--text-lg);
+  --type-title:   var(--text-xl);
+  --type-display: var(--text-2xl);
+  --letter-label:   var(--tracking-wide);
+  --letter-display: var(--tracking-tight);
+  --line-title:     var(--leading-tight);
+  --line-body:      var(--leading-body);
+  --line-solid:     1;
+  --line-title-snug: 1.2;
+  --line-heading:   1.25;
+  --line-snug:   1.3;
+  --line-supporting: 1.4;
+  --line-relaxed:   1.5;
+  --line-reading:   1.6;
+  --weight-regular: 400;
+  --weight-semibold: 600;
+  --weight-bold:    700;
+  --weight-heavy:   800;
+  --letter-subtle:  0.02em;
+  --letter-section: 0.04em;
+  --letter-status:  0.06em;
+  --type-markdown-title: 1.15em;
+  --type-markdown-heading: 1.1em;
+  --type-markdown-subheading: 1.03em;
+  --type-markdown-code: 0.9em;
+  --type-markdown-code-snug: 0.85em;
+
+  /* rhythm: increasingly separated semantic relationships */
+  --space-hairline: var(--s1);
+  --space-list-item: var(--s1);
+  --space-related:  var(--s2);
+  --space-control:  var(--s3);
+  --space-content:  var(--s4);
+  --space-surface:  var(--s5);
+  --space-section:  var(--s6);
+  /* Issue #1487: tree List indentation for five folder levels below the
+     library (rows up to depth 7), one --space-content step per level. */
+  --space-tree-indent-1: calc(1 * var(--space-content));
+  --space-tree-indent-2: calc(2 * var(--space-content));
+  --space-tree-indent-3: calc(3 * var(--space-content));
+  --space-tree-indent-4: calc(4 * var(--space-content));
+  --space-tree-indent-5: calc(5 * var(--space-content));
+  --space-tree-indent-6: calc(6 * var(--space-content));
+  --space-region:   var(--s7);
+  --space-page:     var(--s8);
+
+  /* geometry and emphasis */
+  --radius-region: var(--r-xs);
+  --radius-region-nested: var(--radius-flag);
+  --radius-tight: var(--r-sm);
+  --radius-control: var(--r);
+  --radius-surface: var(--r-lg);
+  --radius-round:   var(--r-pill);
+  /* Issue #1764: Button roles a color scheme may rebind (Blue: pill corners and
+     an accent outline). These defaults are the Signal Button; the palette layer
+     re-derives the colour ones on body so each scheme's own surfaces apply. */
+  --radius-button: var(--radius-control);
+  --control-button-stroke: var(--stroke-structural);
+  --control-button-edge: var(--edge-structural);
+  --control-button-surface: var(--surface-raised);
+  --control-button-content: var(--content-primary);
+  --control-button-hover-edge: var(--content-secondary);
+  --stroke-structural: var(--border);
+  --stroke-emphasis:   var(--border-2);
+  --stroke-accent: 2px;
+  --stroke-marker: 3px;
+  --focus-offset: 2px;
+  --focus-inset-offset: -2px;
+  /* How far a focus ring reaches beyond the control's border box. A clipping
+     ancestor must reserve this much, or the ring it draws is cut (DD-134).
+     It is --focus-offset plus --stroke-emphasis, written as one length rather
+     than that sum because `overflow-clip-margin` rejects calc(); UT-PAP-211
+     asserts the three stay in step. */
+  --focus-ring-extent: 3.5px;
+  --focus-field-shadow: 0 0 0 3px var(--primary-soft);
+  --focus-resize-shadow: 0 0 0 2px var(--primary-soft);
+  /* REQ-PAP-387 / issue #1486: one Papyrus-owned passage frame for text edited
+     in place and for comment targets: solid, same stroke, offset and corners in
+     every engine (the native focus ring differs in WebKit and ignores colour). */
+  --inline-frame-stroke: 2px;
+  --inline-frame-offset: 2px;
+  --inline-frame-radius: var(--r-xs);
+  --inline-edit-frame: var(--inline-frame-stroke) solid var(--focus);
+  /* REQ-PAP-387 (issue #1486): the surface of a borderless text field, shared
+     by the conversation composer and the comment box. */
+  --surface-text-field: var(--surface-panel);
+  --measure-compose-panel: 17.5rem;
+
+  /* component geometry shared by Signal and application chrome */
+  --surface-document: #fff;
+  --content-on-strong: #fff;
+  --measure-reading-short: 42ch;
+  --measure-canvas: 60rem;
+  --measure-notice: 28rem;
+  --measure-message: 90%;
+  --measure-control-default: 13rem;
+  --measure-control-label: 3rem;
+  --measure-header-tool-field: 15rem;
+  --measure-fact-cell: var(--measure-fact);
+  --measure-state-skeleton: var(--measure-sm);
+  --measure-menu: 15rem;
+  --measure-menu-wide-min: 21rem;
+  --measure-menu-wide-max: 26rem;
+  --measure-picker: 12rem;
+  --measure-list: 17rem;
+  --measure-list-tall: 24rem;
+  --measure-dialog: 36rem;
+  --measure-dialog-narrow: 22.5rem;
+  --measure-dialog-medium: 34rem;
+  --measure-dialog-naming: 32rem;
+  --measure-dialog-wide: 42rem;
+  --measure-dialog-navigation: 68rem;
+  --measure-dialog-extra-wide: 52rem;
+  /* Issue #1100: a workspace Dialog keeps a 10 % margin of the window on every side. */
+  --measure-dialog-workspace-inline: calc(var(--viewport-inline-full) * 0.8);
+  --measure-dialog-workspace-block: calc(var(--viewport-block-full) * 0.8);
+  /* Issue #1100: the time column of a live transcript. */
+  --measure-transcript-time: 4.5rem;
+  --measure-dialog-master-min: 14rem;
+  --measure-dialog-master-max: 16rem;
+  --measure-dialog-split-min-block: 14rem;
+  --measure-identity-tab: 10.5rem;
+  --measure-preview: 260px;
+  --measure-drawer: 300px;
+  --measure-chat-pane: 340px;
+  /* Issue #1191: the workspace rail — one control target plus its inline padding. */
+  --measure-nav-rail: calc(var(--control-target-min-size) + 2 * var(--space-related));
+  /* Issue #1409: the single title row; matches the macOS unified titlebar. */
+  --measure-title-row: calc(var(--control-icon-size) + 2 * var(--space-control));
+  /* Issue #1409: the macOS host overrides these on <html> with its window buttons' extent. */
+  --window-controls-inline: 0px;
+  --window-controls-block: 0px;
+  --measure-chat-drawer: 360px;
+  --measure-version: 15rem;
+  --measure-source-chip: 12rem;
+  --viewport-drawer-inline: 80vw;
+  --viewport-panel-inline: 92vw;
+  --viewport-version-inline: 40vw;
+  --viewport-composer-block: 40vh;
+  --viewport-sheet-block: 80%;
+  --viewport-block-full: 100dvh;
+  --viewport-control-inline: 55%;
+  --control-icon-size: 1.75rem;
+  --control-button-block: 2rem;
+  --control-target-min-size: 2.75rem;
+  --control-badge-block-size: 1.25rem;
+  --control-badge-action-size: 1rem;
+  --space-badge-action-end: calc((var(--control-badge-block-size) - var(--control-badge-action-size)) / 2);
+  --control-fab-size: 2.75rem;
+  --control-switch-inline: 40px;
+  --control-switch-block: 22px;
+  --control-switch-knob: 16px;
+  --control-switch-inset: 2px;
+  --control-field-min-block: 2.5rem;
+  --control-composer-min-block: 3.5rem;
+  --control-composer-max-lines: 7;
+  --control-composer-max-block: calc(var(--control-composer-max-lines) * 1lh + 2 * var(--space-related) + 2 * var(--stroke-structural));
+  --control-textarea-min-block: 5rem;
+  --control-badge-min-inline: 1.35rem;
+  --control-progress-block: 4px;
+  --control-progress-strong-block: 6px;
+  --control-progress-indicator-inline: 40%;
+  --progress-value: 0;
+  --progress-phase: 0s;
+  --control-status-dot-size: 0.5rem;
+  --control-swipe-block: 2.6rem;
+  --control-resize-hit-inline: 12px;
+  --control-resize-rule-inline: 2px;
+  --control-resize-rule-offset: 5px;
+  --icon-brand-size: 1.9rem;
+  --icon-thumbnail-size: 2.25rem;
+  --icon-thumbnail-snug-size: 1.4rem;
+  --icon-control-size: 1.125rem;
+  --icon-list-leading-size: 20px;
+  --icon-inline-size: 1.05em;
+  --icon-review-size: 24px;
+  --icon-flag-inline: 20px;
+  --icon-flag-block: 15px;
+  --radius-flag: 2px;
+  --edge-flag: rgba(0, 0, 0, 0.15);
+  --elevation-flag: inset 0 0 0 1px var(--edge-flag);
+  --caret-size: 5px;
+  --spotlight-caret-size: 8px;
+  --caret-offset-near: 0.35rem;
+  --caret-offset-far: 0.55rem;
+  --select-caret-image: linear-gradient(45deg, transparent 50%, var(--content-primary) 50%), linear-gradient(135deg, var(--content-primary) 50%, transparent 50%);
+  --select-caret-position: right var(--caret-offset-far) center, right var(--caret-offset-near) center;
+  --select-caret-measure: var(--caret-size) var(--caret-size), var(--caret-size) var(--caret-size);
+  --overlay-offset: 4px;
+  --badge-overlap: -0.45rem;
+  --state-disabled-opacity: 0.45;
+  --control-primary-icon-content: var(--primary);
+  --control-primary-icon-hover-fill: var(--primary-soft);
+  --control-primary-icon-hover-content: var(--primary-hover);
+  --control-primary-icon-disabled-content: var(--primary);
+  --control-primary-icon-disabled-opacity: var(--state-disabled-opacity);
+  --state-disabled-soft-opacity: 0.52;
+  --state-subdued-opacity: 0.55;
+  --reference-inactive-edge-opacity: 0.12;
+  --reference-inactive-node-opacity: 0.35;
+  --state-muted-opacity: 0.6;
+  --state-secondary-opacity: 0.75;
+  --state-emphasis-opacity: 0.8;
+  --state-readonly-opacity: 0.85;
+  --motion-swipe-duration: 180ms;
+  --motion-progress-duration: 1.2s;
+  --motion-loading-duration: 1.4s;
+  --motion-recording-duration: 1.6s;
+  /* Capture feedback: quiet primary tint at rest, stronger tint on pulse/hover.
+     Derived from theme-aware Badge colours; never fades the microphone glyph. */
+  --control-recording-hover-fill: color-mix(in srgb, var(--badge-primary-fill) 85%, var(--badge-primary-content));
+  --motion-caret-open-angle: 180deg;
+  --motion-spin-angle: 360deg;
+  --motion-disclosure-open-angle: 90deg;
+  --motion-expand-open-angle: 180deg;
+  --motion-flow-stack-angle: 90deg;
+  --motion-flow-label-angle: -90deg;
+  --motion-check-angle: -45deg;
+  --motion-switch-travel: 18px;
+  --motion-offcanvas-distance: 105%;
+  --motion-loading-start: -110%;
+  --motion-loading-end: 280%;
+  --motion-enter-offset: -4px;
+  --motion-enter-scale: 0.98;
+  --accessibility-hidden-size: 1px;
+  --accessibility-hidden-offset: -1px;
+  --layer-picker: 75;
+  --workspace-grid: linear-gradient(var(--edge-quiet) 1px, transparent 1px) 0 0 / 100% 34px;
+
+  /* responsive layout reference (media conditions retain matching literals) */
+  --layout-small-phone: var(--bp-small-phone);
+  --layout-narrow:     var(--bp-narrow);
+  --layout-phone:       var(--bp-sm);
+  --layout-gallery:     var(--bp-gallery);
+  --layout-workspace:   var(--bp-workspace);
+  --layout-panels:      var(--bp-md);
+  --layout-panels-open: var(--bp-md-open);
+  --layout-wide:        var(--bp-lg);
+  --preview-parking-scale: 0.267;
+  --preview-working-scale: 0.36;
+  --workspace-preview-inline: 216px;
+  --workspace-parking-card-inline: 202px;
+  --workspace-working-card-inline: calc(2 * var(--workspace-preview-inline) + var(--space-content) + 2 * (var(--space-related) + var(--stroke-structural)));
+  --workspace-parking-specimen-block: 132px;
+  --workspace-working-specimen-block: 180px;
+  --workspace-parking-inventory-block: 128px;
+  --workspace-working-inventory-block: 216px;
+
+  /* reusable control, overlay, scrolling and layer roles */
+  --control-narrow-measure: var(--measure-sm);
+  --overlay-narrow-measure: var(--measure-md);
+  --overlay-tooltip-measure: var(--measure-tooltip);
+  --scroll-region-measure: var(--measure-md);
+  --viewport-inline-full: var(--viewport-inline);
+  --scroll-region-viewport: var(--viewport-scroll);
+  --layer-content: var(--z-content);
+  --layer-control: var(--z-control);
+  --layer-raised: var(--z-raised);
+  --layer-sticky: var(--z-sticky);
+  --layer-floating: var(--z-floating);
+  --layer-popover: var(--z-popover);
+  --layer-header: var(--z-header);
+  --layer-scrim: var(--z-scrim);
+  --layer-drawer: var(--z-drawer);
+  --layer-switcher: var(--z-switcher);
+  --layer-modal: var(--z-modal);
+  --layer-tooltip: var(--z-tooltip);
+
+  /* elevation and motion */
+  --elevation-overlay: var(--shadow-soft);
+  --elevation-popover: var(--shadow-hard);
+  --elevation-accent:  var(--shadow-hard-accent);
+  --motion-state-easing:   var(--ease);
+  --motion-enter-easing:   var(--ease-out);
+  --motion-state-duration: var(--dur);
+  --motion-tooltip-delay:  var(--dur-tooltip);
+  --motion-layout-duration: var(--dur-slow);
+  --motion-arrival-duration: calc(3 * var(--motion-layout-duration));
+  --motion-disclosure-duration: var(--dur-slow);
+  --motion-route-distance: var(--space-section);
+  --context-scroll-info-track: color-mix(in srgb, var(--info) 25%, var(--info-soft));
+  --context-source-active-hover-fill: color-mix(in srgb, var(--badge-neutral-fill) 90%, var(--content-primary));
+  --context-source-parking-hover-fill: color-mix(in srgb, var(--badge-info-fill) 82%, var(--surface-raised));
+
+  /* transient layers */
+  --overlay-blur:         var(--glass-blur);
+  --overlay-backdrop-blur: var(--blur-subtle);
+  --overlay-surface:      var(--glass);
+  --overlay-edge:         var(--glass-edge);
+  --overlay-scrim:        var(--scrim);
+}
+
+/* ---- dark: "soft ink" — lifted off pure black, still flat ---- */
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --chrome-shade: #000;
+  --chrome-shade-share: 35%;
+
+  --bg:      #24221b;
+  --panel:   #2e2b22;
+  --panel-2: #38342a;
+  --sunk:    #1b1914;
+
+  --ink:   var(--c-cream);
+  --ink-2: #dbd1b5;
+  --dim:   #a99d7c;
+
+  --line:   #3c3930;
+  --line-2: #565040;
+  --rule:   #565040;
+
+  --primary:       #c8542f;
+  --primary-hover: #d86440;
+  --on-primary:    #1f0e07;
+  --primary-soft:  #3d221a;
+  --info:          #5e8fc6;  --on-info:      #101820;  --info-soft:    #1b2e43;
+  --live:          #4cbeb6;  --on-live:      #101820;  --live-soft:    #12332f;
+  --caution:       #dab53e;  --on-caution:   #201b08;  --caution-soft: #37301a;
+  --success:       #8baa62;  --on-success:   #10180a;  --success-soft: #232b18;
+  --error:         #e5503a;  --error-hover:  #f06a55;  --on-error: #1f0b07;  --error-soft: #431f1a;
+  --content-error: #ffb4ab;
+  --control-primary-icon-content: color-mix(in srgb, var(--primary) 40%, var(--content-primary));
+  --control-primary-icon-hover-fill: color-mix(in srgb, var(--primary) 40%, var(--surface-raised));
+  --control-primary-icon-hover-content: color-mix(in srgb, var(--primary) 25%, var(--content-primary));
+  --control-primary-icon-disabled-content: color-mix(in srgb, var(--primary) 55%, var(--content-primary));
+  --control-primary-icon-disabled-opacity: 1;
+
+  --badge-primary-fill:    #6b3326;  --badge-primary-content:    #ffd6c9;
+  --badge-info-fill:       #294d70;  --badge-info-content:       #d5e9fb;
+  --badge-live-fill:       #1f5b56;  --badge-live-content:       #c7f0ec;
+  --badge-caution-fill:    #5f5121;  --badge-caution-content:    #f6df88;
+  --badge-success-fill:    #405430;  --badge-success-content:    #dcf0c0;
+  --badge-error-fill:      #6d3027;  --badge-error-content:      #ffd2ca;
+  --badge-neutral-fill:    #5f5745;  --badge-neutral-content:    #f0e6ca;
+
+  --glass:      rgba(42, 38, 32, 0.90);
+  --glass-edge: rgba(244, 239, 226, 0.14);
+  --scrim:      rgba(0, 0, 0, 0.48);
+
+  --shadow-soft: none;
+  --shadow-hard: none;
+  --shadow-hard-accent: none;
+}
+
+/* Follow the OS when the user hasn't picked a mode explicitly. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode="light"]) {
+    color-scheme: dark;
+    --chrome-shade: #000;
+    --chrome-shade-share: 35%;
+    --bg:      #24221b;
+    --panel:   #2e2b22;
+    --panel-2: #38342a;
+    --sunk:    #1b1914;
+    --ink:   var(--c-cream);
+    --ink-2: #dbd1b5;
+    --dim:   #a99d7c;
+    --line:   #3c3930;
+    --line-2: #565040;
+    --rule:   #565040;
+    --primary:       #c8542f;
+    --primary-hover: #d86440;
+    --on-primary:    #1f0e07;
+    --primary-soft:  #3d221a;
+    --info:          #5e8fc6;  --on-info:      #101820;  --info-soft:    #1b2e43;
+    --live:          #4cbeb6;  --on-live:      #101820;  --live-soft:    #12332f;
+    --caution:       #dab53e;  --on-caution:   #201b08;  --caution-soft: #37301a;
+    --success:       #8baa62;  --on-success:   #10180a;  --success-soft: #232b18;
+    --error:         #e5503a;  --error-hover:  #f06a55;  --on-error: #1f0b07;  --error-soft: #431f1a;
+    --content-error: #ffb4ab;
+    --control-primary-icon-content: color-mix(in srgb, var(--primary) 40%, var(--content-primary));
+    --control-primary-icon-hover-fill: color-mix(in srgb, var(--primary) 40%, var(--surface-raised));
+    --control-primary-icon-hover-content: color-mix(in srgb, var(--primary) 25%, var(--content-primary));
+    --control-primary-icon-disabled-content: color-mix(in srgb, var(--primary) 55%, var(--content-primary));
+    --control-primary-icon-disabled-opacity: 1;
+
+    --badge-primary-fill:    #6b3326;  --badge-primary-content:    #ffd6c9;
+    --badge-info-fill:       #294d70;  --badge-info-content:       #d5e9fb;
+    --badge-live-fill:       #1f5b56;  --badge-live-content:       #c7f0ec;
+    --badge-caution-fill:    #5f5121;  --badge-caution-content:    #f6df88;
+    --badge-success-fill:    #405430;  --badge-success-content:    #dcf0c0;
+    --badge-error-fill:      #6d3027;  --badge-error-content:      #ffd2ca;
+    --badge-neutral-fill:    #5f5745;  --badge-neutral-content:    #f0e6ca;
+    --glass:      rgba(42, 38, 32, 0.90);
+    --glass-edge: rgba(244, 239, 226, 0.14);
+    --scrim:      rgba(0, 0, 0, 0.48);
+    --shadow-soft: none;
+    --shadow-hard: none;
+    --shadow-hard-accent: none;
+  }
+}
+
+/* Issue #1564 / REQ-PAP-359: Blue color scheme foundations, including the accent
+   Blue binds in place of the shared rust. Issue #1764: a deep blue (#01324b),
+   a second blue (#005172), pale teals and blue-grey neutrals; Blue also binds
+   focus, status colours, badges, overlay edges and the window shade. The dark
+   values are derived from the same light palette. */
+:root {
+  --c-library-blue-workspace:#eff6fb;
+  --c-library-blue-panel:#ffffff;
+  --c-library-blue-raised:#d7e2e9;
+  --c-library-blue-recessed:#e0f5fa;
+  --c-library-blue-glass:rgba(217,224,228,.9);
+  --c-library-blue-ink:#101214;
+  --c-library-blue-secondary:#30383c;
+  --c-library-blue-muted:#3f484d;
+  --c-library-blue-accent:#005172;
+  --c-library-blue-accent-hover:#01324b;
+  --c-library-blue-on-accent:#ffffff;
+  --c-library-blue-accent-soft:#e0f5fa;
+  --c-library-blue-line:#d9e0e4;
+  --c-library-blue-line-2:#bfccd2;
+  --c-library-blue-rule:#8098a5;
+  --c-library-blue-badge-primary-fill:#c1ecf6;
+  --c-library-blue-badge-primary-content:#005172;
+  --c-library-blue-badge-neutral-fill:#d9e0e4;
+  --c-library-blue-badge-neutral-content:#30383c;
+  --c-library-blue-focus:#005172;
+  --c-library-blue-info:#005172;
+  --c-library-blue-on-info:#ffffff;
+  --c-library-blue-info-soft:#e0f5fa;
+  --c-library-blue-live:#00b0ca;
+  --c-library-blue-on-live:#01324b;
+  --c-library-blue-live-soft:#c1ecf6;
+  --c-library-blue-caution:#ff8200;
+  --c-library-blue-on-caution:#101214;
+  --c-library-blue-caution-soft:#ffefdf;
+  --c-library-blue-success:#008750;
+  --c-library-blue-on-success:#ffffff;
+  --c-library-blue-success-soft:#e4f5e6;
+  --c-library-blue-badge-info-fill:#bfccd2;
+  --c-library-blue-badge-info-content:#01324b;
+  --c-library-blue-badge-live-fill:#83d9ee;
+  --c-library-blue-badge-live-content:#01324b;
+  --c-library-blue-badge-caution-fill:#ffc080;
+  --c-library-blue-badge-caution-content:#781200;
+  --c-library-blue-badge-success-fill:#9fdca5;
+  --c-library-blue-badge-success-content:#005a37;
+  --c-library-blue-glass-edge:rgba(1,50,75,.14);
+  --c-library-blue-scrim:rgba(1,50,75,.3);
+  --c-library-blue-chrome-shade:#01324b;
+  --c-library-blue-note:#c1ecf6;
+}
+:root[data-mode="dark"] {
+  --c-library-blue-workspace:#00202f;
+  --c-library-blue-panel:#01324b;
+  --c-library-blue-raised:#005172;
+  --c-library-blue-recessed:#002a3f;
+  --c-library-blue-glass:rgba(1,50,75,.94);
+  --c-library-blue-ink:#ffffff;
+  --c-library-blue-secondary:#e0f5fa;
+  --c-library-blue-muted:#c1ecf6;
+  --c-library-blue-accent:#83d9ee;
+  --c-library-blue-accent-hover:#c1ecf6;
+  --c-library-blue-on-accent:#01324b;
+  --c-library-blue-accent-soft:#005172;
+  --c-library-blue-line:#214c62;
+  --c-library-blue-line-2:#345b6f;
+  --c-library-blue-rule:#476a7d;
+  --c-library-blue-badge-primary-fill:#005172;
+  --c-library-blue-badge-primary-content:#e0f5fa;
+  --c-library-blue-badge-neutral-fill:#345b6f;
+  --c-library-blue-badge-neutral-content:#ffffff;
+  --c-library-blue-focus:#83d9ee;
+  --c-library-blue-info:#83d9ee;
+  --c-library-blue-on-info:#01324b;
+  --c-library-blue-info-soft:#185068;
+  --c-library-blue-live:#00b0ca;
+  --c-library-blue-on-live:#01324b;
+  --c-library-blue-live-soft:#014962;
+  --c-library-blue-caution:#ff8200;
+  --c-library-blue-on-caution:#101214;
+  --c-library-blue-caution-soft:#432c1f;
+  --c-library-blue-success:#4ac365;
+  --c-library-blue-on-success:#01324b;
+  --c-library-blue-success-soft:#0e4c50;
+  --c-library-blue-badge-info-fill:#28647c;
+  --c-library-blue-badge-info-content:#e0f5fa;
+  --c-library-blue-badge-live-fill:#015e77;
+  --c-library-blue-badge-live-content:#ffffff;
+  --c-library-blue-badge-caution-fill:#781200;
+  --c-library-blue-badge-caution-content:#ffe0bf;
+  --c-library-blue-badge-success-fill:#005a37;
+  --c-library-blue-badge-success-content:#e4f5e6;
+  --c-library-blue-glass-edge:rgba(224,245,250,.16);
+  --c-library-blue-scrim:rgba(0,0,0,.48);
+  --c-library-blue-chrome-shade:#000000;
+  --c-library-blue-note:#014962;
+}
+@media (prefers-color-scheme:dark) {
+  :root:not([data-mode="light"]) {
+    --c-library-blue-workspace:#00202f;
+    --c-library-blue-panel:#01324b;
+    --c-library-blue-raised:#005172;
+    --c-library-blue-recessed:#002a3f;
+    --c-library-blue-glass:rgba(1,50,75,.94);
+    --c-library-blue-ink:#ffffff;
+    --c-library-blue-secondary:#e0f5fa;
+    --c-library-blue-muted:#c1ecf6;
+    --c-library-blue-accent:#83d9ee;
+    --c-library-blue-accent-hover:#c1ecf6;
+    --c-library-blue-on-accent:#01324b;
+    --c-library-blue-accent-soft:#005172;
+    --c-library-blue-line:#214c62;
+    --c-library-blue-line-2:#345b6f;
+    --c-library-blue-rule:#476a7d;
+    --c-library-blue-badge-primary-fill:#005172;
+    --c-library-blue-badge-primary-content:#e0f5fa;
+    --c-library-blue-badge-neutral-fill:#345b6f;
+    --c-library-blue-badge-neutral-content:#ffffff;
+    --c-library-blue-focus:#83d9ee;
+    --c-library-blue-info:#83d9ee;
+    --c-library-blue-on-info:#01324b;
+    --c-library-blue-info-soft:#185068;
+    --c-library-blue-live:#00b0ca;
+    --c-library-blue-on-live:#01324b;
+    --c-library-blue-live-soft:#014962;
+    --c-library-blue-caution:#ff8200;
+    --c-library-blue-on-caution:#101214;
+    --c-library-blue-caution-soft:#432c1f;
+    --c-library-blue-success:#4ac365;
+    --c-library-blue-on-success:#01324b;
+    --c-library-blue-success-soft:#0e4c50;
+    --c-library-blue-badge-info-fill:#28647c;
+    --c-library-blue-badge-info-content:#e0f5fa;
+    --c-library-blue-badge-live-fill:#015e77;
+    --c-library-blue-badge-live-content:#ffffff;
+    --c-library-blue-badge-caution-fill:#781200;
+    --c-library-blue-badge-caution-content:#ffe0bf;
+    --c-library-blue-badge-success-fill:#005a37;
+    --c-library-blue-badge-success-content:#e4f5e6;
+    --c-library-blue-glass-edge:rgba(224,245,250,.16);
+    --c-library-blue-scrim:rgba(0,0,0,.48);
+    --c-library-blue-chrome-shade:#000000;
+    --c-library-blue-note:#014962;
+  }
+}
+
+/* REQ-PAP-359: approved Library grey chrome foundations. */
+:root {
+  --c-library-grey-workspace:hsl(44 12% 92%);
+  --c-library-grey-panel:hsl(44 12% 97%);
+  --c-library-grey-raised:hsl(44 12% 84%);
+  --c-library-grey-ink:#302e29;
+  --c-library-grey-secondary:#57534c;
+  --c-library-grey-muted:#68635a;
+  --c-library-grey-glass:rgba(213,206,188,.9);
+  /* Issue #1481: Grey's own recessed well and selected row, between its workspace and panel. */
+  --c-library-grey-recessed:hsl(44 12% 88%);
+}
+:root[data-mode="dark"] {
+  --c-library-grey-workspace:hsl(44 12% 13%);
+  --c-library-grey-panel:hsl(44 12% 38%);
+  --c-library-grey-raised:hsl(44 12% 27%);
+  --c-library-grey-ink:#f0ede4;
+  --c-library-grey-secondary:#e0dace;
+  --c-library-grey-muted:#d0c9bb;
+  --c-library-grey-glass:rgba(63,61,52,.94);
+  --c-library-grey-recessed:hsl(44 12% 30%);
+}
+@media (prefers-color-scheme:dark) {
+  :root:not([data-mode="light"]) {
+    --c-library-grey-workspace:hsl(44 12% 13%); --c-library-grey-panel:hsl(44 12% 38%); --c-library-grey-raised:hsl(44 12% 27%);
+    --c-library-grey-ink:#f0ede4; --c-library-grey-secondary:#e0dace; --c-library-grey-muted:#d0c9bb; --c-library-grey-glass:rgba(63,61,52,.94);
+    --c-library-grey-recessed:hsl(44 12% 30%);
+  }
+}

@@ -1,0 +1,217 @@
+<article data-papyrus-bundled-guide="white-paper-local-first-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Local-first by design</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for IT, security and data-protection reviewers, and for careful users, who need to know where Papyrus runs, who can reach it, where documents are kept and what leaves the computer. It describes the local server and how it is protected, the library on disk, what works without a network, local models, every feature that sends data elsewhere, and the one deliberate exception for a person's own phone.</p>
+  </header>
+
+  <section>
+    <h2>What local-first means here</h2>
+    <p>Papyrus is a document editor that runs as an application on this computer. The documents, the conversation that shapes them, the identities that sign them and the settings that govern them are stored on this computer. There is no Papyrus account to create and no Papyrus server that a document must pass through for Papyrus to work.</p>
+    <p>Local-first does not mean that nothing ever leaves the computer. A person may choose a cloud model, send a document to someone, back the library up or let a model search the web. Each of those is a separate feature with its own boundary, and this paper lists them. What local-first does mean is that the default is local, that the core editor needs no network, and that every way out is named.</p>
+    <p>Local-first also does not make content trustworthy. An imported file, a document received from someone else or text written by a model is still treated as untrusted content; the security architecture paper describes how. This paper is about place: where things run and where data goes.</p>
+  </section>
+
+  <section>
+    <h2>The application and its local server</h2>
+    <p>Papyrus consists of two parts on the same computer: a server written in Rust, which owns the files, the models and the cryptographic keys, and the editor interface, which is a web page that the server delivers. In the installed application the editor is shown in the Papyrus window itself; launching the packaged app does not open a separate web browser.</p>
+    <p>The window and the server talk over HTTP on the computer's loopback interface, the internal network address that only programs on the same computer can use. The server binds its HTTP listener exclusively to the loopback interface, 127.0.0.1, and never to a network address that another computer could reach. If the usual port is taken, Papyrus tries the next ports in a fixed window of ten, and every attempt still targets the loopback address only. Before it starts serving, it checks that the address it actually bound is a loopback address.</p>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="local-first-fig1-title" viewBox="0 0 640 300" width="100%">
+        <title id="local-first-fig1-title">Inside this computer, the Papyrus window talks to the local server over loopback; the server keeps the library, keys and local models. Other computers and websites are refused. Arrows out of the computer exist only for features a person uses.</title>
+        <rect x="10" y="10" width="420" height="280" rx="12" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.5" />
+        <text x="24" y="34" font-size="14" font-weight="bold" fill="currentColor">This computer</text>
+        <rect x="30" y="56" width="150" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="105" y="86" font-size="13" text-anchor="middle" fill="currentColor">Papyrus window</text>
+        <text x="105" y="104" font-size="11" text-anchor="middle" fill="currentColor">editor interface</text>
+        <rect x="250" y="56" width="160" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="330" y="80" font-size="13" text-anchor="middle" fill="currentColor">Local server</text>
+        <text x="330" y="98" font-size="11" text-anchor="middle" fill="currentColor">127.0.0.1 only</text>
+        <text x="330" y="114" font-size="11" text-anchor="middle" fill="currentColor">Host, Origin, token</text>
+        <line x1="180" y1="91" x2="250" y2="91" stroke="currentColor" stroke-width="1.5" />
+        <text x="215" y="84" font-size="10" text-anchor="middle" fill="currentColor">loopback</text>
+        <rect x="30" y="170" width="110" height="90" rx="8" fill="none" stroke="currentColor" />
+        <text x="85" y="200" font-size="12" text-anchor="middle" fill="currentColor">Library</text>
+        <text x="85" y="218" font-size="11" text-anchor="middle" fill="currentColor">documents as</text>
+        <text x="85" y="234" font-size="11" text-anchor="middle" fill="currentColor">HTML files</text>
+        <rect x="160" y="170" width="110" height="90" rx="8" fill="none" stroke="currentColor" />
+        <text x="215" y="200" font-size="12" text-anchor="middle" fill="currentColor">Keys</text>
+        <text x="215" y="218" font-size="11" text-anchor="middle" fill="currentColor">identities,</text>
+        <text x="215" y="234" font-size="11" text-anchor="middle" fill="currentColor">provider keys</text>
+        <rect x="290" y="170" width="120" height="90" rx="8" fill="none" stroke="currentColor" />
+        <text x="350" y="200" font-size="12" text-anchor="middle" fill="currentColor">Local models</text>
+        <text x="350" y="218" font-size="11" text-anchor="middle" fill="currentColor">writing and</text>
+        <text x="350" y="234" font-size="11" text-anchor="middle" fill="currentColor">dictation</text>
+        <line x1="330" y1="126" x2="85" y2="170" stroke="currentColor" />
+        <line x1="330" y1="126" x2="215" y2="170" stroke="currentColor" />
+        <line x1="330" y1="126" x2="350" y2="170" stroke="currentColor" />
+        <text x="535" y="40" font-size="12" text-anchor="middle" fill="currentColor">Other computer</text>
+        <text x="535" y="56" font-size="11" text-anchor="middle" fill="currentColor">on the network</text>
+        <line x1="470" y1="60" x2="432" y2="80" stroke="currentColor" stroke-dasharray="3 3" />
+        <text x="455" y="88" font-size="16" text-anchor="middle" fill="currentColor">×</text>
+        <text x="535" y="110" font-size="12" text-anchor="middle" fill="currentColor">A website in</text>
+        <text x="535" y="126" font-size="11" text-anchor="middle" fill="currentColor">any browser</text>
+        <line x1="470" y1="118" x2="432" y2="108" stroke="currentColor" stroke-dasharray="3 3" />
+        <text x="455" y="126" font-size="16" text-anchor="middle" fill="currentColor">×</text>
+        <rect x="455" y="170" width="175" height="110" rx="8" fill="none" stroke="currentColor" stroke-dasharray="5 4" />
+        <text x="542" y="192" font-size="12" text-anchor="middle" fill="currentColor">Only when used</text>
+        <text x="542" y="212" font-size="11" text-anchor="middle" fill="currentColor">cloud model, web search,</text>
+        <text x="542" y="228" font-size="11" text-anchor="middle" fill="currentColor">sharing, Vault, email,</text>
+        <text x="542" y="244" font-size="11" text-anchor="middle" fill="currentColor">web pictures and fonts,</text>
+        <text x="542" y="260" font-size="11" text-anchor="middle" fill="currentColor">updates, model downloads</text>
+        <line x1="412" y1="215" x2="455" y2="225" stroke="currentColor" stroke-dasharray="5 4" />
+      </svg>
+      <figcaption>Everything Papyrus needs to edit runs inside this computer. Requests from other computers and from websites are refused; traffic leaves only for the features listed later in this paper.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Four checks on every request</h2>
+    <p>Binding to loopback keeps other computers out, but programs on the same computer, including web pages open in any browser, can still reach a loopback address. Papyrus therefore checks every request in layers.</p>
+    <ul>
+      <li><strong>Loopback only.</strong> The listener exists only on the loopback interface, so a connection from another host fails at the network level.</li>
+      <li><strong>Host header.</strong> The server rejects any HTTP request whose Host header is not a loopback host with status 403. Only 127.0.0.1, localhost and the IPv6 loopback address are accepted. This defeats DNS rebinding, an attack in which a hostile website makes its own domain name resolve to 127.0.0.1 to reach local services.</li>
+      <li><strong>Origin header.</strong> The server rejects any HTTP request that carries an Origin header which is not a loopback origin. A script on an ordinary website that tries to call Papyrus from a browser tab is refused before any document is read.</li>
+      <li><strong>Launch token.</strong> At startup the server generates a session token of 256 bits from the operating system's cryptographic random number generator. Every API request must present it as a bearer token, and a request without it, or with a wrong one, is refused with status 401. The comparison takes the same time whatever the input, so the token cannot be guessed by timing the answers.</li>
+    </ul>
+    <p>The token reaches the Papyrus window only through the launch address the server hands to it. It never appears in a document, in an unauthenticated response or in a log. On macOS the application may also keep the current token in a runtime record readable only by the owner of the account, so that a later activation of the app can reconnect to the same server.</p>
+    <p>The editor page itself is served with a content security policy. It admits scripts, styles, pictures, fonts, frames and connections only from Papyrus itself and from content embedded in the page, and no internet source of any kind. Every document shown in the editor inherits that policy, so a document cannot load a script, picture or stylesheet from a website, and a script inside a document cannot send what a reader types to a server on the internet.</p>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="local-first-fig2-title" viewBox="0 0 640 230" width="100%">
+        <title id="local-first-fig2-title">The launch token is created by the server, handed to the Papyrus window in the launch address, and checked together with the Host and Origin headers on every request.</title>
+        <rect x="10" y="20" width="150" height="80" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="85" y="48" font-size="13" text-anchor="middle" fill="currentColor">Server starts</text>
+        <text x="85" y="68" font-size="11" text-anchor="middle" fill="currentColor">256-bit token from</text>
+        <text x="85" y="84" font-size="11" text-anchor="middle" fill="currentColor">the system's RNG</text>
+        <line x1="160" y1="60" x2="240" y2="60" stroke="currentColor" stroke-width="1.5" />
+        <polygon points="240,55 250,60 240,65" fill="currentColor" />
+        <text x="200" y="50" font-size="10" text-anchor="middle" fill="currentColor">launch address</text>
+        <rect x="250" y="20" width="150" height="80" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="325" y="48" font-size="13" text-anchor="middle" fill="currentColor">Papyrus window</text>
+        <text x="325" y="68" font-size="11" text-anchor="middle" fill="currentColor">keeps the token</text>
+        <text x="325" y="84" font-size="11" text-anchor="middle" fill="currentColor">in memory</text>
+        <line x1="400" y1="60" x2="470" y2="60" stroke="currentColor" stroke-width="1.5" />
+        <polygon points="470,55 480,60 470,65" fill="currentColor" />
+        <text x="435" y="50" font-size="10" text-anchor="middle" fill="currentColor">request</text>
+        <rect x="480" y="20" width="150" height="190" rx="8" fill="none" stroke="currentColor" />
+        <text x="555" y="44" font-size="13" text-anchor="middle" fill="currentColor">Every request</text>
+        <text x="555" y="74" font-size="11" text-anchor="middle" fill="currentColor">1 bound to loopback</text>
+        <text x="555" y="100" font-size="11" text-anchor="middle" fill="currentColor">2 Host is local, else 403</text>
+        <text x="555" y="126" font-size="11" text-anchor="middle" fill="currentColor">3 Origin is local, else 403</text>
+        <text x="555" y="152" font-size="11" text-anchor="middle" fill="currentColor">4 token matches, else 401</text>
+        <text x="555" y="186" font-size="11" text-anchor="middle" fill="currentColor">then the document</text>
+        <text x="555" y="200" font-size="11" text-anchor="middle" fill="currentColor">is read or written</text>
+        <rect x="250" y="140" width="150" height="70" rx="8" fill="none" stroke="currentColor" stroke-dasharray="5 4" />
+        <text x="325" y="168" font-size="12" text-anchor="middle" fill="currentColor">Website in a browser</text>
+        <text x="325" y="186" font-size="11" text-anchor="middle" fill="currentColor">no token, foreign Origin</text>
+        <line x1="400" y1="175" x2="470" y2="140" stroke="currentColor" stroke-dasharray="3 3" />
+        <text x="445" y="170" font-size="16" text-anchor="middle" fill="currentColor">×</text>
+      </svg>
+      <figcaption>A page on another site has neither the token nor a local origin, so its requests stop at the third or fourth check.</figcaption>
+    </figure>
+    <p>These checks protect against other computers and against websites. They do not protect against malicious software already running under the same account on this computer, which can read the same files Papyrus reads. Keeping the operating system and its accounts secure remains the duty of the person or organisation that runs it.</p>
+  </section>
+
+  <section>
+    <h2>Documents are files on this computer</h2>
+    <p>Papyrus keeps everything it needs in one library. On macOS, a new library starts in the application's own support folder on this computer and stays there until the person chooses another place. In Settings, <strong>Storage and recovery</strong> shows where the library is, and offers <strong>Choose folder…</strong> to keep it in any folder the person picks, including an external disk or a synchronised folder, and <strong>Use iCloud</strong> to keep it in iCloud Drive. Merely being signed in to iCloud does not move a library anywhere.</p>
+    <p>Inside the library, each document is a standalone HTML file that renders in any modern browser without Papyrus running. Its metadata and its conversation are kept beside it, in the same document folder. The document paper describes the format in detail. Rebuildable data such as search indexes, thumbnails and downloaded models is not treated as part of the library; it can be recreated.</p>
+    <p>Secrets are kept apart from documents. On macOS, keys for cloud model providers are kept in the Keychain. Each identity's private signing key is stored inside that identity's own folder of the library with access for the owner only, and it is never sent anywhere; a signature travels, the key does not.</p>
+    <p>A library kept only on this computer is not backed up automatically, and <strong>Storage and recovery</strong> says so. Backups, whether through the operating system, a synchronised folder or the Papyrus Vault, are the person's or the organisation's choice.</p>
+  </section>
+
+  <section>
+    <h2>What works without a network</h2>
+    <p>No core-editor code path, which covers delivering the interface, creating, reading, saving and deleting documents, and managing styles, opens a connection to any address outside this computer. With the network disconnected, a person can:</p>
+    <ul>
+      <li>open the library, search it, organise folders and read every document;</li>
+      <li>edit documents through the conversation when a local model is selected, and change them directly where Papyrus allows that;</li>
+      <li>fill in documents that calculate, whose scripts run inside the document;</li>
+      <li>dictate into the conversation with the local speech model;</li>
+      <li>import HTML files, insert pictures from this computer, print, and create signed versions;</li>
+      <li>save a signed copy to a folder with <strong>Download signed document</strong>.</li>
+    </ul>
+    <p>Features whose purpose is to reach someone or something elsewhere, such as a cloud model, sending a document to another person, backing up to the Vault or loading a font from a website, need a network and say so when it is missing.</p>
+  </section>
+
+  <section>
+    <h2>Local models</h2>
+    <p>Papyrus can write with a model that runs on this computer. The default model connection is local; connecting the conversation to a model outside this computer requires the person's explicit choice and never happens as a silent fallback. The model list shows, for each entry, whether it runs on this machine or at a named company.</p>
+    <p>A local model's weights are not part of the Papyrus installer. The first time a person uses a local writing model, the composer shows that a download is required, with its size, and the download starts only after the person approves it. The weights come from the model's publisher into a model cache on this computer; from then on, requests and documents stay inside this computer while the model writes. Papyrus can also use an Ollama server, which in the shipped configuration is addressed on the loopback interface of the same computer.</p>
+    <p>Dictation uses a speech recognition model that runs on this computer. Audio travels from the window to the local server over a loopback connection admitted by a short-lived, single-use ticket, and captured audio is kept only in memory, never written to a file or sent elsewhere. When the speech model is not yet on this computer and there is room for it, Papyrus fetches it from its publisher in the background at startup. That download sends no document content, only the request for the model files.</p>
+  </section>
+
+  <section>
+    <h2>What leaves this computer, and when</h2>
+    <p>The following features send data off this computer. Except for the two automatic downloads at the end of the list, none of them acts until the person uses it.</p>
+    <ul>
+      <li><strong>A cloud model.</strong> When a document's model is a cloud model, that company receives the request and the parts of the document the model needs to answer. Before a picture or file is uploaded to such a model, Papyrus asks, naming the file and the company.</li>
+      <li><strong>Web search.</strong> Models from OpenAI, Anthropic, Google Gemini and xAI can use their provider's own web search. Settings shows a <strong>Search the web</strong> switch for each of these providers; when a provider's switch is off, no request of a turn carries that provider's search tool.</li>
+      <li><strong>Pictures from a web address.</strong> When a person asks for a picture from a public web page, Papyrus fetches it once, without cookies or other credentials, and embeds a copy in the document.</li>
+      <li><strong>Fonts from the web.</strong> A document that names fonts on a website shows a question first. Only after <strong>Load fonts</strong> does Papyrus fetch them, keep them in a cache on this computer and show the document with them; the website learns that this computer asked for the font, not the document.</li>
+      <li><strong>Sending to another person.</strong> Papyrus transfers documents directly between two Papyrus applications over a mutually authenticated, end-to-end encrypted connection. A public relay and discovery service helps the two computers find each other; it sees connection metadata, never the document in plain text.</li>
+      <li><strong>Email.</strong> <strong>Send by email</strong> opens the computer's own mail program with a signed copy attached. Papyrus has no mail account and sends no mail itself.</li>
+      <li><strong>The Papyrus Vault.</strong> A backup service the person turns on in Settings. Each file is split into chunks and every chunk is encrypted with AES-256-GCM on this computer before it is sent, under a key derived from a vault key that only the person holds.</li>
+      <li><strong>Plugins and tool servers.</strong> Agent Plugins and MCP servers a person installs can reach whatever services they are written to reach. They are added explicitly, one by one.</li>
+      <li><strong>Update checks.</strong> The installed application checks an update feed at launch and verifies every update with an Ed25519 signature before installing it.</li>
+      <li><strong>Model downloads.</strong> Local model weights are downloaded from their publisher, as described above.</li>
+    </ul>
+    <p>The terms under which a cloud provider stores or uses what it receives are that provider's, and choosing a provider is the person's or the organisation's decision. The privacy paper sets out each of these flows in more detail.</p>
+  </section>
+
+  <section>
+    <h2>Devices on the same network: the one exception</h2>
+    <p>The editor itself is never reachable from another device. There is one deliberate exception for reading: a person's own iPhone, running the PapyrusMobile reader, can be paired with this computer to browse and read the library.</p>
+
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="local-first-fig3-title" viewBox="0 0 640 220" width="100%">
+        <title id="local-first-fig3-title">Pairing a phone: this computer shows a single-use QR code, the phone scans it, and from then on the phone reads the library over its own encrypted connection, separate from the local editor server, until it is disconnected.</title>
+        <rect x="10" y="20" width="300" height="180" rx="12" fill="currentColor" fill-opacity="0.05" stroke="currentColor" stroke-width="1.5" />
+        <text x="24" y="44" font-size="14" font-weight="bold" fill="currentColor">This computer</text>
+        <rect x="30" y="60" width="120" height="60" rx="8" fill="none" stroke="currentColor" />
+        <text x="90" y="86" font-size="12" text-anchor="middle" fill="currentColor">Editor server</text>
+        <text x="90" y="104" font-size="11" text-anchor="middle" fill="currentColor">loopback only</text>
+        <rect x="170" y="60" width="120" height="60" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="230" y="86" font-size="12" text-anchor="middle" fill="currentColor">Companion</text>
+        <text x="230" y="104" font-size="11" text-anchor="middle" fill="currentColor">endpoint, read only</text>
+        <rect x="170" y="136" width="120" height="50" rx="8" fill="none" stroke="currentColor" />
+        <text x="230" y="158" font-size="11" text-anchor="middle" fill="currentColor">QR code: single use,</text>
+        <text x="230" y="174" font-size="11" text-anchor="middle" fill="currentColor">expires in 120 s</text>
+        <rect x="470" y="40" width="150" height="140" rx="16" fill="none" stroke="currentColor" />
+        <text x="545" y="70" font-size="13" text-anchor="middle" fill="currentColor">Own iPhone</text>
+        <text x="545" y="94" font-size="11" text-anchor="middle" fill="currentColor">PapyrusMobile</text>
+        <text x="545" y="118" font-size="11" text-anchor="middle" fill="currentColor">device key kept</text>
+        <text x="545" y="134" font-size="11" text-anchor="middle" fill="currentColor">on the phone</text>
+        <line x1="290" y1="90" x2="470" y2="90" stroke="currentColor" stroke-width="1.5" />
+        <text x="380" y="82" font-size="10" text-anchor="middle" fill="currentColor">encrypted, authenticated</text>
+        <line x1="290" y1="161" x2="470" y2="150" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="380" y="170" font-size="10" text-anchor="middle" fill="currentColor">scan once to pair</text>
+      </svg>
+      <figcaption>The phone connects to a separate companion endpoint. The loopback editor server and its checks are unchanged.</figcaption>
+    </figure>
+
+    <p>Pairing starts in Settings, under <strong>Connectivity</strong>, with <strong>Show pairing QR code</strong>. The code carries a single-use capability that expires after 120 seconds, and the phone must scan it with its camera; there is no address to type and no link to follow. The phone generates its own device key, which stays on the phone.</p>
+    <p>The companion connection is separate from the editor server: it is a distinct encrypted endpoint, and the loopback listener, its Host and Origin checks and its launch token remain unchanged. A paired phone can list identities and documents and read them, but it cannot change a document, sign anything or see provider keys, paths or model settings. Direct connections on the local network work without internet; when internet is available, public relay services may help the two devices reach each other, without seeing the content.</p>
+    <p>Settings lists each paired phone with its fingerprint, when it was paired and when it was last used. <strong>Disconnect</strong> removes that phone's authorisation at once, closes its connections and keeps it out after a restart, without affecting other phones. Pairing grants read access to all identities and documents on this computer, so it is meant for the person's own phone only.</p>
+  </section>
+
+  <section>
+    <h2>What remains with the organisation</h2>
+    <p>Papyrus keeps data local by default and makes each way out explicit. Several things remain outside its reach and are the responsibility of the person or organisation using it:</p>
+    <ul>
+      <li>the security of the computer, its operating system and its user accounts;</li>
+      <li>backups of a library kept only on this computer;</li>
+      <li>the choice of cloud providers, and review of their terms on storage and use of data;</li>
+      <li>which plugins and tool servers are installed;</li>
+      <li>which people documents are sent to, and which phones are paired.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Not yet in Papyrus</h2>
+    <p>Working in the full editor from another computer or tablet on the same network, and a hosted Papyrus service, are planned. Neither is available in this release; today the editor answers only on the computer it runs on, and the only other device that can read the library is a paired phone as described above.</p>
+  </section>
+</article>

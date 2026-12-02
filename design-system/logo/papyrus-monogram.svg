@@ -1,0 +1,8 @@
+<svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Papyrus">
+  <title>Papyrus — Signal monogram</title>
+  <rect width="120" height="120" rx="28" fill="#f6f0df"/>
+  <path d="M44 88 V32 Q78 32 78 45 Q78 58 44 58"
+        fill="none" stroke="#2c2a24" stroke-width="14"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="80" cy="80" r="8" fill="#ab4028"/>
+</svg>

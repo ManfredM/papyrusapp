@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "springer-nature": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--with", "mcp", "--with", "truststore", "${PLUGIN_ROOT}/server.py"],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

@@ -1,0 +1,191 @@
+<article data-papyrus-bundled-guide="white-paper-privacy-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Privacy and data protection in the EU, Switzerland and Asia</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>For data-protection officers, IT and procurement reviewers, and careful users who must decide whether Papyrus can be used with personal data. It explains what Papyrus processes on this computer, every feature that sends data elsewhere and to whom, and how that maps onto the main data-protection laws of the European Union, Switzerland and Asia.</p>
+  </header>
+
+  <section>
+    <h2>The short answer</h2>
+    <p>Papyrus is a document editor that runs on this computer. The library, its documents, its identities and their keys are files on this computer, and the editor opens, writes, saves and manages them without any connection to the internet. Papyrus's publisher does not receive a copy of documents.</p>
+    <p>Data leaves this computer only through features a person or organisation chooses: a model run by a company, web search, sending a document to another person, the Vault backup, a library kept in a synchronised folder, plugins, and a few housekeeping requests such as update checks.</p>
+    <p>Processing on this computer is not a transfer. Choosing a model at a company, or delivering a document to someone abroad, may be one.</p>
+  </section>
+
+  <section>
+    <h2>Who is responsible for what</h2>
+    <p>The person or organisation using Papyrus decides why and how personal data in its documents is processed. In the language of the laws in this paper, it is the controller (in China, the personal information handler; in India, the data fiduciary).</p>
+    <p>A company whose model the organisation chooses receives data under the organisation's own account and key, so the contract, data-processing terms and transfer safeguards are between the two of them. Keys are entered in <strong>Settings</strong> under <strong>API keys</strong>; on macOS, Papyrus keeps them in the Keychain and never in a document.</p>
+    <p>The Vault is the one service run by Papyrus's publisher that holds data from a library. It holds an encrypted copy that it cannot read, as described below. An organisation should still treat the Vault operator as a service provider when it assesses the Vault, because encrypted data can remain personal data under several of these laws.</p>
+  </section>
+
+  <section>
+    <h2>What stays on this computer</h2>
+    <ul>
+      <li>The library: documents, their versions, comments, people, consents and identities. The editor itself, its documents and its designs work with no network connection.</li>
+      <li>Models that run on this computer. In the model list they say "this machine"; with one of them, the request and the document are processed here.</li>
+      <li>Your voice. Dictation turns speech into text on this computer, and the sound is never sent to any company, relay or remote service.</li>
+      <li>Ambient listening audio. Recording begins only when the person chooses <strong>Start</strong>, and the sound stays on this computer.</li>
+      <li>Library search, which runs on this computer.</li>
+      <li>Keys: identity signing keys, the Vault key and model provider keys.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What leaves this computer</h2>
+    <p>This list covers every feature of this release that sends data off this computer. Anything not on it stays here.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="privacy-fig1-title" viewBox="0 0 640 360" width="100%">
+        <title id="privacy-fig1-title">Data flows: what stays on this computer and what leaves, and to whom</title>
+        <rect x="10" y="20" width="250" height="320" rx="10" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-width="1.5" />
+        <text x="135" y="45" text-anchor="middle" font-size="15" font-weight="bold" fill="currentColor">This computer</text>
+        <text x="30" y="80" font-size="12" fill="currentColor">Library: documents, versions,</text>
+        <text x="30" y="96" font-size="12" fill="currentColor">people, identities</text>
+        <text x="30" y="126" font-size="12" fill="currentColor">Models on this computer</text>
+        <text x="30" y="156" font-size="12" fill="currentColor">Dictation and listening audio</text>
+        <text x="30" y="186" font-size="12" fill="currentColor">Search index</text>
+        <text x="30" y="216" font-size="12" fill="currentColor">Keys (Keychain on macOS)</text>
+        <text x="30" y="270" font-size="11" fill="currentColor" fill-opacity="0.8">Nothing here leaves unless a</text>
+        <text x="30" y="286" font-size="11" fill="currentColor" fill-opacity="0.8">feature on the right is used</text>
+        <g stroke="currentColor" stroke-width="1.2" fill="none">
+          <line x1="260" y1="55" x2="370" y2="55" />
+          <line x1="260" y1="105" x2="370" y2="105" />
+          <line x1="260" y1="155" x2="370" y2="155" />
+          <line x1="260" y1="205" x2="370" y2="205" />
+          <line x1="260" y1="255" x2="370" y2="255" />
+          <line x1="260" y1="305" x2="370" y2="305" />
+          <polyline points="362,50 370,55 362,60" />
+          <polyline points="362,100 370,105 362,110" />
+          <polyline points="362,150 370,155 362,160" />
+          <polyline points="362,200 370,205 362,210" />
+          <polyline points="362,250 370,255 362,260" />
+          <polyline points="362,300 370,305 362,310" />
+        </g>
+        <g font-size="12" fill="currentColor">
+          <rect x="372" y="35" width="258" height="40" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="382" y="52">Model company you chose</text>
+          <text x="382" y="68" font-size="10.5">request, conversation, document text</text>
+          <rect x="372" y="85" width="258" height="40" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="382" y="102">Web: searches, pages, pictures, fonts</text>
+          <text x="382" y="118" font-size="10.5">queries and addresses, per switch</text>
+          <rect x="372" y="135" width="258" height="40" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="382" y="152">People you connect with</text>
+          <text x="382" y="168" font-size="10.5">signed copy, end-to-end encrypted</text>
+          <rect x="372" y="185" width="258" height="40" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="382" y="202">Relay and discovery (n0)</text>
+          <text x="382" y="218" font-size="10.5">public key, network address, ciphertext</text>
+          <rect x="372" y="235" width="258" height="40" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="382" y="252">Papyrus Vault (EU storage)</text>
+          <text x="382" y="268" font-size="10.5">encrypted backup it cannot read</text>
+          <rect x="372" y="285" width="258" height="40" rx="6" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="382" y="302">Update feed, model downloads</text>
+          <text x="382" y="318" font-size="10.5">no document content</text>
+        </g>
+      </svg>
+      <figcaption>Figure 1. The library and local processing stay on this computer. Each arrow is a feature a person or organisation chooses, or a housekeeping request that carries no document content.</figcaption>
+    </figure>
+    <ul>
+      <li><strong>A model at a company.</strong> What is sent: the request, the visible conversation of that document and the document content the model reads to answer, which can be the whole document. Names and paths of folders attached to the chat are sent; a file's content is sent only when the model reads it, and each read is shown in the conversation. A file goes to the model as a file only after the person approves the upload in a dialog that names the file, its size and the company. To whom: the company named beside the model in the model list (at present OpenAI, Anthropic, Google Gemini, xAI, Moonshot, DeepSeek or Ollama Cloud). Turn off: choose a model that says "this machine", or remove the company's key under <strong>API keys</strong>, which makes its models unavailable. Papyrus never falls back to a company's model on its own.</li>
+      <li><strong>Web search by a model.</strong> What is sent: searches the model derives from the request, so words from the request can appear in a search. To whom: the same company, which runs the search with its own search service. Turn off: <strong>Settings</strong>, <strong>Model providers</strong>, <strong>Web search</strong>, one switch per company (OpenAI, Anthropic, Google Gemini and xAI). The switches start on. With a company's switch off, no request of that company's models carries a search tool.</li>
+      <li><strong>Websites the assistant opens.</strong> What is sent: this computer requests the web page, and the page's text and pictures of it go to the chosen model. To whom: the website's operator, then the model's company. Turn off: the first time in a chat, Papyrus asks before it opens a website, with <strong>Don't allow</strong> and <strong>Allow for this chat</strong>; with that company's web search switch off, these website tools are withheld too.</li>
+      <li><strong>A picture from a web address.</strong> When asked to place a picture from the web, this computer downloads it into the document. What is sent: an ordinary request for the picture, with no cookies, no credentials and no referring page. To whom: the operator of that address. Turn off: there is no separate switch; it happens only when a request asks for it.</li>
+      <li><strong>Sending a document to a person.</strong> What is sent: a signed copy of the document as it was when sent, which carries the author's public key. To whom: only people the identity has connected with, directly from this Papyrus to theirs, over an end-to-end encrypted connection. Turn off: do not send; in <strong>People</strong>, the switches <strong>Send</strong> and <strong>Receive</strong> decide, person by person, what passes. Nobody can deliver a document without a connection the person accepted, and <strong>Allow connection requests</strong> is off until turned on.</li>
+      <li><strong>The relay and discovery service for sending.</strong> To let two computers behind routers find each other, Papyrus uses the public relay and discovery service of n0, the company that develops the iroh networking library Papyrus uses. What is sent: the identity's public key, the computer's network address and, when no direct path can be made, encrypted traffic that the relay cannot read. While Papyrus runs, the identity in use stays reachable this way. Turn off: quit Papyrus; for other identities, turn off <strong>Keep receiving when not active</strong> in <strong>Identity settings</strong>.</li>
+      <li><strong>A paired phone.</strong> A person's own iPhone, running the PapyrusMobile reader, can be paired to browse and read the library. What is sent: the names of identities, the lists of documents and the complete documents the phone asks for, read-only; no provider keys, paths or model settings. To whom: only a phone paired by scanning the single-use QR code from <strong>Settings</strong>, <strong>Connectivity</strong>, <strong>Show pairing QR code</strong>, over its own encrypted iroh connection. Direct connections on the local network work without internet; when internet is available, public relay services may help the two devices reach each other, without seeing the content. Turn off: do not pair a phone; <strong>Disconnect</strong> beside a paired phone removes its access at once.</li>
+      <li><strong>The Papyrus Vault.</strong> What is sent: an encrypted copy of the whole library, locked on this computer before it leaves. To whom: the Papyrus Store, run by Papyrus's publisher on Cloudflare, with storage in Cloudflare's EU jurisdiction. Turn off: it is off until turned on under <strong>Settings</strong>, <strong>Vault</strong>; <strong>Keep this library in the Vault</strong> stops backups, <strong>Delete the Vault's copy</strong> removes the copy, and <strong>Disconnect</strong> ends this computer's connection to the Store.</li>
+      <li><strong>Update checks.</strong> What is sent: a request for the update feed and, when there is an update, its download. It carries no document content. To whom: the update feed and download host of Papyrus's publisher, served by Cloudflare. Papyrus checks at start and then every hour. Turn off: there is no setting; an organisation can block the feed at its network boundary.</li>
+      <li><strong>Model downloads.</strong> To whom: Hugging Face, the model publishers' download host; no document content is sent. A chat model on this computer is downloaded only after the person approves it. The speech model for dictation and listening is fetched once, in the background, when there is room for it. Turn off: do not approve a chat model download; the speech download has no switch.</li>
+      <li><strong>Web fonts in documents.</strong> What is sent: a request for a font named by a document. To whom: the host named in the document, for example a font library. Turn off: off by default. Papyrus asks with <strong>Load fonts</strong> and <strong>Not now</strong>; <strong>Settings</strong>, <strong>Appearance</strong>, <strong>Web fonts in documents</strong> holds the switch <strong>Always allow web fonts in documents</strong> and the list of allowed hosts, each with <strong>Forget</strong>.</li>
+      <li><strong>Ambient listening feedback.</strong> What is sent: the written transcript, never the sound, to the feedback model. To whom: the company of the model chosen as <strong>Feedback model</strong> under <strong>Ambient listening</strong>, if it is a company model. Turn off: the <strong>Feedback</strong> switch in the listening window, or choose a model on this computer.</li>
+      <li><strong>A library in iCloud Drive or another synchronised folder.</strong> On macOS, <strong>Settings</strong>, <strong>Storage and recovery</strong> offers <strong>Use iCloud</strong> and <strong>Choose folder…</strong>. What is sent: the library files. To whom: Apple, or the operator of the chosen sync service, under the person's own account. Turn off: keep the library in a local folder.</li>
+      <li><strong>Agent Plugins.</strong> What is sent: the tool requests the model makes, which can contain document text. To whom: the plugin's server and any service it calls. Turn off: plugins install disabled and run only when enabled under <strong>Settings</strong>, <strong>Agent Plugins / MCP</strong>, where they can be disabled or removed.</li>
+      <li><strong>Email.</strong> Papyrus has no mail account and sends no mail. <strong>Send by email</strong> hands a signed copy to the computer's mail program; what leaves is the message the person sends from there.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>The Vault in detail</h2>
+    <p>Turning the Vault on creates a random 256-bit vault key and a recovery secret on this computer. Every key that encrypts or names stored data is derived from the vault key, which never leaves this computer unencrypted. The recovery secret is shown once as a recovery code, and Papyrus does not keep it.</p>
+    <p>Each file is split into chunks, and each chunk is encrypted with AES-256-GCM before upload. A chunk's name is a keyed hash, so the name reveals nothing without the key. The list of files, with their names, is itself encrypted.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="privacy-fig2-title" viewBox="0 0 640 230" width="100%">
+        <title id="privacy-fig2-title">What the Vault holds compared with what stays on this computer</title>
+        <rect x="10" y="20" width="290" height="190" rx="10" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-width="1.5" />
+        <text x="155" y="45" text-anchor="middle" font-size="14" font-weight="bold" fill="currentColor">This computer</text>
+        <text x="28" y="75" font-size="12" fill="currentColor">Vault key and derived keys</text>
+        <text x="28" y="98" font-size="12" fill="currentColor">Library in readable form</text>
+        <text x="28" y="121" font-size="12" fill="currentColor">Encryption: AES-256-GCM per chunk</text>
+        <text x="28" y="144" font-size="12" fill="currentColor">Provider keys, settings, models</text>
+        <text x="28" y="167" font-size="12" fill="currentColor">(never backed up)</text>
+        <text x="28" y="195" font-size="11" fill="currentColor" fill-opacity="0.8">Recovery code: with the person only</text>
+        <line x1="300" y1="115" x2="340" y2="115" stroke="currentColor" stroke-width="1.2" />
+        <polyline points="332,110 340,115 332,120" stroke="currentColor" stroke-width="1.2" fill="none" />
+        <text x="320" y="105" text-anchor="middle" font-size="10" fill="currentColor">ciphertext</text>
+        <rect x="340" y="20" width="290" height="190" rx="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4" />
+        <text x="485" y="45" text-anchor="middle" font-size="14" font-weight="bold" fill="currentColor">Papyrus Store, EU storage</text>
+        <text x="358" y="75" font-size="12" fill="currentColor">Encrypted chunks and file lists</text>
+        <text x="358" y="98" font-size="12" fill="currentColor">Wrapped vault key (cannot open it)</text>
+        <text x="358" y="121" font-size="12" fill="currentColor">Identity fingerprint, public key</text>
+        <text x="358" y="144" font-size="12" fill="currentColor">Sizes, counts, times</text>
+        <text x="358" y="167" font-size="12" fill="currentColor">Caller's network address</text>
+        <text x="358" y="195" font-size="11" fill="currentColor" fill-opacity="0.8">No titles, names, words or usable keys</text>
+      </svg>
+      <figcaption>Figure 2. The Vault receives only locked data. The keys that open it stay on this computer and in the recovery code the person keeps.</figcaption>
+    </figure>
+    <p>The Store keeps the ten newest backups and removes older ones. Chunks and file lists are kept in Cloudflare's EU jurisdiction without public access. The Store keeps fingerprints, the access key's public half, sizes, counts, times and chunk names; it holds no content, file name, title or key that can decrypt them. To limit abuse, the Store counts requests by the caller's network address. Deleting the Vault's copy makes it unreachable at once, and Papyrus reports the copy as removed only after the Store confirms that nothing of it remains. Cloudflare is a United States company, which an organisation should take into account in its own transfer assessment even though storage is in the EU.</p>
+  </section>
+
+  <section>
+    <h2>How Papyrus limits what leaves</h2>
+    <p>Folder access for a chat is granted only through <strong>Allow folder access</strong>. Pictures in a document are not sent to a model as text; a model looks at a picture only through an explicit, approved step. With xAI, Papyrus asks the service not to store the conversation, and with Google Gemini it uses the stateless mode by default, so no conversation is kept there between requests by Papyrus's choice. Where a company needs a temporary file, Papyrus asks it to delete the file after the answer. A company's own retention and use of data is set by its terms, which Papyrus cannot enforce.</p>
+  </section>
+
+  <section>
+    <h2>The laws</h2>
+    <h3>European Union</h3>
+    <p><strong>The General Data Protection Regulation (GDPR)</strong> applies to processing of personal data by controllers and processors established in the EU, and to some processing by others that targets people in the EU. Processing needs one of its lawful bases, must follow its principles (purpose limitation, data minimisation, storage limitation, integrity and confidentiality among them), and must be secured appropriately to the risk. Controllers use processors only under a written agreement. A transfer to a country outside the European Economic Area needs a ground under the GDPR's chapter on international transfers: an adequacy decision (including the EU-US Data Privacy Framework for certified US companies), appropriate safeguards such as the European Commission's standard contractual clauses, or a narrow derogation. A personal data breach is generally reported to the supervisory authority within 72 hours of becoming aware of it, unless it is unlikely to result in a risk.</p>
+    <p><strong>The EU AI Act</strong> regulates AI systems and general-purpose AI models by risk. Its obligations apply in stages from 2025 onwards, and some dates have been the subject of amendment proposals, so the current timetable should be checked. An organisation that uses AI in its work is a deployer, with duties that depend on the use: a general duty to ensure sufficient AI literacy of staff, transparency duties for some AI-generated or manipulated content, and further duties for high-risk uses. Papyrus is a general writing tool that lets an organisation choose a model; it shows which company serves each model and how many tokens each answer used.</p>
+    <p><strong>The EU Data Act</strong> applies since September 2025 to data from connected products and related services, to some business-to-business data sharing, and to switching between data processing services. Papyrus is not a connected product. Its documents are standalone HTML files that an organisation can open and move without Papyrus or its publisher.</p>
+    <p><strong>The ePrivacy rules</strong>, set out in the ePrivacy Directive and national laws, protect the confidentiality of communications and require consent for storing or reading information on a person's device unless it is strictly necessary for a service the person asked for. Fonts that a document names on the web are loaded only after the person agrees, and the frame that shows the document never requests them itself.</p>
+
+    <h3>Switzerland</h3>
+    <p><strong>The Federal Act on Data Protection (FADP)</strong>, revised with effect from September 2023, protects personal data of natural persons. It requires data protection by design and by default, a record of processing for larger organisations, and reporting to the Federal Data Protection and Information Commissioner, as soon as possible, of a breach likely to result in a high risk. Disclosure abroad is allowed to states the Federal Council lists as adequate; otherwise appropriate safeguards are needed, such as standard contractual clauses recognised by the Commissioner. United States companies certified under the Swiss-US Data Privacy Framework can receive data on that basis.</p>
+
+    <h3>Asia</h3>
+    <p><strong>China's Personal Information Protection Law (PIPL)</strong> applies to processing in China and to some processing abroad of information about people in China. It requires a legal basis, often consent, and separate consent for some acts, including providing personal information abroad. A cross-border provision needs one of the mechanisms the law provides: a security assessment by the Cyberspace Administration of China, certification, or the standard contract filed with the authorities, together with a personal information protection impact assessment. Rules issued in 2024 exempt some transfers and should be checked for each case.</p>
+    <p><strong>Japan's Act on the Protection of Personal Information (APPI)</strong> requires, for provision of personal data to a third party in a foreign country, the person's consent given with information about that country's protection, unless the country is recognised as equivalent or the recipient maintains a system equivalent to the Act. Some breaches must be reported to the Personal Information Protection Commission and to the persons concerned.</p>
+    <p><strong>South Korea's Personal Information Protection Act (PIPA)</strong> sets consent and other bases for processing. Since its 2023 amendments, overseas transfer is possible with consent or on other grounds, such as necessity for a contract with the person disclosed in advance, certification, or a country recognised by the Personal Information Protection Commission. Breaches must be notified to the persons concerned and, in defined cases, to the authorities within short deadlines.</p>
+    <p><strong>Singapore's Personal Data Protection Act (PDPA)</strong> builds on consent and purpose limitation. Its transfer limitation obligation requires that personal data sent outside Singapore keep a comparable standard of protection, for example through contracts. Notifiable breaches must be reported to the Personal Data Protection Commission within three calendar days of assessing them.</p>
+    <p><strong>India's Digital Personal Data Protection Act (DPDP Act)</strong> of 2023 rests on notice and consent, with limited legitimate uses that need no consent. It permits transfers abroad except to countries the government restricts by notification, and other Indian laws can set stricter rules. The government notified its implementing rules in November 2025, with most duties phased in over the following months, so commencement dates should be checked.</p>
+    <p><strong>Vietnam's Personal Data Protection Law (PDPL)</strong> took effect on 1 January 2026, replacing the earlier decree on personal data protection. It requires consent for most processing and impact assessments, including for transfers abroad, kept and filed with the competent authority. Implementing rules are still being issued.</p>
+    <p><strong>Indonesia's Personal Data Protection Law (PDP Law)</strong> of 2022 has applied fully since October 2024. A transfer abroad is allowed where the destination's protection is equal or higher, otherwise with adequate safeguards, otherwise with consent. Breaches must be notified within three days. Implementing regulations and the supervisory agency are still being put in place.</p>
+    <p><strong>Thailand's Personal Data Protection Act (PDPA)</strong> has applied fully since June 2022, with lawful bases similar to the GDPR. A transfer abroad needs a destination with adequate protection or another permitted ground such as appropriate safeguards or consent. Breaches are generally reported to the regulator within 72 hours.</p>
+    <p><strong>Hong Kong's Personal Data (Privacy) Ordinance (PDPO)</strong> rests on six data protection principles. Its statutory restriction on transfers outside Hong Kong has not been brought into force; the Privacy Commissioner recommends model contractual clauses for cross-boundary transfers. Breach notification is currently voluntary, and reform has been proposed.</p>
+    <p><strong>Taiwan's Personal Data Protection Act (PDPA)</strong> requires a specific purpose and a legal basis for collection and use, and lets the authorities restrict international transfers in defined cases. Recent amendments create an independent Personal Data Protection Commission, which is being set up, so supervision and some duties are changing.</p>
+  </section>
+
+  <section>
+    <h2>Obligations at a glance</h2>
+    <table>
+      <thead>
+        <tr><th>Obligation</th><th>How Papyrus handles it</th><th>What remains with the organisation</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Lawful basis</td><td>Processes on this computer by default; each transfer listed above needs a deliberate choice.</td><td>A lawful basis for each use, informing people (including those recorded when listening), and consent where required.</td></tr>
+        <tr><td>Data minimisation</td><td>Files are read and uploaded one by one, visibly or with approval; audio never leaves; the Vault excludes keys, caches and models.</td><td>Deciding what goes into a chat with a company model; preferring a local model for sensitive work.</td></tr>
+        <tr><td>Transfer abroad</td><td>No transfer for local processing. Each transfer has a named destination.</td><td>The transfer mechanism (adequacy, standard clauses, consent, filings or assessments) for each destination it chooses.</td></tr>
+        <tr><td>Rights of the person</td><td>Documents are HTML files on this computer that can be searched, changed or deleted. Sent versions stay with their recipients; Papyrus records who received which version.</td><td>Answering requests, including towards recipients and model companies.</td></tr>
+        <tr><td>Retention and deletion</td><td>Documents stay until deleted from the archive. The Vault keeps ten backups and deletes its copy on request. Papyrus asks companies to delete temporary uploads.</td><td>A retention policy, and the retention terms of each company it uses.</td></tr>
+        <tr><td>Security of processing</td><td>The editor answers only on this computer, with a session token. Keys stay in the Keychain on macOS. Documents are signed with Ed25519; deliveries and Vault data are encrypted; updates are signed.</td><td>Securing the computer, its accounts and the recovery codes.</td></tr>
+        <tr><td>Breach notification</td><td>The publisher holds no readable copy of documents. Share history helps to scope an incident.</td><td>Detecting, assessing and reporting breaches within each law's deadline.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+
+  <section>
+    <h2>Legal notice</h2>
+    <p>This paper is not legal advice. Papyrus is not certified against any of the laws named in this paper. The organisation using Papyrus remains responsible for its own compliance with every law that applies to it, including its choice of model companies, services and recipients.</p>
+  </section>
+</article>

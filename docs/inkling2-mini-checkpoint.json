@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "repo": "ggml-org/Inkling-2-Mini-GGUF",
+  "revision": "e8a2cecf0e78914f07cc27b9be711a9b2c7561d9",
+  "files": [
+    { "name": "Inkling-2-Mini-IQ4_NL.gguf", "bytes": 17627940768, "sha256": "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4" },
+    { "name": "mmproj-Inkling-2-Mini-Q8_0.gguf", "bytes": 345910944, "sha256": "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb" }
+  ],
+  "total_bytes": 17973851712,
+  "launch": { "parallel": 1, "ubatch": 64, "cache_type": "q8_0", "min_context": 524288, "large_memory": { "min_bytes": 103079215104, "ubatch": 256 } }
+}

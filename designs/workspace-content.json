@@ -1,0 +1,1578 @@
+{
+  "styles": {
+    "8aca06322b545aa99ff8df4c3f536315": {
+      "label": "Arctic Current",
+      "description": "Editable Aurora style",
+      "catalogueKey": "style-8aca06322b545aa99ff8df4c3f536315",
+      "itemOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d",
+        "4f28193007b77a2d088d268a8b0325da",
+        "578db0d2b79e12a29022e8b593e51c46",
+        "583b2c3cc7986cee6c8d04564dba93ec",
+        "5bcdb7e1b72c97849c22a8fea8703c2c",
+        "d6e6da8659fb590e4754c6ced89688b2",
+        "9fd06ae0ec8ea2d75c3512887ef5559d",
+        "3602421f8b9746031a04d042ccb3a678"
+      ],
+      "foundationOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d"
+      ]
+    },
+    "f9d61f92deb92d01a47bad06fd5eb002": {
+      "label": "Vermilion Press",
+      "description": "Editable Editorial style",
+      "catalogueKey": "style-f9d61f92deb92d01a47bad06fd5eb002",
+      "itemOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d",
+        "4f28193007b77a2d088d268a8b0325da",
+        "578db0d2b79e12a29022e8b593e51c46",
+        "583b2c3cc7986cee6c8d04564dba93ec",
+        "5bcdb7e1b72c97849c22a8fea8703c2c",
+        "d6e6da8659fb590e4754c6ced89688b2",
+        "9fd06ae0ec8ea2d75c3512887ef5559d",
+        "3602421f8b9746031a04d042ccb3a678"
+      ],
+      "foundationOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d"
+      ]
+    },
+    "94618b95057e9326d89baeb6127cf38e": {
+      "label": "Quiet Archive",
+      "description": "Editable Manuscript style",
+      "catalogueKey": "style-94618b95057e9326d89baeb6127cf38e",
+      "itemOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d",
+        "4f28193007b77a2d088d268a8b0325da",
+        "578db0d2b79e12a29022e8b593e51c46",
+        "583b2c3cc7986cee6c8d04564dba93ec",
+        "5bcdb7e1b72c97849c22a8fea8703c2c",
+        "d6e6da8659fb590e4754c6ced89688b2",
+        "9fd06ae0ec8ea2d75c3512887ef5559d",
+        "3602421f8b9746031a04d042ccb3a678"
+      ],
+      "foundationOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d"
+      ]
+    },
+    "9c33b61badafdc5a779391272aa23790": {
+      "label": "Violet Orbit",
+      "description": "Editable Nebula style",
+      "catalogueKey": "style-9c33b61badafdc5a779391272aa23790",
+      "itemOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d",
+        "4f28193007b77a2d088d268a8b0325da",
+        "578db0d2b79e12a29022e8b593e51c46",
+        "583b2c3cc7986cee6c8d04564dba93ec",
+        "5bcdb7e1b72c97849c22a8fea8703c2c",
+        "d6e6da8659fb590e4754c6ced89688b2",
+        "9fd06ae0ec8ea2d75c3512887ef5559d",
+        "3602421f8b9746031a04d042ccb3a678"
+      ],
+      "foundationOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d"
+      ]
+    },
+    "1344b27f252729ec8861a76c57a3f7fb": {
+      "label": "Nordic Paper",
+      "description": "Editable Plain style",
+      "catalogueKey": "style-1344b27f252729ec8861a76c57a3f7fb",
+      "itemOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d",
+        "4f28193007b77a2d088d268a8b0325da",
+        "578db0d2b79e12a29022e8b593e51c46",
+        "583b2c3cc7986cee6c8d04564dba93ec",
+        "5bcdb7e1b72c97849c22a8fea8703c2c",
+        "d6e6da8659fb590e4754c6ced89688b2",
+        "9fd06ae0ec8ea2d75c3512887ef5559d",
+        "3602421f8b9746031a04d042ccb3a678"
+      ],
+      "foundationOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d"
+      ]
+    },
+    "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+      "label": "Electric Pop",
+      "description": "Comic-print Pop Art style with bold outlines and halftone dots",
+      "catalogueKey": "style-5d9adf8fc5ec2ec9f6eb61645e6a89d7",
+      "itemOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d",
+        "4f28193007b77a2d088d268a8b0325da",
+        "578db0d2b79e12a29022e8b593e51c46",
+        "583b2c3cc7986cee6c8d04564dba93ec",
+        "5bcdb7e1b72c97849c22a8fea8703c2c",
+        "d6e6da8659fb590e4754c6ced89688b2",
+        "9fd06ae0ec8ea2d75c3512887ef5559d",
+        "3602421f8b9746031a04d042ccb3a678"
+      ],
+      "foundationOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d"
+      ]
+    },
+    "9bccd85744cdc762992980b0fbbd9bb8": {
+      "label": "Midnight Gold",
+      "description": "Editable Prestige style",
+      "catalogueKey": "style-9bccd85744cdc762992980b0fbbd9bb8",
+      "itemOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d",
+        "4f28193007b77a2d088d268a8b0325da",
+        "578db0d2b79e12a29022e8b593e51c46",
+        "583b2c3cc7986cee6c8d04564dba93ec",
+        "5bcdb7e1b72c97849c22a8fea8703c2c",
+        "d6e6da8659fb590e4754c6ced89688b2",
+        "9fd06ae0ec8ea2d75c3512887ef5559d",
+        "3602421f8b9746031a04d042ccb3a678"
+      ],
+      "foundationOrder": [
+        "addd3b8bdc149e44053b763550b01a5d",
+        "705e7db1049a1e97587c45888aad03bc",
+        "8c0d2714f51554f2dd5fe8a33813fb93",
+        "757bcb6d41c29fdfb064a04c5512aa1d"
+      ]
+    }
+  },
+  "elements": [
+    {
+      "id": "addd3b8bdc149e44053b763550b01a5d",
+      "label": "Residual layout",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "addd3b8bdc149e44053b763550b01a5d",
+          "name": "Residual layout",
+          "description": "Residual layout for Plain",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-paper: #ffffff; --pap-color-ink: #28303b;\n  --pap-color-head: #11161d; --pap-color-muted: #6b7787;\n  --pap-color-line: #e1e5eb; --pap-color-surface-card: #f7f8fa;\n  --pap-color-surface-aside: #f3f5f8; --pap-color-surface-quote: #f7f8fa;\n  --pap-color-table-th: #f1f3f6; --pap-color-table-th-ink: #11161d;\n  --pap-color-table-zebra: #f9fafb;\n  --pap-color-steel: #365d7e;\n  --pap-color-accent: #365d7e;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-paper: #0f1317; --pap-color-ink: #e3e7ec;\n    --pap-color-head: #ffffff; --pap-color-muted: #8a96a6;\n    --pap-color-line: #222933; --pap-color-surface-card: #161b22;\n    --pap-color-surface-aside: #1a2028; --pap-color-surface-quote: #161b22;\n    --pap-color-table-th: #1c232c; --pap-color-table-th-ink: #ffffff;\n    --pap-color-table-zebra: #181e26;\n    --pap-color-steel: #78a3c8;\n    --pap-color-accent: #78a3c8;\n  }\n}\nbody { box-sizing: border-box; max-width: none; margin: 0; padding: 3rem 2.5rem;\n  background: var(--pap-color-paper); color: var(--pap-color-ink); }\n*, *::before, *::after { box-sizing: inherit; }\np, ul, ol, blockquote, figure, table { margin: 0 0 1.5em; }\nh1, h2, h3, h4 { color: var(--pap-color-head); }\nheader, .pap-title-block { margin-bottom: 3rem; border-bottom: 1px solid var(--pap-color-line); padding-bottom: 2rem; }\nsmall, footer, figcaption, .pap-doc-meta { color: var(--pap-color-muted); }\nsection, aside, .pap-info-box { margin: 2rem 0; padding: 1.6rem;\n  border: 1px solid var(--pap-color-line); border-radius: 4px; box-shadow: none; }\nsection, .sample-card { background: var(--pap-color-surface-card); }\naside, .pap-info-box { background: var(--pap-color-surface-aside); }\n.pap-info-box-title { font-weight: 600; color: var(--pap-color-steel); }\n.pap-subtitle { font-size: 1.2em; }\n.pap-pull-quote { margin-left: 0; padding: 1.2rem 1.6rem; font-size: 1.2em; background: var(--pap-color-surface-quote); border-radius: 0 4px 4px 0; }\n.pap-figure img { display: block; max-width: 100%; height: auto; }\n.pap-figure figcaption { margin-top: .7rem; font-size: .9em; }\n.pap-checklist { list-style: none; padding-left: 0; }\n.pap-checklist li { margin: .6em 0; }\n.pap-checklist input[type=\"checkbox\"] { accent-color: var(--pap-color-steel); width: 1.1em; height: 1.1em; }\n.pap-data-table { width: 100%; border-collapse: collapse; }\n.pap-data-table caption { text-align: left; font-weight: 600; margin-bottom: .8em; color: var(--pap-color-head); }\n.pap-data-table th, .pap-data-table td { padding: .85rem 1.1rem; text-align: left;\n  border-bottom: 1px solid var(--pap-color-line); }\n.pap-data-table th { background: var(--pap-color-table-th); color: var(--pap-color-table-th-ink); font-weight: 600; }\n.pap-data-table tbody tr:nth-child(even) { background: var(--pap-color-table-zebra); }\n.pap-bar-chart { width: 100%; overflow: auto; }\n@media (max-width: 500px) { body { padding: 1.5rem 1.2rem; } }\n@media print {\n  body { background: #ffffff; color: #28303b; padding: 1rem; }\n  section, .sample-card, aside, .pap-info-box { background: #ffffff; border-color: #e1e5eb; }\n}\n",
+            "tokens": []
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "addd3b8bdc149e44053b763550b01a5d",
+          "name": "Residual layout",
+          "description": "Residual layout for Prestige",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-paper: #fbf8f2; --pap-color-ink: #0d1728;\n  --pap-color-head: #060b14; --pap-color-muted: #5f6a7d;\n  --pap-color-line: #ddd3bf; --pap-color-surface-card: #ffffff;\n  --pap-color-surface-aside: #f5efe4; --pap-color-surface-quote: #f5efe4;\n  --pap-color-table-th: #0d1728; --pap-color-table-th-ink: #f2d68f;\n  --pap-color-table-zebra: #faf6ee;\n  --pap-color-gold: #ab8336;\n  --pap-color-emerald: #0b6848;\n  --pap-color-accent: #ab8336;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-paper: #080c14; --pap-color-ink: #f4efe6;\n    --pap-color-head: #deb556; --pap-color-muted: #8694aa;\n    --pap-color-line: #212c40; --pap-color-surface-card: #0f1726;\n    --pap-color-surface-aside: #131c2d; --pap-color-surface-quote: #111a2a;\n    --pap-color-table-th: #0a111c; --pap-color-table-th-ink: #deb556;\n    --pap-color-table-zebra: #121a2a;\n    --pap-color-gold: #deb556;\n    --pap-color-emerald: #10b981;\n    --pap-color-accent: #deb556;\n  }\n}\nbody { box-sizing: border-box; max-width: none; margin: 0; padding: 2.5rem;\n  background: var(--pap-color-paper); color: var(--pap-color-ink); }\n*, *::before, *::after { box-sizing: inherit; }\np, ul, ol, blockquote, figure, table { margin: 0 0 1.3em; }\nh1, h2, h3, h4 { color: var(--pap-color-head); }\nheader, .pap-title-block { margin-bottom: 2.5rem; border-bottom: 2px solid transparent; border-image: linear-gradient(90deg, #aa7c11, #e6ca65, #aa7c11) 1; padding-bottom: 1.6rem; }\nsmall, footer, figcaption, .pap-doc-meta { color: var(--pap-color-muted); }\nsection, aside, .pap-info-box { margin: 1.5rem 0; padding: 1.3rem;\n  border: 1px solid var(--pap-color-line); border-radius: .6rem; }\nsection, .sample-card { background: var(--pap-color-surface-card); border-top: 3px solid var(--pap-color-gold); box-shadow: 0 3px 14px rgba(13, 23, 40, 0.05); }\nsection small, .sample-card small { color: var(--pap-color-emerald); font-weight: 600; letter-spacing: 0.04em; }\naside, .pap-info-box { background: var(--pap-color-surface-aside); }\n.pap-info-box-title { font-weight: 700; color: var(--pap-color-emerald); }\n.pap-subtitle { font-size: 1.2em; }\n.pap-pull-quote { margin-left: 0; padding: 1rem 1.2rem; font-size: 1.25em; background: var(--pap-color-surface-quote); border-radius: 0 .5rem .5rem 0; }\n.pap-figure img { display: block; max-width: 100%; height: auto; border-radius: .5rem; }\n.pap-figure figcaption { margin-top: .7rem; font-size: .9em; }\n.pap-checklist { list-style: none; padding-left: 0; }\n.pap-checklist li { margin: .5em 0; }\n.pap-checklist input[type=\"checkbox\"] { accent-color: var(--pap-color-gold); width: 1.1em; height: 1.1em; }\n.pap-data-table { width: 100%; border-collapse: collapse; }\n.pap-data-table caption { text-align: left; font-weight: 700; margin-bottom: .6em; color: var(--pap-color-head); }\n.pap-data-table th, .pap-data-table td { padding: .7em; text-align: left;\n  border-bottom: 1px solid var(--pap-color-line); }\n.pap-data-table th { background: var(--pap-color-table-th); color: var(--pap-color-table-th-ink); font-weight: 600; }\n.pap-data-table tbody tr:nth-child(even) { background: var(--pap-color-table-zebra); }\n.pap-bar-chart { width: 100%; overflow: auto; }\n@media (max-width: 500px) { body { padding: 1.2rem; } }\n@media print {\n  body { background: #ffffff; color: #0d1728; padding: 1rem; }\n  header, .pap-title-block { border-bottom-color: #aa7c11; }\n  section, .sample-card, aside, .pap-info-box { box-shadow: none; background: #ffffff; border-color: #ddd3bf; }\n}\n",
+            "tokens": []
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "addd3b8bdc149e44053b763550b01a5d",
+          "name": "Residual layout",
+          "description": "Residual layout for Editorial",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-paper: #f7f4ed; --pap-color-ink: #1f2022;\n  --pap-color-head: #111213; --pap-color-muted: #656059;\n  --pap-color-line: #ddd5c7; --pap-color-surface-card: #ffffff;\n  --pap-color-surface-aside: #f1ede3; --pap-color-surface-quote: #f3eee4;\n  --pap-color-table-th: #ede7da; --pap-color-table-th-ink: #111213;\n  --pap-color-table-zebra: #f8f5ee;\n  --pap-color-vermilion: #c9321d;\n  --pap-color-burgundy: #731b2c;\n  --pap-color-accent: #c9321d;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-paper: #151413; --pap-color-ink: #f2ede4;\n    --pap-color-head: #faf7f0; --pap-color-muted: #9c9489;\n    --pap-color-line: #3d3730; --pap-color-surface-card: #1d1b19;\n    --pap-color-surface-aside: #23201d; --pap-color-surface-quote: #211e1c;\n    --pap-color-table-th: #26221f; --pap-color-table-th-ink: #faf7f0;\n    --pap-color-table-zebra: #191716;\n    --pap-color-vermilion: #e54b35;\n    --pap-color-burgundy: #b83a4f;\n    --pap-color-accent: #e54b35;\n  }\n}\nbody { box-sizing: border-box; max-width: none; margin: 0; padding: 2.5rem;\n  background: var(--pap-color-paper); color: var(--pap-color-ink); }\n*, *::before, *::after { box-sizing: inherit; }\np, ul, ol, blockquote, figure, table { margin: 0 0 1.3em; }\nh1, h2, h3, h4 { color: var(--pap-color-head); }\nheader, .pap-title-block { margin-bottom: 2.5rem; border-bottom: 3px solid var(--pap-color-vermilion); padding-bottom: 1.5rem; }\nsmall, footer, figcaption, .pap-doc-meta { color: var(--pap-color-muted); }\nsection, aside, .pap-info-box { margin: 1.5rem 0; padding: 1.3rem;\n  border: 1px solid var(--pap-color-line); border-radius: .4rem; }\nsection, .sample-card { background: var(--pap-color-surface-card); border-top: 3px solid var(--pap-color-burgundy); }\naside, .pap-info-box { background: var(--pap-color-surface-aside); }\n.pap-info-box-title { font-weight: 700; color: var(--pap-color-burgundy); }\n.pap-subtitle { font-size: 1.2em; }\n.pap-pull-quote { margin-left: 0; padding: 1rem 1.2rem; font-size: 1.25em; background: var(--pap-color-surface-quote); border-radius: 0 .4rem .4rem 0; }\n.pap-figure img { display: block; max-width: 100%; height: auto; }\n.pap-figure figcaption { margin-top: .7rem; font-size: .9em; font-style: italic; }\n.pap-checklist { list-style: none; padding-left: 0; }\n.pap-checklist li { margin: .5em 0; }\n.pap-checklist input[type=\"checkbox\"] { accent-color: var(--pap-color-vermilion); width: 1.1em; height: 1.1em; }\n.pap-data-table { width: 100%; border-collapse: collapse; }\n.pap-data-table caption { text-align: left; font-weight: 700; margin-bottom: .6em; color: var(--pap-color-head); }\n.pap-data-table th, .pap-data-table td { padding: .7em; text-align: left;\n  border-bottom: 1px solid var(--pap-color-line); }\n.pap-data-table th { background: var(--pap-color-table-th); color: var(--pap-color-table-th-ink); font-weight: 600; }\n.pap-data-table tbody tr:nth-child(even) { background: var(--pap-color-table-zebra); }\n.pap-bar-chart { width: 100%; overflow: auto; }\n@media (max-width: 500px) { body { padding: 1.2rem; } }\n@media print {\n  body { background: #ffffff; color: #111213; padding: 1rem; }\n  header, .pap-title-block { border-bottom-color: #111213; }\n  section, .sample-card, aside, .pap-info-box { background: #ffffff; border-color: #ddd5c7; }\n}\n",
+            "tokens": []
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "addd3b8bdc149e44053b763550b01a5d",
+          "name": "Residual layout",
+          "description": "Residual layout for Nebula",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-paper: #f3f2fb; --pap-color-ink: #120e2e;\n  --pap-color-head: #220f55; --pap-color-muted: #5f5685;\n  --pap-color-line: #d0c8f2;\n  --pap-surface-title: linear-gradient(135deg, rgba(235, 228, 255, 0.95) 0%, rgba(224, 242, 254, 0.9) 100%);\n  --pap-surface-card: linear-gradient(145deg, #ffffff 0%, #f3eeff 100%);\n  --pap-color-surface-aside: #ede7ff;\n  --pap-color-surface-quote: #f0f4ff;\n  --pap-color-table-th: linear-gradient(90deg, #31136b 0%, #1e1b4b 50%, #0c2340 100%);\n  --pap-color-table-th-ink: #ffffff;\n  --pap-color-table-zebra: rgba(238, 232, 255, 0.5);\n  --pap-color-accent: #7c3aed;\n  --pap-color-cyan: #06b6d4;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-paper: #060511; --pap-color-ink: #e2ddfc;\n    --pap-color-head: #ffffff; --pap-color-muted: #8c7fb8;\n    --pap-color-line: #241a4d;\n    --pap-surface-title: linear-gradient(135deg, rgba(28, 14, 62, 0.95) 0%, rgba(12, 22, 56, 0.9) 100%);\n    --pap-surface-card: linear-gradient(145deg, #0e0a24 0%, #090e25 100%);\n    --pap-color-surface-aside: #130d30;\n    --pap-color-surface-quote: #0d122b;\n    --pap-color-table-th: linear-gradient(90deg, #1e0d42 0%, #0f172a 100%);\n    --pap-color-table-th-ink: #c084fc;\n    --pap-color-table-zebra: rgba(28, 20, 60, 0.5);\n    --pap-color-accent: #a855f7;\n    --pap-color-cyan: #22d3ee;\n  }\n}\nbody { box-sizing: border-box; max-width: none; margin: 0; padding: 2.5rem;\n  background: var(--pap-color-paper); color: var(--pap-color-ink); }\n*, *::before, *::after { box-sizing: inherit; }\np, ul, ol, blockquote, figure, table { margin: 0 0 1.3em; }\nh1, h2, h3, h4 { color: var(--pap-color-head); }\nheader, .pap-title-block { margin-bottom: 2.5rem; padding: 1.8rem; border-radius: .8rem; background: var(--pap-surface-title); border: 1px solid var(--pap-color-line); box-shadow: 0 0 20px rgba(124, 58, 237, 0.12); }\nsmall, footer, figcaption, .pap-doc-meta { color: var(--pap-color-muted); }\nsection, aside, .pap-info-box { margin: 1.5rem 0; padding: 1.3rem;\n  border: 1px solid var(--pap-color-line); border-radius: .8rem; }\nsection, .sample-card { background: var(--pap-surface-card); box-shadow: 0 4px 18px rgba(124, 58, 237, 0.08); }\naside, .pap-info-box { background: var(--pap-color-surface-aside); }\n.pap-info-box-title { font-weight: 700; color: var(--pap-color-cyan); }\n.pap-subtitle { font-size: 1.2em; }\n.pap-pull-quote { margin-left: 0; padding: 1rem 1.2rem; font-size: 1.25em; background: var(--pap-color-surface-quote); border-radius: 0 .6rem .6rem 0; }\n.pap-figure img { display: block; max-width: 100%; height: auto; border-radius: .6rem; border: 1px solid var(--pap-color-line); }\n.pap-figure figcaption { margin-top: .7rem; font-size: .9em; }\n.pap-checklist { list-style: none; padding-left: 0; }\n.pap-checklist li { margin: .5em 0; }\n.pap-checklist input[type=\"checkbox\"] { accent-color: var(--pap-color-accent); width: 1.1em; height: 1.1em; }\n.pap-data-table { width: 100%; border-collapse: collapse; }\n.pap-data-table caption { text-align: left; font-weight: 700; margin-bottom: .6em; color: var(--pap-color-head); }\n.pap-data-table th, .pap-data-table td { padding: .7em; text-align: left;\n  border-bottom: 1px solid var(--pap-color-line); }\n.pap-data-table th { background: var(--pap-color-table-th); color: var(--pap-color-table-th-ink); font-weight: 600; }\n.pap-data-table tbody tr:nth-child(even) { background: var(--pap-color-table-zebra); }\n.pap-bar-chart { width: 100%; overflow: auto; }\n@media (max-width: 500px) { body { padding: 1.2rem; } }\n@media print {\n  body { background: #ffffff; color: #120e2e; padding: 1rem; }\n  header, .pap-title-block, section, .sample-card, aside, .pap-info-box { box-shadow: none; background: #ffffff; border-color: #d0c8f2; }\n}\n",
+            "tokens": []
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "addd3b8bdc149e44053b763550b01a5d",
+          "name": "Residual layout",
+          "description": "Residual layout for Aurora",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-paper: #f4fafb; --pap-color-ink: #0d2d2a;\n  --pap-color-head: #062320; --pap-color-muted: #426963;\n  --pap-color-line: #bce2dc;\n  --pap-surface-title: linear-gradient(135deg, rgba(230, 248, 245, 0.95) 0%, rgba(226, 244, 255, 0.9) 100%);\n  --pap-surface-card: linear-gradient(145deg, #ffffff 0%, #edf7f9 100%);\n  --pap-color-surface-aside: #eaf6f6;\n  --pap-color-surface-quote: #eef7f8;\n  --pap-color-table-th: linear-gradient(90deg, #cbf3eb 0%, #d8f0fd 100%);\n  --pap-color-table-th-ink: #062320;\n  --pap-color-table-zebra: rgba(226, 248, 244, 0.6);\n  --pap-color-accent: #0284c7;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-paper: #061315; --pap-color-ink: #ddf3f0;\n    --pap-color-head: #5eead4; --pap-color-muted: #7aa6a0;\n    --pap-color-line: #163a40;\n    --pap-surface-title: linear-gradient(135deg, rgba(10, 32, 36, 0.95) 0%, rgba(10, 33, 48, 0.9) 100%);\n    --pap-surface-card: linear-gradient(145deg, #091e21 0%, #0c232c 100%);\n    --pap-color-surface-aside: #0e252a;\n    --pap-color-surface-quote: #0c2126;\n    --pap-color-table-th: linear-gradient(90deg, #0c3336 0%, #0d354b 100%);\n    --pap-color-table-th-ink: #5eead4;\n    --pap-color-table-zebra: rgba(14, 38, 43, 0.6);\n    --pap-color-accent: #38bdf8;\n  }\n}\nbody { box-sizing: border-box; max-width: none; margin: 0; padding: 2.5rem;\n  background: var(--pap-color-paper); color: var(--pap-color-ink); }\n*, *::before, *::after { box-sizing: inherit; }\np, ul, ol, blockquote, figure, table { margin: 0 0 1.3em; }\nh1, h2, h3, h4 { color: var(--pap-color-head); }\nheader, .pap-title-block { margin-bottom: 2.5rem; padding: 1.8rem; border-radius: .8rem; background: var(--pap-surface-title); border: 1px solid var(--pap-color-line); box-shadow: 0 4px 16px rgba(13, 148, 136, 0.06); }\nsmall, footer, figcaption, .pap-doc-meta { color: var(--pap-color-muted); }\nsection, aside, .pap-info-box { margin: 1.5rem 0; padding: 1.3rem;\n  border: 1px solid var(--pap-color-line); border-radius: .7rem; }\nsection, .sample-card { background: var(--pap-surface-card); box-shadow: 0 2px 10px rgba(13, 148, 136, 0.05); }\naside, .pap-info-box { background: var(--pap-color-surface-aside); }\n.pap-info-box-title { font-weight: 700; }\n.pap-subtitle { font-size: 1.2em; }\n.pap-pull-quote { margin-left: 0; padding: 1rem 1.2rem; font-size: 1.25em; background: var(--pap-color-surface-quote); border-radius: 0 .5rem .5rem 0; }\n.pap-figure img { display: block; max-width: 100%; height: auto; border-radius: .5rem; }\n.pap-figure figcaption { margin-top: .7rem; font-size: .9em; }\n.pap-checklist { list-style: none; padding-left: 0; }\n.pap-checklist li { margin: .5em 0; }\n.pap-checklist input[type=\"checkbox\"] { accent-color: #0d9488; width: 1.1em; height: 1.1em; }\n.pap-data-table { width: 100%; border-collapse: collapse; }\n.pap-data-table caption { text-align: left; font-weight: 700; margin-bottom: .6em; color: var(--pap-color-head); }\n.pap-data-table th, .pap-data-table td { padding: .7em; text-align: left;\n  border-bottom: 1px solid var(--pap-color-line); }\n.pap-data-table th { background: var(--pap-color-table-th); color: var(--pap-color-table-th-ink); font-weight: 600; }\n.pap-data-table tbody tr:nth-child(even) { background: var(--pap-color-table-zebra); }\n.pap-bar-chart { width: 100%; overflow: auto; }\n@media (max-width: 500px) { body { padding: 1.2rem; } }\n@media print {\n  body { background: #ffffff; color: #0d2d2a; padding: 1rem; }\n  header, .pap-title-block, section, .sample-card, aside, .pap-info-box { box-shadow: none; background: #ffffff; border-color: #bce2dc; }\n}\n",
+            "tokens": []
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "addd3b8bdc149e44053b763550b01a5d",
+          "name": "Residual layout",
+          "description": "Residual layout for Editorial",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-paper: #fffef5;\n  --pap-color-ink: #0a090d;\n  --pap-color-head: #0a090d;\n  --pap-color-muted: #4e4857;\n  --pap-color-line: #000000;\n  --pap-color-surface-card: #ffffff;\n  --pap-color-surface-aside: #ff007f;\n  --pap-color-surface-quote: #ffdd00;\n  --pap-color-surface-table: #ffffff;\n  --pap-color-table-th: #ffdd00;\n  --pap-color-table-th-ink: #000000;\n  --pap-color-table-zebra: #eafaff;\n  --pap-color-surface-chart: #ffffff;\n  --pap-halftone-dot: #000000;\n  --pap-color-accent: #ff007f;\n  --pap-color-cyan: #00c5ff;\n  --pap-color-yellow: #ffdd00;\n  --pap-color-magenta: #ff007f;\n  --pap-color-red: #ff2222;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-paper: #100f17;\n    --pap-color-ink: #fffef5;\n    --pap-color-head: #ffdd00;\n    --pap-color-muted: #b0a7c2;\n    --pap-color-line: #00c5ff;\n    --pap-color-surface-card: #151924;\n    --pap-color-surface-aside: #2b0b1e;\n    --pap-color-surface-quote: #1c182a;\n    --pap-color-surface-table: #151924;\n    --pap-color-table-th: #ff007f;\n    --pap-color-table-th-ink: #ffffff;\n    --pap-color-table-zebra: #1c2438;\n    --pap-color-surface-chart: #151924;\n    --pap-halftone-dot: #ffdd00;\n    --pap-color-accent: #ff2a8d;\n    --pap-color-cyan: #00d2ff;\n    --pap-color-yellow: #ffe119;\n    --pap-color-magenta: #ff2a8d;\n    --pap-color-red: #ff3b3b;\n  }\n}\nbody { box-sizing: border-box; max-width: none; margin: 0; padding: 2.5rem;\n  background: var(--pap-color-paper); color: var(--pap-color-ink); }\n*, *::before, *::after { box-sizing: inherit; }\np, ul, ol, blockquote, figure, table { margin: 0 0 1.3em; }\nh1, h2, h3, h4 { color: var(--pap-color-head); font-weight: 900; }\nheader, .pap-title-block {\n  margin-bottom: 2.5rem; padding: 2rem; border-radius: 4px;\n  background: #ffdd00; color: #000000;\n  border: 3px solid #000000; box-shadow: 5px 5px 0px #000000;\n}\n@media (prefers-color-scheme: dark) {\n  header, .pap-title-block {\n    background: #1c152e; color: #fffef5;\n    border: 3px solid #ffdd00; box-shadow: 5px 5px 0px #ffdd00;\n  }\n}\nheader::before, .pap-title-block::before {\n  content: \"\"; display: block; height: 14px;\n  background-image: radial-gradient(var(--pap-halftone-dot) 1.5px, transparent 1.6px);\n  background-size: 7px 7px;\n  border: 2px solid var(--pap-color-line); margin-bottom: 1.2rem;\n}\nheader small, .pap-title-block small {\n  background: #000000; color: #ffdd00; font-weight: 900;\n  padding: 4px 9px; border-radius: 2px; text-transform: uppercase;\n  letter-spacing: 0.06em; display: inline-block; margin-bottom: 0.5rem;\n}\n@media (prefers-color-scheme: dark) {\n  header small, .pap-title-block small {\n    background: #ffdd00; color: #000000;\n  }\n}\nheader h1, .pap-title-block h1 {\n  color: #000000; text-transform: uppercase; margin: 0.2em 0;\n}\n@media (prefers-color-scheme: dark) {\n  header h1, .pap-title-block h1 { color: #ffdd00; }\n}\nheader p, .pap-title-block p { font-weight: 700; }\nsmall, footer, figcaption, .pap-doc-meta { color: var(--pap-color-muted); }\nsection, .sample-card {\n  margin: 1.8rem 0; padding: 1.5rem; border-radius: 4px;\n  background: var(--pap-color-surface-card);\n  border: 3px solid var(--pap-color-line);\n  box-shadow: 4px 4px 0px var(--pap-color-line);\n}\nsection small, .sample-card small {\n  background: #000000; color: #00c5ff; font-weight: 900;\n  padding: 3px 8px; border-radius: 2px; display: inline-block; margin-bottom: 0.4em;\n  text-transform: uppercase; letter-spacing: 0.05em;\n}\n@media (prefers-color-scheme: dark) {\n  section small, .sample-card small {\n    background: #00c5ff; color: #000000;\n  }\n}\nsection h2, .sample-card h2 {\n  color: #000000; font-weight: 900; text-transform: uppercase;\n}\n@media (prefers-color-scheme: dark) {\n  section h2, .sample-card h2 { color: #ffdd00; }\n}\nsection footer, .sample-card footer {\n  border-top: 2px solid var(--pap-color-line); padding-top: 0.5em; margin-top: 1em;\n  font-weight: 800; color: var(--pap-color-ink);\n}\naside, .pap-info-box {\n  margin: 1.8rem 0; padding: 1.4rem; border-radius: 4px;\n  background: var(--pap-color-surface-aside);\n  border: 3px solid #000000;\n  box-shadow: 4px 4px 0px #000000;\n  color: #ffffff;\n}\n@media (prefers-color-scheme: dark) {\n  aside, .pap-info-box {\n    background: #2b0b1e;\n    border: 3px solid #ff007f;\n    box-shadow: 4px 4px 0px #ff007f;\n  }\n}\naside strong, .pap-info-box .pap-info-box-title {\n  font-size: 1.15em; font-weight: 900; text-transform: uppercase;\n  letter-spacing: 0.05em; display: block; margin-bottom: 0.4em;\n  color: #ffdd00;\n}\n@media (prefers-color-scheme: dark) {\n  aside strong, .pap-info-box .pap-info-box-title { color: #ff007f; }\n}\naside p, .pap-info-box p { font-weight: 700; color: #ffffff; margin: 0; }\n.pap-subtitle { font-size: 1.2em; font-weight: 700; }\n.pap-pull-quote {\n  margin: 1.8rem 0; padding: 1.2rem 1.5rem; font-size: 1.25em; font-weight: 800;\n  background: var(--pap-color-surface-quote); color: #000000;\n  border: 3px solid var(--pap-color-line);\n  border-left: 10px solid #ff007f;\n  box-shadow: 4px 4px 0px var(--pap-color-line);\n  border-radius: 4px;\n}\n@media (prefers-color-scheme: dark) {\n  .pap-pull-quote { color: #fffef5; }\n}\n.pap-figure img { display: block; max-width: 100%; height: auto; border: 3px solid var(--pap-color-line); box-shadow: 4px 4px 0px var(--pap-color-line); }\n.pap-figure figcaption { margin-top: .7rem; font-size: .9em; font-weight: 800; }\n.pap-checklist {\n  list-style: none; padding: 1.2rem 1.5rem; margin: 1.8rem 0;\n  border: 3px solid var(--pap-color-line); box-shadow: 4px 4px 0px var(--pap-color-line);\n  background: var(--pap-color-surface-table); border-radius: 4px;\n}\n.pap-checklist li { margin: .6em 0; font-weight: 700; color: var(--pap-color-ink); }\n.pap-checklist input[type=\"checkbox\"] { accent-color: #ff007f; width: 1.2em; height: 1.2em; cursor: pointer; }\n.pap-data-table {\n  width: 100%; border-collapse: collapse; margin: 1.8rem 0;\n  border: 3px solid var(--pap-color-line); box-shadow: 4px 4px 0px var(--pap-color-line);\n  background: var(--pap-color-surface-table); border-radius: 4px; overflow: hidden;\n}\n.pap-data-table caption { text-align: left; font-weight: 900; text-transform: uppercase; margin-bottom: .6em; color: var(--pap-color-head); }\n.pap-data-table th, .pap-data-table td { padding: .8em; text-align: left; border: 2px solid var(--pap-color-line); color: var(--pap-color-ink); }\n.pap-data-table th { background: var(--pap-color-table-th); color: var(--pap-color-table-th-ink); font-weight: 900; text-transform: uppercase; }\n.pap-data-table tbody tr:nth-child(even) { background: var(--pap-color-table-zebra); }\n.pap-bar-chart {\n  width: 100%; overflow: auto; margin: 1.8rem 0; padding: 1.2rem;\n  border: 3px solid var(--pap-color-line); box-shadow: 4px 4px 0px var(--pap-color-line);\n  background: var(--pap-color-surface-chart); border-radius: 4px;\n}\n@media (max-width: 500px) { body { padding: 1.2rem; } }\n@media print {\n  body { background: #ffffff; color: #000000; padding: 1rem; }\n  header, .pap-title-block, section, .sample-card, aside, .pap-info-box { box-shadow: none; border-color: #000000; }\n}\n",
+            "tokens": []
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "addd3b8bdc149e44053b763550b01a5d",
+          "name": "Residual layout",
+          "description": "Residual layout for Manuscript",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-paper: #f6f2e9; --pap-color-ink: #2c221a;\n  --pap-color-head: #1b140e; --pap-color-muted: #60554a;\n  --pap-color-line: #dbd1c1; --pap-color-surface-card: #faf7f0;\n  --pap-color-surface-aside: #eee7da; --pap-color-surface-quote: #f1ebde;\n  --pap-color-table-th: #ede5d6; --pap-color-table-th-ink: #1b140e;\n  --pap-color-table-zebra: #f4eee3;\n  --pap-color-olive: #556247;\n  --pap-color-graphite: #45403c;\n  --pap-color-accent: #556247;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-paper: #171310; --pap-color-ink: #eee5d6;\n    --pap-color-head: #f8f3ea; --pap-color-muted: #9e9182;\n    --pap-color-line: #382e25; --pap-color-surface-card: #201b17;\n    --pap-color-surface-aside: #25201b; --pap-color-surface-quote: #231d18;\n    --pap-color-table-th: #29211c; --pap-color-table-th-ink: #f8f3ea;\n    --pap-color-table-zebra: #241e19;\n    --pap-color-olive: #8e9e7c;\n    --pap-color-graphite: #b0a79e;\n    --pap-color-accent: #8e9e7c;\n  }\n}\nbody { box-sizing: border-box; max-width: none; margin: 0; padding: 2.5rem;\n  background: var(--pap-color-paper); color: var(--pap-color-ink); }\n*, *::before, *::after { box-sizing: inherit; }\np, ul, ol, blockquote, figure, table { margin: 0 0 1.3em; }\nh1, h2, h3, h4 { color: var(--pap-color-head); }\nheader, .pap-title-block { margin-bottom: 2.5rem; border-bottom: 1px solid var(--pap-color-line); padding-bottom: 1.5rem; }\nsmall, footer, figcaption, .pap-doc-meta { color: var(--pap-color-muted); }\nsection, aside, .pap-info-box { margin: 1.5rem 0; padding: 1.3rem;\n  border: 1px solid var(--pap-color-line); border-radius: .4rem; }\nsection, .sample-card { background: var(--pap-color-surface-card); box-shadow: 0 1px 3px rgba(44, 34, 26, 0.05), 0 4px 10px rgba(44, 34, 26, 0.03); }\naside, .pap-info-box { background: var(--pap-color-surface-aside); }\n.pap-info-box-title { font-weight: 700; color: var(--pap-color-olive); }\n.pap-subtitle { font-size: 1.2em; font-style: italic; }\n.pap-pull-quote { margin-left: 0; padding: 1rem 1.2rem; font-size: 1.25em; font-style: italic; background: var(--pap-color-surface-quote); border-radius: 0 .4rem .4rem 0; }\n.pap-figure img { display: block; max-width: 100%; height: auto; border: 1px solid var(--pap-color-line); }\n.pap-figure figcaption { margin-top: .7rem; font-size: .9em; font-style: italic; color: var(--pap-color-graphite); }\n.pap-checklist { list-style: none; padding-left: 0; }\n.pap-checklist li { margin: .5em 0; }\n.pap-checklist input[type=\"checkbox\"] { accent-color: var(--pap-color-olive); width: 1.1em; height: 1.1em; }\n.pap-data-table { width: 100%; border-collapse: collapse; }\n.pap-data-table caption { text-align: left; font-weight: 700; font-style: italic; margin-bottom: .6em; color: var(--pap-color-head); }\n.pap-data-table th, .pap-data-table td { padding: .7em; text-align: left;\n  border-bottom: 1px solid var(--pap-color-line); }\n.pap-data-table th { background: var(--pap-color-table-th); color: var(--pap-color-table-th-ink); font-weight: 600; }\n.pap-data-table tbody tr:nth-child(even) { background: var(--pap-color-table-zebra); }\n.pap-bar-chart { width: 100%; overflow: auto; }\n@media (max-width: 500px) { body { padding: 1.2rem; } }\n@media print {\n  body { background: #ffffff; color: #2c221a; padding: 1rem; }\n  section, .sample-card, aside, .pap-info-box { box-shadow: none; background: #ffffff; border-color: #dbd1c1; }\n}\n",
+            "tokens": []
+          }
+        }
+      }
+    },
+    {
+      "id": "705e7db1049a1e97587c45888aad03bc",
+      "label": "Body typography",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "705e7db1049a1e97587c45888aad03bc",
+          "name": "Body typography",
+          "description": "Body typography for Plain",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-body: system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif; }\nbody { font-family: var(--pap-font-body); font-size: 17px; line-height: 1.75; letter-spacing: 0.005em; }",
+            "tokens": []
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "705e7db1049a1e97587c45888aad03bc",
+          "name": "Body typography",
+          "description": "Body typography for Prestige",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-body: \"Georgia\", \"Times New Roman\", \"Source Serif Pro\", serif; }\nbody { font-family: var(--pap-font-body); font-size: 17px; line-height: 1.68; }",
+            "tokens": []
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "705e7db1049a1e97587c45888aad03bc",
+          "name": "Body typography",
+          "description": "Body typography for Editorial",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-body: \"Georgia\", \"Times New Roman\", \"Source Serif Pro\", serif; }\nbody { font-family: var(--pap-font-body); font-size: 17px; line-height: 1.62; }",
+            "tokens": []
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "705e7db1049a1e97587c45888aad03bc",
+          "name": "Body typography",
+          "description": "Body typography for Nebula",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-body: \"Inter\", system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; }\nbody { font-family: var(--pap-font-body); font-size: 16.5px; line-height: 1.65; letter-spacing: -0.01em; }",
+            "tokens": []
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "705e7db1049a1e97587c45888aad03bc",
+          "name": "Body typography",
+          "description": "Body typography for Aurora",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-body: system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", sans-serif; }\nbody { font-family: var(--pap-font-body); font-size: 17px; line-height: 1.65; }",
+            "tokens": []
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "705e7db1049a1e97587c45888aad03bc",
+          "name": "Body typography",
+          "description": "Body typography for Editorial",
+          "revision": 3,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-body: system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif; }\nbody { font-family: var(--pap-font-body); font-size: 17px; line-height: 1.6; font-weight: 500; }",
+            "tokens": []
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "705e7db1049a1e97587c45888aad03bc",
+          "name": "Body typography",
+          "description": "Body typography for Manuscript",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-body: \"Garamond\", \"Baskerville\", \"Palatino\", Georgia, serif; }\nbody { font-family: var(--pap-font-body); font-size: 17.5px; line-height: 1.7; }",
+            "tokens": []
+          }
+        }
+      }
+    },
+    {
+      "id": "8c0d2714f51554f2dd5fe8a33813fb93",
+      "label": "Heading typography",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "8c0d2714f51554f2dd5fe8a33813fb93",
+          "name": "Heading typography",
+          "description": "Heading typography for Plain",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-head: system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif; }\nh1, h2, h3, h4 { font-family: var(--pap-font-head); font-weight: 600; line-height: 1.25; margin: 1.6em 0 .7em; letter-spacing: -0.02em; }\nh1 { font-size: 2.45em; letter-spacing: -0.03em; }\nh2 { font-size: 1.5em; }",
+            "tokens": []
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "8c0d2714f51554f2dd5fe8a33813fb93",
+          "name": "Heading typography",
+          "description": "Heading typography for Prestige",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-head: \"Playfair Display\", \"Cinzel\", \"Didot\", \"Bodoni MT\", Georgia, serif; }\nh1, h2, h3, h4 { font-family: var(--pap-font-head); font-weight: 700; line-height: 1.16; margin: 1.4em 0 .55em; letter-spacing: 0.015em; }\nh1 { font-size: 2.75em; letter-spacing: 0.01em; }\nh2 { font-size: 1.6em; }",
+            "tokens": []
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "8c0d2714f51554f2dd5fe8a33813fb93",
+          "name": "Heading typography",
+          "description": "Heading typography for Editorial",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-head: \"Playfair Display\", \"Didot\", \"Bodoni MT\", Georgia, \"Times New Roman\", serif; }\nh1, h2, h3, h4 { font-family: var(--pap-font-head); font-weight: 700; line-height: 1.15; margin: 1.4em 0 .55em; letter-spacing: -0.02em; }\nh1 { font-size: 2.75em; letter-spacing: -0.03em; font-weight: 900; }\nh2 { font-size: 1.65em; font-weight: 700; }",
+            "tokens": []
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "8c0d2714f51554f2dd5fe8a33813fb93",
+          "name": "Heading typography",
+          "description": "Heading typography for Nebula",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-head: \"Space Grotesk\", \"Syne\", \"Montserrat\", system-ui, -apple-system, sans-serif; }\nh1, h2, h3, h4 { font-family: var(--pap-font-head); font-weight: 700; line-height: 1.18; margin: 1.4em 0 .55em; letter-spacing: -0.03em; }\nh1 { font-size: 2.65em; letter-spacing: -0.04em; }\nh2 { font-size: 1.6em; }",
+            "tokens": []
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "8c0d2714f51554f2dd5fe8a33813fb93",
+          "name": "Heading typography",
+          "description": "Heading typography for Aurora",
+          "revision": 3,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-head: system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", sans-serif; }\nh1, h2, h3, h4 { font-family: var(--pap-font-head); font-weight: 700; line-height: 1.2; margin: 1.4em 0 .55em; letter-spacing: -0.025em; }\nh1 { font-size: 2.65em; letter-spacing: -0.035em; }\nh2 { font-size: 1.6em; }",
+            "tokens": []
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "8c0d2714f51554f2dd5fe8a33813fb93",
+          "name": "Heading typography",
+          "description": "Heading typography for Editorial",
+          "revision": 3,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-head: \"Impact\", \"Arial Black\", \"Trebuchet MS\", system-ui, sans-serif; }\nh1, h2, h3, h4 { font-family: var(--pap-font-head); font-weight: 900; line-height: 1.12; margin: 1.4em 0 .55em; text-transform: uppercase; letter-spacing: 0.02em; }\nh1 { font-size: 2.85em; letter-spacing: 0.01em; }\nh2 { font-size: 1.7em; }",
+            "tokens": []
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "8c0d2714f51554f2dd5fe8a33813fb93",
+          "name": "Heading typography",
+          "description": "Heading typography for Manuscript",
+          "revision": 2,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root { --pap-font-head: \"Baskerville\", \"Libre Baskerville\", \"Garamond\", Georgia, serif; }\nh1, h2, h3, h4 { font-family: var(--pap-font-head); font-weight: 600; line-height: 1.22; margin: 1.4em 0 .55em; letter-spacing: 0.01em; }\nh1 { font-size: 2.5em; letter-spacing: -0.01em; font-weight: 700; }\nh2 { font-size: 1.55em; font-style: italic; font-weight: 600; }",
+            "tokens": []
+          }
+        }
+      }
+    },
+    {
+      "id": "757bcb6d41c29fdfb064a04c5512aa1d",
+      "label": "Accent color",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "757bcb6d41c29fdfb064a04c5512aa1d",
+          "name": "Accent color",
+          "description": "Accent color for Plain",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-accent: #365d7e;\n  --pap-color-steel: #365d7e;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-accent: #78a3c8;\n    --pap-color-steel: #78a3c8;\n  }\n}\na { color: var(--pap-color-steel); text-decoration: underline; text-decoration-color: rgba(54, 93, 126, 0.35); text-underline-offset: 3px; }\na:hover { color: #1e3a52; }\n@media (prefers-color-scheme: dark) {\n  a { color: #78a3c8; text-decoration-color: rgba(120, 163, 200, 0.4); }\n  a:hover { color: #a4c5e3; }\n}\n.pap-info-box-title { color: var(--pap-color-steel); }\naside, .pap-info-box, .pap-pull-quote { border-left: 3px solid var(--pap-color-steel); }",
+            "tokens": []
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "757bcb6d41c29fdfb064a04c5512aa1d",
+          "name": "Accent color",
+          "description": "Accent color for Prestige",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-accent: #ab8336;\n  --pap-color-gold: #ab8336;\n  --pap-color-emerald: #0b6848;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-accent: #deb556;\n    --pap-color-gold: #deb556;\n    --pap-color-emerald: #10b981;\n  }\n}\na { color: var(--pap-color-gold); font-weight: 600; text-decoration: underline; text-decoration-color: rgba(171, 131, 54, 0.4); }\na:hover { color: var(--pap-color-emerald); text-decoration-color: var(--pap-color-emerald); }\n@media (prefers-color-scheme: dark) {\n  a { color: #deb556; text-decoration-color: rgba(222, 181, 86, 0.45); }\n  a:hover { color: #34d399; }\n}\n.pap-info-box-title { color: var(--pap-color-emerald); }\n@media (prefers-color-scheme: dark) {\n  .pap-info-box-title { color: #34d399; }\n}\naside, .pap-info-box { border-left: 4px solid var(--pap-color-gold); }\n.pap-pull-quote { border-left: 4px solid var(--pap-color-emerald); }",
+            "tokens": []
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "757bcb6d41c29fdfb064a04c5512aa1d",
+          "name": "Accent color",
+          "description": "Accent color for Editorial",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-accent: #c9321d;\n  --pap-color-vermilion: #c9321d;\n  --pap-color-burgundy: #731b2c;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-accent: #e54b35;\n    --pap-color-vermilion: #e54b35;\n    --pap-color-burgundy: #b83a4f;\n  }\n}\na { color: var(--pap-color-vermilion); font-weight: 600; text-decoration: underline; text-decoration-color: rgba(201, 50, 29, 0.4); }\na:hover { color: var(--pap-color-burgundy); }\n@media (prefers-color-scheme: dark) {\n  a { color: #e54b35; text-decoration-color: rgba(229, 75, 53, 0.45); }\n  a:hover { color: #ff8b7a; }\n}\n.pap-info-box-title { color: var(--pap-color-burgundy); }\n@media (prefers-color-scheme: dark) {\n  .pap-info-box-title { color: #e54b35; }\n}\naside, .pap-info-box { border-left: 4px solid var(--pap-color-vermilion); }\n.pap-pull-quote { border-left: 4px solid var(--pap-color-burgundy); }",
+            "tokens": []
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "757bcb6d41c29fdfb064a04c5512aa1d",
+          "name": "Accent color",
+          "description": "Accent color for Nebula",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-accent: #7c3aed;\n  --pap-color-violet: #7c3aed;\n  --pap-color-indigo: #4338ca;\n  --pap-color-cyan: #06b6d4;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-accent: #a855f7;\n    --pap-color-violet: #c084fc;\n    --pap-color-indigo: #818cf8;\n    --pap-color-cyan: #22d3ee;\n  }\n}\na { color: var(--pap-color-violet); font-weight: 600; text-decoration: underline; text-decoration-color: rgba(124, 58, 237, 0.4); }\na:hover { color: var(--pap-color-cyan); text-decoration-color: var(--pap-color-cyan); }\n@media (prefers-color-scheme: dark) {\n  a { color: #c084fc; text-decoration-color: rgba(192, 132, 252, 0.45); }\n  a:hover { color: #22d3ee; }\n}\n.pap-info-box-title { color: var(--pap-color-cyan); }\naside, .pap-info-box { border-left: 4px solid var(--pap-color-violet); }\n.pap-pull-quote { border-left: 4px solid var(--pap-color-cyan); }",
+            "tokens": []
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "757bcb6d41c29fdfb064a04c5512aa1d",
+          "name": "Accent color",
+          "description": "Accent color for Aurora",
+          "revision": 5,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-accent: #0284c7;\n  --pap-color-aurora-teal: #0d9488;\n  --pap-color-aurora-sky: #0284c7;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-accent: #38bdf8;\n    --pap-color-aurora-teal: #2dd4bf;\n    --pap-color-aurora-sky: #38bdf8;\n  }\n}\na { color: var(--pap-color-aurora-teal); font-weight: 500; text-decoration: underline; text-decoration-color: rgba(13, 148, 136, 0.4); }\na:hover { color: var(--pap-color-aurora-sky); text-decoration-color: var(--pap-color-aurora-sky); }\n@media (prefers-color-scheme: dark) {\n  a { color: #2dd4bf; text-decoration-color: rgba(45, 212, 191, 0.4); }\n  a:hover { color: #7dd3fc; }\n}\n.pap-info-box-title { color: var(--pap-color-aurora-teal); }\naside, .pap-info-box { border-left: 4px solid var(--pap-color-aurora-teal); }\n.pap-pull-quote { border-left: 4px solid var(--pap-color-aurora-sky); }",
+            "tokens": []
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "757bcb6d41c29fdfb064a04c5512aa1d",
+          "name": "Accent color",
+          "description": "Accent color for Editorial",
+          "revision": 3,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-accent: #ff007f;\n  --pap-color-magenta: #ff007f;\n  --pap-color-yellow: #ffdd00;\n  --pap-color-cyan: #00c5ff;\n  --pap-color-red: #ff2222;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-accent: #ff2a8d;\n    --pap-color-magenta: #ff2a8d;\n    --pap-color-yellow: #ffe119;\n    --pap-color-cyan: #00d2ff;\n    --pap-color-red: #ff3b3b;\n  }\n}\na { color: #000000; background: var(--pap-color-yellow); font-weight: 800; padding: 2px 6px; text-decoration: none; border: 2px solid #000000; box-shadow: 2px 2px 0px #000000; }\na:hover { background: var(--pap-color-magenta); color: #ffffff; }\n@media (prefers-color-scheme: dark) {\n  a { color: #000000; background: var(--pap-color-yellow); border-color: #00d2ff; box-shadow: 2px 2px 0px #00d2ff; }\n  a:hover { background: #ff2a8d; color: #ffffff; }\n}\n.pap-info-box-title { color: #ffdd00; }\naside, .pap-info-box { border-left: 8px solid #ff2222; }\n.pap-pull-quote { border-left: 10px solid var(--pap-color-magenta); }",
+            "tokens": []
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "757bcb6d41c29fdfb064a04c5512aa1d",
+          "name": "Accent color",
+          "description": "Accent color for Manuscript",
+          "revision": 4,
+          "kind": "foundation",
+          "definition": {
+            "css": ":root {\n  --pap-color-accent: #556247;\n  --pap-color-olive: #556247;\n  --pap-color-graphite: #45403c;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --pap-color-accent: #8e9e7c;\n    --pap-color-olive: #8e9e7c;\n    --pap-color-graphite: #b0a79e;\n  }\n}\na { color: var(--pap-color-olive); text-decoration: underline; text-decoration-color: rgba(85, 98, 71, 0.4); }\na:hover { color: var(--pap-color-graphite); text-decoration-color: var(--pap-color-graphite); }\n@media (prefers-color-scheme: dark) {\n  a { color: #8e9e7c; text-decoration-color: rgba(142, 158, 124, 0.45); }\n  a:hover { color: #b8c9a6; }\n}\n.pap-info-box-title { color: var(--pap-color-olive); }\naside, .pap-info-box { border-left: 3px solid var(--pap-color-olive); }\n.pap-pull-quote { border-left: 3px solid var(--pap-color-graphite); }",
+            "tokens": []
+          }
+        }
+      }
+    },
+    {
+      "id": "4f28193007b77a2d088d268a8b0325da",
+      "label": "title-block",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "4f28193007b77a2d088d268a8b0325da",
+          "name": "title-block",
+          "description": "Document opening with title, subtitle and a meta line (author, date). Use once at the very top.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<header class=\"pap-title-block\">\n  <h1>Document title</h1>\n  <p class=\"pap-subtitle\">A one-line subtitle that frames the document</p>\n  <p class=\"pap-doc-meta\">Author name · July 2026</p>\n</header>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "4f28193007b77a2d088d268a8b0325da",
+          "name": "title-block",
+          "description": "Document opening with title, subtitle and a meta line (author, date). Use once at the very top.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<header class=\"pap-title-block\">\n  <h1>Document title</h1>\n  <p class=\"pap-subtitle\">A one-line subtitle that frames the document</p>\n  <p class=\"pap-doc-meta\">Author name · July 2026</p>\n</header>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "4f28193007b77a2d088d268a8b0325da",
+          "name": "title-block",
+          "description": "Document opening with title, subtitle and a meta line (author, date). Use once at the very top.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<header class=\"pap-title-block\">\n  <h1>Document title</h1>\n  <p class=\"pap-subtitle\">A one-line subtitle that frames the document</p>\n  <p class=\"pap-doc-meta\">Author name · July 2026</p>\n</header>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "4f28193007b77a2d088d268a8b0325da",
+          "name": "title-block",
+          "description": "Document opening with title, subtitle and a meta line (author, date). Use once at the very top.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<header class=\"pap-title-block\">\n  <h1>Document title</h1>\n  <p class=\"pap-subtitle\">A one-line subtitle that frames the document</p>\n  <p class=\"pap-doc-meta\">Author name · July 2026</p>\n</header>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "4f28193007b77a2d088d268a8b0325da",
+          "name": "title-block",
+          "description": "Document opening with title, subtitle and a meta line (author, date). Use once at the very top.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<header class=\"pap-title-block\">\n  <h1>Document title</h1>\n  <p class=\"pap-subtitle\">A one-line subtitle that frames the document</p>\n  <p class=\"pap-doc-meta\">Author name · July 2026</p>\n</header>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "4f28193007b77a2d088d268a8b0325da",
+          "name": "title-block",
+          "description": "Document opening with title, subtitle and a meta line (author, date). Use once at the very top.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<header class=\"pap-title-block\">\n  <h1>Document title</h1>\n  <p class=\"pap-subtitle\">A one-line subtitle that frames the document</p>\n  <p class=\"pap-doc-meta\">Author name · July 2026</p>\n</header>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "4f28193007b77a2d088d268a8b0325da",
+          "name": "title-block",
+          "description": "Document opening with title, subtitle and a meta line (author, date). Use once at the very top.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<header class=\"pap-title-block\">\n  <h1>Document title</h1>\n  <p class=\"pap-subtitle\">A one-line subtitle that frames the document</p>\n  <p class=\"pap-doc-meta\">Author name · July 2026</p>\n</header>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "578db0d2b79e12a29022e8b593e51c46",
+      "label": "info-box",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "578db0d2b79e12a29022e8b593e51c46",
+          "name": "info-box",
+          "description": "Highlighted callout for notes and important information. Variants by class on the aside: pap-info (default, blue), pap-warning (amber), pap-success (green).",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<aside class=\"pap-info-box pap-info\">\n  <p class=\"pap-info-box-title\">Note</p>\n  <p>The important information goes here, in one or two sentences.</p>\n</aside>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "578db0d2b79e12a29022e8b593e51c46",
+          "name": "info-box",
+          "description": "Highlighted callout for notes and important information. Variants by class on the aside: pap-info (default, blue), pap-warning (amber), pap-success (green).",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<aside class=\"pap-info-box pap-info\">\n  <p class=\"pap-info-box-title\">Note</p>\n  <p>The important information goes here, in one or two sentences.</p>\n</aside>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "578db0d2b79e12a29022e8b593e51c46",
+          "name": "info-box",
+          "description": "Highlighted callout for notes and important information. Variants by class on the aside: pap-info (default, blue), pap-warning (amber), pap-success (green).",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<aside class=\"pap-info-box pap-info\">\n  <p class=\"pap-info-box-title\">Note</p>\n  <p>The important information goes here, in one or two sentences.</p>\n</aside>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "578db0d2b79e12a29022e8b593e51c46",
+          "name": "info-box",
+          "description": "Highlighted callout for notes and important information. Variants by class on the aside: pap-info (default, blue), pap-warning (amber), pap-success (green).",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<aside class=\"pap-info-box pap-info\">\n  <p class=\"pap-info-box-title\">Note</p>\n  <p>The important information goes here, in one or two sentences.</p>\n</aside>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "578db0d2b79e12a29022e8b593e51c46",
+          "name": "info-box",
+          "description": "Highlighted callout for notes and important information. Variants by class on the aside: pap-info (default, blue), pap-warning (amber), pap-success (green).",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<aside class=\"pap-info-box pap-info\">\n  <p class=\"pap-info-box-title\">Note</p>\n  <p>The important information goes here, in one or two sentences.</p>\n</aside>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "578db0d2b79e12a29022e8b593e51c46",
+          "name": "info-box",
+          "description": "Highlighted callout for notes and important information. Variants by class on the aside: pap-info (default, blue), pap-warning (amber), pap-success (green).",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<aside class=\"pap-info-box pap-info\">\n  <p class=\"pap-info-box-title\">Note</p>\n  <p>The important information goes here, in one or two sentences.</p>\n</aside>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "578db0d2b79e12a29022e8b593e51c46",
+          "name": "info-box",
+          "description": "Highlighted callout for notes and important information. Variants by class on the aside: pap-info (default, blue), pap-warning (amber), pap-success (green).",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<aside class=\"pap-info-box pap-info\">\n  <p class=\"pap-info-box-title\">Note</p>\n  <p>The important information goes here, in one or two sentences.</p>\n</aside>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "583b2c3cc7986cee6c8d04564dba93ec",
+      "label": "figure",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "583b2c3cc7986cee6c8d04564dba93ec",
+          "name": "figure",
+          "description": "Image with a styled caption below it.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<figure class=\"pap-figure\">\n  <img src=\"image.png\" alt=\"Describe the image for readers who cannot see it\">\n  <figcaption>A caption that explains what the image shows</figcaption>\n</figure>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "583b2c3cc7986cee6c8d04564dba93ec",
+          "name": "figure",
+          "description": "Image with a styled caption below it.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<figure class=\"pap-figure\">\n  <img src=\"image.png\" alt=\"Describe the image for readers who cannot see it\">\n  <figcaption>A caption that explains what the image shows</figcaption>\n</figure>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "583b2c3cc7986cee6c8d04564dba93ec",
+          "name": "figure",
+          "description": "Image with a styled caption below it.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<figure class=\"pap-figure\">\n  <img src=\"image.png\" alt=\"Describe the image for readers who cannot see it\">\n  <figcaption>A caption that explains what the image shows</figcaption>\n</figure>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "583b2c3cc7986cee6c8d04564dba93ec",
+          "name": "figure",
+          "description": "Image with a styled caption below it.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<figure class=\"pap-figure\">\n  <img src=\"image.png\" alt=\"Describe the image for readers who cannot see it\">\n  <figcaption>A caption that explains what the image shows</figcaption>\n</figure>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "583b2c3cc7986cee6c8d04564dba93ec",
+          "name": "figure",
+          "description": "Image with a styled caption below it.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<figure class=\"pap-figure\">\n  <img src=\"image.png\" alt=\"Describe the image for readers who cannot see it\">\n  <figcaption>A caption that explains what the image shows</figcaption>\n</figure>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "583b2c3cc7986cee6c8d04564dba93ec",
+          "name": "figure",
+          "description": "Image with a styled caption below it.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<figure class=\"pap-figure\">\n  <img src=\"image.png\" alt=\"Describe the image for readers who cannot see it\">\n  <figcaption>A caption that explains what the image shows</figcaption>\n</figure>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "583b2c3cc7986cee6c8d04564dba93ec",
+          "name": "figure",
+          "description": "Image with a styled caption below it.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<figure class=\"pap-figure\">\n  <img src=\"image.png\" alt=\"Describe the image for readers who cannot see it\">\n  <figcaption>A caption that explains what the image shows</figcaption>\n</figure>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "5bcdb7e1b72c97849c22a8fea8703c2c",
+      "label": "pull-quote",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "5bcdb7e1b72c97849c22a8fea8703c2c",
+          "name": "pull-quote",
+          "description": "Large standout quotation with attribution, for emphasizing a key sentence.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<blockquote class=\"pap-pull-quote\">\n  <p>The quotation itself — kept short and strong.</p>\n  <footer>— Name of the source</footer>\n</blockquote>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "5bcdb7e1b72c97849c22a8fea8703c2c",
+          "name": "pull-quote",
+          "description": "Large standout quotation with attribution, for emphasizing a key sentence.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<blockquote class=\"pap-pull-quote\">\n  <p>The quotation itself — kept short and strong.</p>\n  <footer>— Name of the source</footer>\n</blockquote>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "5bcdb7e1b72c97849c22a8fea8703c2c",
+          "name": "pull-quote",
+          "description": "Large standout quotation with attribution, for emphasizing a key sentence.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<blockquote class=\"pap-pull-quote\">\n  <p>The quotation itself — kept short and strong.</p>\n  <footer>— Name of the source</footer>\n</blockquote>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "5bcdb7e1b72c97849c22a8fea8703c2c",
+          "name": "pull-quote",
+          "description": "Large standout quotation with attribution, for emphasizing a key sentence.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<blockquote class=\"pap-pull-quote\">\n  <p>The quotation itself — kept short and strong.</p>\n  <footer>— Name of the source</footer>\n</blockquote>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "5bcdb7e1b72c97849c22a8fea8703c2c",
+          "name": "pull-quote",
+          "description": "Large standout quotation with attribution, for emphasizing a key sentence.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<blockquote class=\"pap-pull-quote\">\n  <p>The quotation itself — kept short and strong.</p>\n  <footer>— Name of the source</footer>\n</blockquote>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "5bcdb7e1b72c97849c22a8fea8703c2c",
+          "name": "pull-quote",
+          "description": "Large standout quotation with attribution, for emphasizing a key sentence.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<blockquote class=\"pap-pull-quote\">\n  <p>The quotation itself — kept short and strong.</p>\n  <footer>— Name of the source</footer>\n</blockquote>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "5bcdb7e1b72c97849c22a8fea8703c2c",
+          "name": "pull-quote",
+          "description": "Large standout quotation with attribution, for emphasizing a key sentence.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<blockquote class=\"pap-pull-quote\">\n  <p>The quotation itself — kept short and strong.</p>\n  <footer>— Name of the source</footer>\n</blockquote>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "d6e6da8659fb590e4754c6ced89688b2",
+      "label": "checklist",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "d6e6da8659fb590e4754c6ced89688b2",
+          "name": "checklist",
+          "description": "Task list with square markers; add class=\"done\" to a li to show it checked off.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<ul class=\"pap-checklist\" data-pap-state-key=\"checklist\">\n  <li><label><input type=\"checkbox\"> An open item</label></li>\n  <li><label><input type=\"checkbox\"> Another open item</label></li>\n  <li><label><input type=\"checkbox\"> A third item</label></li>\n</ul>\n<script>\n(function () {\n  \"use strict\";\n  // What the reader ticks is part of the document (REQ-PAP-174): it is saved\n  // into the document itself, so it is still ticked when the document is\n  // reopened, and it travels with the document when it is sent.\n  //\n  function saved() {\n    return papyrus.state.get();\n  }\n  function store(path, value) {\n    return papyrus.state.set(path, value);\n  }\n  function start() {\n    document.querySelectorAll(\".pap-checklist[data-pap-state-key]:not([data-pap-init])\").forEach(function (list) {\n      list.setAttribute(\"data-pap-init\", \"1\");\n      var key = list.dataset.papStateKey || \"checklist\";\n      var boxes = Array.prototype.slice.call(list.querySelectorAll('input[type=\"checkbox\"]'));\n      var ticked = saved()[key];\n      if (!Array.isArray(ticked)) { ticked = []; }\n      boxes.forEach(function (box, i) { box.checked = !!ticked[i]; });\n      list.addEventListener(\"change\", function (event) {\n        if (!event.target || event.target.type !== \"checkbox\") { return; }\n        store(key, boxes.map(function (box) { return box.checked; })).then(function (result) {\n          // Never leave a tick looking saved when it was refused.\n          list.toggleAttribute(\"data-pap-unsaved\", !(result && result.saved));\n        });\n      });\n    });\n  }\n  if (document.readyState === \"loading\") {\n    document.addEventListener(\"DOMContentLoaded\", start);\n  } else {\n    start();\n  }\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "d6e6da8659fb590e4754c6ced89688b2",
+          "name": "checklist",
+          "description": "Task list with square markers; add class=\"done\" to a li to show it checked off.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<ul class=\"pap-checklist\" data-pap-state-key=\"checklist\">\n  <li><label><input type=\"checkbox\"> An open item</label></li>\n  <li><label><input type=\"checkbox\"> Another open item</label></li>\n  <li><label><input type=\"checkbox\"> A third item</label></li>\n</ul>\n<script>\n(function () {\n  \"use strict\";\n  // What the reader ticks is part of the document (REQ-PAP-174): it is saved\n  // into the document itself, so it is still ticked when the document is\n  // reopened, and it travels with the document when it is sent.\n  //\n  function saved() {\n    return papyrus.state.get();\n  }\n  function store(path, value) {\n    return papyrus.state.set(path, value);\n  }\n  function start() {\n    document.querySelectorAll(\".pap-checklist[data-pap-state-key]:not([data-pap-init])\").forEach(function (list) {\n      list.setAttribute(\"data-pap-init\", \"1\");\n      var key = list.dataset.papStateKey || \"checklist\";\n      var boxes = Array.prototype.slice.call(list.querySelectorAll('input[type=\"checkbox\"]'));\n      var ticked = saved()[key];\n      if (!Array.isArray(ticked)) { ticked = []; }\n      boxes.forEach(function (box, i) { box.checked = !!ticked[i]; });\n      list.addEventListener(\"change\", function (event) {\n        if (!event.target || event.target.type !== \"checkbox\") { return; }\n        store(key, boxes.map(function (box) { return box.checked; })).then(function (result) {\n          // Never leave a tick looking saved when it was refused.\n          list.toggleAttribute(\"data-pap-unsaved\", !(result && result.saved));\n        });\n      });\n    });\n  }\n  if (document.readyState === \"loading\") {\n    document.addEventListener(\"DOMContentLoaded\", start);\n  } else {\n    start();\n  }\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "d6e6da8659fb590e4754c6ced89688b2",
+          "name": "checklist",
+          "description": "Task list with square markers; add class=\"done\" to a li to show it checked off.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<ul class=\"pap-checklist\" data-pap-state-key=\"checklist\">\n  <li><label><input type=\"checkbox\"> An open item</label></li>\n  <li><label><input type=\"checkbox\"> Another open item</label></li>\n  <li><label><input type=\"checkbox\"> A third item</label></li>\n</ul>\n<script>\n(function () {\n  \"use strict\";\n  // What the reader ticks is part of the document (REQ-PAP-174): it is saved\n  // into the document itself, so it is still ticked when the document is\n  // reopened, and it travels with the document when it is sent.\n  //\n  function saved() {\n    return papyrus.state.get();\n  }\n  function store(path, value) {\n    return papyrus.state.set(path, value);\n  }\n  function start() {\n    document.querySelectorAll(\".pap-checklist[data-pap-state-key]:not([data-pap-init])\").forEach(function (list) {\n      list.setAttribute(\"data-pap-init\", \"1\");\n      var key = list.dataset.papStateKey || \"checklist\";\n      var boxes = Array.prototype.slice.call(list.querySelectorAll('input[type=\"checkbox\"]'));\n      var ticked = saved()[key];\n      if (!Array.isArray(ticked)) { ticked = []; }\n      boxes.forEach(function (box, i) { box.checked = !!ticked[i]; });\n      list.addEventListener(\"change\", function (event) {\n        if (!event.target || event.target.type !== \"checkbox\") { return; }\n        store(key, boxes.map(function (box) { return box.checked; })).then(function (result) {\n          // Never leave a tick looking saved when it was refused.\n          list.toggleAttribute(\"data-pap-unsaved\", !(result && result.saved));\n        });\n      });\n    });\n  }\n  if (document.readyState === \"loading\") {\n    document.addEventListener(\"DOMContentLoaded\", start);\n  } else {\n    start();\n  }\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "d6e6da8659fb590e4754c6ced89688b2",
+          "name": "checklist",
+          "description": "Task list with square markers; add class=\"done\" to a li to show it checked off.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<ul class=\"pap-checklist\" data-pap-state-key=\"checklist\">\n  <li><label><input type=\"checkbox\"> An open item</label></li>\n  <li><label><input type=\"checkbox\"> Another open item</label></li>\n  <li><label><input type=\"checkbox\"> A third item</label></li>\n</ul>\n<script>\n(function () {\n  \"use strict\";\n  // What the reader ticks is part of the document (REQ-PAP-174): it is saved\n  // into the document itself, so it is still ticked when the document is\n  // reopened, and it travels with the document when it is sent.\n  //\n  function saved() {\n    return papyrus.state.get();\n  }\n  function store(path, value) {\n    return papyrus.state.set(path, value);\n  }\n  function start() {\n    document.querySelectorAll(\".pap-checklist[data-pap-state-key]:not([data-pap-init])\").forEach(function (list) {\n      list.setAttribute(\"data-pap-init\", \"1\");\n      var key = list.dataset.papStateKey || \"checklist\";\n      var boxes = Array.prototype.slice.call(list.querySelectorAll('input[type=\"checkbox\"]'));\n      var ticked = saved()[key];\n      if (!Array.isArray(ticked)) { ticked = []; }\n      boxes.forEach(function (box, i) { box.checked = !!ticked[i]; });\n      list.addEventListener(\"change\", function (event) {\n        if (!event.target || event.target.type !== \"checkbox\") { return; }\n        store(key, boxes.map(function (box) { return box.checked; })).then(function (result) {\n          // Never leave a tick looking saved when it was refused.\n          list.toggleAttribute(\"data-pap-unsaved\", !(result && result.saved));\n        });\n      });\n    });\n  }\n  if (document.readyState === \"loading\") {\n    document.addEventListener(\"DOMContentLoaded\", start);\n  } else {\n    start();\n  }\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "d6e6da8659fb590e4754c6ced89688b2",
+          "name": "checklist",
+          "description": "Task list with square markers; add class=\"done\" to a li to show it checked off.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<ul class=\"pap-checklist\" data-pap-state-key=\"checklist\">\n  <li><label><input type=\"checkbox\"> An open item</label></li>\n  <li><label><input type=\"checkbox\"> Another open item</label></li>\n  <li><label><input type=\"checkbox\"> A third item</label></li>\n</ul>\n<script>\n(function () {\n  \"use strict\";\n  // What the reader ticks is part of the document (REQ-PAP-174): it is saved\n  // into the document itself, so it is still ticked when the document is\n  // reopened, and it travels with the document when it is sent.\n  //\n  function saved() {\n    return papyrus.state.get();\n  }\n  function store(path, value) {\n    return papyrus.state.set(path, value);\n  }\n  function start() {\n    document.querySelectorAll(\".pap-checklist[data-pap-state-key]:not([data-pap-init])\").forEach(function (list) {\n      list.setAttribute(\"data-pap-init\", \"1\");\n      var key = list.dataset.papStateKey || \"checklist\";\n      var boxes = Array.prototype.slice.call(list.querySelectorAll('input[type=\"checkbox\"]'));\n      var ticked = saved()[key];\n      if (!Array.isArray(ticked)) { ticked = []; }\n      boxes.forEach(function (box, i) { box.checked = !!ticked[i]; });\n      list.addEventListener(\"change\", function (event) {\n        if (!event.target || event.target.type !== \"checkbox\") { return; }\n        store(key, boxes.map(function (box) { return box.checked; })).then(function (result) {\n          // Never leave a tick looking saved when it was refused.\n          list.toggleAttribute(\"data-pap-unsaved\", !(result && result.saved));\n        });\n      });\n    });\n  }\n  if (document.readyState === \"loading\") {\n    document.addEventListener(\"DOMContentLoaded\", start);\n  } else {\n    start();\n  }\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "d6e6da8659fb590e4754c6ced89688b2",
+          "name": "checklist",
+          "description": "Task list with square markers; add class=\"done\" to a li to show it checked off.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<ul class=\"pap-checklist\" data-pap-state-key=\"checklist\">\n  <li><label><input type=\"checkbox\"> An open item</label></li>\n  <li><label><input type=\"checkbox\"> Another open item</label></li>\n  <li><label><input type=\"checkbox\"> A third item</label></li>\n</ul>\n<script>\n(function () {\n  \"use strict\";\n  // What the reader ticks is part of the document (REQ-PAP-174): it is saved\n  // into the document itself, so it is still ticked when the document is\n  // reopened, and it travels with the document when it is sent.\n  //\n  function saved() {\n    return papyrus.state.get();\n  }\n  function store(path, value) {\n    return papyrus.state.set(path, value);\n  }\n  function start() {\n    document.querySelectorAll(\".pap-checklist[data-pap-state-key]:not([data-pap-init])\").forEach(function (list) {\n      list.setAttribute(\"data-pap-init\", \"1\");\n      var key = list.dataset.papStateKey || \"checklist\";\n      var boxes = Array.prototype.slice.call(list.querySelectorAll('input[type=\"checkbox\"]'));\n      var ticked = saved()[key];\n      if (!Array.isArray(ticked)) { ticked = []; }\n      boxes.forEach(function (box, i) { box.checked = !!ticked[i]; });\n      list.addEventListener(\"change\", function (event) {\n        if (!event.target || event.target.type !== \"checkbox\") { return; }\n        store(key, boxes.map(function (box) { return box.checked; })).then(function (result) {\n          // Never leave a tick looking saved when it was refused.\n          list.toggleAttribute(\"data-pap-unsaved\", !(result && result.saved));\n        });\n      });\n    });\n  }\n  if (document.readyState === \"loading\") {\n    document.addEventListener(\"DOMContentLoaded\", start);\n  } else {\n    start();\n  }\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "d6e6da8659fb590e4754c6ced89688b2",
+          "name": "checklist",
+          "description": "Task list with square markers; add class=\"done\" to a li to show it checked off.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<ul class=\"pap-checklist\" data-pap-state-key=\"checklist\">\n  <li><label><input type=\"checkbox\"> An open item</label></li>\n  <li><label><input type=\"checkbox\"> Another open item</label></li>\n  <li><label><input type=\"checkbox\"> A third item</label></li>\n</ul>\n<script>\n(function () {\n  \"use strict\";\n  // What the reader ticks is part of the document (REQ-PAP-174): it is saved\n  // into the document itself, so it is still ticked when the document is\n  // reopened, and it travels with the document when it is sent.\n  //\n  function saved() {\n    return papyrus.state.get();\n  }\n  function store(path, value) {\n    return papyrus.state.set(path, value);\n  }\n  function start() {\n    document.querySelectorAll(\".pap-checklist[data-pap-state-key]:not([data-pap-init])\").forEach(function (list) {\n      list.setAttribute(\"data-pap-init\", \"1\");\n      var key = list.dataset.papStateKey || \"checklist\";\n      var boxes = Array.prototype.slice.call(list.querySelectorAll('input[type=\"checkbox\"]'));\n      var ticked = saved()[key];\n      if (!Array.isArray(ticked)) { ticked = []; }\n      boxes.forEach(function (box, i) { box.checked = !!ticked[i]; });\n      list.addEventListener(\"change\", function (event) {\n        if (!event.target || event.target.type !== \"checkbox\") { return; }\n        store(key, boxes.map(function (box) { return box.checked; })).then(function (result) {\n          // Never leave a tick looking saved when it was refused.\n          list.toggleAttribute(\"data-pap-unsaved\", !(result && result.saved));\n        });\n      });\n    });\n  }\n  if (document.readyState === \"loading\") {\n    document.addEventListener(\"DOMContentLoaded\", start);\n  } else {\n    start();\n  }\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "9fd06ae0ec8ea2d75c3512887ef5559d",
+      "label": "data-table",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "9fd06ae0ec8ea2d75c3512887ef5559d",
+          "name": "data-table",
+          "description": "Accessible, responsive data table in a scrollable wrapper with caption, column headers, zebra striping, numeric alignment, and total footer.",
+          "revision": 3,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Project budget · Q4\" data-papyrus-component=\"data-table\">\n  <table class=\"pap-data-table\">\n    <caption>Project budget · Q4</caption>\n    <thead>\n      <tr>\n        <th scope=\"col\">Initiative</th>\n        <th scope=\"col\">Team</th>\n        <th scope=\"col\" class=\"pap-table-number\">Progress</th>\n        <th scope=\"col\" class=\"pap-table-number\">Budget</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr>\n        <td>Field research</td>\n        <td>Research</td>\n        <td class=\"pap-table-number\">68%</td>\n        <td class=\"pap-table-number\">€12,400</td>\n      </tr>\n      <tr>\n        <td>Prototype</td>\n        <td>Design</td>\n        <td class=\"pap-table-number\">85%</td>\n        <td class=\"pap-table-number\">€8,600</td>\n      </tr>\n      <tr>\n        <td>Accessibility audit</td>\n        <td>Quality</td>\n        <td class=\"pap-table-number\">42%</td>\n        <td class=\"pap-table-number\">€4,200</td>\n      </tr>\n      <tr>\n        <td>Launch preparation</td>\n        <td>Delivery</td>\n        <td class=\"pap-table-number\">15%</td>\n        <td class=\"pap-table-number\">€6,800</td>\n      </tr>\n    </tbody>\n    <tfoot>\n      <tr>\n        <td colspan=\"3\">Total planned</td>\n        <td class=\"pap-table-number\">€32,000</td>\n      </tr>\n    </tfoot>\n  </table>\n</div>",
+            "css": ".pap-table-wrap {\n  overflow-x: auto;\n  margin: 1.8rem 0;\n  border: 1px solid #e1e5eb;\n  border-radius: 4px;\n  background: #ffffff;\n}\n.pap-table-wrap:focus-visible {\n  outline: 2px solid #365d7e;\n  outline-offset: 2px;\n}\n.pap-data-table {\n  width: 100%;\n  border-collapse: collapse;\n  text-align: left;\n  font-size: 0.95em;\n  line-height: 1.5;\n  color: #28303b;\n}\n.pap-data-table caption {\n  text-align: left;\n  font-weight: 600;\n  font-size: 1.1em;\n  padding: 0.85rem 1.1rem 0.5rem;\n  color: #11161d;\n  letter-spacing: -0.01em;\n}\n.pap-data-table th,\n.pap-data-table td {\n  padding: 0.85rem 1.1rem;\n  border-bottom: 1px solid #e1e5eb;\n}\n.pap-data-table thead th {\n  background: #f1f3f6;\n  color: #11161d;\n  font-weight: 600;\n  font-size: 0.8em;\n  text-transform: uppercase;\n  letter-spacing: 0.05em;\n  border-bottom: 1px solid #d0d6de;\n}\n.pap-data-table tbody tr:nth-child(even) {\n  background: #f9fafb;\n}\n.pap-data-table tbody tr:hover {\n  background: #f1f3f6;\n}\n.pap-data-table .pap-table-number {\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n}\n.pap-data-table tfoot td {\n  background: #f1f3f6;\n  color: #11161d;\n  font-weight: 600;\n  border-top: 1px solid #d0d6de;\n  border-bottom: 2px solid #365d7e;\n  padding: 0.85rem 1.1rem;\n}\n@media (prefers-color-scheme: dark) {\n  .pap-table-wrap {\n    border-color: #222933;\n    background: #161b22;\n  }\n  .pap-table-wrap:focus-visible {\n    outline-color: #78a3c8;\n  }\n  .pap-data-table {\n    color: #e3e7ec;\n  }\n  .pap-data-table caption {\n    color: #ffffff;\n  }\n  .pap-data-table th,\n  .pap-data-table td {\n    border-bottom-color: #222933;\n  }\n  .pap-data-table thead th {\n    background: #1c232c;\n    color: #ffffff;\n    border-bottom-color: #2d3744;\n  }\n  .pap-data-table tbody tr:nth-child(even) {\n    background: #181e26;\n  }\n  .pap-data-table tbody tr:hover {\n    background: #202732;\n  }\n  .pap-data-table tfoot td {\n    background: #1c232c;\n    color: #ffffff;\n    border-top-color: #2d3744;\n    border-bottom-color: #78a3c8;\n  }\n}",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "9fd06ae0ec8ea2d75c3512887ef5559d",
+          "name": "data-table",
+          "description": "Accessible, responsive data table in a scrollable wrapper with caption, column headers, zebra striping, numeric alignment, and total footer.",
+          "revision": 3,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Project budget · Q4\" data-papyrus-component=\"data-table\">\n  <table class=\"pap-data-table\">\n    <caption>Project budget · Q4</caption>\n    <thead>\n      <tr>\n        <th scope=\"col\">Initiative</th>\n        <th scope=\"col\">Team</th>\n        <th scope=\"col\" class=\"pap-table-number\">Progress</th>\n        <th scope=\"col\" class=\"pap-table-number\">Budget</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr>\n        <td>Field research</td>\n        <td>Research</td>\n        <td class=\"pap-table-number\">68%</td>\n        <td class=\"pap-table-number\">€12,400</td>\n      </tr>\n      <tr>\n        <td>Prototype</td>\n        <td>Design</td>\n        <td class=\"pap-table-number\">85%</td>\n        <td class=\"pap-table-number\">€8,600</td>\n      </tr>\n      <tr>\n        <td>Accessibility audit</td>\n        <td>Quality</td>\n        <td class=\"pap-table-number\">42%</td>\n        <td class=\"pap-table-number\">€4,200</td>\n      </tr>\n      <tr>\n        <td>Launch preparation</td>\n        <td>Delivery</td>\n        <td class=\"pap-table-number\">15%</td>\n        <td class=\"pap-table-number\">€6,800</td>\n      </tr>\n    </tbody>\n    <tfoot>\n      <tr>\n        <td colspan=\"3\">Total planned</td>\n        <td class=\"pap-table-number\">€32,000</td>\n      </tr>\n    </tfoot>\n  </table>\n</div>",
+            "css": ".pap-table-wrap {\n  overflow-x: auto;\n  margin: 1.8rem 0;\n  border: 1px solid #ddd3bf;\n  border-radius: 6px;\n  background: #ffffff;\n  box-shadow: 0 3px 12px rgba(13, 23, 40, 0.04);\n}\n.pap-table-wrap:focus-visible {\n  outline: 2px solid #ab8336;\n  outline-offset: 2px;\n}\n.pap-data-table {\n  width: 100%;\n  border-collapse: collapse;\n  text-align: left;\n  font-size: 0.95em;\n  line-height: 1.55;\n  color: #0d1728;\n  font-family: var(--pap-font-body);\n}\n.pap-data-table caption {\n  text-align: left;\n  font-family: var(--pap-font-head);\n  font-weight: 700;\n  font-size: 1.15em;\n  padding: 0.75rem 1rem 0.5rem;\n  color: #060b14;\n  letter-spacing: 0.01em;\n}\n.pap-data-table th,\n.pap-data-table td {\n  padding: 0.75rem 1rem;\n  border-bottom: 1px solid #e7ddc8;\n}\n.pap-data-table thead th {\n  background: #0d1728;\n  color: #f2d68f;\n  font-family: var(--pap-font-head);\n  font-weight: 700;\n  font-size: 0.85em;\n  text-transform: uppercase;\n  letter-spacing: 0.07em;\n  border-bottom: 2px solid #ab8336;\n}\n.pap-data-table tbody tr:nth-child(even) {\n  background: #faf6ee;\n}\n.pap-data-table tbody tr:hover {\n  background: #f3ecd9;\n}\n.pap-data-table .pap-table-number {\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n}\n.pap-data-table tfoot td {\n  background: #0d1728;\n  color: #deb556;\n  font-weight: 700;\n  border-top: 2px solid #ab8336;\n  border-bottom: 2px solid #0b6848;\n  padding: 0.85rem 1rem;\n}\n@media (prefers-color-scheme: dark) {\n  .pap-table-wrap {\n    border-color: #212c40;\n    background: #0f1726;\n  }\n  .pap-table-wrap:focus-visible {\n    outline-color: #deb556;\n  }\n  .pap-data-table {\n    color: #f4efe6;\n  }\n  .pap-data-table caption {\n    color: #deb556;\n  }\n  .pap-data-table th,\n  .pap-data-table td {\n    border-bottom-color: #1e283a;\n  }\n  .pap-data-table thead th {\n    background: #0a111c;\n    color: #deb556;\n    border-bottom-color: #deb556;\n  }\n  .pap-data-table tbody tr:nth-child(even) {\n    background: #121a2a;\n  }\n  .pap-data-table tbody tr:hover {\n    background: #182236;\n  }\n  .pap-data-table tfoot td {\n    background: #0a111c;\n    color: #deb556;\n    border-top-color: #deb556;\n    border-bottom-color: #10b981;\n  }\n}",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "9fd06ae0ec8ea2d75c3512887ef5559d",
+          "name": "data-table",
+          "description": "Accessible, responsive data table in a scrollable wrapper with caption, column headers, zebra striping, numeric alignment, and total footer.",
+          "revision": 3,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Project budget · Q4\" data-papyrus-component=\"data-table\">\n  <table class=\"pap-data-table\">\n    <caption>Project budget · Q4</caption>\n    <thead>\n      <tr>\n        <th scope=\"col\">Initiative</th>\n        <th scope=\"col\">Team</th>\n        <th scope=\"col\" class=\"pap-table-number\">Progress</th>\n        <th scope=\"col\" class=\"pap-table-number\">Budget</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr>\n        <td>Field research</td>\n        <td>Research</td>\n        <td class=\"pap-table-number\">68%</td>\n        <td class=\"pap-table-number\">€12,400</td>\n      </tr>\n      <tr>\n        <td>Prototype</td>\n        <td>Design</td>\n        <td class=\"pap-table-number\">85%</td>\n        <td class=\"pap-table-number\">€8,600</td>\n      </tr>\n      <tr>\n        <td>Accessibility audit</td>\n        <td>Quality</td>\n        <td class=\"pap-table-number\">42%</td>\n        <td class=\"pap-table-number\">€4,200</td>\n      </tr>\n      <tr>\n        <td>Launch preparation</td>\n        <td>Delivery</td>\n        <td class=\"pap-table-number\">15%</td>\n        <td class=\"pap-table-number\">€6,800</td>\n      </tr>\n    </tbody>\n    <tfoot>\n      <tr>\n        <td colspan=\"3\">Total planned</td>\n        <td class=\"pap-table-number\">€32,000</td>\n      </tr>\n    </tfoot>\n  </table>\n</div>",
+            "css": ".pap-table-wrap {\n  overflow-x: auto;\n  margin: 1.8rem 0;\n  border: 1px solid #ddd5c7;\n  border-radius: 4px;\n  background: #ffffff;\n}\n.pap-table-wrap:focus-visible {\n  outline: 2px solid #c9321d;\n  outline-offset: 2px;\n}\n.pap-data-table {\n  width: 100%;\n  border-collapse: collapse;\n  text-align: left;\n  font-size: 0.95em;\n  line-height: 1.5;\n  color: #1f2022;\n}\n.pap-data-table caption {\n  text-align: left;\n  font-family: var(--pap-font-head);\n  font-weight: 700;\n  font-size: 1.15em;\n  padding: 0.75rem 1rem 0.5rem;\n  color: #111213;\n  letter-spacing: -0.01em;\n}\n.pap-data-table th,\n.pap-data-table td {\n  padding: 0.75rem 1rem;\n  border-bottom: 1px solid #e8e2d5;\n}\n.pap-data-table thead th {\n  background: #ede7da;\n  color: #111213;\n  font-family: var(--pap-font-head);\n  font-weight: 700;\n  font-size: 0.85em;\n  text-transform: uppercase;\n  letter-spacing: 0.06em;\n  border-bottom: 2px solid #c9321d;\n}\n.pap-data-table tbody tr:nth-child(even) {\n  background: #f8f5ee;\n}\n.pap-data-table tbody tr:hover {\n  background: #ede7da;\n}\n.pap-data-table .pap-table-number {\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n}\n.pap-data-table tfoot td {\n  background: #ede7da;\n  color: #731b2c;\n  font-weight: 700;\n  border-top: 2px solid #c9321d;\n  border-bottom: 2px solid #111213;\n  padding: 0.85rem 1rem;\n}\n@media (prefers-color-scheme: dark) {\n  .pap-table-wrap {\n    border-color: #3d3730;\n    background: #1d1b19;\n  }\n  .pap-table-wrap:focus-visible {\n    outline-color: #e54b35;\n  }\n  .pap-data-table {\n    color: #f2ede4;\n  }\n  .pap-data-table caption {\n    color: #faf7f0;\n  }\n  .pap-data-table th,\n  .pap-data-table td {\n    border-bottom-color: #38322c;\n  }\n  .pap-data-table thead th {\n    background: #26221f;\n    color: #faf7f0;\n    border-bottom-color: #e54b35;\n  }\n  .pap-data-table tbody tr:nth-child(even) {\n    background: #191716;\n  }\n  .pap-data-table tbody tr:hover {\n    background: #26221f;\n  }\n  .pap-data-table tfoot td {\n    background: #26221f;\n    color: #e54b35;\n    border-top-color: #e54b35;\n    border-bottom-color: #faf7f0;\n  }\n}",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "9fd06ae0ec8ea2d75c3512887ef5559d",
+          "name": "data-table",
+          "description": "Accessible, responsive data table in a scrollable wrapper with caption, column headers, zebra striping, numeric alignment, and total footer.",
+          "revision": 3,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Project budget · Q4\" data-papyrus-component=\"data-table\">\n  <table class=\"pap-data-table\">\n    <caption>Project budget · Q4</caption>\n    <thead>\n      <tr>\n        <th scope=\"col\">Initiative</th>\n        <th scope=\"col\">Team</th>\n        <th scope=\"col\" class=\"pap-table-number\">Progress</th>\n        <th scope=\"col\" class=\"pap-table-number\">Budget</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr>\n        <td>Field research</td>\n        <td>Research</td>\n        <td class=\"pap-table-number\">68%</td>\n        <td class=\"pap-table-number\">€12,400</td>\n      </tr>\n      <tr>\n        <td>Prototype</td>\n        <td>Design</td>\n        <td class=\"pap-table-number\">85%</td>\n        <td class=\"pap-table-number\">€8,600</td>\n      </tr>\n      <tr>\n        <td>Accessibility audit</td>\n        <td>Quality</td>\n        <td class=\"pap-table-number\">42%</td>\n        <td class=\"pap-table-number\">€4,200</td>\n      </tr>\n      <tr>\n        <td>Launch preparation</td>\n        <td>Delivery</td>\n        <td class=\"pap-table-number\">15%</td>\n        <td class=\"pap-table-number\">€6,800</td>\n      </tr>\n    </tbody>\n    <tfoot>\n      <tr>\n        <td colspan=\"3\">Total planned</td>\n        <td class=\"pap-table-number\">€32,000</td>\n      </tr>\n    </tfoot>\n  </table>\n</div>",
+            "css": ".pap-table-wrap {\n  overflow-x: auto;\n  margin: 1.8rem 0;\n  border: 1px solid #cec2f2;\n  border-radius: 8px;\n  background: linear-gradient(145deg, #ffffff 0%, #f7f5ff 100%);\n  box-shadow: 0 2px 14px rgba(124, 58, 237, 0.08);\n}\n.pap-table-wrap:focus-visible {\n  outline: 2px solid #06b6d4;\n  outline-offset: 2px;\n}\n.pap-data-table {\n  width: 100%;\n  border-collapse: collapse;\n  text-align: left;\n  font-size: 0.95em;\n  line-height: 1.55;\n  color: #120e2e;\n  font-family: var(--pap-font-body);\n}\n.pap-data-table caption {\n  text-align: left;\n  font-family: var(--pap-font-head);\n  font-weight: 700;\n  font-size: 1.15em;\n  padding: 0.75rem 1rem 0.5rem;\n  color: #220f55;\n  letter-spacing: -0.01em;\n}\n.pap-data-table th,\n.pap-data-table td {\n  padding: 0.75rem 1rem;\n  border-bottom: 1px solid #e2daf7;\n}\n.pap-data-table thead th {\n  background: linear-gradient(90deg, #31136b 0%, #1e1b4b 50%, #0c2340 100%);\n  color: #ffffff;\n  font-family: var(--pap-font-head);\n  font-weight: 700;\n  font-size: 0.85em;\n  text-transform: uppercase;\n  letter-spacing: 0.06em;\n  border-bottom: 2px solid #7c3aed;\n}\n.pap-data-table thead th.pap-table-number {\n  color: #22d3ee;\n}\n.pap-data-table tbody tr:nth-child(even) {\n  background: #f4f0fd;\n}\n.pap-data-table tbody tr:hover {\n  background: #ebe3fc;\n}\n.pap-data-table .pap-table-number {\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n}\n.pap-data-table tfoot td {\n  background: linear-gradient(90deg, #e5ddfc 0%, #dbeafe 100%);\n  color: #220f55;\n  font-weight: 700;\n  border-top: 2px solid #7c3aed;\n  border-bottom: 2px solid #06b6d4;\n  padding: 0.85rem 1rem;\n}\n@media (prefers-color-scheme: dark) {\n  .pap-table-wrap {\n    border-color: #291d54;\n    background: #0e0a24;\n    box-shadow: 0 0 16px rgba(124, 58, 237, 0.14);\n  }\n  .pap-table-wrap:focus-visible {\n    outline-color: #22d3ee;\n  }\n  .pap-data-table {\n    color: #e2ddfc;\n  }\n  .pap-data-table caption {\n    color: #c084fc;\n  }\n  .pap-data-table th,\n  .pap-data-table td {\n    border-bottom-color: #241a4d;\n  }\n  .pap-data-table thead th {\n    background: linear-gradient(90deg, #1e0d42 0%, #0f172a 100%);\n    color: #c084fc;\n    border-bottom-color: #a855f7;\n  }\n  .pap-data-table thead th.pap-table-number {\n    color: #22d3ee;\n  }\n  .pap-data-table tbody tr:nth-child(even) {\n    background: #120d2c;\n  }\n  .pap-data-table tbody tr:hover {\n    background: #1a133d;\n  }\n  .pap-data-table tfoot td {\n    background: #160f38;\n    color: #c084fc;\n    border-top-color: #a855f7;\n    border-bottom-color: #22d3ee;\n  }\n}",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "9fd06ae0ec8ea2d75c3512887ef5559d",
+          "name": "data-table",
+          "description": "Accessible, responsive data table in a scrollable wrapper with caption, column headers, zebra striping, numeric alignment, and total footer.",
+          "revision": 3,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Project budget · Q4\" data-papyrus-component=\"data-table\">\n  <table class=\"pap-data-table\">\n    <caption>Project budget · Q4</caption>\n    <thead>\n      <tr>\n        <th scope=\"col\">Initiative</th>\n        <th scope=\"col\">Team</th>\n        <th scope=\"col\" class=\"pap-table-number\">Progress</th>\n        <th scope=\"col\" class=\"pap-table-number\">Budget</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr>\n        <td>Field research</td>\n        <td>Research</td>\n        <td class=\"pap-table-number\">68%</td>\n        <td class=\"pap-table-number\">€12,400</td>\n      </tr>\n      <tr>\n        <td>Prototype</td>\n        <td>Design</td>\n        <td class=\"pap-table-number\">85%</td>\n        <td class=\"pap-table-number\">€8,600</td>\n      </tr>\n      <tr>\n        <td>Accessibility audit</td>\n        <td>Quality</td>\n        <td class=\"pap-table-number\">42%</td>\n        <td class=\"pap-table-number\">€4,200</td>\n      </tr>\n      <tr>\n        <td>Launch preparation</td>\n        <td>Delivery</td>\n        <td class=\"pap-table-number\">15%</td>\n        <td class=\"pap-table-number\">€6,800</td>\n      </tr>\n    </tbody>\n    <tfoot>\n      <tr>\n        <td colspan=\"3\">Total planned</td>\n        <td class=\"pap-table-number\">€32,000</td>\n      </tr>\n    </tfoot>\n  </table>\n</div>",
+            "css": ".pap-table-wrap {\n  overflow-x: auto;\n  margin: 1.8rem 0;\n  border: 1px solid #bce2dc;\n  border-radius: 6px;\n  background: #ffffff;\n}\n.pap-table-wrap:focus-visible {\n  outline: 2px solid #0d9488;\n  outline-offset: 2px;\n}\n.pap-data-table {\n  width: 100%;\n  border-collapse: collapse;\n  text-align: left;\n  font-size: 0.95em;\n  line-height: 1.5;\n  color: #0d2d2a;\n}\n.pap-data-table caption {\n  text-align: left;\n  font-weight: 700;\n  font-size: 1.1em;\n  padding: 0.75rem 1rem 0.5rem;\n  color: #062320;\n  letter-spacing: -0.01em;\n}\n.pap-data-table th,\n.pap-data-table td {\n  padding: 0.75rem 1rem;\n  border-bottom: 1px solid #ccece4;\n}\n.pap-data-table thead th {\n  background: linear-gradient(90deg, #cbf3eb 0%, #d8f0fd 100%);\n  color: #062320;\n  font-weight: 700;\n  font-size: 0.85em;\n  text-transform: uppercase;\n  letter-spacing: 0.05em;\n  border-bottom: 2px solid #0d9488;\n}\n.pap-data-table tbody tr:nth-child(even) {\n  background: #f2faf8;\n}\n.pap-data-table tbody tr:hover {\n  background: #e5f6f4;\n}\n.pap-data-table .pap-table-number {\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n}\n.pap-data-table tfoot td {\n  background: linear-gradient(90deg, #d3f5ee 0%, #ddf2fd 100%);\n  color: #062320;\n  font-weight: 700;\n  border-top: 2px solid #0d9488;\n  border-bottom: 2px solid #0284c7;\n  padding: 0.85rem 1rem;\n}\n@media (prefers-color-scheme: dark) {\n  .pap-table-wrap {\n    border-color: #163a40;\n    background: #091e21;\n  }\n  .pap-table-wrap:focus-visible {\n    outline-color: #2dd4bf;\n  }\n  .pap-data-table {\n    color: #ddf3f0;\n  }\n  .pap-data-table caption {\n    color: #5eead4;\n  }\n  .pap-data-table th,\n  .pap-data-table td {\n    border-bottom-color: #163a40;\n  }\n  .pap-data-table thead th {\n    background: linear-gradient(90deg, #0c3336 0%, #0d354b 100%);\n    color: #5eead4;\n    border-bottom-color: #2dd4bf;\n  }\n  .pap-data-table tbody tr:nth-child(even) {\n    background: #0d2428;\n  }\n  .pap-data-table tbody tr:hover {\n    background: #122e33;\n  }\n  .pap-data-table tfoot td {\n    background: #0c3336;\n    color: #5eead4;\n    border-top-color: #2dd4bf;\n    border-bottom-color: #38bdf8;\n  }\n}",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "9fd06ae0ec8ea2d75c3512887ef5559d",
+          "name": "data-table",
+          "description": "Accessible, responsive data table in a scrollable wrapper with caption, column headers, zebra striping, numeric alignment, and total footer.",
+          "revision": 4,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Project budget · Q4\" data-papyrus-component=\"data-table\">\n  <table class=\"pap-data-table\">\n    <caption>Project budget · Q4</caption>\n    <thead>\n      <tr>\n        <th scope=\"col\">Initiative</th>\n        <th scope=\"col\">Team</th>\n        <th scope=\"col\" class=\"pap-table-number\">Progress</th>\n        <th scope=\"col\" class=\"pap-table-number\">Budget</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr>\n        <td>Field research</td>\n        <td>Research</td>\n        <td class=\"pap-table-number\">68%</td>\n        <td class=\"pap-table-number\">€12,400</td>\n      </tr>\n      <tr>\n        <td>Prototype</td>\n        <td>Design</td>\n        <td class=\"pap-table-number\">85%</td>\n        <td class=\"pap-table-number\">€8,600</td>\n      </tr>\n      <tr>\n        <td>Accessibility audit</td>\n        <td>Quality</td>\n        <td class=\"pap-table-number\">42%</td>\n        <td class=\"pap-table-number\">€4,200</td>\n      </tr>\n      <tr>\n        <td>Launch preparation</td>\n        <td>Delivery</td>\n        <td class=\"pap-table-number\">15%</td>\n        <td class=\"pap-table-number\">€6,800</td>\n      </tr>\n    </tbody>\n    <tfoot>\n      <tr>\n        <td colspan=\"3\">Total planned</td>\n        <td class=\"pap-table-number\">€32,000</td>\n      </tr>\n    </tfoot>\n  </table>\n</div>",
+            "css": ".pap-table-wrap {\n  overflow-x: auto;\n  margin: 1.8rem 0;\n  border: 3px solid #000000;\n  box-shadow: 4px 4px 0px #000000;\n  border-radius: 4px;\n  background: #ffffff;\n}\n.pap-table-wrap:focus-visible {\n  outline: 3px solid #ff007f;\n  outline-offset: 3px;\n}\n.pap-data-table {\n  width: 100%;\n  border-collapse: collapse;\n  text-align: left;\n  font-size: 0.95em;\n  line-height: 1.45;\n  color: #0a090d;\n}\n.pap-data-table caption {\n  text-align: left;\n  font-family: var(--pap-font-head);\n  font-weight: 900;\n  font-size: 1.2em;\n  text-transform: uppercase;\n  letter-spacing: 0.05em;\n  padding: 0.8rem 1rem 0.5rem;\n  color: #000000;\n}\n.pap-data-table th,\n.pap-data-table td {\n  padding: 0.75rem 1rem;\n  border: 2px solid #000000;\n}\n.pap-data-table thead th {\n  background: #ffdd00;\n  color: #000000;\n  font-family: var(--pap-font-head);\n  font-weight: 900;\n  font-size: 0.9em;\n  text-transform: uppercase;\n  letter-spacing: 0.06em;\n  border-bottom: 3px solid #000000;\n}\n.pap-data-table tbody tr:nth-child(even) {\n  background: #eafaff;\n}\n.pap-data-table tbody tr:hover {\n  background: #fffae0;\n}\n.pap-data-table .pap-table-number {\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n  font-weight: 800;\n}\n.pap-data-table tfoot td {\n  background: #ff007f;\n  color: #ffffff;\n  font-weight: 900;\n  text-transform: uppercase;\n  letter-spacing: 0.04em;\n  border-top: 3px solid #000000;\n  border-bottom: 3px solid #000000;\n  padding: 0.85rem 1rem;\n}\n@media (prefers-color-scheme: dark) {\n  .pap-table-wrap {\n    border-color: #00c5ff;\n    box-shadow: 4px 4px 0px #ffdd00;\n    background: #141824;\n  }\n  .pap-table-wrap:focus-visible {\n    outline-color: #ffdd00;\n  }\n  .pap-data-table {\n    color: #fffef5;\n  }\n  .pap-data-table caption {\n    color: #ffdd00;\n  }\n  .pap-data-table th,\n  .pap-data-table td {\n    border-color: #00c5ff;\n  }\n  .pap-data-table thead th {\n    background: #ff007f;\n    color: #ffffff;\n    border-bottom-color: #00c5ff;\n  }\n  .pap-data-table tbody tr:nth-child(even) {\n    background: #1c2438;\n  }\n  .pap-data-table tbody tr:hover {\n    background: #25314d;\n  }\n  .pap-data-table tfoot td {\n    background: #00c5ff;\n    color: #000000;\n    border-top-color: #00c5ff;\n    border-bottom-color: #00c5ff;\n  }\n}",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "9fd06ae0ec8ea2d75c3512887ef5559d",
+          "name": "data-table",
+          "description": "Accessible, responsive data table in a scrollable wrapper with caption, column headers, zebra striping, numeric alignment, and total footer.",
+          "revision": 3,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Project budget · Q4\" data-papyrus-component=\"data-table\">\n  <table class=\"pap-data-table\">\n    <caption>Project budget · Q4</caption>\n    <thead>\n      <tr>\n        <th scope=\"col\">Initiative</th>\n        <th scope=\"col\">Team</th>\n        <th scope=\"col\" class=\"pap-table-number\">Progress</th>\n        <th scope=\"col\" class=\"pap-table-number\">Budget</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr>\n        <td>Field research</td>\n        <td>Research</td>\n        <td class=\"pap-table-number\">68%</td>\n        <td class=\"pap-table-number\">€12,400</td>\n      </tr>\n      <tr>\n        <td>Prototype</td>\n        <td>Design</td>\n        <td class=\"pap-table-number\">85%</td>\n        <td class=\"pap-table-number\">€8,600</td>\n      </tr>\n      <tr>\n        <td>Accessibility audit</td>\n        <td>Quality</td>\n        <td class=\"pap-table-number\">42%</td>\n        <td class=\"pap-table-number\">€4,200</td>\n      </tr>\n      <tr>\n        <td>Launch preparation</td>\n        <td>Delivery</td>\n        <td class=\"pap-table-number\">15%</td>\n        <td class=\"pap-table-number\">€6,800</td>\n      </tr>\n    </tbody>\n    <tfoot>\n      <tr>\n        <td colspan=\"3\">Total planned</td>\n        <td class=\"pap-table-number\">€32,000</td>\n      </tr>\n    </tfoot>\n  </table>\n</div>",
+            "css": ".pap-table-wrap {\n  overflow-x: auto;\n  margin: 1.8rem 0;\n  border: 1px solid #dbd1c1;\n  box-shadow: 0 1px 3px rgba(44, 34, 26, 0.04);\n  border-radius: 4px;\n  background: #faf7f0;\n}\n.pap-table-wrap:focus-visible {\n  outline: 2px solid #556247;\n  outline-offset: 2px;\n}\n.pap-data-table {\n  width: 100%;\n  border-collapse: collapse;\n  text-align: left;\n  font-size: 0.95em;\n  line-height: 1.55;\n  color: #2c221a;\n  font-family: var(--pap-font-body);\n}\n.pap-data-table caption {\n  text-align: left;\n  font-family: var(--pap-font-head);\n  font-weight: 700;\n  font-style: italic;\n  font-size: 1.15em;\n  padding: 0.75rem 1rem 0.5rem;\n  color: #1b140e;\n}\n.pap-data-table th,\n.pap-data-table td {\n  padding: 0.75rem 1rem;\n  border-bottom: 1px solid #e8decb;\n}\n.pap-data-table thead th {\n  background: #ede5d6;\n  color: #1b140e;\n  font-family: var(--pap-font-head);\n  font-weight: 700;\n  font-size: 0.85em;\n  text-transform: uppercase;\n  letter-spacing: 0.06em;\n  border-bottom: 2px solid #556247;\n}\n.pap-data-table tbody tr:nth-child(even) {\n  background: #f4eee3;\n}\n.pap-data-table tbody tr:hover {\n  background: #ebe3d4;\n}\n.pap-data-table .pap-table-number {\n  text-align: right;\n  font-variant-numeric: tabular-nums;\n}\n.pap-data-table tfoot td {\n  background: #ede5d6;\n  color: #1b140e;\n  font-weight: 700;\n  border-top: 2px solid #556247;\n  border-bottom: 2px solid #45403c;\n  padding: 0.85rem 1rem;\n}\n@media (prefers-color-scheme: dark) {\n  .pap-table-wrap {\n    border-color: #382e25;\n    background: #201b17;\n  }\n  .pap-table-wrap:focus-visible {\n    outline-color: #8e9e7c;\n  }\n  .pap-data-table {\n    color: #eee5d6;\n  }\n  .pap-data-table caption {\n    color: #f8f3ea;\n  }\n  .pap-data-table th,\n  .pap-data-table td {\n    border-bottom-color: #332820;\n  }\n  .pap-data-table thead th {\n    background: #29211c;\n    color: #f8f3ea;\n    border-bottom-color: #8e9e7c;\n  }\n  .pap-data-table tbody tr:nth-child(even) {\n    background: #241e19;\n  }\n  .pap-data-table tbody tr:hover {\n    background: #2e2620;\n  }\n  .pap-data-table tfoot td {\n    background: #29211c;\n    color: #f8f3ea;\n    border-top-color: #8e9e7c;\n    border-bottom-color: #8e9e7c;\n  }\n}",
+            "javascript": "",
+            "interactive": false,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "3602421f8b9746031a04d042ccb3a678",
+      "label": "bar-chart",
+      "definitionsByStyle": {
+        "1344b27f252729ec8861a76c57a3f7fb": {
+          "id": "3602421f8b9746031a04d042ccb3a678",
+          "name": "bar-chart",
+          "description": "Live bar chart drawn in the document itself. Parameters on the root div: data-title (chart heading), data-values (comma-separated Label:number pairs), data-unit (optional value suffix). The embedded script renders an SVG from these attributes when the document opens.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-bar-chart\" data-title=\"Chart title\" data-unit=\"\" data-values=\"Label A:120,Label B:180,Label C:150\"></div>\n<script>\n(function () {\n  \"use strict\";\n  document.querySelectorAll(\".pap-bar-chart:not([data-pap-init])\").forEach(function (el) {\n    el.setAttribute(\"data-pap-init\", \"1\");\n    var pairs = (el.dataset.values || \"\").split(\",\").map(function (p) {\n      var i = p.lastIndexOf(\":\");\n      return { label: p.slice(0, i).trim(), value: parseFloat(p.slice(i + 1)) };\n    }).filter(function (d) { return d.label && isFinite(d.value); });\n    if (!pairs.length) { return; }\n    var W = 700, H = 320, padL = 60, padR = 16, padT = 40, padB = 40;\n    var max = Math.max.apply(null, pairs.map(function (d) { return d.value; }));\n    var scale = (H - padT - padB) / (max * 1.1);\n    var band = (W - padL - padR) / pairs.length;\n    var barW = Math.min(band * 0.6, 80);\n    var unit = el.dataset.unit || \"\";\n    var svg = '<svg viewBox=\"0 0 ' + W + \" \" + H + '\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" style=\"width:100%;height:auto\">';\n    svg += '<text x=\"' + (W / 2) + '\" y=\"20\" text-anchor=\"middle\" style=\"font:700 15px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + (el.dataset.title || \"\") + \"</text>\";\n    for (var g = 0; g <= 4; g++) {\n      var gv = (max * 1.1 / 4) * g;\n      var gy = H - padB - gv * scale;\n      svg += '<line x1=\"' + padL + '\" y1=\"' + gy + '\" x2=\"' + (W - padR) + '\" y2=\"' + gy + '\" stroke=\"var(--pap-color-line, #ddd)\" stroke-dasharray=\"3 3\"/>';\n      svg += '<text x=\"' + (padL - 6) + '\" y=\"' + (gy + 4) + '\" text-anchor=\"end\" style=\"font:11px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + Math.round(gv) + \"</text>\";\n    }\n    pairs.forEach(function (d, i) {\n      var x = padL + band * i + (band - barW) / 2;\n      var h = d.value * scale;\n      var y = H - padB - h;\n      svg += '<rect x=\"' + x + '\" y=\"' + y + '\" width=\"' + barW + '\" height=\"' + h + '\" rx=\"2\" fill=\"var(--pap-color-accent, #b4552d)\"/>';\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (y - 6) + '\" text-anchor=\"middle\" style=\"font:700 12px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + d.value + (unit ? \" \" + unit : \"\") + \"</text>\";\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (H - padB + 18) + '\" text-anchor=\"middle\" style=\"font:12px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + d.label + \"</text>\";\n    });\n    svg += '<line x1=\"' + padL + '\" y1=\"' + (H - padB) + '\" x2=\"' + (W - padR) + '\" y2=\"' + (H - padB) + '\" stroke=\"var(--pap-color-ink, #222)\"/>';\n    svg += \"</svg>\";\n    el.innerHTML = svg;\n  });\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": true,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9bccd85744cdc762992980b0fbbd9bb8": {
+          "id": "3602421f8b9746031a04d042ccb3a678",
+          "name": "bar-chart",
+          "description": "Live bar chart drawn in the document itself. Parameters on the root div: data-title (chart heading), data-values (comma-separated Label:number pairs), data-unit (optional value suffix). The embedded script renders an SVG from these attributes when the document opens.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-bar-chart\" data-title=\"Chart title\" data-unit=\"\" data-values=\"Label A:120,Label B:180,Label C:150\"></div>\n<script>\n(function () {\n  \"use strict\";\n  document.querySelectorAll(\".pap-bar-chart:not([data-pap-init])\").forEach(function (el) {\n    el.setAttribute(\"data-pap-init\", \"1\");\n    var pairs = (el.dataset.values || \"\").split(\",\").map(function (p) {\n      var i = p.lastIndexOf(\":\");\n      return { label: p.slice(0, i).trim(), value: parseFloat(p.slice(i + 1)) };\n    }).filter(function (d) { return d.label && isFinite(d.value); });\n    if (!pairs.length) { return; }\n    var W = 700, H = 320, padL = 60, padR = 16, padT = 40, padB = 40;\n    var max = Math.max.apply(null, pairs.map(function (d) { return d.value; }));\n    var scale = (H - padT - padB) / (max * 1.1);\n    var band = (W - padL - padR) / pairs.length;\n    var barW = Math.min(band * 0.6, 80);\n    var unit = el.dataset.unit || \"\";\n    var svg = '<svg viewBox=\"0 0 ' + W + \" \" + H + '\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" style=\"width:100%;height:auto\">';\n    svg += '<text x=\"' + (W / 2) + '\" y=\"20\" text-anchor=\"middle\" style=\"font:700 15px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + (el.dataset.title || \"\") + \"</text>\";\n    for (var g = 0; g <= 4; g++) {\n      var gv = (max * 1.1 / 4) * g;\n      var gy = H - padB - gv * scale;\n      svg += '<line x1=\"' + padL + '\" y1=\"' + gy + '\" x2=\"' + (W - padR) + '\" y2=\"' + gy + '\" stroke=\"var(--pap-color-line, #ddd)\" stroke-dasharray=\"3 3\"/>';\n      svg += '<text x=\"' + (padL - 6) + '\" y=\"' + (gy + 4) + '\" text-anchor=\"end\" style=\"font:11px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + Math.round(gv) + \"</text>\";\n    }\n    pairs.forEach(function (d, i) {\n      var x = padL + band * i + (band - barW) / 2;\n      var h = d.value * scale;\n      var y = H - padB - h;\n      svg += '<rect x=\"' + x + '\" y=\"' + y + '\" width=\"' + barW + '\" height=\"' + h + '\" rx=\"2\" fill=\"var(--pap-color-accent, #b4552d)\"/>';\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (y - 6) + '\" text-anchor=\"middle\" style=\"font:700 12px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + d.value + (unit ? \" \" + unit : \"\") + \"</text>\";\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (H - padB + 18) + '\" text-anchor=\"middle\" style=\"font:12px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + d.label + \"</text>\";\n    });\n    svg += '<line x1=\"' + padL + '\" y1=\"' + (H - padB) + '\" x2=\"' + (W - padR) + '\" y2=\"' + (H - padB) + '\" stroke=\"var(--pap-color-ink, #222)\"/>';\n    svg += \"</svg>\";\n    el.innerHTML = svg;\n  });\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": true,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "f9d61f92deb92d01a47bad06fd5eb002": {
+          "id": "3602421f8b9746031a04d042ccb3a678",
+          "name": "bar-chart",
+          "description": "Live bar chart drawn in the document itself. Parameters on the root div: data-title (chart heading), data-values (comma-separated Label:number pairs), data-unit (optional value suffix). The embedded script renders an SVG from these attributes when the document opens.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-bar-chart\" data-title=\"Chart title\" data-unit=\"\" data-values=\"Label A:120,Label B:180,Label C:150\"></div>\n<script>\n(function () {\n  \"use strict\";\n  document.querySelectorAll(\".pap-bar-chart:not([data-pap-init])\").forEach(function (el) {\n    el.setAttribute(\"data-pap-init\", \"1\");\n    var pairs = (el.dataset.values || \"\").split(\",\").map(function (p) {\n      var i = p.lastIndexOf(\":\");\n      return { label: p.slice(0, i).trim(), value: parseFloat(p.slice(i + 1)) };\n    }).filter(function (d) { return d.label && isFinite(d.value); });\n    if (!pairs.length) { return; }\n    var W = 700, H = 320, padL = 60, padR = 16, padT = 40, padB = 40;\n    var max = Math.max.apply(null, pairs.map(function (d) { return d.value; }));\n    var scale = (H - padT - padB) / (max * 1.1);\n    var band = (W - padL - padR) / pairs.length;\n    var barW = Math.min(band * 0.6, 80);\n    var unit = el.dataset.unit || \"\";\n    var svg = '<svg viewBox=\"0 0 ' + W + \" \" + H + '\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" style=\"width:100%;height:auto\">';\n    svg += '<text x=\"' + (W / 2) + '\" y=\"20\" text-anchor=\"middle\" style=\"font:700 15px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + (el.dataset.title || \"\") + \"</text>\";\n    for (var g = 0; g <= 4; g++) {\n      var gv = (max * 1.1 / 4) * g;\n      var gy = H - padB - gv * scale;\n      svg += '<line x1=\"' + padL + '\" y1=\"' + gy + '\" x2=\"' + (W - padR) + '\" y2=\"' + gy + '\" stroke=\"var(--pap-color-line, #ddd)\" stroke-dasharray=\"3 3\"/>';\n      svg += '<text x=\"' + (padL - 6) + '\" y=\"' + (gy + 4) + '\" text-anchor=\"end\" style=\"font:11px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + Math.round(gv) + \"</text>\";\n    }\n    pairs.forEach(function (d, i) {\n      var x = padL + band * i + (band - barW) / 2;\n      var h = d.value * scale;\n      var y = H - padB - h;\n      svg += '<rect x=\"' + x + '\" y=\"' + y + '\" width=\"' + barW + '\" height=\"' + h + '\" rx=\"2\" fill=\"var(--pap-color-accent, #b4552d)\"/>';\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (y - 6) + '\" text-anchor=\"middle\" style=\"font:700 12px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + d.value + (unit ? \" \" + unit : \"\") + \"</text>\";\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (H - padB + 18) + '\" text-anchor=\"middle\" style=\"font:12px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + d.label + \"</text>\";\n    });\n    svg += '<line x1=\"' + padL + '\" y1=\"' + (H - padB) + '\" x2=\"' + (W - padR) + '\" y2=\"' + (H - padB) + '\" stroke=\"var(--pap-color-ink, #222)\"/>';\n    svg += \"</svg>\";\n    el.innerHTML = svg;\n  });\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": true,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "9c33b61badafdc5a779391272aa23790": {
+          "id": "3602421f8b9746031a04d042ccb3a678",
+          "name": "bar-chart",
+          "description": "Live bar chart drawn in the document itself. Parameters on the root div: data-title (chart heading), data-values (comma-separated Label:number pairs), data-unit (optional value suffix). The embedded script renders an SVG from these attributes when the document opens.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-bar-chart\" data-title=\"Chart title\" data-unit=\"\" data-values=\"Label A:120,Label B:180,Label C:150\"></div>\n<script>\n(function () {\n  \"use strict\";\n  document.querySelectorAll(\".pap-bar-chart:not([data-pap-init])\").forEach(function (el) {\n    el.setAttribute(\"data-pap-init\", \"1\");\n    var pairs = (el.dataset.values || \"\").split(\",\").map(function (p) {\n      var i = p.lastIndexOf(\":\");\n      return { label: p.slice(0, i).trim(), value: parseFloat(p.slice(i + 1)) };\n    }).filter(function (d) { return d.label && isFinite(d.value); });\n    if (!pairs.length) { return; }\n    var W = 700, H = 320, padL = 60, padR = 16, padT = 40, padB = 40;\n    var max = Math.max.apply(null, pairs.map(function (d) { return d.value; }));\n    var scale = (H - padT - padB) / (max * 1.1);\n    var band = (W - padL - padR) / pairs.length;\n    var barW = Math.min(band * 0.6, 80);\n    var unit = el.dataset.unit || \"\";\n    var svg = '<svg viewBox=\"0 0 ' + W + \" \" + H + '\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" style=\"width:100%;height:auto\">';\n    svg += '<text x=\"' + (W / 2) + '\" y=\"20\" text-anchor=\"middle\" style=\"font:700 15px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + (el.dataset.title || \"\") + \"</text>\";\n    for (var g = 0; g <= 4; g++) {\n      var gv = (max * 1.1 / 4) * g;\n      var gy = H - padB - gv * scale;\n      svg += '<line x1=\"' + padL + '\" y1=\"' + gy + '\" x2=\"' + (W - padR) + '\" y2=\"' + gy + '\" stroke=\"var(--pap-color-line, #ddd)\" stroke-dasharray=\"3 3\"/>';\n      svg += '<text x=\"' + (padL - 6) + '\" y=\"' + (gy + 4) + '\" text-anchor=\"end\" style=\"font:11px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + Math.round(gv) + \"</text>\";\n    }\n    pairs.forEach(function (d, i) {\n      var x = padL + band * i + (band - barW) / 2;\n      var h = d.value * scale;\n      var y = H - padB - h;\n      svg += '<rect x=\"' + x + '\" y=\"' + y + '\" width=\"' + barW + '\" height=\"' + h + '\" rx=\"2\" fill=\"var(--pap-color-accent, #b4552d)\"/>';\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (y - 6) + '\" text-anchor=\"middle\" style=\"font:700 12px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + d.value + (unit ? \" \" + unit : \"\") + \"</text>\";\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (H - padB + 18) + '\" text-anchor=\"middle\" style=\"font:12px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + d.label + \"</text>\";\n    });\n    svg += '<line x1=\"' + padL + '\" y1=\"' + (H - padB) + '\" x2=\"' + (W - padR) + '\" y2=\"' + (H - padB) + '\" stroke=\"var(--pap-color-ink, #222)\"/>';\n    svg += \"</svg>\";\n    el.innerHTML = svg;\n  });\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": true,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "8aca06322b545aa99ff8df4c3f536315": {
+          "id": "3602421f8b9746031a04d042ccb3a678",
+          "name": "bar-chart",
+          "description": "Live bar chart drawn in the document itself. Parameters on the root div: data-title (chart heading), data-values (comma-separated Label:number pairs), data-unit (optional value suffix). The embedded script renders an SVG from these attributes when the document opens.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-bar-chart\" data-title=\"Chart title\" data-unit=\"\" data-values=\"Label A:120,Label B:180,Label C:150\"></div>\n<script>\n(function () {\n  \"use strict\";\n  document.querySelectorAll(\".pap-bar-chart:not([data-pap-init])\").forEach(function (el) {\n    el.setAttribute(\"data-pap-init\", \"1\");\n    var pairs = (el.dataset.values || \"\").split(\",\").map(function (p) {\n      var i = p.lastIndexOf(\":\");\n      return { label: p.slice(0, i).trim(), value: parseFloat(p.slice(i + 1)) };\n    }).filter(function (d) { return d.label && isFinite(d.value); });\n    if (!pairs.length) { return; }\n    var W = 700, H = 320, padL = 60, padR = 16, padT = 40, padB = 40;\n    var max = Math.max.apply(null, pairs.map(function (d) { return d.value; }));\n    var scale = (H - padT - padB) / (max * 1.1);\n    var band = (W - padL - padR) / pairs.length;\n    var barW = Math.min(band * 0.6, 80);\n    var unit = el.dataset.unit || \"\";\n    var svg = '<svg viewBox=\"0 0 ' + W + \" \" + H + '\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" style=\"width:100%;height:auto\">';\n    svg += '<text x=\"' + (W / 2) + '\" y=\"20\" text-anchor=\"middle\" style=\"font:700 15px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + (el.dataset.title || \"\") + \"</text>\";\n    for (var g = 0; g <= 4; g++) {\n      var gv = (max * 1.1 / 4) * g;\n      var gy = H - padB - gv * scale;\n      svg += '<line x1=\"' + padL + '\" y1=\"' + gy + '\" x2=\"' + (W - padR) + '\" y2=\"' + gy + '\" stroke=\"var(--pap-color-line, #ddd)\" stroke-dasharray=\"3 3\"/>';\n      svg += '<text x=\"' + (padL - 6) + '\" y=\"' + (gy + 4) + '\" text-anchor=\"end\" style=\"font:11px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + Math.round(gv) + \"</text>\";\n    }\n    pairs.forEach(function (d, i) {\n      var x = padL + band * i + (band - barW) / 2;\n      var h = d.value * scale;\n      var y = H - padB - h;\n      svg += '<rect x=\"' + x + '\" y=\"' + y + '\" width=\"' + barW + '\" height=\"' + h + '\" rx=\"2\" fill=\"var(--pap-color-accent, #b4552d)\"/>';\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (y - 6) + '\" text-anchor=\"middle\" style=\"font:700 12px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + d.value + (unit ? \" \" + unit : \"\") + \"</text>\";\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (H - padB + 18) + '\" text-anchor=\"middle\" style=\"font:12px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + d.label + \"</text>\";\n    });\n    svg += '<line x1=\"' + padL + '\" y1=\"' + (H - padB) + '\" x2=\"' + (W - padR) + '\" y2=\"' + (H - padB) + '\" stroke=\"var(--pap-color-ink, #222)\"/>';\n    svg += \"</svg>\";\n    el.innerHTML = svg;\n  });\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": true,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "5d9adf8fc5ec2ec9f6eb61645e6a89d7": {
+          "id": "3602421f8b9746031a04d042ccb3a678",
+          "name": "bar-chart",
+          "description": "Live bar chart drawn in the document itself. Parameters on the root div: data-title (chart heading), data-values (comma-separated Label:number pairs), data-unit (optional value suffix). The embedded script renders an SVG from these attributes when the document opens.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-bar-chart\" data-title=\"Chart title\" data-unit=\"\" data-values=\"Label A:120,Label B:180,Label C:150\"></div>\n<script>\n(function () {\n  \"use strict\";\n  document.querySelectorAll(\".pap-bar-chart:not([data-pap-init])\").forEach(function (el) {\n    el.setAttribute(\"data-pap-init\", \"1\");\n    var pairs = (el.dataset.values || \"\").split(\",\").map(function (p) {\n      var i = p.lastIndexOf(\":\");\n      return { label: p.slice(0, i).trim(), value: parseFloat(p.slice(i + 1)) };\n    }).filter(function (d) { return d.label && isFinite(d.value); });\n    if (!pairs.length) { return; }\n    var W = 700, H = 320, padL = 60, padR = 16, padT = 40, padB = 40;\n    var max = Math.max.apply(null, pairs.map(function (d) { return d.value; }));\n    var scale = (H - padT - padB) / (max * 1.1);\n    var band = (W - padL - padR) / pairs.length;\n    var barW = Math.min(band * 0.6, 80);\n    var unit = el.dataset.unit || \"\";\n    var svg = '<svg viewBox=\"0 0 ' + W + \" \" + H + '\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" style=\"width:100%;height:auto\">';\n    svg += '<text x=\"' + (W / 2) + '\" y=\"20\" text-anchor=\"middle\" style=\"font:700 15px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + (el.dataset.title || \"\") + \"</text>\";\n    for (var g = 0; g <= 4; g++) {\n      var gv = (max * 1.1 / 4) * g;\n      var gy = H - padB - gv * scale;\n      svg += '<line x1=\"' + padL + '\" y1=\"' + gy + '\" x2=\"' + (W - padR) + '\" y2=\"' + gy + '\" stroke=\"var(--pap-color-line, #ddd)\" stroke-dasharray=\"3 3\"/>';\n      svg += '<text x=\"' + (padL - 6) + '\" y=\"' + (gy + 4) + '\" text-anchor=\"end\" style=\"font:11px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + Math.round(gv) + \"</text>\";\n    }\n    pairs.forEach(function (d, i) {\n      var x = padL + band * i + (band - barW) / 2;\n      var h = d.value * scale;\n      var y = H - padB - h;\n      svg += '<rect x=\"' + x + '\" y=\"' + y + '\" width=\"' + barW + '\" height=\"' + h + '\" rx=\"2\" fill=\"var(--pap-color-accent, #b4552d)\"/>';\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (y - 6) + '\" text-anchor=\"middle\" style=\"font:700 12px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + d.value + (unit ? \" \" + unit : \"\") + \"</text>\";\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (H - padB + 18) + '\" text-anchor=\"middle\" style=\"font:12px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + d.label + \"</text>\";\n    });\n    svg += '<line x1=\"' + padL + '\" y1=\"' + (H - padB) + '\" x2=\"' + (W - padR) + '\" y2=\"' + (H - padB) + '\" stroke=\"var(--pap-color-ink, #222)\"/>';\n    svg += \"</svg>\";\n    el.innerHTML = svg;\n  });\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": true,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        },
+        "94618b95057e9326d89baeb6127cf38e": {
+          "id": "3602421f8b9746031a04d042ccb3a678",
+          "name": "bar-chart",
+          "description": "Live bar chart drawn in the document itself. Parameters on the root div: data-title (chart heading), data-values (comma-separated Label:number pairs), data-unit (optional value suffix). The embedded script renders an SVG from these attributes when the document opens.",
+          "revision": 1,
+          "kind": "component",
+          "definition": {
+            "html": "<div class=\"pap-bar-chart\" data-title=\"Chart title\" data-unit=\"\" data-values=\"Label A:120,Label B:180,Label C:150\"></div>\n<script>\n(function () {\n  \"use strict\";\n  document.querySelectorAll(\".pap-bar-chart:not([data-pap-init])\").forEach(function (el) {\n    el.setAttribute(\"data-pap-init\", \"1\");\n    var pairs = (el.dataset.values || \"\").split(\",\").map(function (p) {\n      var i = p.lastIndexOf(\":\");\n      return { label: p.slice(0, i).trim(), value: parseFloat(p.slice(i + 1)) };\n    }).filter(function (d) { return d.label && isFinite(d.value); });\n    if (!pairs.length) { return; }\n    var W = 700, H = 320, padL = 60, padR = 16, padT = 40, padB = 40;\n    var max = Math.max.apply(null, pairs.map(function (d) { return d.value; }));\n    var scale = (H - padT - padB) / (max * 1.1);\n    var band = (W - padL - padR) / pairs.length;\n    var barW = Math.min(band * 0.6, 80);\n    var unit = el.dataset.unit || \"\";\n    var svg = '<svg viewBox=\"0 0 ' + W + \" \" + H + '\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" style=\"width:100%;height:auto\">';\n    svg += '<text x=\"' + (W / 2) + '\" y=\"20\" text-anchor=\"middle\" style=\"font:700 15px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + (el.dataset.title || \"\") + \"</text>\";\n    for (var g = 0; g <= 4; g++) {\n      var gv = (max * 1.1 / 4) * g;\n      var gy = H - padB - gv * scale;\n      svg += '<line x1=\"' + padL + '\" y1=\"' + gy + '\" x2=\"' + (W - padR) + '\" y2=\"' + gy + '\" stroke=\"var(--pap-color-line, #ddd)\" stroke-dasharray=\"3 3\"/>';\n      svg += '<text x=\"' + (padL - 6) + '\" y=\"' + (gy + 4) + '\" text-anchor=\"end\" style=\"font:11px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + Math.round(gv) + \"</text>\";\n    }\n    pairs.forEach(function (d, i) {\n      var x = padL + band * i + (band - barW) / 2;\n      var h = d.value * scale;\n      var y = H - padB - h;\n      svg += '<rect x=\"' + x + '\" y=\"' + y + '\" width=\"' + barW + '\" height=\"' + h + '\" rx=\"2\" fill=\"var(--pap-color-accent, #b4552d)\"/>';\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (y - 6) + '\" text-anchor=\"middle\" style=\"font:700 12px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)\">' + d.value + (unit ? \" \" + unit : \"\") + \"</text>\";\n      svg += '<text x=\"' + (x + barW / 2) + '\" y=\"' + (H - padB + 18) + '\" text-anchor=\"middle\" style=\"font:12px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)\">' + d.label + \"</text>\";\n    });\n    svg += '<line x1=\"' + padL + '\" y1=\"' + (H - padB) + '\" x2=\"' + (W - padR) + '\" y2=\"' + (H - padB) + '\" stroke=\"var(--pap-color-ink, #222)\"/>';\n    svg += \"</svg>\";\n    el.innerHTML = svg;\n  });\n})();\n</script>",
+            "css": "",
+            "javascript": "",
+            "interactive": true,
+            "slots": [],
+            "variants": [],
+            "dependencies": [
+              "addd3b8bdc149e44053b763550b01a5d",
+              "705e7db1049a1e97587c45888aad03bc",
+              "8c0d2714f51554f2dd5fe8a33813fb93",
+              "757bcb6d41c29fdfb064a04c5512aa1d"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "exampleHtml": "<header>\n<small>THE PAPYRUS FIELD JOURNAL</small>\n<h1>Stories worth sharing.</h1>\n<p>The same content. A distinct visual language.</p>\n</header>\n<div class=\"pap-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Project budget · Q4\" data-papyrus-component=\"data-table\">\n  <table class=\"pap-data-table\">\n    <caption>Project budget · Q4</caption>\n    <thead>\n      <tr>\n        <th scope=\"col\">Initiative</th>\n        <th scope=\"col\">Team</th>\n        <th scope=\"col\" class=\"pap-table-number\">Progress</th>\n        <th scope=\"col\" class=\"pap-table-number\">Budget</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr>\n        <td>Field research</td>\n        <td>Research</td>\n        <td class=\"pap-table-number\">68%</td>\n        <td class=\"pap-table-number\">€12,400</td>\n      </tr>\n      <tr>\n        <td>Prototype</td>\n        <td>Design</td>\n        <td class=\"pap-table-number\">85%</td>\n        <td class=\"pap-table-number\">€8,600</td>\n      </tr>\n      <tr>\n        <td>Accessibility audit</td>\n        <td>Quality</td>\n        <td class=\"pap-table-number\">42%</td>\n        <td class=\"pap-table-number\">€4,200</td>\n      </tr>\n      <tr>\n        <td>Launch preparation</td>\n        <td>Delivery</td>\n        <td class=\"pap-table-number\">15%</td>\n        <td class=\"pap-table-number\">€6,800</td>\n      </tr>\n    </tbody>\n    <tfoot>\n      <tr>\n        <td colspan=\"3\">Total planned</td>\n        <td class=\"pap-table-number\">€32,000</td>\n      </tr>\n    </tfoot>\n  </table>\n</div>\n<section class=\"sample-card\">\n<small>FIELD NOTE · 04</small>\n<h2>A little room to grow</h2>\n<p>A reusable card brings a title, a short explanation and supporting information together.</p>\n<footer>Montreux · September 2026</footer>\n</section>\n<aside>\n<strong>A useful distinction</strong>\n<p>A clear hierarchy lets the idea lead.</p>\n</aside>\n<section class=\"sample-card\">\n<small>LOOKING AHEAD</small>\n<h2>From observation to action</h2>\n<p>A representative example includes short notes and longer passages, so spacing and typography can be compared together.</p>\n<p>Start with the questions that matter. Gather the supporting details, give them room to breathe, and finish with a clear next step.</p>\n</section>\n<section class=\"sample-card\">\n<small>SUMMARY</small>\n<h2>The next chapter</h2>\n<p>What we learned: clear hierarchy, consistent spacing and thoughtful contrast help every reader find their way.</p>\n<footer>End of the shared example</footer>\n</section>\n"
+}

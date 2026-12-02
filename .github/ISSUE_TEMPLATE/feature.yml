@@ -1,0 +1,29 @@
+name: Feature proposal
+description: Describe a user need or focused improvement
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Papyrus is issues-only. Describe the need and constraints without attaching a patch or substantial implementation.
+  - type: textarea
+    id: need
+    attributes:
+      label: User need
+      description: Who needs this, what are they trying to accomplish, and why is the current behavior insufficient?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Describe observable success without prescribing an implementation unless the constraint matters.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and alternatives
+      description: Note privacy, compatibility, workflow, or design constraints and alternatives considered.
+    validations:
+      required: true

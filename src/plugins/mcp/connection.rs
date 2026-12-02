@@ -1,0 +1,496 @@
+use std::{
+    collections::VecDeque,
+    future::Future,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use rmcp::{
+    model::{CallToolRequestParams, CallToolResult},
+    service::RunningService,
+    transport::TokioChildProcess,
+    RoleClient, ServiceExt,
+};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::{io::AsyncReadExt, sync::Mutex};
+
+use crate::plugins::{
+    credentials::{DiagnosticRedactor, LaunchEnvironment},
+    package::limits::MAX_MCP_TOOLS,
+};
+
+use super::{
+    runtime::{
+        ConnectionPhase, DiscoveredTool, McpConnector, McpSession, RuntimeConnection,
+        RuntimeFailure, RuntimeLaunch, RuntimeStage, StateReporter, SHUTDOWN_TIMEOUT,
+        STARTUP_LIMIT, STARTUP_TIMEOUT, STDIO_START_ATTEMPTS,
+    },
+    ExecutableToken, LaunchTemplate,
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RmcpConnector;
+
+struct RmcpSession {
+    service: Mutex<RunningService<RoleClient, ()>>,
+    tools: Vec<DiscoveredTool>,
+    redactor: DiagnosticRedactor,
+}
+
+#[async_trait]
+impl McpSession for RmcpSession {
+    fn tools(&self) -> &[DiscoveredTool] {
+        &self.tools
+    }
+
+    async fn call_tool(
+        &self,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<CallToolResult, RuntimeFailure> {
+        let mut params = CallToolRequestParams::new(tool.to_string());
+        if let Value::Object(arguments) = arguments {
+            params = params.with_arguments(arguments.clone());
+        }
+        let result = self
+            .service
+            .lock()
+            .await
+            .call_tool(params)
+            .await
+            .map_err(|error| {
+                RuntimeFailure::new(
+                    RuntimeStage::Call,
+                    self.redactor.redact("tool call failed", &error.to_string()),
+                )
+            })?;
+        redact_tool_result(result, &self.redactor)
+    }
+
+    async fn close(&self, timeout: Duration) -> Result<(), RuntimeFailure> {
+        let mut service = self.service.lock().await;
+        let bounded = timeout.min(SHUTDOWN_TIMEOUT);
+        match service.close_with_timeout(bounded).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(RuntimeFailure::new(
+                RuntimeStage::Shutdown,
+                "MCP server shutdown exceeded five seconds",
+            )),
+            Err(error) => Err(RuntimeFailure::new(
+                RuntimeStage::Shutdown,
+                self.redactor
+                    .redact("MCP server shutdown failed", &error.to_string()),
+            )),
+        }
+    }
+}
+
+pub(crate) fn redact_tool_result(
+    result: CallToolResult,
+    redactor: &DiagnosticRedactor,
+) -> Result<CallToolResult, RuntimeFailure> {
+    let encoded = serde_json::to_string(&result)
+        .map_err(|_| RuntimeFailure::new(RuntimeStage::Call, "Invalid MCP tool result"))?;
+    let safe = redactor.redact_content(&encoded).ok_or_else(|| {
+        RuntimeFailure::new(
+            RuntimeStage::Call,
+            "The result cannot be safely displayed with this short credential. Configure a longer credential before a new operation.",
+        )
+    })?;
+    serde_json::from_str(&safe).map_err(|_| {
+        RuntimeFailure::new(
+            RuntimeStage::Call,
+            "The result was refused because it contained protected credential data",
+        )
+    })
+}
+
+#[async_trait]
+impl McpConnector for RmcpConnector {
+    async fn connect(
+        &self,
+        launch: RuntimeLaunch,
+        reporter: StateReporter,
+    ) -> Result<Arc<dyn McpSession>, RuntimeFailure> {
+        let RuntimeConnection::Stdio {
+            template,
+            environment,
+        } = launch.connection
+        else {
+            if let RuntimeConnection::Remote(remote) = launch.connection {
+                return super::remote::connect(remote, reporter).await;
+            }
+            unreachable!();
+        };
+        let redactor = DiagnosticRedactor::new(environment.sensitive_values());
+        create_private_directories(&environment)?;
+        // REQ-PAP-222 / DET-PAP-195 (issue #1318): a first start that installs
+        // its packages (uv, uvx, npx) can outlast one fixed window, so a start
+        // or discovery that stalls is tried again; completed downloads remain
+        // in the server's private cache, so each attempt gets further.
+        let mut attempt = 1;
+        loop {
+            match start_stdio(&template, &environment, &redactor, &reporter).await {
+                Err(failure)
+                    if attempt < STDIO_START_ATTEMPTS && failure.retry_after == Some(0) =>
+                {
+                    attempt += 1;
+                    reporter(ConnectionPhase::Starting);
+                    tokio::time::sleep(Duration::from_secs(u64::from(attempt))).await;
+                }
+                Err(mut failure) => {
+                    failure.retry_after = None;
+                    return Err(failure);
+                }
+                Ok(session) => return Ok(session),
+            }
+        }
+    }
+}
+
+/// Bytes of a stdio server's stderr kept for its diagnostic.
+const STDERR_TAIL_BYTES: usize = 2048;
+/// How often a waiting start looks for progress.
+const PROGRESS_TICK: Duration = Duration::from_secs(1);
+
+/// One attempt: spawn, MCP initialize, tool discovery. A failed or stalled
+/// initialize and a stalled discovery are marked retryable with
+/// `retry_after: Some(0)`, which `connect` clears before it returns.
+async fn start_stdio(
+    template: &LaunchTemplate,
+    environment: &LaunchEnvironment,
+    redactor: &DiagnosticRedactor,
+    reporter: &StateReporter,
+) -> Result<Arc<dyn McpSession>, RuntimeFailure> {
+    let command = build_command(template, environment)?;
+    let (transport, stderr) = TokioChildProcess::builder(command)
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            RuntimeFailure::new(
+                RuntimeStage::Spawn,
+                redactor.redact("MCP server spawn failed", &error.to_string()),
+            )
+        })?;
+    let output = Arc::new(StderrRecord::default());
+    let mut reader = None;
+    if let Some(mut stderr) = stderr {
+        let output = Arc::clone(&output);
+        reader = Some(tokio::spawn(async move {
+            let mut buffer = [0u8; 4096];
+            while let Ok(read) = stderr.read(&mut buffer).await {
+                if read == 0 {
+                    break;
+                }
+                output.record(&buffer[..read]);
+            }
+        }));
+    }
+    let directories = environment.private_directories().to_vec();
+    let progress = {
+        let output = Arc::clone(&output);
+        move || output.bytes.load(Ordering::Relaxed) + private_bytes(&directories)
+    };
+    let stalled = |stage: RuntimeStage, what: &str, wait: StartWait| {
+        let summary = match wait {
+            StartWait::Stalled => format!(
+                "{what} stalled: the server showed no progress for {} seconds",
+                STARTUP_TIMEOUT.as_secs()
+            ),
+            StartWait::Limit => format!(
+                "{what} did not finish within {} minutes",
+                STARTUP_LIMIT.as_secs() / 60
+            ),
+        };
+        let tail = output.tail();
+        let message = if tail.is_empty() {
+            summary
+        } else {
+            redactor.redact(&summary, &format!("last output: {tail}"))
+        };
+        let mut failure = RuntimeFailure::new(stage, message);
+        failure.retry_after = Some(0);
+        failure
+    };
+    reporter(ConnectionPhase::Handshaking);
+    let service = match until_stalled(
+        ().serve(transport),
+        progress.clone(),
+        STARTUP_TIMEOUT,
+        STARTUP_LIMIT,
+    )
+    .await
+    {
+        Err(wait) => return Err(stalled(RuntimeStage::Handshake, "MCP handshake", wait)),
+        Ok(Ok(service)) => service,
+        Ok(Err(error)) => {
+            // A server that exits during its first start (a download that
+            // failed) is tried again too; only spawn failures are final. Its
+            // stderr has ended, so the diagnostic holds all of its tail.
+            if let Some(reader) = reader {
+                let _ = tokio::time::timeout(Duration::from_secs(1), reader).await;
+            }
+            let tail = output.tail();
+            let detail = if tail.is_empty() {
+                error.to_string()
+            } else {
+                format!("{error}; last output: {tail}")
+            };
+            let mut failure = RuntimeFailure::new(
+                RuntimeStage::Handshake,
+                redactor.redact("MCP handshake failed", &detail),
+            );
+            failure.retry_after = Some(0);
+            return Err(failure);
+        }
+    };
+    reporter(ConnectionPhase::Discovering);
+    let advertised = until_stalled(
+        service.list_all_tools(),
+        progress,
+        STARTUP_TIMEOUT,
+        STARTUP_TIMEOUT,
+    )
+    .await
+    .map_err(|wait| stalled(RuntimeStage::Discovery, "MCP tool discovery", wait))?
+    .map_err(|error| {
+        RuntimeFailure::new(
+            RuntimeStage::Discovery,
+            redactor.redact("MCP tool discovery failed", &error.to_string()),
+        )
+    })?;
+    if advertised.len() > MAX_MCP_TOOLS {
+        let mut service = service;
+        let _ = service.close_with_timeout(SHUTDOWN_TIMEOUT).await;
+        return Err(RuntimeFailure::new(
+            RuntimeStage::Discovery,
+            format!(
+                "MCP server advertised {} tools; the maximum is {MAX_MCP_TOOLS}",
+                advertised.len()
+            ),
+        ));
+    }
+    let tools = advertised
+        .iter()
+        .map(project_tool)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Arc::new(RmcpSession {
+        service: Mutex::new(service),
+        tools,
+        redactor: redactor.clone(),
+    }))
+}
+
+/// What a stdio server wrote to stderr: a byte count (progress) and the last
+/// `STDERR_TAIL_BYTES` (diagnostic).
+#[derive(Default)]
+struct StderrRecord {
+    bytes: AtomicU64,
+    tail: std::sync::Mutex<VecDeque<u8>>,
+}
+
+impl StderrRecord {
+    fn record(&self, chunk: &[u8]) {
+        self.bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        if let Ok(mut tail) = self.tail.lock() {
+            tail.extend(chunk);
+            let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+            tail.drain(..excess);
+        }
+    }
+
+    fn tail(&self) -> String {
+        let bytes: Vec<u8> = self
+            .tail
+            .lock()
+            .map(|tail| tail.iter().copied().collect())
+            .unwrap_or_default();
+        String::from_utf8_lossy(&bytes)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Total size of the server's private directories; a package manager filling
+/// its cache is progress even when it prints nothing.
+fn private_bytes(directories: &[PathBuf]) -> u64 {
+    fn walk(path: &Path, depth: usize) -> u64 {
+        let Ok(metadata) = std::fs::symlink_metadata(path) else {
+            return 0;
+        };
+        if metadata.is_dir() && depth < 32 {
+            std::fs::read_dir(path)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| walk(&entry.path(), depth + 1))
+                        .sum()
+                })
+                .unwrap_or(0)
+        } else {
+            metadata.len()
+        }
+    }
+    directories.iter().map(|directory| walk(directory, 0)).sum()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartWait {
+    Stalled,
+    Limit,
+}
+
+/// Await `future` while `progress` keeps changing: fail after `stall` without
+/// a change, or after `limit` in all.
+pub(crate) async fn until_stalled<F: Future>(
+    future: F,
+    mut progress: impl FnMut() -> u64,
+    stall: Duration,
+    limit: Duration,
+) -> Result<F::Output, StartWait> {
+    let started = tokio::time::Instant::now();
+    let mut seen = progress();
+    let mut moved = started;
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            output = &mut future => return Ok(output),
+            _ = tokio::time::sleep(PROGRESS_TICK) => {}
+        }
+        let now = tokio::time::Instant::now();
+        let current = progress();
+        if current != seen {
+            seen = current;
+            moved = now;
+        }
+        if now.duration_since(started) >= limit {
+            return Err(StartWait::Limit);
+        }
+        if now.duration_since(moved) >= stall {
+            return Err(StartWait::Stalled);
+        }
+    }
+}
+
+pub(crate) fn build_command(
+    template: &LaunchTemplate,
+    environment: &LaunchEnvironment,
+) -> Result<tokio::process::Command, RuntimeFailure> {
+    let executable = match &template.executable {
+        ExecutableToken::PluginRelative(path) => path.clone(),
+        ExecutableToken::SearchPath(name) => {
+            resolve_fixed_executable(name, environment.executable_search_directories())?
+        }
+    };
+    let mut command = tokio::process::Command::new(executable);
+    command.args(&template.args);
+    command.current_dir(&template.cwd);
+    command.env_clear();
+    command.envs(environment.iter());
+    super::confinement::apply(&mut command, &template.plugin_root, &template.plugin_data).map_err(
+        |error| {
+            RuntimeFailure::new(
+                RuntimeStage::Spawn,
+                format!("cannot enforce Papyrus library confinement for this MCP server: {error}"),
+            )
+        },
+    )?;
+    Ok(command)
+}
+
+pub(crate) fn resolve_fixed_executable(
+    name: &str,
+    directories: &[PathBuf],
+) -> Result<PathBuf, RuntimeFailure> {
+    for directory in directories {
+        let candidate = directory.join(name);
+        if is_executable_file(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(RuntimeFailure::new(
+        RuntimeStage::Spawn,
+        format!(
+            "Papyrus could not find the “{name}” program required by this plugin. Install it in a supported location (for example ~/.local/bin, /opt/homebrew/bin, or /usr/local/bin), then try again."
+        ),
+    ))
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(metadata) = crate::library_fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub(crate) fn create_private_directories(
+    environment: &LaunchEnvironment,
+) -> Result<(), RuntimeFailure> {
+    for directory in environment.private_directories() {
+        crate::library_fs::create_dir_all(directory).map_err(|error| {
+            RuntimeFailure::new(
+                RuntimeStage::Spawn,
+                format!("cannot create private MCP data directory: {error}"),
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            crate::library_fs::set_permissions(
+                directory,
+                crate::library_fs::Permissions::from_mode(0o700),
+            )
+            .map_err(|error| {
+                RuntimeFailure::new(
+                    RuntimeStage::Spawn,
+                    format!("cannot protect private MCP data directory: {error}"),
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn project_tool(tool: &rmcp::model::Tool) -> Result<DiscoveredTool, RuntimeFailure> {
+    Ok(DiscoveredTool {
+        name: tool.name.to_string(),
+        title: tool.title.clone(),
+        description: tool.description.as_deref().map(str::to_string),
+        input_schema: Value::Object((*tool.input_schema).clone()),
+        output_schema: optional_json(tool.output_schema.as_deref())?,
+        annotations: optional_json(tool.annotations.as_ref())?,
+        icons: optional_json(tool.icons.as_ref())?,
+        meta: optional_json(tool.meta.as_ref())?,
+    })
+}
+
+fn optional_json<T: Serialize>(value: Option<&T>) -> Result<Option<Value>, RuntimeFailure> {
+    value
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| {
+            RuntimeFailure::new(
+                RuntimeStage::Discovery,
+                format!("cannot project MCP tool metadata: {error}"),
+            )
+        })
+}

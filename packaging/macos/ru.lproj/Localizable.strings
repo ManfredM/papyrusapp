@@ -1,0 +1,32 @@
+/* Papyrus macOS shell — Russian: machine-translated pending native review (issue #136) — wrong or unnatural wording is a bug: report it and it will be fixed. "Papyrus" is a product name — never translated. */
+"Quit Papyrus" = "Завершить Papyrus";
+"Missing %@." = "Отсутствует %@.";
+"Papyrus Recovery" = "Восстановление Papyrus";
+"Papyrus could not start" = "Papyrus не удалось запустить";
+"The local editor service stopped before Papyrus was ready. You can still check for and install a signed update." = "Локальная служба редактора остановилась до готовности Papyrus. Вы всё ещё можете проверить и установить подписанное обновление.";
+"Check for Updates" = "Проверить обновления";
+"Check for Updates…" = "Проверить обновления…";
+"File" = "Файл";
+"Print…" = "Печать…";
+"Edit" = "Правка";
+"Cut" = "Вырезать";
+"Copy" = "Копировать";
+"Paste" = "Вставить";
+"Select All" = "Выбрать всё";
+
+/* Automatic library conversion at startup. */
+"Opening Papyrus…" = "Открытие Papyrus…";
+"Converting your library…" = "Преобразование библиотеки…";
+"This happens once. Please wait until conversion finishes." = "Это выполняется один раз. Дождитесь завершения преобразования.";
+"Preparing your workspace…" = "Подготовка рабочего пространства…";
+"%llu of %llu objects · %llu%%" = "%llu из %llu объектов · %llu%%";
+
+/* Required startup checks before workspace readiness. */
+"Checking your library…" = "Проверка библиотеки…";
+"Catching up with recent changes…" = "Учёт последних изменений…";
+"Papyrus is reading what changed in your library while it was closed. This can take a few minutes." = "Papyrus читает, что изменилось в вашей библиотеке, пока он был закрыт. Это может занять несколько минут.";
+
+/* Joining an iCloud library at startup (issue #1309). */
+"Getting your iCloud library…" = "Получение библиотеки iCloud…";
+"Bringing your documents to this Mac…" = "Перенос документов на этот Mac…";
+"Your library from “%@”, last changed %@" = "Ваша библиотека с «%@», последнее изменение %@";

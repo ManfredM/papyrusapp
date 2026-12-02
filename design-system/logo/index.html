@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Papyrus · Logo proposals</title>
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../components.css">
+<style>
+  .wrap { max-width: 1000px; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
+  .topbar { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s6); }
+  .topbar .spacer { flex: 1; }
+  .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--s5); }
+  .proposal { border: var(--border) solid var(--line-2); border-radius: var(--r-lg); background: var(--panel); overflow: hidden; }
+  .p-stage { display: flex; align-items: center; justify-content: center; gap: var(--s5); padding: var(--s6) var(--s5); background: var(--bg); }
+  .p-stage.dark { background: #201d17; }
+  .p-stage svg { width: 120px; height: 120px; }
+  .sizes { display: flex; align-items: center; gap: var(--s4); }
+  .sizes svg { display: block; }
+  .p-body { padding: var(--s4) var(--s5) var(--s5); }
+  .p-body h3 { font-family: var(--font-display); font-weight: 800; font-size: var(--text-lg); margin: 0 0 var(--s1); }
+  .p-body .num { font-family: var(--font-mono); font-size: var(--text-2xs); color: var(--primary); letter-spacing: 0.1em; }
+  .p-body p { font-size: var(--text-sm); color: var(--ink-2); line-height: 1.55; margin: var(--s2) 0 var(--s3); }
+  .swatches { display: flex; gap: 6px; }
+  .swatches i { width: 18px; height: 18px; border-radius: 5px; border: var(--border) solid var(--glass-edge); display: inline-block; }
+  .lockup { display: inline-flex; align-items: center; gap: 10px; }
+  .lockup svg { width: 34px; height: 34px; }
+  .lockup .wordmark { font-size: 1.2rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <span class="wordmark wordmark--lg" style="font-size:1.4rem">Papyrus<span class="dot">.</span></span>
+    <span class="badge badge--outline">Logo proposals</span>
+    <span class="spacer"></span>
+    <label class="control" title="Toggle dark mode"><input type="checkbox" class="switch" id="mode-toggle"> <span class="caption">Dark</span></label>
+  </div>
+
+  <p class="lead" style="max-width:60ch; margin-bottom:var(--s6)">Three directions, all drawn from the Signal system — the same palette, flat forms, and the rust “signal” mark. Each is a self-contained SVG that works as an app icon and a favicon.</p>
+
+  <div class="grid3">
+
+    <!-- 1 -->
+    <div class="proposal">
+      <div class="p-stage">
+        <svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-label="Monogram"><rect width="120" height="120" rx="28" fill="#f6f0df"/><path d="M44 88 V32 Q78 32 78 45 Q78 58 44 58" fill="none" stroke="#2c2a24" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><circle cx="80" cy="80" r="8" fill="#ab4028"/></svg>
+        <div class="sizes">
+          <svg viewBox="0 0 120 120" width="48" height="48"><rect width="120" height="120" rx="28" fill="#f6f0df"/><path d="M44 88 V32 Q78 32 78 45 Q78 58 44 58" fill="none" stroke="#2c2a24" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><circle cx="80" cy="80" r="8" fill="#ab4028"/></svg>
+          <svg viewBox="0 0 120 120" width="28" height="28"><rect width="120" height="120" rx="28" fill="#f6f0df"/><path d="M44 88 V32 Q78 32 78 45 Q78 58 44 58" fill="none" stroke="#2c2a24" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><circle cx="80" cy="80" r="8" fill="#ab4028"/></svg>
+          <svg viewBox="0 0 120 120" width="18" height="18"><rect width="120" height="120" rx="28" fill="#f6f0df"/><path d="M44 88 V32 Q78 32 78 45 Q78 58 44 58" fill="none" stroke="#2c2a24" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><circle cx="80" cy="80" r="8" fill="#ab4028"/></svg>
+        </div>
+      </div>
+      <div class="p-body">
+        <span class="num">01</span>
+        <h3>Signal Monogram</h3>
+        <p>The wordmark distilled: a bold sans <b>P</b> in ink with the rust “signal” dot from <span class="mono">Papyrus.</span> Typographic, instantly ownable, unbeatable at 16px.</p>
+        <div class="swatches"><i style="background:#f6f0df"></i><i style="background:#2c2a24"></i><i style="background:#ab4028"></i></div>
+        <div class="lockup" style="margin-top:var(--s4)"><svg viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#f6f0df"/><path d="M44 88 V32 Q78 32 78 45 Q78 58 44 58" fill="none" stroke="#2c2a24" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><circle cx="80" cy="80" r="8" fill="#ab4028"/></svg><span class="wordmark">Papyrus<span class="dot">.</span></span></div>
+      </div>
+    </div>
+
+    <!-- 2 -->
+    <div class="proposal">
+      <div class="p-stage">
+        <img src="papyrus-scroll.svg" width="120" height="120" alt="Scroll">
+        <div class="sizes">
+          <img src="papyrus-scroll.svg" width="48" height="48" alt="">
+          <img src="papyrus-scroll.svg" width="28" height="28" alt="">
+          <img src="papyrus-scroll.svg" width="18" height="18" alt="">
+        </div>
+      </div>
+      <div class="p-body">
+        <span class="num">02</span>
+        <h3>Scroll</h3>
+        <p>A rolled papyrus scroll — the literal document — with a single rust line of “writing” as the signal. Warm and unmistakable, now filling the icon edge to edge.</p>
+        <div class="swatches"><i style="background:#2c2a24"></i><i style="background:#f6f0df"></i><i style="background:#e8d8b0"></i><i style="background:#ab4028"></i></div>
+        <div class="lockup" style="margin-top:var(--s4)"><img src="papyrus-scroll.svg" width="34" height="34" alt=""><span class="wordmark">Papyrus<span class="dot">.</span></span></div>
+      </div>
+    </div>
+
+    <!-- 3 -->
+    <div class="proposal">
+      <div class="p-stage">
+        <svg viewBox="0 0 120 120" aria-label="Sedge"><rect width="120" height="120" rx="28" fill="#f6f0df"/><line x1="60" y1="98" x2="60" y2="56" stroke="#6e8f4b" stroke-width="6" stroke-linecap="round"/><path d="M53 55 L67 55 L60 64 Z" fill="#6e8f4b"/><g stroke="#6e8f4b" stroke-width="3" stroke-linecap="round"><line x1="60" y1="55" x2="60" y2="24"/><line x1="60" y1="55" x2="51" y2="26"/><line x1="60" y1="55" x2="69" y2="26"/><line x1="60" y1="55" x2="43" y2="31"/><line x1="60" y1="55" x2="77" y2="31"/><line x1="60" y1="55" x2="37" y2="39"/><line x1="60" y1="55" x2="83" y2="39"/><line x1="60" y1="55" x2="34" y2="48"/><line x1="60" y1="55" x2="86" y2="48"/></g><g fill="#c9a227"><circle cx="51" cy="26" r="3.6"/><circle cx="69" cy="26" r="3.6"/><circle cx="43" cy="31" r="3.6"/><circle cx="77" cy="31" r="3.6"/><circle cx="37" cy="39" r="3.6"/><circle cx="83" cy="39" r="3.6"/><circle cx="34" cy="48" r="3.6"/><circle cx="86" cy="48" r="3.6"/></g><circle cx="60" cy="24" r="5" fill="#ab4028"/></svg>
+        <div class="sizes">
+          <svg viewBox="0 0 120 120" width="48" height="48"><rect width="120" height="120" rx="28" fill="#f6f0df"/><line x1="60" y1="98" x2="60" y2="56" stroke="#6e8f4b" stroke-width="6" stroke-linecap="round"/><path d="M53 55 L67 55 L60 64 Z" fill="#6e8f4b"/><g stroke="#6e8f4b" stroke-width="3" stroke-linecap="round"><line x1="60" y1="55" x2="60" y2="24"/><line x1="60" y1="55" x2="51" y2="26"/><line x1="60" y1="55" x2="69" y2="26"/><line x1="60" y1="55" x2="43" y2="31"/><line x1="60" y1="55" x2="77" y2="31"/><line x1="60" y1="55" x2="37" y2="39"/><line x1="60" y1="55" x2="83" y2="39"/><line x1="60" y1="55" x2="34" y2="48"/><line x1="60" y1="55" x2="86" y2="48"/></g><g fill="#c9a227"><circle cx="51" cy="26" r="3.6"/><circle cx="69" cy="26" r="3.6"/><circle cx="43" cy="31" r="3.6"/><circle cx="77" cy="31" r="3.6"/><circle cx="37" cy="39" r="3.6"/><circle cx="83" cy="39" r="3.6"/><circle cx="34" cy="48" r="3.6"/><circle cx="86" cy="48" r="3.6"/></g><circle cx="60" cy="24" r="5" fill="#ab4028"/></svg>
+          <svg viewBox="0 0 120 120" width="28" height="28"><rect width="120" height="120" rx="28" fill="#f6f0df"/><line x1="60" y1="98" x2="60" y2="56" stroke="#6e8f4b" stroke-width="6" stroke-linecap="round"/><g stroke="#6e8f4b" stroke-width="3" stroke-linecap="round"><line x1="60" y1="55" x2="60" y2="24"/><line x1="60" y1="55" x2="51" y2="26"/><line x1="60" y1="55" x2="69" y2="26"/><line x1="60" y1="55" x2="43" y2="31"/><line x1="60" y1="55" x2="77" y2="31"/><line x1="60" y1="55" x2="37" y2="39"/><line x1="60" y1="55" x2="83" y2="39"/><line x1="60" y1="55" x2="34" y2="48"/><line x1="60" y1="55" x2="86" y2="48"/></g><circle cx="60" cy="24" r="5" fill="#ab4028"/></svg>
+          <svg viewBox="0 0 120 120" width="18" height="18"><rect width="120" height="120" rx="28" fill="#f6f0df"/><line x1="60" y1="98" x2="60" y2="56" stroke="#6e8f4b" stroke-width="7" stroke-linecap="round"/><g stroke="#6e8f4b" stroke-width="4" stroke-linecap="round"><line x1="60" y1="55" x2="60" y2="24"/><line x1="60" y1="55" x2="43" y2="31"/><line x1="60" y1="55" x2="77" y2="31"/><line x1="60" y1="55" x2="34" y2="48"/><line x1="60" y1="55" x2="86" y2="48"/></g><circle cx="60" cy="24" r="6" fill="#ab4028"/></svg>
+        </div>
+      </div>
+      <div class="p-body">
+        <span class="num">03</span>
+        <h3>Sedge</h3>
+        <p>The papyrus plant itself — the origin of the name — as a stylised umbel. Green stem, gold florets, a rust crown for the signal. The most distinctive and colorful; showcases the whole palette.</p>
+        <div class="swatches"><i style="background:#f6f0df"></i><i style="background:#6e8f4b"></i><i style="background:#c9a227"></i><i style="background:#ab4028"></i></div>
+        <div class="lockup" style="margin-top:var(--s4)"><svg viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#f6f0df"/><line x1="60" y1="98" x2="60" y2="56" stroke="#6e8f4b" stroke-width="6" stroke-linecap="round"/><path d="M53 55 L67 55 L60 64 Z" fill="#6e8f4b"/><g stroke="#6e8f4b" stroke-width="3" stroke-linecap="round"><line x1="60" y1="55" x2="60" y2="24"/><line x1="60" y1="55" x2="51" y2="26"/><line x1="60" y1="55" x2="69" y2="26"/><line x1="60" y1="55" x2="43" y2="31"/><line x1="60" y1="55" x2="77" y2="31"/><line x1="60" y1="55" x2="37" y2="39"/><line x1="60" y1="55" x2="83" y2="39"/><line x1="60" y1="55" x2="34" y2="48"/><line x1="60" y1="55" x2="86" y2="48"/></g><g fill="#c9a227"><circle cx="51" cy="26" r="3.6"/><circle cx="69" cy="26" r="3.6"/><circle cx="43" cy="31" r="3.6"/><circle cx="77" cy="31" r="3.6"/><circle cx="37" cy="39" r="3.6"/><circle cx="83" cy="39" r="3.6"/><circle cx="34" cy="48" r="3.6"/><circle cx="86" cy="48" r="3.6"/></g><circle cx="60" cy="24" r="5" fill="#ab4028"/></svg><span class="wordmark">Papyrus<span class="dot">.</span></span></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+<script>
+  var t = document.getElementById('mode-toggle');
+  t.addEventListener('change', function () { document.documentElement.dataset.mode = t.checked ? 'dark' : 'light'; });
+</script>
+</body>
+</html>

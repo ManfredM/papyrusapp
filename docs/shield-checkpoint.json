@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "repo": null,
+  "revision": null,
+  "filename": "papyrus-shield-qwen3-0.6b-r2-Q8_0.gguf",
+  "bytes": 639442944,
+  "sha256": "2e5d51ba62bdccad5220f519c279652ca01e2ad9a96f35a2fafdd953ce060d93",
+  "license": "Apache-2.0",
+  "base": "Qwen/Qwen3-0.6B"
+}

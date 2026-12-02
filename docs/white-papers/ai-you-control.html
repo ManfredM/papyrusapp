@@ -1,0 +1,190 @@
+<article data-papyrus-bundled-guide="white-paper-ai-you-control-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>AI you control</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for IT, security and data-protection reviewers, and for careful users, who need to know how Papyrus works with language models. It explains how the conversation directs a model through tools that Papyrus controls, which models run on this computer and which at a company, what a company receives in a turn, where provider keys are kept, and why dictation and listening keep sound on this computer.</p>
+  </header>
+
+  <section>
+    <h2>The model works through Papyrus</h2>
+    <p>Every Papyrus document has a conversation beside it, headed <strong>Dialog</strong>. A person writes an instruction there, and a language model carries it out. The model does not reach into this computer by itself. It can only ask Papyrus to do things, by calling tools that Papyrus defines, and Papyrus decides what each tool may touch, carries out the call and hands back the result. Papyrus is the harness; the model is the part that reads and writes text.</p>
+    <p>All models are reached through one common interface inside Papyrus, so the same tools, the same rules and the same records apply whichever model a person chooses. The model changes a document only through editing tools that address its elements by stable identifiers. While a turn runs, the conversation shows in plain words what is being done, and <strong>Stop</strong> ends the turn at any moment. When a turn changed nothing in the document, the conversation says so under the reply: "No changes were made to the document".</p>
+    <p>What the tools can reach is scoped to what the person has given the conversation:</p>
+    <ul>
+      <li>The open document, which the model reads and edits through the editing tools.</li>
+      <li>Folders and files on disk that the person attaches with <strong>Add folders or files</strong>. Before anything is attached, Papyrus asks, and the confirmation states that the chat may read these items, that every access will appear in the conversation and that Papyrus cannot modify them.</li>
+      <li>Other documents of the library that the person mentions with <code>@</code>, which the model can read but not change.</li>
+      <li>The provider's own web search, for the companies that offer it, while the person allows it in Settings.</li>
+    </ul>
+    <p>Nothing else on this computer is offered to the model. It cannot browse the disk, open a document that was not given to it, or reach the network except through the web search its company provides.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="ai-you-control-fig1-title" viewBox="0 0 640 260" width="100%">
+        <title id="ai-you-control-fig1-title">The turn loop: the model asks, Papyrus checks scope and carries out each tool call</title>
+        <rect x="10" y="95" width="130" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="75" y="125" text-anchor="middle" font-size="14" fill="currentColor">Person</text>
+        <text x="75" y="145" text-anchor="middle" font-size="11" fill="currentColor">instruction, Stop</text>
+        <rect x="200" y="40" width="200" height="180" rx="8" fill="currentColor" fill-opacity="0.05" stroke="currentColor" />
+        <text x="300" y="65" text-anchor="middle" font-size="14" fill="currentColor">Papyrus (harness)</text>
+        <text x="300" y="95" text-anchor="middle" font-size="11" fill="currentColor">defines the tools</text>
+        <text x="300" y="115" text-anchor="middle" font-size="11" fill="currentColor">checks what each call may touch</text>
+        <text x="300" y="135" text-anchor="middle" font-size="11" fill="currentColor">carries out the call</text>
+        <text x="300" y="155" text-anchor="middle" font-size="11" fill="currentColor">shows every access</text>
+        <text x="300" y="175" text-anchor="middle" font-size="11" fill="currentColor">records usage</text>
+        <rect x="470" y="40" width="160" height="60" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="550" y="66" text-anchor="middle" font-size="14" fill="currentColor">Model</text>
+        <text x="550" y="85" text-anchor="middle" font-size="11" fill="currentColor">local or at a company</text>
+        <rect x="470" y="140" width="160" height="100" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="550" y="162" text-anchor="middle" font-size="12" fill="currentColor">In scope</text>
+        <text x="550" y="182" text-anchor="middle" font-size="11" fill="currentColor">open document</text>
+        <text x="550" y="198" text-anchor="middle" font-size="11" fill="currentColor">attached folders, files</text>
+        <text x="550" y="214" text-anchor="middle" font-size="11" fill="currentColor">mentioned documents</text>
+        <text x="550" y="230" text-anchor="middle" font-size="11" fill="currentColor">read-only</text>
+        <line x1="140" y1="130" x2="196" y2="130" stroke="currentColor" />
+        <polygon points="196,126 204,130 196,134" fill="currentColor" />
+        <line x1="400" y1="62" x2="466" y2="62" stroke="currentColor" />
+        <polygon points="466,58 474,62 466,66" fill="currentColor" />
+        <text x="435" y="55" text-anchor="middle" font-size="10" fill="currentColor">request</text>
+        <line x1="470" y1="82" x2="404" y2="82" stroke="currentColor" />
+        <polygon points="404,78 396,82 404,86" fill="currentColor" />
+        <text x="435" y="97" text-anchor="middle" font-size="10" fill="currentColor">tool call</text>
+        <line x1="400" y1="190" x2="466" y2="190" stroke="currentColor" />
+        <polygon points="466,186 474,190 466,194" fill="currentColor" />
+        <text x="435" y="183" text-anchor="middle" font-size="10" fill="currentColor">scoped</text>
+      </svg>
+      <figcaption>The model never touches the document or the disk directly. Each tool call goes through Papyrus, which limits it to what the person has given the conversation.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Models on this computer and models at a company</h2>
+    <p>The model list at the top of the conversation has two groups, <strong>Cloud</strong> and <strong>Local</strong>. Each entry names where the model runs: a local model says it runs on this machine, and a cloud model names its company. A line under each name says whether the model can search the web, whether it accepts files, and, for a local model, whether it is ready or still needs its one-time download.</p>
+    <h3>Local models</h3>
+    <p>A local model runs on this computer. At the time of writing Papyrus offers Gemma 4 31B, Qwen 3.8 27B, Muse Glimmer 30B and Bonsai 2 27B. The model runs in a helper process that Papyrus starts on this computer. That process listens only on this computer's own loopback address, with a key made for that process alone, and never on the network. No document content is sent to a hosted service as a fallback. Local models do not search the web.</p>
+    <p>A local model's weights are not part of the installer. The first time a person chooses a local model, Papyrus says a download is required, shows its size and waits for the person to approve it; the weights then come from the model's publisher into this computer's model cache. This download carries no document content. After it, the model answers without a connection to the internet. When a local model looks at a picture from an attached folder, the picture is handed over inside this computer; Papyrus records the hand-off in the conversation but does not describe it as an upload, because nothing is transmitted.</p>
+    <h3>Cloud models</h3>
+    <p>A cloud model runs at a company the person already has an account with. Papyrus supports seven companies: OpenAI, Anthropic, Google Gemini, xAI, Moonshot (Kimi), DeepSeek and Ollama Cloud. Papyrus sends each request from this computer straight to that company's programming interface; no Papyrus service sits in between. A cloud model is only used after the person has added a key for its company and chosen the model. In Settings, under <strong>Model providers</strong>, a person can hide any company from the model lists entirely.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="ai-you-control-fig2-title" viewBox="0 0 640 250" width="100%">
+        <title id="ai-you-control-fig2-title">Where a turn goes: a local model stays on this computer, a cloud model is reached directly at its company</title>
+        <rect x="10" y="20" width="390" height="210" rx="10" fill="currentColor" fill-opacity="0.05" stroke="currentColor" />
+        <text x="205" y="42" text-anchor="middle" font-size="14" fill="currentColor">This computer</text>
+        <rect x="30" y="60" width="150" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="105" y="90" text-anchor="middle" font-size="13" fill="currentColor">Papyrus</text>
+        <text x="105" y="108" text-anchor="middle" font-size="11" fill="currentColor">library, keys, tools</text>
+        <rect x="230" y="60" width="150" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="305" y="88" text-anchor="middle" font-size="13" fill="currentColor">Local model</text>
+        <text x="305" y="106" text-anchor="middle" font-size="11" fill="currentColor">helper process,</text>
+        <text x="305" y="120" text-anchor="middle" font-size="11" fill="currentColor">loopback only</text>
+        <line x1="180" y1="95" x2="226" y2="95" stroke="currentColor" />
+        <polygon points="226,91 234,95 226,99" fill="currentColor" />
+        <rect x="30" y="155" width="350" height="55" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="205" y="178" text-anchor="middle" font-size="11" fill="currentColor">Speech recognition, speech detection, speaker separation:</text>
+        <text x="205" y="196" text-anchor="middle" font-size="11" fill="currentColor">sound never leaves this computer</text>
+        <rect x="470" y="60" width="160" height="70" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="550" y="88" text-anchor="middle" font-size="13" fill="currentColor">Chosen company</text>
+        <text x="550" y="106" text-anchor="middle" font-size="11" fill="currentColor">only after a key and</text>
+        <text x="550" y="120" text-anchor="middle" font-size="11" fill="currentColor">a choice of model</text>
+        <line x1="180" y1="75" x2="466" y2="75" stroke="currentColor" stroke-dasharray="6 3" />
+        <polygon points="466,71 474,75 466,79" fill="currentColor" />
+        <text x="430" y="68" text-anchor="middle" font-size="10" fill="currentColor">HTTPS, direct</text>
+        <rect x="470" y="160" width="160" height="50" rx="8" fill="none" stroke="currentColor" />
+        <text x="550" y="182" text-anchor="middle" font-size="12" fill="currentColor">Model publisher</text>
+        <text x="550" y="198" text-anchor="middle" font-size="10" fill="currentColor">weights, once, no content</text>
+        <line x1="466" y1="185" x2="384" y2="110" stroke="currentColor" stroke-dasharray="2 3" />
+        <polygon points="388,106 380,107 384,114" fill="currentColor" />
+      </svg>
+      <figcaption>A local model runs in a helper process on this computer. A cloud request goes directly to the chosen company. Model weights come from their publisher once, without any document content.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Where provider keys are kept</h2>
+    <p>A key for a company is added in Settings, under <strong>API keys</strong>. On macOS, Papyrus keeps provider keys only in the login Keychain, as items under a Papyrus-specific service, one per company. The settings page shows whether a key is configured and lets the person add, change or remove it; it does not show the stored key again. A company without a key stays visible in the model list, greyed and marked "key missing", and is never used. Adding a key makes its models available at once, without a restart.</p>
+    <p>Provider keys are not part of the library. They are not stored in documents, they are not in an exported document, and they are not part of a Vault backup.</p>
+  </section>
+
+  <section>
+    <h2>What a cloud provider receives in a turn</h2>
+    <p>Choosing a cloud model means that company receives what the turn needs to answer. In detail:</p>
+    <ul>
+      <li><strong>The instruction.</strong> What the person wrote or dictated and then sent.</li>
+      <li><strong>The open document.</strong> Its current content, which the model reads and changes through the editing tools.</li>
+      <li><strong>Earlier conversation, depending on the company.</strong> For some companies Papyrus sends only the document and the new instruction, and the model can ask for earlier messages through a tool that reads the stored conversation. For others, Papyrus continues the company's own conversation between turns or includes recent visible messages, so the model can follow what was said before.</li>
+      <li><strong>Attached folders and files.</strong> The model is told the names and locations of what is attached. File contents and folder listings cross to the company only when the model reads them through a tool, and each such access appears in the conversation.</li>
+      <li><strong>Mentioned documents.</strong> The content of a library document mentioned with <code>@</code>, when the model reads it.</li>
+      <li><strong>Uploaded files.</strong> A picture or a PDF is sent as a file only after the person approves it in the dialog <strong>Upload this file?</strong>, which names the file, its type and size, the model and the company. Approval can cover one file, the current turn, or this conversation with this model. Every upload, approved or refused, is recorded in the conversation without its contents.</li>
+      <li><strong>Web searches.</strong> While web search is on for that company, the company may run searches for the request, and words from the request can end up in a search.</li>
+      <li><strong>Listening transcripts.</strong> If the person chooses a cloud model for feedback while listening, that company receives the written transcript (see below).</li>
+    </ul>
+    <p>A company does not receive the sound of a person's voice, other documents that were not given to the conversation, or keys for other companies.</p>
+    <p>For companies where Papyrus places a file in the company's temporary file store, Papyrus asks the company to delete it after the answer. What a company keeps, for how long, and whether it uses requests for training is governed by that company's terms and the person's account with it. Papyrus cannot enforce them, and this paper does not promise them.</p>
+    <h3>Web search, company by company</h3>
+    <p>Models from OpenAI, Anthropic, Google Gemini and xAI can use their company's own web search. Settings, <strong>Model providers</strong>, has one switch for each of these companies under the heading <strong>Web search</strong>; all are on at first. When a company's switch is off, no request of that turn carries a search tool, and the model has no web access at all. A change applies from the next turn. Moonshot, DeepSeek, Ollama Cloud and local models are never given web search.</p>
+  </section>
+
+  <section>
+    <h2>The person chooses, turn by turn</h2>
+    <p>The model is chosen in the conversation of each document, and each document keeps its own choice. The current model is always named in the conversation's toolbar, because it decides the next turn. A person can switch to another model between any two turns without restarting; the conversation and the document stay as they are. A request for a model that is unavailable is refused rather than quietly sent to a different one.</p>
+    <p>Many models also offer a menu named <strong>Thinking</strong> beside <strong>Send</strong>: a higher level takes longer and can help with a hard request. Some companies offer several models behind one entry; leaving the choice on Auto lets Papyrus pick the model and level for each request.</p>
+    <h3>Usage is shown, not estimated</h3>
+    <p>Under each answer Papyrus shows a quiet note with the tokens the answer used: input, output and, where the company reports them, thinking and cache. The counts are exactly what the company stated for each call; Papyrus never estimates a count from the length of the text. When a call reported no usage, the note says the figure is unavailable instead of showing a partial sum as a total. The note also adds up all answers for the document. It counts tokens, never money; what a company charges is on the person's account with it. When a request comes close to what the model can hold at once, the note turns yellow and says so.</p>
+  </section>
+
+  <section>
+    <h2>Dictation and listening stay on this computer</h2>
+    <h3>Dictation</h3>
+    <p>The <strong>Dictate</strong> button in the writing box turns speech into text on this computer. Papyrus uses a speech-recognition model, Voxtral, which it fetches once in the background into this computer's model cache; until then the button is not shown. The microphone's audio travels from the page to Papyrus over a channel on this computer only, opened with a short-lived, single-use ticket, and is held in memory only; it is never written to disk. Speech recognition and the chat model are separate residents, so dictation never waits for a chat answer and works with a cloud model selected too. Dictating sends nothing: the words land in the writing box, and only <strong>Send</strong> hands them to the chosen model as text.</p>
+    <p>Papyrus tells speech from silence, music and noise with a small speech-detection model that comes with the app and runs on this computer. It only labels the audio; every sample still reaches speech recognition, so it cannot cut a word. It decides, for example, when dictation counts as stuck and has to start again, so that a restart repeats recognition and loses no words.</p>
+    <h3>Listening</h3>
+    <p>The ear in the writing box, <strong>Open ambient listening</strong>, opens a workspace that writes down a meeting or call with who said what. Opening it records nothing; recording starts with <strong>Start</strong>, and <strong>Pause</strong> keeps a stretch out of the record. Speakers are told apart on this computer by a speaker-separation model that runs beside the speech recogniser, and they are called Speaker 1, Speaker 2 and so on. Raw microphone audio is never logged, stored or transmitted outside the local speech process. <strong>Finish</strong> adds the conversation to the end of the document as ordinary text.</p>
+    <p>Feedback during listening comes from the model chosen under Settings, Ambient listening, <strong>Feedback model</strong>. That model reads the written transcript. If it is a cloud model, its company receives the transcript text, never the sound; choosing a local model keeps the transcript on this computer too.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="ai-you-control-fig3-title" viewBox="0 0 640 210" width="100%">
+        <title id="ai-you-control-fig3-title">Sound becomes text on this computer; only text can go on to a chosen model</title>
+        <rect x="10" y="20" width="460" height="170" rx="10" fill="currentColor" fill-opacity="0.05" stroke="currentColor" />
+        <text x="240" y="42" text-anchor="middle" font-size="14" fill="currentColor">This computer</text>
+        <rect x="25" y="70" width="95" height="55" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="72" y="102" text-anchor="middle" font-size="12" fill="currentColor">Microphone</text>
+        <rect x="150" y="60" width="170" height="80" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="235" y="82" text-anchor="middle" font-size="12" fill="currentColor">Local speech process</text>
+        <text x="235" y="100" text-anchor="middle" font-size="10" fill="currentColor">speech detection</text>
+        <text x="235" y="114" text-anchor="middle" font-size="10" fill="currentColor">recognition</text>
+        <text x="235" y="128" text-anchor="middle" font-size="10" fill="currentColor">speaker separation</text>
+        <rect x="350" y="70" width="105" height="55" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="402" y="95" text-anchor="middle" font-size="12" fill="currentColor">Text in Papyrus</text>
+        <text x="402" y="111" text-anchor="middle" font-size="10" fill="currentColor">box or transcript</text>
+        <line x1="120" y1="97" x2="146" y2="97" stroke="currentColor" />
+        <polygon points="146,93 154,97 146,101" fill="currentColor" />
+        <text x="135" y="160" text-anchor="middle" font-size="10" fill="currentColor">audio, memory only</text>
+        <line x1="320" y1="97" x2="346" y2="97" stroke="currentColor" />
+        <polygon points="346,93 354,97 346,101" fill="currentColor" />
+        <rect x="510" y="70" width="120" height="55" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+        <text x="570" y="94" text-anchor="middle" font-size="12" fill="currentColor">Chosen model</text>
+        <text x="570" y="110" text-anchor="middle" font-size="10" fill="currentColor">text only</text>
+        <line x1="455" y1="97" x2="506" y2="97" stroke="currentColor" stroke-dasharray="6 3" />
+        <polygon points="506,93 514,97 506,101" fill="currentColor" />
+        <text x="482" y="150" text-anchor="middle" font-size="10" fill="currentColor">on Send, or for</text>
+        <text x="482" y="164" text-anchor="middle" font-size="10" fill="currentColor">listening feedback</text>
+      </svg>
+      <figcaption>Audio is processed by the local speech process and kept in memory. Only the resulting text can travel further, and only to the model the person chose.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>What remains with the organisation</h2>
+    <p>Papyrus makes the choice of model visible and keeps local work local. The decisions around it stay with the people and organisations that use it:</p>
+    <ul>
+      <li>Which companies may be used for which material, and whether their terms, data-processing agreements and regions are acceptable. A person or organisation can rely on local models alone and hide every company in Settings.</li>
+      <li>Which folders and files are attached to a conversation, and which uploads are approved.</li>
+      <li>Whether web search is allowed for each company.</li>
+      <li>Telling the people in a meeting or call that it is being written down, and choosing a local feedback model when the transcript must stay on this computer.</li>
+      <li>Keeping provider keys and accounts secure, and removing a key when it should no longer be used.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Not yet in Papyrus</h2>
+    <p>Papyrus does not yet detect personal data in a request before it reaches a cloud model. Detection of personal data, done by a model on this computer, is planned. Until it ships, the person decides what to send, and choosing a local model is the way to keep a request on this computer.</p>
+  </section>
+</article>

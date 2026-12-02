@@ -1,0 +1,55 @@
+<article data-papyrus-bundled-guide="llm-provider-setup-v11">
+  <header>
+    <p><strong>Papyrus setup guide</strong></p>
+    <h1>Configure AI providers</h1>
+    <p>Papyrus can write with a model on this Mac, or with a model at a company you already have an account with. You choose in the model list at the top. A key is only needed for a company model.</p>
+  </header>
+
+  <section>
+    <h2>A model on this Mac</h2>
+    <p>Nothing you write leaves this computer. There is no key to add.</p>
+    <p>The first time you use it, Papyrus downloads the model — about 20 GB — and then gets it ready. That can take a while. Choose <strong>Stop</strong> to close the preparation window; preparation continues, and <strong>Loading the model</strong> stays beside the composer until the model is ready or preparation fails.</p>
+    <figure style="margin:1.5rem 0"><img src="{{MODEL_PREPARATION_PNG}}" alt="Papyrus first-use model preparation dialog showing model, storage, memory and elapsed-time guidance" style="display:block;width:100%;height:auto;border-radius:12px"><figcaption>While this preparation window is open, it shows the download and loading progress.</figcaption></figure>
+    <p>While you write, allow about 40 GB of free memory. The model keeps about 32 GB in use; each reply briefly needs a little more, and longer documents need the most. A Mac with 64 GB of memory is the comfortable choice. The first reply after you open Papyrus is the slowest, and is slower still on a Mac with less. Close other apps if you can.</p>
+  </section>
+
+  <section>
+    <h2>A company model</h2>
+    <p>Open <strong>Settings</strong> at the foot of the rail at the left and choose <strong>API keys</strong>. Choose <strong>Add credential</strong> beside the company, paste the key, and choose <strong>Add credential</strong> again. To replace a saved key, choose <strong>Change</strong>, paste the new key, and choose <strong>Save</strong>. Treat the key like a password. Never paste it into a document.</p>
+    <p>Papyrus keeps it in your macOS login Keychain. The model list updates at once; you do not need to restart.</p>
+    <figure style="margin:1.5rem 0"><img src="{{PROVIDER_KEYS_PNG}}" alt="The API keys page of Papyrus Settings, with one entry per company and Configured or Needs key status" style="display:block;width:100%;height:auto;border-radius:12px"><figcaption>The <strong>API keys</strong> page of Settings stores keys in the macOS login Keychain. A company without a key says <strong>Needs key</strong>.</figcaption></figure>
+    <p>A company model means that company receives what you send. Read their terms before you send something private.</p>
+
+    <h3>OpenAI</h3>
+    <p>Create a key on the <a href="https://platform.openai.com/api-keys">OpenAI API keys</a> page.</p>
+
+    <h3>Anthropic</h3>
+    <p>Create a key in the <a href="https://console.anthropic.com/settings/keys">Anthropic Console</a>. Papyrus talks to Anthropic's native Messages API and offers automatic routing plus direct Claude Haiku, Sonnet, and Opus choices.</p>
+
+    <h3>xAI</h3>
+    <p>Create a key in the <a href="https://console.x.ai">xAI Console</a>. Papyrus offers Grok.</p>
+
+    <h3>Google Gemini</h3>
+    <p>Create a key in <a href="https://aistudio.google.com/apikey">Google AI Studio</a> and restrict it to Gemini.</p>
+
+    <h3>Moonshot</h3>
+    <p>Create a key on the <a href="https://platform.kimi.ai/console/api-keys">international Kimi API Platform</a>. Papyrus talks to Moonshot directly.</p>
+
+    <h3>DeepSeek</h3>
+    <p>Create a key on the <a href="https://platform.deepseek.com/api_keys">DeepSeek API keys</a> page. Papyrus talks to DeepSeek directly.</p>
+
+    <h3>Ollama Cloud</h3>
+    <p>Create a key on the <a href="https://ollama.com/settings/keys">Ollama API keys</a> page. Papyrus loads the current model list directly from Ollama Cloud. No local Ollama installation or model download is needed.</p>
+  </section>
+
+  <section>
+    <h2>Choose the providers you see</h2>
+    <p>Open <strong>Settings</strong>, then <strong>Model providers</strong>. Turn providers on or off to choose which appear in model menus. This applies to all identities and keeps your saved keys and conversation choices. If you hide the provider selected for a conversation, choose another model or enable that provider again before sending.</p>
+    <p>Choose <strong>Refresh models</strong> for the current Ollama Cloud choices. If the catalogue cannot be reached, check your connection and retry. A model that has been removed stays unavailable until you choose another.</p>
+  </section>
+
+  <section>
+    <h2>If a model is unavailable</h2>
+    <p>A company model without a key stays in the list, but you cannot choose it yet. Its hint says a key is needed. Add the key, then choose it.</p>
+  </section>
+</article>

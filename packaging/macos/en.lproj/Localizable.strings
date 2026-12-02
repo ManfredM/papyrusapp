@@ -1,0 +1,34 @@
+/* Papyrus macOS shell — English base (issue #136, DET-PAP-080).
+   Keys are the English source strings; this file makes the base explicit and
+   is the reference for translators. "Papyrus" is a product name — never translated. */
+"Quit Papyrus" = "Quit Papyrus";
+"Missing %@." = "Missing %@.";
+"Papyrus Recovery" = "Papyrus Recovery";
+"Papyrus could not start" = "Papyrus could not start";
+"The local editor service stopped before Papyrus was ready. You can still check for and install a signed update." = "The local editor service stopped before Papyrus was ready. You can still check for and install a signed update.";
+"Check for Updates" = "Check for Updates";
+"Check for Updates…" = "Check for Updates…";
+"File" = "File";
+"Print…" = "Print…";
+"Edit" = "Edit";
+"Cut" = "Cut";
+"Copy" = "Copy";
+"Paste" = "Paste";
+"Select All" = "Select All";
+
+/* Automatic library conversion at startup. */
+"Opening Papyrus…" = "Opening Papyrus…";
+"Converting your library…" = "Converting your library…";
+"This happens once. Please wait until conversion finishes." = "This happens once. Please wait until conversion finishes.";
+"Preparing your workspace…" = "Preparing your workspace…";
+"%llu of %llu objects · %llu%%" = "%llu of %llu objects · %llu%%";
+
+/* Required startup checks before workspace readiness. */
+"Checking your library…" = "Checking your library…";
+"Catching up with recent changes…" = "Catching up with recent changes…";
+"Papyrus is reading what changed in your library while it was closed. This can take a few minutes." = "Papyrus is reading what changed in your library while it was closed. This can take a few minutes.";
+
+/* Joining an iCloud library at startup (issue #1309). */
+"Getting your iCloud library…" = "Getting your iCloud library…";
+"Bringing your documents to this Mac…" = "Bringing your documents to this Mac…";
+"Your library from “%@”, last changed %@" = "Your library from “%@”, last changed %@";

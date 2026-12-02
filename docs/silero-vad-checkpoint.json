@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "name": "Silero VAD",
+  "version": "6.2.0",
+  "upstream": "https://github.com/snakers4/silero-vad",
+  "upstream_tag": "v6.2",
+  "upstream_revision": "be95df9152c0d7618fa1edfeb296fc3dae32376f",
+  "repo": "ggml-org/whisper-vad",
+  "revision": "9ffd54a1e1ee413ddf265af9913beaf518d1639b",
+  "filename": "ggml-silero-v6.2.0.bin",
+  "path": "models/silero-vad/ggml-silero-v6.2.0.bin",
+  "bytes": 885098,
+  "sha256": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+  "license": "MIT",
+  "license_file": "LICENSES/Silero-VAD-MIT.txt",
+  "reference_onnx_sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+}

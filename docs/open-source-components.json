@@ -1,0 +1,225 @@
+{
+  "schema": 1,
+  "papyrus": {
+    "name": "Papyrus",
+    "purpose": "The app you are using. Its source code is open under the GNU Affero General Public License.",
+    "license": "AGPL-3.0-only",
+    "url": null,
+    "textFile": "LICENSES/AGPL-3.0-only.txt"
+  },
+  "components": [
+    {
+      "id": "llama-cpp",
+      "name": "llama.cpp",
+      "purpose": "Runs AI models on your Mac so your writing stays on your computer.",
+      "license": "MIT",
+      "url": "https://github.com/ggml-org/llama.cpp",
+      "textFile": "third_party/llama.cpp/LICENSE",
+      "sources": []
+    },
+    {
+      "id": "prism-llama-cpp",
+      "name": "PrismML llama.cpp",
+      "purpose": "Runs the Bonsai 2 model on Macs with Apple Silicon.",
+      "license": "MIT",
+      "url": "https://github.com/PrismML-Eng/llama.cpp",
+      "textFile": "LICENSES/Prism-llama.cpp-MIT.txt",
+      "sources": []
+    },
+    {
+      "id": "stable-diffusion-cpp",
+      "name": "stable-diffusion.cpp",
+      "purpose": "Generates document illustrations on your computer when you choose Local (FLUX.2 Klein 4B).",
+      "license": "MIT",
+      "url": "https://github.com/leejet/stable-diffusion.cpp",
+      "textFile": "LICENSES/stable-diffusion.cpp-MIT.txt",
+      "sources": []
+    },
+    {
+      "id": "flux2-klein-4b",
+      "name": "FLUX.2 Klein 4B",
+      "purpose": "The AI illustration model that creates and revises pictures on your computer. Downloaded only when you use it.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "unsloth/FLUX.2-klein-4B-GGUF",
+        "Comfy-Org/flux2-klein-4B"
+      ]
+    },
+    {
+      "id": "qwen3-4b",
+      "name": "Qwen3 4B",
+      "purpose": "Reads your illustration description for FLUX.2 Klein 4B on your computer. Downloaded with it on first use.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/Qwen/Qwen3-4B",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "unsloth/Qwen3-4B-GGUF"
+      ]
+    },
+    {
+      "id": "gemma-4",
+      "name": "Gemma 4",
+      "purpose": "The AI model that writes with you on your Mac. Downloaded only when you choose it.",
+      "license": "Apache-2.0",
+      "url": "https://ai.google.dev/gemma",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "ggml-org/gemma-4-31B-it-GGUF"
+      ]
+    },
+    {
+      "id": "bonsai-2",
+      "name": "Ternary Bonsai 2",
+      "purpose": "A smaller AI model for writing on your Mac. Downloaded only when you choose it.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "prism-ml/Ternary-Bonsai-2-27B-gguf"
+      ]
+    },
+    {
+      "id": "muse-glimmer",
+      "name": "Muse Glimmer",
+      "purpose": "Another AI model for writing on your Mac. Downloaded only when you choose it.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "meta-models/Muse-Glimmer-30B-GGUF"
+      ]
+    },
+    {
+      "id": "inkling-2-mini",
+      "name": "Inkling 2 Mini",
+      "purpose": "An AI model for writing on your Mac that can keep very long documents in view. Downloaded only when you choose it.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "ggml-org/Inkling-2-Mini-GGUF"
+      ]
+    },
+    {
+      "id": "voxtral",
+      "name": "Voxtral Mini",
+      "purpose": "Turns your speech into text when you dictate or listen. Downloaded when you first use it.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "mistralai/Voxtral-Mini-4B-Realtime-2602"
+      ]
+    },
+    {
+      "id": "papyrus-shield",
+      "name": "Papyrus privacy model (based on Qwen3 0.6B)",
+      "purpose": "Finds personal details on this computer before you chat with an online model. Downloaded only when you turn on Replace personal details before sending.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/Qwen/Qwen3-0.6B",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "Qwen/Qwen3-0.6B"
+      ]
+    },
+    {
+      "id": "nemotron-diarization",
+      "name": "NVIDIA Nemotron 3 Diarization",
+      "purpose": "Tells speakers apart when Papyrus listens to a conversation.",
+      "license": "OpenMDW-1.1",
+      "url": "https://huggingface.co/nvidia/Nemotron-3-Diarization",
+      "textFile": "docs/nemotron-model-license.txt",
+      "sources": [
+        "nvidia/Nemotron-3-Diarization"
+      ]
+    },
+    {
+      "id": "nemo-speech-cpp",
+      "name": "NeMo-Speech.cpp",
+      "purpose": "Runs the speaker-recognition model on your Mac.",
+      "license": "Apache-2.0",
+      "url": "https://github.com/NVIDIA/NeMo-Speech.cpp",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "https://github.com/NVIDIA/NeMo-Speech.cpp.git"
+      ]
+    },
+    {
+      "id": "silero-vad",
+      "name": "Silero VAD",
+      "purpose": "Notices when someone is speaking, so a fan or a quiet room is not taken for your voice.",
+      "license": "MIT",
+      "url": "https://github.com/snakers4/silero-vad",
+      "textFile": "LICENSES/Silero-VAD-MIT.txt",
+      "sources": [
+        "ggml-org/whisper-vad"
+      ]
+    },
+    {
+      "id": "ggml",
+      "name": "ggml",
+      "purpose": "The computing engine underneath the local AI models.",
+      "license": "MIT",
+      "url": "https://github.com/ggml-org/ggml",
+      "textFile": "third_party/llama.cpp/LICENSE",
+      "sources": []
+    },
+    {
+      "id": "sentencepiece",
+      "name": "SentencePiece",
+      "purpose": "Splits text into pieces the speaker-recognition model understands.",
+      "license": "Apache-2.0",
+      "url": "https://github.com/google/sentencepiece",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": []
+    },
+    {
+      "id": "sparkle",
+      "name": "Sparkle",
+      "purpose": "Checks for Papyrus updates and installs them.",
+      "license": "Sparkle license (MIT-style, with bundled notices)",
+      "url": "https://sparkle-project.org",
+      "textFile": "LICENSES/Sparkle-2.9.4.txt",
+      "sources": []
+    },
+    {
+      "id": "material-symbols",
+      "name": "Material Symbols",
+      "purpose": "The icons you see throughout Papyrus.",
+      "license": "Apache-2.0",
+      "url": "https://github.com/google/material-design-icons",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": []
+    },
+    {
+      "id": "merriweather-sans",
+      "name": "Merriweather Sans",
+      "purpose": "The typeface of the Blue color scheme.",
+      "license": "OFL-1.1",
+      "url": "https://github.com/SorkinType/Merriweather-Sans",
+      "textFile": "LICENSES/OFL-1.1-Merriweather-Sans.txt",
+      "sources": []
+    },
+    {
+      "id": "agent-plugins-schemas",
+      "name": "Agent Plugins schemas",
+      "purpose": "Checks that plugins you install are well formed.",
+      "license": "Apache-2.0",
+      "url": "https://agent-plugins.org",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": []
+    }
+  ],
+  "excluded": [
+    {
+      "source": "ggml-org/Qwen3.8-27B-GGUF",
+      "reason": "Quality-comparison reference for developers; never offered or shipped."
+    },
+    {
+      "source": "mistralrs-community/gemma-4-31B-it-UQFF",
+      "reason": "Opt-in developer test model; never offered or shipped."
+    }
+  ]
+}

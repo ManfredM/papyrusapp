@@ -1,0 +1,32 @@
+/* Papyrus macOS shell — Simplified Chinese: machine-translated pending native review (issue #136) — wrong or unnatural wording is a bug: report it and it will be fixed. "Papyrus" is a product name — never translated. */
+"Quit Papyrus" = "退出 Papyrus";
+"Missing %@." = "缺少 %@。";
+"Papyrus Recovery" = "Papyrus 恢复";
+"Papyrus could not start" = "Papyrus 无法启动";
+"The local editor service stopped before Papyrus was ready. You can still check for and install a signed update." = "本地编辑器服务在 Papyrus 就绪之前已停止。您仍可以检查并安装已签名的更新。";
+"Check for Updates" = "检查更新";
+"Check for Updates…" = "检查更新…";
+"File" = "文件";
+"Print…" = "打印…";
+"Edit" = "编辑";
+"Cut" = "剪切";
+"Copy" = "复制";
+"Paste" = "粘贴";
+"Select All" = "全选";
+
+/* Automatic library conversion at startup. */
+"Opening Papyrus…" = "正在打开 Papyrus…";
+"Converting your library…" = "正在转换你的资料库…";
+"This happens once. Please wait until conversion finishes." = "此操作只需执行一次。请等待转换完成。";
+"Preparing your workspace…" = "正在准备工作区…";
+"%llu of %llu objects · %llu%%" = "%llu / %llu 个对象 · %llu%%";
+
+/* Required startup checks before workspace readiness. */
+"Checking your library…" = "正在检查资料库…";
+"Catching up with recent changes…" = "正在同步最近的更改…";
+"Papyrus is reading what changed in your library while it was closed. This can take a few minutes." = "Papyrus 正在读取它关闭期间资料库中的更改。这可能需要几分钟。";
+
+/* Joining an iCloud library at startup (issue #1309). */
+"Getting your iCloud library…" = "正在获取你的 iCloud 资料库…";
+"Bringing your documents to this Mac…" = "正在将文稿传到这台 Mac…";
+"Your library from “%@”, last changed %@" = "来自“%@”的资料库，最后更改于 %@";

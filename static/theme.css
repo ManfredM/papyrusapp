@@ -1,0 +1,118 @@
+/* Papyrus app design tokens (DD-020/DD-022, REQ-PAP-033/038).
+   THE single source of truth for the app's visual language — consumed by the
+   editor (/) and the design reference (/design). Flat BACKGROUNDS only —
+   no gradient fills; gradient text (e.g. wordmark) is allowed (DD-022).
+   Icons: Material 3 (DD-021). */
+
+/* ---- theme: aurora — frosted glass over deep aurora (default) ---- */
+:root[data-theme="aurora"] {
+  --bg: #0b1020;
+  --panel: rgba(21, 27, 48, 0.60);
+  --panel-solid: #141a30;
+  --line: rgba(255, 255, 255, 0.14);
+  --ink: #eef2ff;
+  --dim: #9aa4c7;
+  --primary: #67e8f9;
+  --secondary: #a78bfa;
+  --on-primary: #04252e;
+  --app-font: -apple-system, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  --blur: blur(18px) saturate(160%);
+  --shadow: 0 8px 32px rgba(2, 6, 23, 0.40);
+  --radius: 14px;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="aurora"] {
+    --bg: #eef1f8;
+    --panel: rgba(255, 255, 255, 0.60);
+    --panel-solid: #fbfcff;
+    --line: rgba(29, 37, 64, 0.16);
+    --ink: #1d2540;
+    --dim: #5d6785;
+    --primary: #0e7490;
+    --secondary: #7c3aed;
+    --on-primary: #f0fdff;
+    --shadow: 0 8px 32px rgba(29, 37, 64, 0.14);
+    color-scheme: light;
+  }
+}
+html[data-theme="aurora"] header,
+html[data-theme="aurora"] #sidebar,
+html[data-theme="aurora"] #chatpane,
+html[data-theme="aurora"] footer {
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+}
+
+/* ---- theme: prestige — ivory, navy and gold; value made visible ---- */
+:root[data-theme="prestige"] {
+  --bg: #f1ede4;
+  --panel: #faf8f2;
+  --panel-solid: #faf8f2;
+  --line: #ddd5c4;
+  --ink: #1a1c20;
+  --dim: #6f6a5e;
+  --primary: #a8853b;
+  --secondary: #1e2c48;
+  --on-primary: #ffffff;
+  --app-font: Optima, "Avenir Next", Avenir, "Trebuchet MS", sans-serif;
+  --blur: none;
+  --shadow: 0 1px 3px rgba(26, 28, 32, 0.08);
+  --radius: 6px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="prestige"] {
+    --bg: #101318;
+    --panel: #171b22;
+    --panel-solid: #171b22;
+    --line: #34302a;
+    --ink: #e8e3d6;
+    --dim: #9b968a;
+    --primary: #c9a45c;
+    --secondary: #8eb0cf;
+    --on-primary: #14161a;
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    color-scheme: dark;
+  }
+}
+
+/* ---- theme: nebula — deep navy, teal→violet gradient wordmark (pitch palette) ---- */
+:root[data-theme="nebula"] {
+  --bg: #070b14;
+  --panel: rgba(255, 255, 255, 0.055);
+  --panel-solid: #0f1626;
+  --line: rgba(255, 255, 255, 0.12);
+  --ink: #eef2fa;
+  --dim: #9aa7c0;
+  --primary: #3ddad0;
+  --secondary: #8b7cf7;
+  --on-primary: #04231f;
+  --app-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --blur: blur(14px) saturate(150%);
+  --shadow: 0 8px 32px rgba(2, 6, 23, 0.45);
+  --radius: 14px;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="nebula"] {
+    --bg: #f5f6fb;
+    --panel: rgba(255, 255, 255, 0.60);
+    --panel-solid: #ffffff;
+    --line: rgba(26, 32, 54, 0.14);
+    --ink: #1a2036;
+    --dim: #5a6382;
+    --primary: #109e94;
+    --secondary: #6d5cf0;
+    --on-primary: #ffffff;
+    --shadow: 0 8px 32px rgba(26, 32, 54, 0.14);
+    color-scheme: light;
+  }
+}
+html[data-theme="nebula"] header,
+html[data-theme="nebula"] #sidebar,
+html[data-theme="nebula"] #chatpane,
+html[data-theme="nebula"] footer {
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+}

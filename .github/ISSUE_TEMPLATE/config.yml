@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private security report
+    url: https://github.com/ManfredM/papyrusapp/security/advisories/new
+    about: Report vulnerabilities and leaked credentials privately.
+  - name: Code of Conduct report
+    url: https://github.com/ManfredM/papyrusapp/blob/main/CODE_OF_CONDUCT.md
+    about: Read how to report a conduct problem privately.

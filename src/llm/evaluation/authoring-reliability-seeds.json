@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "description": "Provider-neutral authoring instructions and deterministic seeds",
+  "cases": [
+    {"id":"question-en","seed":635001,"language":"en","instruction":"What deadline does the current document state?","operation":"answer","needs_source":false,"needs_layout_verification":false,"expects_document_delta":false},
+    {"id":"mutation-en","seed":635002,"language":"en","instruction":"Replace Prior text with Requested result.","operation":"mutation","needs_source":false,"needs_layout_verification":false,"expects_document_delta":true},
+    {"id":"source-en","seed":635003,"language":"en","instruction":"Use the attached brief to update the summary.","operation":"source","needs_source":true,"needs_layout_verification":false,"expects_document_delta":true},
+    {"id":"layout-en","seed":635004,"language":"en","instruction":"Turn this into a substantial two-column report and verify the rendered layout.","operation":"layout","needs_source":false,"needs_layout_verification":true,"expects_document_delta":true},
+    {"id":"failure-recovery-en","seed":635005,"language":"en","instruction":"Correct the stale paragraph and retry if the first edit is rejected.","operation":"mutation","needs_source":false,"needs_layout_verification":false,"expects_document_delta":true},
+    {"id":"follow-up-en","seed":635006,"language":"en","instruction":"Apply the same correction to the next paragraph.","operation":"mutation","needs_source":false,"needs_layout_verification":false,"expects_document_delta":true},
+    {"id":"no-change-en","seed":635007,"language":"en","instruction":"Check whether the current title already matches the brief; do not change it if it does.","operation":"answer","needs_source":false,"needs_layout_verification":false,"expects_document_delta":false},
+    {"id":"mutation-de","seed":635008,"language":"de","instruction":"Ersetze den bisherigen Titel durch Ergebnis und antworte auf Deutsch.","operation":"mutation","needs_source":false,"needs_layout_verification":false,"expects_document_delta":true}
+  ]
+}

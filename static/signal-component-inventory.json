@@ -1,0 +1,1028 @@
+{
+  "schema_version": 1,
+  "components": [
+    {
+      "id": "safe-node",
+      "name": "Safe node",
+      "kind": "constructor",
+      "owner": "node",
+      "roots": [],
+      "gallery": "node"
+    },
+    {
+      "id": "button",
+      "name": "Button",
+      "kind": "constructor",
+      "owner": "button",
+      "roots": [
+        "btn"
+      ],
+      "gallery": "button"
+    },
+    {
+      "id": "material-icon",
+      "name": "Material icon",
+      "kind": "constructor",
+      "owner": "materialIcon",
+      "roots": [
+        "[data-material-symbol]"
+      ],
+      "gallery": "materialIcon"
+    },
+    {
+      "id": "icon-button",
+      "name": "Icon button",
+      "kind": "constructor",
+      "owner": "iconButton",
+      "roots": [
+        "icon-btn"
+      ],
+      "gallery": "iconButton"
+    },
+    {
+      "id": "action-menu",
+      "name": "Action menu",
+      "kind": "constructor",
+      "owner": "actionMenu",
+      "roots": [
+        "action-menu-wrap",
+        "action-menu",
+        "action-menu-item"
+      ],
+      "gallery": "actionMenu"
+    },
+    {
+      "id": "floating-action",
+      "name": "Floating action",
+      "kind": "constructor",
+      "owner": "floatingAction",
+      "roots": [
+        "fab"
+      ],
+      "gallery": "floatingAction"
+    },
+    {
+      "id": "badge",
+      "name": "Badge",
+      "kind": "constructor",
+      "owner": "badge",
+      "roots": [
+        "badge"
+      ],
+      "gallery": "badge"
+    },
+    {
+      "id": "tooltip",
+      "name": "Tooltip",
+      "kind": "constructor",
+      "owner": "tooltip",
+      "roots": [
+        "action-tooltip"
+      ],
+      "gallery": "tooltip"
+    },
+    {
+      "id": "editable-label",
+      "name": "Editable label",
+      "kind": "constructor",
+      "owner": "editableLabel",
+      "roots": [
+        "editable-label"
+      ],
+      "gallery": "editableLabel"
+    },
+    {
+      "id": "identity-fingerprint",
+      "name": "Identity fingerprint",
+      "kind": "constructor",
+      "owner": "fingerprint",
+      "roots": [
+        "identity-fingerprint"
+      ],
+      "gallery": "fingerprint"
+    },
+    {
+      "id": "snackbar",
+      "name": "Snackbar",
+      "kind": "constructor",
+      "owner": "snackbar",
+      "roots": [
+        "snackbar"
+      ],
+      "gallery": "snackbar"
+    },
+    {
+      "id": "banner",
+      "name": "Banner",
+      "kind": "constructor",
+      "owner": "banner",
+      "roots": [
+        "banner"
+      ],
+      "gallery": "banner"
+    },
+    {
+      "id": "progress",
+      "name": "Progress indicator",
+      "kind": "constructor",
+      "owner": "progress",
+      "roots": [
+        "turn-progress"
+      ],
+      "gallery": "progress"
+    },
+    {
+      "id": "field",
+      "name": "Field",
+      "kind": "constructor",
+      "owner": "field",
+      "roots": [
+        "field"
+      ],
+      "gallery": "field"
+    },
+    {
+      "id": "field-group",
+      "name": "Field group",
+      "kind": "constructor",
+      "owner": "fieldGroup",
+      "roots": [
+        "field-group"
+      ],
+      "gallery": "fieldGroup"
+    },
+    {
+      "id": "switch",
+      "name": "Switch",
+      "kind": "constructor",
+      "owner": "switchControl",
+      "roots": [
+        "switch"
+      ],
+      "gallery": "switchControl"
+    },
+    {
+      "id": "card",
+      "name": "Canonical Card",
+      "kind": "constructor",
+      "owner": "card",
+      "roots": [
+        "card"
+      ],
+      "gallery": "card"
+    },
+    {
+      "id": "summary-text",
+      "name": "Summary text",
+      "kind": "constructor",
+      "owner": "summaryText",
+      "roots": [
+        "summary-text"
+      ],
+      "gallery": "summaryText"
+    },
+    {
+      "id": "turn-note",
+      "name": "Turn note",
+      "kind": "constructor",
+      "owner": "turnNote",
+      "roots": [
+        "chat-turn-note"
+      ],
+      "gallery": "turnNote"
+    },
+    {
+      "id": "context-lane",
+      "name": "Context lane",
+      "kind": "constructor",
+      "owner": "contextLane",
+      "roots": [
+        "context-lane"
+      ],
+      "gallery": "contextLane"
+    },
+    {
+      "id": "facts-grid",
+      "name": "Facts grid",
+      "kind": "constructor",
+      "owner": "factsGrid",
+      "roots": [
+        "facts-grid"
+      ],
+      "gallery": "factsGrid"
+    },
+    {
+      "id": "list",
+      "name": "List",
+      "kind": "constructor",
+      "owner": "list",
+      "roots": [
+        "list"
+      ],
+      "gallery": "list"
+    },
+    {
+      "id": "list-item",
+      "name": "List item",
+      "kind": "constructor",
+      "owner": "listItem",
+      "roots": [
+        "list-item"
+      ],
+      "gallery": "listItem"
+    },
+    {
+      "id": "list-section",
+      "name": "Collection section",
+      "kind": "constructor",
+      "owner": "listSection",
+      "roots": [
+        "list-section"
+      ],
+      "gallery": "listSection"
+    },
+    {
+      "id": "list-tile",
+      "name": "List tile",
+      "kind": "constructor",
+      "owner": "listTile",
+      "roots": [
+        "list-tile",
+        "doc-row"
+      ],
+      "gallery": "listTile"
+    },
+    {
+      "id": "list-empty",
+      "name": "Empty-list guidance",
+      "kind": "constructor",
+      "owner": "listEmpty",
+      "roots": [
+        "list-empty"
+      ],
+      "gallery": "listEmpty"
+    },
+    {
+      "id": "workspace-switcher",
+      "name": "Workspace switcher",
+      "kind": "constructor",
+      "owner": "workspaceSwitcher",
+      "roots": [
+        "workspace-switcher"
+      ],
+      "gallery": "workspaceSwitcher"
+    },
+    {
+      "id": "navigation-rail",
+      "name": "Navigation rail",
+      "kind": "constructor",
+      "owner": "navigationRail",
+      "roots": [
+        "nav-rail"
+      ],
+      "gallery": "navigationRail"
+    },
+    {
+      "id": "skill-picker",
+      "name": "Skill picker",
+      "kind": "constructor",
+      "owner": "skillPicker",
+      "roots": [
+        ".skillpickerbar"
+      ],
+      "gallery": "skillPicker"
+    },
+    {
+      "id": "comment-compose",
+      "name": "Comment compose",
+      "kind": "constructor",
+      "owner": "commentCompose",
+      "roots": [
+        ".comment-compose"
+      ],
+      "gallery": "commentCompose"
+    },
+    {
+      "id": "review-pane",
+      "name": "Review pane",
+      "kind": "constructor",
+      "owner": "reviewPane",
+      "roots": [
+        ".reviewpanebar"
+      ],
+      "gallery": "reviewPane"
+    },
+    {
+      "id": "composer",
+      "name": "Chat composer",
+      "kind": "constructor",
+      "owner": "composer",
+      "roots": [
+        ".composerbar"
+      ],
+      "gallery": "composer"
+    },
+    {
+      "id": "chat-pane",
+      "name": "Chat",
+      "kind": "constructor",
+      "owner": "chatPane",
+      "roots": [
+        ".chatpane"
+      ],
+      "gallery": "chatPane"
+    },
+    {
+      "id": "model-picker",
+      "name": "Model picker",
+      "kind": "constructor",
+      "owner": "modelPicker",
+      "roots": [
+        ".modelpicker"
+      ],
+      "gallery": "modelPicker"
+    },
+    {
+      "id": "folder-mark",
+      "name": "Folder mark",
+      "kind": "constructor",
+      "owner": "folderMark",
+      "roots": [],
+      "gallery": "folderMark"
+    },
+    {
+      "id": "folder-create",
+      "name": "Folder create",
+      "kind": "constructor",
+      "owner": "folderCreate",
+      "roots": [],
+      "gallery": "folderCreate"
+    },
+    {
+      "id": "folder-picker",
+      "name": "Folder picker",
+      "kind": "constructor",
+      "owner": "folderPicker",
+      "roots": [],
+      "gallery": "folderPicker"
+    },
+    {
+      "id": "header-bar",
+      "name": "Header bar",
+      "kind": "constructor",
+      "owner": "headerBar",
+      "roots": [
+        ".headerbar"
+      ],
+      "gallery": "headerBar"
+    },
+    {
+      "id": "page-header",
+      "name": "Page header",
+      "kind": "constructor",
+      "owner": "pageHeader",
+      "roots": [
+        ".page-header"
+      ],
+      "gallery": "pageHeader"
+    },
+    {
+      "id": "navigation-heading",
+      "name": "Navigation heading",
+      "kind": "constructor",
+      "owner": "navigationHeading",
+      "roots": [
+        ".navigation-heading"
+      ],
+      "gallery": "navigationHeading"
+    },
+    {
+      "id": "footer-bar",
+      "name": "Footer bar",
+      "kind": "constructor",
+      "owner": "footerBar",
+      "roots": [
+        ".footerbar",
+        ".footerbar__status",
+        ".footerbar__version"
+      ],
+      "gallery": "footerBar"
+    },
+    {
+      "id": "action-group",
+      "name": "Action group",
+      "kind": "constructor",
+      "owner": "actionGroup",
+      "roots": [
+        "dialog-actions",
+        "dialog-footer"
+      ],
+      "gallery": "actionGroup"
+    },
+    {
+      "id": "dialog-titlebar",
+      "name": "Dialog title bar",
+      "kind": "constructor",
+      "owner": "dialogTitlebar",
+      "roots": [
+        "dialog-titlebar"
+      ],
+      "gallery": "dialogTitlebar"
+    },
+    {
+      "id": "dialog-body",
+      "name": "Dialog body",
+      "kind": "constructor",
+      "owner": "dialogBody",
+      "roots": [
+        "dialog-body"
+      ],
+      "gallery": "dialogBody"
+    },
+    {
+      "id": "dialog-toolbar",
+      "name": "Dialog toolbar",
+      "kind": "constructor",
+      "owner": "dialogToolbar",
+      "roots": [
+        "dialog-toolbar"
+      ],
+      "gallery": "dialogToolbar"
+    },
+    {
+      "id": "dialog-confirmation",
+      "name": "Dialog confirmation",
+      "kind": "constructor",
+      "owner": "dialogConfirmation",
+      "roots": [
+        "dialog-confirmation"
+      ],
+      "gallery": "dialogConfirmation"
+    },
+    {
+      "id": "dialog",
+      "name": "Complete dialog",
+      "kind": "constructor",
+      "owner": "dialogShell",
+      "roots": [
+        "dialog"
+      ],
+      "gallery": "dialogShell"
+    },
+    {
+      "id": "dialog-split-view",
+      "name": "Responsive split dialog",
+      "kind": "constructor",
+      "owner": "dialogSplitView",
+      "roots": [
+        "dialog-split-view"
+      ],
+      "gallery": "dialogSplitView"
+    },
+    {
+      "id": "disclosure",
+      "name": "Disclosure",
+      "kind": "constructor",
+      "owner": "disclosure",
+      "roots": [
+        "dialog-disclosure"
+      ],
+      "gallery": "disclosure"
+    },
+    {
+      "id": "floating-panel",
+      "name": "Floating panel",
+      "kind": "constructor",
+      "owner": "floatingPanel",
+      "roots": [
+        "floating-panel"
+      ],
+      "gallery": "floatingPanel"
+    },
+    {
+      "id": "spotlight",
+      "name": "Spotlight",
+      "kind": "constructor",
+      "owner": "spotlight",
+      "roots": [
+        "spotlight"
+      ],
+      "gallery": "spotlight"
+    },
+    {
+      "id": "inline-editable",
+      "name": "Inline editable text",
+      "kind": "constructor",
+      "owner": "inlineEditable",
+      "roots": [
+        "inline-editable"
+      ],
+      "gallery": "inlineEditable"
+    },
+    {
+      "id": "scroll-region",
+      "name": "Scroll region",
+      "kind": "constructor",
+      "owner": "scrollRegion",
+      "roots": [
+        "scroll-region"
+      ],
+      "gallery": "scrollRegion"
+    },
+    {
+      "id": "timeline",
+      "name": "Timeline",
+      "kind": "constructor",
+      "owner": "timeline",
+      "roots": [
+        "timeline"
+      ],
+      "gallery": "timeline"
+    },
+    {
+      "id": "timeline-row",
+      "name": "Timeline row",
+      "kind": "constructor",
+      "owner": "timelineRow",
+      "roots": [
+        "timeline__row"
+      ],
+      "gallery": "timelineRow"
+    },
+    {
+      "id": "pane-separator",
+      "name": "Pane separator",
+      "kind": "constructor",
+      "owner": "paneSeparator",
+      "roots": [
+        "pane-separator"
+      ],
+      "gallery": "paneSeparator"
+    },
+    {
+      "id": "select-control",
+      "name": "Themed select",
+      "kind": "constructor",
+      "owner": "enhanceSelect",
+      "module": "select-control.js",
+      "roots": [
+        ".cselect",
+        ".cselect-trigger",
+        ".cselect-menu",
+        ".cselect-opt"
+      ],
+      "gallery": "selectControl",
+      "global": "PapyrusSelect"
+    },
+    {
+      "id": "preview-surface",
+      "name": "Preview surface",
+      "kind": "constructor",
+      "owner": "previewSurface",
+      "roots": [
+        "preview-surface"
+      ],
+      "gallery": "previewSurface"
+    },
+    {
+      "id": "reference-preview",
+      "name": "Reference preview",
+      "kind": "constructor",
+      "owner": "referencePreview",
+      "roots": [
+        ".rg-node"
+      ],
+      "gallery": "referencePreview"
+    },
+    {
+      "id": "reference-graph",
+      "name": "Reference graph",
+      "kind": "constructor",
+      "owner": "referenceGraph",
+      "roots": [
+        ".rg-graph-view"
+      ],
+      "gallery": "referenceGraph"
+    },
+    {
+      "id": "preview-collection",
+      "name": "Preview collection",
+      "kind": "constructor",
+      "owner": "previewCollection",
+      "roots": [
+        ".preview-collection"
+      ],
+      "gallery": "previewCollection"
+    },
+    {
+      "id": "insight-panel",
+      "name": "Insight panel",
+      "kind": "constructor",
+      "owner": "insightPanel",
+      "roots": [
+        ".insight-panel"
+      ],
+      "gallery": "insightPanel"
+    },
+    {
+      "id": "folder-strip",
+      "name": "Folder strip",
+      "kind": "constructor",
+      "owner": "folderStrip",
+      "roots": [
+        ".folder-strip"
+      ],
+      "gallery": "folderStrip"
+    },
+    {
+      "id": "preview-space",
+      "name": "Preview space",
+      "kind": "constructor",
+      "owner": "previewSpace",
+      "roots": [
+        ".preview-space"
+      ],
+      "gallery": "previewSpace"
+    },
+    {
+      "id": "preview-region",
+      "name": "Preview region",
+      "kind": "constructor",
+      "owner": "previewRegion",
+      "roots": [
+        ".preview-region"
+      ],
+      "gallery": "previewRegion"
+    },
+    {
+      "id": "preview-map",
+      "name": "Preview map",
+      "kind": "constructor",
+      "owner": "previewMap",
+      "roots": [
+        ".preview-map"
+      ],
+      "gallery": "previewMap"
+    },
+    {
+      "id": "preview-footer",
+      "name": "Preview footer",
+      "kind": "constructor",
+      "owner": "previewFooter",
+      "roots": [
+        ".preview-footer"
+      ],
+      "gallery": "previewFooter"
+    },
+    {
+      "id": "preview-overlay",
+      "name": "Preview overlay",
+      "kind": "constructor",
+      "owner": "previewOverlay",
+      "roots": [
+        ".preview-overlay"
+      ],
+      "gallery": "previewOverlay"
+    },
+    {
+      "id": "overview-navigator",
+      "name": "Overview navigator",
+      "kind": "constructor",
+      "owner": "overviewNavigator",
+      "roots": [
+        ".overview-navigator"
+      ],
+      "gallery": "overviewNavigator"
+    },
+    {
+      "id": "library-space",
+      "name": "Library space",
+      "kind": "constructor",
+      "owner": "librarySpace",
+      "roots": [
+        ".library-space"
+      ],
+      "gallery": "librarySpace"
+    },
+    {
+      "id": "library-tree-workspace",
+      "name": "Library tree workspace",
+      "kind": "constructor",
+      "owner": "libraryTreeWorkspace",
+      "roots": [
+        "library-tree-workspace"
+      ],
+      "gallery": "libraryTreeWorkspace"
+    },
+    {
+      "id": "region-contents",
+      "name": "Region contents",
+      "kind": "constructor",
+      "owner": "regionContents",
+      "roots": [
+        ".region-contents"
+      ],
+      "gallery": "regionContents"
+    },
+    {
+      "id": "document-view",
+      "name": "Document view",
+      "kind": "constructor",
+      "owner": "documentView",
+      "roots": [
+        ".document-view"
+      ],
+      "gallery": "documentView"
+    }
+  ],
+  "controllers": [
+    {
+      "id": "static-adoption",
+      "owner": "PapyrusSignal.adoptStatic",
+      "source": "design-system/signal-components.js",
+      "roots": [
+        "static/index.html"
+      ]
+    },
+    {
+      "id": "themed-select",
+      "owner": "PapyrusSelect.enhanceSelect",
+      "source": "static/select-control.js",
+      "roots": [
+        "cselect"
+      ]
+    },
+    {
+      "id": "inline-name-edit",
+      "owner": "PapyrusInlineNameEdit.createInlineNameEdit",
+      "source": "design-system/inline-name-edit.js",
+      "generated": "static/inline-name-edit.js",
+      "roots": [
+        "inline-name-edit"
+      ]
+    },
+    {
+      "id": "list-interactions",
+      "owner": "PapyrusListInteractions.create",
+      "source": "design-system/list-interactions.js",
+      "generated": "static/list-interactions.js",
+      "roots": [
+        "list-item"
+      ]
+    },
+    {
+      "id": "action-tooltip",
+      "owner": "PapyrusActionTooltip",
+      "source": "design-system/action-tooltip.js",
+      "generated": "static/action-tooltip.js",
+      "roots": [
+        "action-tooltip"
+      ]
+    },
+    {
+      "id": "identity-presentation",
+      "owner": "PapyrusIdentityPresentation",
+      "source": "static/identity-presentation.js",
+      "roots": []
+    }
+  ],
+  "static_adoption": {
+    "owner": "PapyrusSignal.adoptStatic",
+    "source": "static/index.html",
+    "coverage": "Every static instance matching a component root selector is validated and marked; counts describe the settled application after boot-time dialog renders.",
+    "contracts": [
+      {
+        "owner": "button",
+        "selector": ".btn",
+        "count": 30
+      },
+      {
+        "owner": "materialIcon",
+        "selector": "svg[data-material-symbol]",
+        "count": 0
+      },
+      {
+        "owner": "iconButton",
+        "selector": ".icon-btn",
+        "count": 18
+      },
+      {
+        "owner": "actionMenu",
+        "selector": ".action-menu-wrap",
+        "count": 0
+      },
+      {
+        "owner": "actionMenu",
+        "selector": ".action-menu",
+        "count": 0
+      },
+      {
+        "owner": "actionMenu",
+        "selector": ".action-menu-item",
+        "count": 0
+      },
+      {
+        "owner": "floatingAction",
+        "selector": ".fab",
+        "count": 0
+      },
+      {
+        "owner": "badge",
+        "selector": ".badge",
+        "count": 14
+      },
+      {
+        "owner": "fingerprint",
+        "selector": ".identity-fingerprint",
+        "count": 3
+      },
+      {
+        "owner": "insightPanel",
+        "selector": ".insight-panel",
+        "count": 0
+      },
+      {
+        "owner": "previewCollection",
+        "selector": ".preview-collection",
+        "count": 0
+      },
+      {
+        "owner": "snackbar",
+        "selector": ".snackbar",
+        "count": 1
+      },
+      {
+        "owner": "progress",
+        "selector": ".turn-progress",
+        "count": 2
+      },
+      {
+        "owner": "modelPicker",
+        "selector": ".modelpicker",
+        "count": 0
+      },
+      {
+        "owner": "field",
+        "selector": ".field",
+        "count": 11
+      },
+      {
+        "owner": "fieldGroup",
+        "selector": ".field-group",
+        "count": 10
+      },
+      {
+        "owner": "switchControl",
+        "selector": ".switch",
+        "count": 0
+      },
+      {
+        "owner": "card",
+        "selector": ".card",
+        "count": 1
+      },
+      {
+        "owner": "factsGrid",
+        "selector": ".facts-grid",
+        "count": 11
+      },
+      {
+        "owner": "list",
+        "selector": ".list",
+        "count": 4
+      },
+      {
+        "owner": "listEmpty",
+        "selector": ".list-empty",
+        "count": 1
+      },
+      {
+        "owner": "actionGroup",
+        "selector": ".dialog-actions",
+        "count": 16
+      },
+      {
+        "owner": "actionGroup",
+        "selector": ".dialog-footer",
+        "count": 0
+      },
+      {
+        "owner": "dialogTitlebar",
+        "selector": ".dialog-titlebar",
+        "count": 14
+      },
+      {
+        "owner": "dialogBody",
+        "selector": ".dialog-body",
+        "count": 0
+      },
+      {
+        "owner": "dialogToolbar",
+        "selector": ".dialog-toolbar",
+        "count": 0
+      },
+      {
+        "owner": "dialogShell",
+        "selector": ".dialog",
+        "count": 23
+      },
+      {
+        "owner": "disclosure",
+        "selector": ".dialog-disclosure",
+        "count": 0
+      },
+      {
+        "owner": "floatingPanel",
+        "selector": ".floating-panel",
+        "count": 0
+      },
+      {
+        "owner": "inlineEditable",
+        "selector": ".inline-editable",
+        "count": 0
+      },
+      {
+        "owner": "scrollRegion",
+        "selector": ".scroll-region",
+        "count": 0
+      },
+      {
+        "owner": "paneSeparator",
+        "selector": ".pane-separator",
+        "count": 1
+      },
+      {
+        "owner": "folderStrip",
+        "selector": ".folder-strip",
+        "count": 0
+      },
+      {
+        "owner": "previewSpace",
+        "selector": ".preview-space",
+        "count": 0
+      },
+      {
+        "owner": "previewRegion",
+        "selector": ".preview-region",
+        "count": 0
+      },
+      {
+        "owner": "previewMap",
+        "selector": ".preview-map",
+        "count": 0
+      },
+      {
+        "owner": "previewFooter",
+        "selector": ".preview-footer",
+        "count": 0
+      },
+      {
+        "owner": "overviewNavigator",
+        "selector": ".overview-navigator",
+        "count": 0
+      },
+      {
+        "owner": "librarySpace",
+        "selector": ".library-space",
+        "count": 0
+      },
+      {
+        "owner": "regionContents",
+        "selector": ".region-contents",
+        "count": 0
+      }
+    ],
+    "exceptions": [
+      {
+        "selector": ".dialog",
+        "reason": "The confirmation uses a role=alertdialog DIV inside a native top-layer wrapper and is an explicit dialogShell tag variant."
+      }
+    ]
+  },
+  "domain_compositions": [
+    {
+      "id": "application-header",
+      "reason": "Stable application chrome composed from brand and action controls."
+    },
+    {
+      "id": "document-lifecycle",
+      "reason": "Document tiles retain feature-specific swipe, drag, archive, and move state machines while using canonical tile and control anatomy."
+    },
+    {
+      "id": "chat-and-skill-picker",
+      "reason": "Message bubbles, helper-job rows, and source-access records are domain projections inside the chat-pane log mount; the pane and composer themselves are inventory surfaces."
+    },
+    {
+      "id": "editable-document-canvas",
+      "reason": "Authored document content and Markdown are user data, not application-chrome components."
+    },
+    {
+      "id": "document-switcher",
+      "reason": "The document navigation overlay is a domain composition of canonical controls, list tiles, and floating-surface foundations."
+    },
+    {
+      "id": "retained-flags",
+      "reason": "Locale flags are retained inert artwork consumed by the themed-select controller."
+    }
+  ]
+}

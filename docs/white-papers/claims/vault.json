@@ -1,0 +1,33 @@
+{
+  "paper": "vault",
+  "claims": [
+    { "quote": "The Store creates a Vault only for an identity whose fingerprint is on its early-access list, with the storage space that entry grants; any other identity is refused and nothing is stored.", "requirements": ["REQ-PAP-373", "REQ-PAP-370"] },
+    { "quote": "To connect, Papyrus asks the Store for a single-use challenge bound to the identity's fingerprint, which expires after five minutes, and signs it with the identity's Ed25519 key.", "requirements": ["REQ-PAP-370"] },
+    { "quote": "Only when the signature checks out does the Store issue a device token of 32 random bytes; the Store keeps only the token's SHA-256 digest.", "requirements": ["REQ-PAP-370"] },
+    { "quote": "Turning the Vault on creates two random 256-bit secrets on this computer: a vault key and a separate recovery secret.", "requirements": ["REQ-PAP-371"] },
+    { "quote": "The Store receives only the wrapped vault key and the public half of the access key.", "requirements": ["REQ-PAP-371"] },
+    { "quote": "The vault key, the recovery secret and every derived secret key never leave this computer unencrypted.", "requirements": ["REQ-PAP-371"] },
+    { "quote": "It is shown exactly once, with Copy and Save to a file, and Papyrus never stores it.", "requirements": ["REQ-PAP-371", "REQ-PAP-375"] },
+    { "quote": "When typing the code, case, spaces and hyphens do not matter, and a mistyped code is refused by its checksum before anything is sent.", "requirements": ["REQ-PAP-371"] },
+    { "quote": "Make a new recovery code replaces the wrapped key and the access key at the Store in one step.", "requirements": ["REQ-PAP-371"] },
+    { "quote": "Provider keys, other items in the operating system's secret store and the settings of this computer stay on this computer.", "requirements": ["REQ-PAP-372"] },
+    { "quote": "A piece's name is an HMAC-SHA256 of its content under the naming key, so the same content is never uploaded twice and the name reveals nothing without the key.", "requirements": ["REQ-PAP-372"] },
+    { "quote": "Each piece is encrypted with AES-256-GCM under its own key, derived from the content key and the piece's name, with a random nonce.", "requirements": ["REQ-PAP-372"] },
+    { "quote": "The Store commits only if every piece the backup lists is stored.", "requirements": ["REQ-PAP-373"] },
+    { "quote": "While the Vault is on and Papyrus runs, a backup starts by itself once the library has changed and then stayed unchanged for two minutes, and not more often than every 30 minutes.", "requirements": ["REQ-PAP-372"] },
+    { "quote": "A failed backup is shown with a plain reason and retried; it is never silently dropped.", "requirements": ["REQ-PAP-372"] },
+    { "quote": "The Store holds no content, no file name, no title and no key that can decrypt what it stores.", "requirements": ["REQ-PAP-373"] },
+    { "quote": "The operator's own tool for the early-access list shows only sizes, counts and times, never content, names, titles or keys.", "requirements": ["REQ-PAP-390"] },
+    { "quote": "No record, object or piece is shared between Vaults.", "requirements": ["REQ-PAP-376"] },
+    { "quote": "It keeps the ten newest committed backups and removes older ones, together with every piece that no kept backup lists.", "requirements": ["REQ-PAP-373"] },
+    { "quote": "Encrypted pieces and file lists are kept in a Cloudflare R2 bucket in the EU jurisdiction, without public access, under the Vault's own prefix.", "requirements": ["REQ-PAP-373"] },
+    { "quote": "Each Vault's ledger is also kept in the EU jurisdiction.", "requirements": ["REQ-PAP-373", "REQ-PAP-376"] },
+    { "quote": "The Store then opens a read-only restore session for 30 minutes, which can read only the wrapped key, the newest backup's file list and its pieces.", "requirements": ["REQ-PAP-373"] },
+    { "quote": "Nothing in the library changes at this point.", "requirements": ["REQ-PAP-374"] },
+    { "quote": "The library this computer used before is kept as a library copy and never deleted.", "requirements": ["REQ-PAP-374"] },
+    { "quote": "Any refusal before the switch removes the partial copy and leaves the current library unchanged.", "requirements": ["REQ-PAP-374"] },
+    { "quote": "Papyrus reports the copy as removed only after the Store confirms that no object and no record of it remains.", "requirements": ["REQ-PAP-373", "REQ-PAP-375"] },
+    { "quote": "Disconnecting a computer revokes its device token at the Store, ends every Vault session it opened, and deletes the token from this computer.", "requirements": ["REQ-PAP-370"] },
+    { "quote": "If the operator removes an identity from the early-access list, its Vault and backups stay and can still be restored, but new connections and new backups are refused.", "requirements": ["REQ-PAP-390"] }
+  ]
+}

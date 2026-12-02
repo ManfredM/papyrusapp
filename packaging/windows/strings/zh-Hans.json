@@ -1,0 +1,20 @@
+{
+  "menu.file": "文件(&F)",
+  "menu.print": "打印(&P)…",
+  "menu.exit": "退出(&X)",
+  "menu.edit": "编辑(&E)",
+  "menu.cut": "剪切(&T)",
+  "menu.copy": "复制(&C)",
+  "menu.paste": "粘贴(&P)",
+  "menu.selectAll": "全选(&A)",
+  "key.ctrl": "Ctrl",
+  "key.alt": "Alt",
+  "recovery.title": "Papyrus 无法启动",
+  "recovery.fallback": "Papyrus 无法启动。",
+  "recovery.serverNotReady": "本地 Papyrus 服务器未能准备就绪。",
+  "recovery.webView2Required": "需要 Microsoft Edge WebView2 运行时。",
+  "recovery.appDataUnavailable": "本地应用程序数据文件夹不可用。",
+  "recovery.webView2InitFailed": "无法启动 WebView2。",
+  "recovery.webView2ControllerFailed": "无法准备 Papyrus 窗口。",
+  "recovery.serverNotStarted": "无法启动 PapyrusServer.exe。"
+}

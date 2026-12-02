@@ -1,0 +1,32 @@
+/* Papyrus macOS shell — Spanish: machine-translated pending native review (issue #136) — wrong or unnatural wording is a bug: report it and it will be fixed. "Papyrus" is a product name — never translated. */
+"Quit Papyrus" = "Salir de Papyrus";
+"Missing %@." = "Falta %@.";
+"Papyrus Recovery" = "Recuperación de Papyrus";
+"Papyrus could not start" = "Papyrus no pudo iniciarse";
+"The local editor service stopped before Papyrus was ready. You can still check for and install a signed update." = "El servicio local del editor se detuvo antes de que Papyrus estuviera listo. Aún puedes buscar e instalar una actualización firmada.";
+"Check for Updates" = "Buscar actualizaciones";
+"Check for Updates…" = "Buscar actualizaciones…";
+"File" = "Archivo";
+"Print…" = "Imprimir…";
+"Edit" = "Editar";
+"Cut" = "Cortar";
+"Copy" = "Copiar";
+"Paste" = "Pegar";
+"Select All" = "Seleccionar todo";
+
+/* Automatic library conversion at startup. */
+"Opening Papyrus…" = "Abriendo Papyrus…";
+"Converting your library…" = "Convirtiendo tu biblioteca…";
+"This happens once. Please wait until conversion finishes." = "Esto ocurre una sola vez. Espera a que termine la conversión.";
+"Preparing your workspace…" = "Preparando tu espacio de trabajo…";
+"%llu of %llu objects · %llu%%" = "%llu de %llu objetos · %llu%%";
+
+/* Required startup checks before workspace readiness. */
+"Checking your library…" = "Comprobando tu biblioteca…";
+"Catching up with recent changes…" = "Poniéndose al día con los cambios recientes…";
+"Papyrus is reading what changed in your library while it was closed. This can take a few minutes." = "Papyrus está leyendo lo que cambió en tu biblioteca mientras estaba cerrado. Puede tardar unos minutos.";
+
+/* Joining an iCloud library at startup (issue #1309). */
+"Getting your iCloud library…" = "Obteniendo tu biblioteca de iCloud…";
+"Bringing your documents to this Mac…" = "Trayendo tus documentos a este Mac…";
+"Your library from “%@”, last changed %@" = "Tu biblioteca de “%@”, último cambio %@";

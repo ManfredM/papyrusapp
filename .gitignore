@@ -1,0 +1,71 @@
+# Rust
+/target/
+/crates/papyrus-companion/target/
+/mobile/build/
+/mobile/.build/
+/mobile/PapyrusMobile.xcodeproj/
+/mobile/PapyrusMobile/Info.plist
+**/*.rs.bk
+*.pdb
+
+# Node (editor UI tooling). No trailing slash: a linked worktree carries a
+# symlink here (scripts/ensure-node-modules.sh), and `node_modules/` matches
+# only real directories, which would leave the symlink visible to staging.
+node_modules
+dist/
+/output/
+# Playwright writes its last-run marker here even when outputDir points elsewhere.
+/test-results/
+
+# Canonical provider-neutral worktrees and supported legacy tool locations.
+/.worktrees/
+# Agent worktrees. The harness creates linked worktrees here; they are separate
+# checkouts, never content of this one. Tracked rather than left in
+# .git/info/exclude, which is local to one machine and no clone reproduces
+# (issue #270).
+/.claude/worktrees/
+
+# OS
+.DS_Store
+
+# Editors
+.vscode/
+.idea/
+
+# Local env
+.env
+.env.local
+
+
+# Added by cargo
+
+/target
+
+# Papyrus local document data
+/data/
+
+# The MCP example's record. Seeded from patients.seed.json on first use and
+# written to afterwards, so the demo still shows what an earlier run filed —
+# runtime state of an example, never content of this repository.
+/examples/mcp-patients/.data/
+
+# Website build and test output
+/_site/
+/website/tests/__pycache__/
+__pycache__/
+*.py[cod]
+
+# wrangler files
+.wrangler
+.dev.vars*
+!.dev.vars.example
+!.env.example
+
+# Local release credentials — never commit
+/.release-credentials/
+# Issue #1013: generated on demand by scripts/generate-development-diary.py.
+/docs/development-diary/index.html
+
+# Generated V-model pages (issue #1473): each checkout builds its own with
+# scripts/render-specs.sh, which the post-checkout/merge/rewrite hooks run.
+**/specs/spec.html

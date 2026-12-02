@@ -1,0 +1,1832 @@
+//! The Papyrus Store client (SYS-PAP-218, DET-PAP-369, REQ-PAP-370).
+//!
+//! Connect an identity with a signed single-use challenge, keep the device
+//! token only in this computer's secret store, and talk to the Vault routes.
+//! No token, session or key is ever serialized by this module.
+
+use std::time::Duration;
+
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
+use futures::StreamExt;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::ledger::identity::NodeIdentity;
+use crate::secrets;
+
+pub const PRODUCTION_ORIGIN: &str = "https://store.papyrusapp.net";
+pub const STORE_URL_ENV: &str = "PAPYRUS_STORE_URL";
+/// The preview Store's test key (REQ-PAP-376), read only by development
+/// builds and sent as [`TEST_KEY_HEADER`]; release builds never read it.
+pub const STORE_TEST_KEY_ENV: &str = "PAPYRUS_STORE_TEST_KEY";
+pub const TEST_KEY_HEADER: &str = "x-papyrus-test-key";
+
+/// The test key rule: a development build sends a non-empty key from the
+/// environment; a release build never does.
+pub fn test_key_from(value: Option<&str>, development: bool) -> Option<String> {
+    if !development {
+        return None;
+    }
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The Store base address rule (REQ-PAP-370): release builds always use the
+/// production origin; a development or test build may name another address,
+/// which must be `https://…` or `http://127.0.0.1` / `http://localhost`.
+pub fn base_from(value: Option<&str>, development: bool) -> Result<String, String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(PRODUCTION_ORIGIN.into());
+    };
+    if !development {
+        return Ok(PRODUCTION_ORIGIN.into());
+    }
+    let refuse = || {
+        Err(format!(
+            "{STORE_URL_ENV} must be an https:// address, or http://127.0.0.1 or http://localhost for testing"
+        ))
+    };
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return refuse();
+    };
+    let allowed = match url.scheme() {
+        "https" => url.host_str().is_some(),
+        "http" => matches!(url.host_str(), Some("127.0.0.1" | "localhost")),
+        _ => false,
+    };
+    if !allowed || url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return refuse();
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+fn development_build() -> bool {
+    // REQ-PAP-370 / REQ-PAP-376 / DET-PAP-369 (issue #1845): strictly
+    // compile-time; runtime environment variables never enable Store URL or
+    // test-key overrides in a shipping release binary.
+    cfg!(any(test, debug_assertions, feature = "development-build"))
+}
+
+/// The Store origin this process talks to. Called at startup, so a bad
+/// `PAPYRUS_STORE_URL` stops Papyrus with a plain reason.
+pub fn store_base() -> Result<String, String> {
+    base_from(
+        std::env::var(STORE_URL_ENV).ok().as_deref(),
+        development_build(),
+    )
+}
+
+/// The five-line connect message the identity signs (DET-PAP-369).
+/// The exact message an identity signs to get a listed document (issue
+/// #1697, DET-PAP-420): format tag, Store origin, fingerprint, listing id and
+/// the Store's one-time code.
+pub fn get_message(origin: &str, fingerprint: &str, item_id: &str, code: &str) -> String {
+    ["papyrus-store-get-v1", origin, fingerprint, item_id, code].join("\n")
+}
+
+/// A listing id as one path segment: the Store's 22 URL-safe characters only.
+fn path_part(item_id: &str) -> StoreResult<&str> {
+    if item_id.len() == 22
+        && item_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        Ok(item_id)
+    } else {
+        Err(StoreError::new(
+            "not_found",
+            "the Store has no such document",
+        ))
+    }
+}
+
+/// The one Store client the local Store routes use (issue #1697), installed at
+/// startup beside the Vault's.
+static SHARED: std::sync::OnceLock<StoreClient> = std::sync::OnceLock::new();
+
+pub fn install_shared(client: StoreClient) {
+    let _ = SHARED.set(client);
+}
+
+pub fn shared() -> Option<StoreClient> {
+    SHARED.get().cloned()
+}
+
+/// What an identity may do at the Store (DET-PAP-420).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct StoreRole {
+    pub fingerprint: String,
+    pub publisher: bool,
+    pub owner: bool,
+}
+
+/// A listed document's public fields (DET-PAP-420).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct StoreItem {
+    pub item_id: String,
+    pub title: String,
+    pub author_name: String,
+    pub author_fingerprint: String,
+    pub kind: String,
+    pub summary: String,
+    pub description: String,
+    pub version_index: u64,
+    pub size_bytes: u64,
+    pub content_hash: String,
+    pub listed_ms: u64,
+}
+
+pub fn connect_message(origin: &str, fingerprint: &str, challenge_id: &str, code: &str) -> String {
+    [
+        "papyrus-store-connect-v1",
+        origin,
+        fingerprint,
+        challenge_id,
+        code,
+    ]
+    .join("\n")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreError {
+    pub code: String,
+    pub message: String,
+    pub retry_after: Option<Duration>,
+}
+
+impl StoreError {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    fn with_retry_after(mut self, retry_after: Option<Duration>) -> Self {
+        self.retry_after = retry_after;
+        self
+    }
+
+    /// Network failures, a busy or unavailable Store, and the Store's rate
+    /// limit are retried like a lost connection (DET-PAP-369, DET-PAP-371).
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            "network" | "storage_busy" | "storage_unavailable" | "too_many_requests"
+        )
+    }
+}
+
+/// Jittered backoff delay (DET-PAP-369, issue #1883): starts at
+/// `max(base, retry_after)` and adds up to 50% positive jitter so retry
+/// waves desynchronize without retrying before the server's requested wait.
+pub fn retry_delay(base: Duration, retry_after: Option<Duration>) -> Duration {
+    let floor = retry_after.map_or(base, |wait| wait.max(base));
+    let max_jitter_ms = u64::try_from(floor.as_millis() / 2).unwrap_or(u64::MAX);
+    if max_jitter_ms == 0 {
+        return floor;
+    }
+    let mut random_bytes = [0u8; 8];
+    let extra_ms = if getrandom::fill(&mut random_bytes).is_ok() {
+        u64::from_le_bytes(random_bytes) % (max_jitter_ms + 1)
+    } else {
+        0
+    };
+    floor + Duration::from_millis(extra_ms)
+}
+
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let seconds = raw.parse::<u64>().ok()?;
+    if seconds == 0 {
+        return None;
+    }
+    Some(Duration::from_secs(seconds.clamp(1, 60)))
+}
+
+#[cfg(not(test))]
+const READ_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(8),
+    Duration::from_secs(30),
+];
+#[cfg(test)]
+const READ_BACKOFF: [Duration; 3] = [
+    Duration::from_millis(5),
+    Duration::from_millis(10),
+    Duration::from_millis(20),
+];
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.message, self.code)
+    }
+}
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+/// A Vault session (30 minutes). The token is secret: no Debug shows it.
+#[derive(Clone)]
+pub struct VaultSession {
+    pub account_id: String,
+    token: String,
+    pub expires_ms: u64,
+    pub writer: bool,
+}
+
+impl std::fmt::Debug for VaultSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultSession")
+            .field("account_id", &self.account_id)
+            .field("expires_ms", &self.expires_ms)
+            .field("writer", &self.writer)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VaultSession {
+    pub fn restore(account_id: String, token: String, expires_ms: u64) -> Self {
+        Self {
+            account_id,
+            token,
+            expires_ms,
+            writer: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct GenerationSummary {
+    pub generation_id: String,
+    pub created_ms: u64,
+    pub chunk_count: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct VaultStatus {
+    pub quota_bytes: u64,
+    pub stored_bytes: u64,
+    pub writer: bool,
+    pub generations: Vec<GenerationSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct DeletionStatus {
+    pub removing: bool,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestManifest {
+    pub generation_id: String,
+    pub created_ms: u64,
+    pub manifest: Vec<u8>,
+}
+
+#[derive(Clone)]
+pub struct StoreClient {
+    origin: String,
+    http: reqwest::Client,
+    test_key: Option<String>,
+}
+
+impl std::fmt::Debug for StoreClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreClient")
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+const MAX_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CHUNK_RESPONSE_BYTES: usize = 4 * 1024 * 1024 + 64;
+const MAX_PICTURE_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ARTIFACT_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
+const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
+
+async fn read_bounded_bytes(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> StoreResult<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|declared| declared > max_bytes as u64)
+    {
+        return Err(StoreError::new(
+            "too_large",
+            "the Papyrus Store sent an oversized response",
+        ));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        StoreError::new(
+            "network",
+            format!("the Papyrus Store answer was cut off: {error}"),
+        )
+    })? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(StoreError::new(
+                "too_large",
+                "the Papyrus Store sent an oversized response",
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: String,
+    #[serde(default)]
+    message: String,
+}
+
+impl StoreClient {
+    pub fn new() -> Result<Self, String> {
+        let mut client = Self::with_origin(&store_base()?);
+        client.test_key = test_key_from(
+            std::env::var(STORE_TEST_KEY_ENV).ok().as_deref(),
+            development_build(),
+        );
+        Ok(client)
+    }
+
+    pub fn with_origin(origin: &str) -> Self {
+        let http = crate::http_client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .expect("a TLS HTTP client can be built");
+        Self {
+            origin: origin.trim_end_matches('/').to_string(),
+            http,
+            test_key: None,
+        }
+    }
+
+    /// Send the preview Store's test key with every request.
+    pub fn with_test_key(mut self, key: Option<String>) -> Self {
+        self.test_key = key;
+        self
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// The secret-store account of a device token: `<origin> <fingerprint>`.
+    pub fn token_account(&self, fingerprint: &str) -> String {
+        format!("{} {fingerprint}", self.origin)
+    }
+
+    pub fn device_token(&self, fingerprint: &str) -> Result<Option<String>, String> {
+        secrets::get_item(secrets::STORE_SERVICE, &self.token_account(fingerprint))
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.origin)
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder) -> StoreResult<reqwest::Response> {
+        let request = match &self.test_key {
+            Some(key) => request.header(TEST_KEY_HEADER, key),
+            None => request,
+        };
+        let response = request.send().await.map_err(|error| {
+            StoreError::new(
+                "network",
+                format!("the Papyrus Store could not be reached: {error}"),
+            )
+        })?;
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let status = response.status();
+        let retry_after = parse_retry_after(response.headers());
+        match read_bounded_bytes(response, MAX_ERROR_RESPONSE_BYTES)
+            .await
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<ErrorBody>(&raw).ok())
+        {
+            Some(body) => {
+                Err(StoreError::new(&body.error, body.message).with_retry_after(retry_after))
+            }
+            None => Err(StoreError::new(
+                if status.is_server_error() {
+                    "storage_unavailable"
+                } else {
+                    "unexpected"
+                },
+                format!("the Papyrus Store answered {status}"),
+            )
+            .with_retry_after(retry_after)),
+        }
+    }
+
+    async fn retry_read<T, F, Fut>(&self, mut call: F) -> StoreResult<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = StoreResult<T>>,
+    {
+        let mut attempt = 0;
+        loop {
+            match call().await {
+                Err(error) if error.retryable() && attempt < READ_BACKOFF.len() => {
+                    let server_wait = if cfg!(test) { None } else { error.retry_after };
+                    tokio::time::sleep(retry_delay(READ_BACKOFF[attempt], server_wait)).await;
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> StoreResult<T> {
+        let response = self.send(request).await?;
+        let bytes = read_bounded_bytes(response, MAX_JSON_RESPONSE_BYTES).await?;
+        serde_json::from_slice::<T>(&bytes).map_err(|error| {
+            StoreError::new(
+                "unexpected",
+                format!("the Papyrus Store answered unexpectedly: {error}"),
+            )
+        })
+    }
+
+    // ---- connect (REQ-PAP-370) --------------------------------------------
+
+    /// Connect an identity: challenge, sign, complete, keep the token in the
+    /// secret store. The private key never leaves `NodeIdentity`.
+    pub async fn connect(&self, identity: &NodeIdentity, label: &str) -> StoreResult<()> {
+        #[derive(Deserialize)]
+        struct Challenge {
+            challenge_id: String,
+            code: String,
+        }
+        #[derive(Deserialize)]
+        struct Token {
+            token: String,
+        }
+        let fingerprint = identity.fingerprint();
+        let challenge: Challenge = self
+            .json(
+                self.http
+                    .post(self.url("/v1/connect/challenge"))
+                    .json(&json!({"fingerprint": fingerprint})),
+            )
+            .await?;
+        let message = connect_message(
+            &self.origin,
+            &fingerprint,
+            &challenge.challenge_id,
+            &challenge.code,
+        );
+        let signature = identity.sign(message.as_bytes());
+        let token: Token = self
+            .json(
+                self.http
+                    .post(self.url("/v1/connect/complete"))
+                    .json(&json!({
+                        "challenge_id": challenge.challenge_id,
+                        "fingerprint": fingerprint,
+                        "public_key": URL_SAFE_NO_PAD.encode(identity.public_key().as_bytes()),
+                        "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+                        "label": label,
+                    })),
+            )
+            .await?;
+        secrets::set_item(
+            secrets::STORE_SERVICE,
+            &self.token_account(&fingerprint),
+            &token.token,
+        )
+        .map_err(|error| StoreError::new("secret_store", error))
+    }
+
+    /// Connect unless a device token for this identity is already kept.
+    pub async fn ensure_connected(&self, identity: &NodeIdentity, label: &str) -> StoreResult<()> {
+        match self.device_token(&identity.fingerprint()) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => self.connect(identity, label).await,
+            Err(error) => Err(StoreError::new("secret_store", error)),
+        }
+    }
+
+    /// Revoke the device token at the Store (which ends its Vault sessions)
+    /// and delete the secret-store item.
+    pub async fn disconnect(&self, fingerprint: &str) -> StoreResult<()> {
+        let token = self.token(fingerprint)?;
+        match self
+            .send(
+                self.http
+                    .delete(self.url("/v1/connect"))
+                    .bearer_auth(&token),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(error) if error.code == "unauthorized" => {}
+            Err(error) => return Err(error),
+        }
+        secrets::delete_item(secrets::STORE_SERVICE, &self.token_account(fingerprint))
+            .map_err(|error| StoreError::new("secret_store", error))
+    }
+
+    fn token(&self, fingerprint: &str) -> StoreResult<String> {
+        self.device_token(fingerprint)
+            .map_err(|error| StoreError::new("secret_store", error))?
+            .ok_or_else(|| {
+                StoreError::new(
+                    "not_connected",
+                    "this identity is not connected to the Papyrus Store",
+                )
+            })
+    }
+
+    // ---- Vault, directory side --------------------------------------------
+
+    /// Create the identity's Vault under an account id the app chose, so the
+    /// wrapped key it sends is already bound to it (DET-PAP-368).
+    pub async fn create_vault(
+        &self,
+        fingerprint: &str,
+        account_id: &str,
+        access_public_key: &str,
+        wrapped_key: &str,
+    ) -> StoreResult<(String, u64)> {
+        #[derive(Deserialize)]
+        struct Created {
+            account_id: String,
+            quota_bytes: u64,
+        }
+        let token = self.token(fingerprint)?;
+        let created: Created = self
+            .json(
+                self.http
+                    .post(self.url("/v1/vaults"))
+                    .bearer_auth(&token)
+                    .json(&json!({"account_id": account_id, "access_public_key": access_public_key, "wrapped_key": wrapped_key})),
+            )
+            .await?;
+        Ok((created.account_id, created.quota_bytes))
+    }
+
+    pub async fn open_session(&self, fingerprint: &str) -> StoreResult<VaultSession> {
+        #[derive(Deserialize)]
+        struct Opened {
+            account_id: String,
+            session: String,
+            expires_ms: u64,
+            writer: bool,
+        }
+        let token = self.token(fingerprint)?;
+        let opened: Opened = self
+            .json(
+                self.http
+                    .post(self.url("/v1/vaults/session"))
+                    .bearer_auth(&token),
+            )
+            .await?;
+        Ok(VaultSession {
+            account_id: opened.account_id,
+            token: opened.session,
+            expires_ms: opened.expires_ms,
+            writer: opened.writer,
+        })
+    }
+
+    pub async fn restore_challenge(
+        &self,
+        access_public_key: &str,
+    ) -> StoreResult<(String, String)> {
+        #[derive(Deserialize)]
+        struct Nonce {
+            account_id: String,
+            nonce: String,
+        }
+        let nonce: Nonce = self
+            .retry_read(|| async {
+                self.json(
+                    self.http
+                        .post(self.url("/v1/vaults/restore/challenge"))
+                        .json(&json!({"access_public_key": access_public_key})),
+                )
+                .await
+            })
+            .await?;
+        Ok((nonce.account_id, nonce.nonce))
+    }
+
+    // ---- Vault, ledger side -----------------------------------------------
+
+    fn vault_url(&self, account_id: &str, rest: &str) -> String {
+        if rest.is_empty() {
+            self.url(&format!("/v1/vaults/{account_id}"))
+        } else {
+            self.url(&format!("/v1/vaults/{account_id}/{rest}"))
+        }
+    }
+
+    pub async fn status(&self, session: &VaultSession) -> StoreResult<VaultStatus> {
+        self.json(
+            self.http
+                .get(self.vault_url(&session.account_id, ""))
+                .bearer_auth(&session.token),
+        )
+        .await
+    }
+
+    pub async fn claim_writer(&self, session: &VaultSession) -> StoreResult<()> {
+        self.send(
+            self.http
+                .post(self.vault_url(&session.account_id, "writer"))
+                .bearer_auth(&session.token),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn missing(
+        &self,
+        session: &VaultSession,
+        ids: &[String],
+    ) -> StoreResult<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Missing {
+            missing: Vec<String>,
+        }
+        let mut out = Vec::new();
+        for batch in ids.chunks(1000) {
+            let answer: Missing = self
+                .json(
+                    self.http
+                        .post(self.vault_url(&session.account_id, "chunks/missing"))
+                        .bearer_auth(&session.token)
+                        .json(&json!({"ids": batch})),
+                )
+                .await?;
+            out.extend(answer.missing);
+        }
+        Ok(out)
+    }
+
+    pub async fn put_chunk(
+        &self,
+        session: &VaultSession,
+        id: &str,
+        object: Vec<u8>,
+    ) -> StoreResult<()> {
+        self.send(
+            self.http
+                .put(self.vault_url(&session.account_id, &format!("chunks/{id}")))
+                .bearer_auth(&session.token)
+                .header("content-type", "application/octet-stream")
+                .body(object),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn commit(
+        &self,
+        session: &VaultSession,
+        generation_id: &str,
+        manifest: &[u8],
+        chunk_ids: &[String],
+    ) -> StoreResult<()> {
+        self.send(
+            self.http
+                .post(self.vault_url(&session.account_id, "generations"))
+                .bearer_auth(&session.token)
+                .json(&json!({
+                    "generation_id": generation_id,
+                    "manifest": URL_SAFE_NO_PAD.encode(manifest),
+                    "chunk_ids": chunk_ids,
+                })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn change_recovery(
+        &self,
+        session: &VaultSession,
+        access_public_key: &str,
+        wrapped_key: &str,
+    ) -> StoreResult<()> {
+        self.send(
+            self.http
+                .put(self.vault_url(&session.account_id, "recovery"))
+                .bearer_auth(&session.token)
+                .json(&json!({"access_public_key": access_public_key, "wrapped_key": wrapped_key})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_vault(&self, session: &VaultSession) -> StoreResult<()> {
+        self.send(
+            self.http
+                .delete(self.vault_url(&session.account_id, ""))
+                .bearer_auth(&session.token),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn deletion(
+        &self,
+        fingerprint: &str,
+        account_id: &str,
+    ) -> StoreResult<DeletionStatus> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .get(self.vault_url(account_id, "deletion"))
+                .bearer_auth(&token),
+        )
+        .await
+    }
+
+    pub async fn restore_complete(
+        &self,
+        account_id: &str,
+        nonce: &str,
+        signature: &str,
+    ) -> StoreResult<VaultSession> {
+        #[derive(Deserialize)]
+        struct Opened {
+            session: String,
+            expires_ms: u64,
+        }
+        let opened: Opened = self
+            .json(
+                self.http
+                    .post(self.vault_url(account_id, "restore/complete"))
+                    .json(&json!({"nonce": nonce, "signature": signature})),
+            )
+            .await?;
+        Ok(VaultSession::restore(
+            account_id.into(),
+            opened.session,
+            opened.expires_ms,
+        ))
+    }
+
+    pub async fn get_key(&self, session: &VaultSession) -> StoreResult<String> {
+        #[derive(Deserialize)]
+        struct Key {
+            wrapped_key: String,
+        }
+        let key: Key = self
+            .retry_read(|| async {
+                self.json(
+                    self.http
+                        .get(self.vault_url(&session.account_id, "key"))
+                        .bearer_auth(&session.token),
+                )
+                .await
+            })
+            .await?;
+        Ok(key.wrapped_key)
+    }
+
+    pub async fn latest_manifest(&self, session: &VaultSession) -> StoreResult<LatestManifest> {
+        #[derive(Deserialize)]
+        struct Latest {
+            generation_id: String,
+            created_ms: u64,
+            manifest: String,
+        }
+        let latest: Latest = self
+            .retry_read(|| async {
+                self.json(
+                    self.http
+                        .get(self.vault_url(&session.account_id, "manifest/latest"))
+                        .bearer_auth(&session.token),
+                )
+                .await
+            })
+            .await?;
+        let manifest = URL_SAFE_NO_PAD.decode(&latest.manifest).map_err(|_| {
+            StoreError::new("unexpected", "the Papyrus Store answered unexpectedly")
+        })?;
+        Ok(LatestManifest {
+            generation_id: latest.generation_id,
+            created_ms: latest.created_ms,
+            manifest,
+        })
+    }
+
+    pub async fn get_chunk(&self, session: &VaultSession, id: &str) -> StoreResult<Vec<u8>> {
+        self.retry_read(|| async {
+            let response = self
+                .send(
+                    self.http
+                        .get(self.vault_url(&session.account_id, &format!("chunks/{id}")))
+                        .bearer_auth(&session.token),
+                )
+                .await?;
+            read_bounded_bytes(response, MAX_CHUNK_RESPONSE_BYTES).await
+        })
+        .await
+    }
+
+    // ---- the Store's catalogue (issue #1697, DET-PAP-420, DET-PAP-422) ----
+
+    /// What the identity may do at the Store: offer documents, review them.
+    pub async fn me(&self, fingerprint: &str) -> StoreResult<StoreRole> {
+        let token = self.token(fingerprint)?;
+        self.retry_read(|| async {
+            self.json(self.http.get(self.url("/v1/store/me")).bearer_auth(&token))
+                .await
+        })
+        .await
+    }
+
+    /// Listed documents; no token (DD-199).
+    pub async fn catalogue(
+        &self,
+        kind: Option<&str>,
+        q: Option<&str>,
+        cursor: Option<&str>,
+    ) -> StoreResult<serde_json::Value> {
+        let mut query: Vec<(&str, &str)> = Vec::new();
+        for (name, value) in [("kind", kind), ("q", q), ("cursor", cursor)] {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                query.push((name, value));
+            }
+        }
+        self.retry_read(|| async {
+            self.json(self.http.get(self.url("/v1/store/catalogue")).query(&query))
+                .await
+        })
+        .await
+    }
+
+    /// One listed document's public fields; no token.
+    pub async fn item(&self, item_id: &str) -> StoreResult<StoreItem> {
+        #[derive(Deserialize)]
+        struct Answer {
+            item: StoreItem,
+        }
+        let part = path_part(item_id)?;
+        let answer: Answer = self
+            .retry_read(|| async {
+                self.json(self.http.get(self.url(&format!("/v1/store/items/{part}"))))
+                    .await
+            })
+            .await?;
+        Ok(answer.item)
+    }
+
+    /// An offer's card picture with the identity's token: the owner sees
+    /// waiting offers', a publisher their own (DET-PAP-420).
+    pub async fn picture_for(&self, fingerprint: &str, item_id: &str) -> StoreResult<Vec<u8>> {
+        let token = self.token(fingerprint)?;
+        let part = path_part(item_id)?;
+        self.retry_read(|| async {
+            self.bytes(
+                self.http
+                    .get(self.url(&format!("/v1/store/items/{part}/picture")))
+                    .bearer_auth(&token),
+                MAX_PICTURE_RESPONSE_BYTES,
+            )
+            .await
+        })
+        .await
+    }
+
+    /// One listed document's card picture (PNG); no token.
+    pub async fn picture(&self, item_id: &str) -> StoreResult<Vec<u8>> {
+        let part = path_part(item_id)?;
+        self.retry_read(|| async {
+            self.bytes(
+                self.http
+                    .get(self.url(&format!("/v1/store/items/{part}/picture"))),
+                MAX_PICTURE_RESPONSE_BYTES,
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Offer a published artifact with its card picture (REQ-PAP-416, REQ-PAP-376,
+    /// issue #1880). Streams the artifact to `PUT /v1/store/uploads` in 64 KiB
+    /// chunks so `sent` follows upload progress, then commits `meta` and the
+    /// card picture in a small JSON `POST /v1/store/items` request.
+    pub async fn offer(
+        &self,
+        fingerprint: &str,
+        artifact: Vec<u8>,
+        picture: Vec<u8>,
+        meta: &serde_json::Value,
+        sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> StoreResult<serde_json::Value> {
+        let token = self.token(fingerprint)?;
+        let length = artifact.len() as u64;
+        let pieces: Vec<Result<Vec<u8>, std::io::Error>> = artifact
+            .chunks(64 * 1024)
+            .map(|piece| Ok(piece.to_vec()))
+            .collect();
+        let counted = futures::stream::iter(pieces).map(move |piece| {
+            if let Ok(piece) = &piece {
+                sent.fetch_add(piece.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            piece
+        });
+        let staged: serde_json::Value = self
+            .json(
+                self.http
+                    .put(self.url("/v1/store/uploads"))
+                    .bearer_auth(&token)
+                    .header(reqwest::header::CONTENT_LENGTH, length)
+                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(reqwest::Body::wrap_stream(counted)),
+            )
+            .await?;
+        let upload_id = staged["upload_id"]
+            .as_str()
+            .ok_or_else(|| StoreError::new("unexpected", "missing upload_id"))?;
+        self.json(
+            self.http
+                .post(self.url("/v1/store/items"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "upload_id": upload_id,
+                    "picture_b64": STANDARD.encode(&picture),
+                    "meta": meta,
+                })),
+        )
+        .await
+    }
+
+    async fn paginated_items(&self, token: &str, path: &str) -> StoreResult<serde_json::Value> {
+        let mut all_items = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..50 {
+            let page: serde_json::Value = self
+                .retry_read(|| async {
+                    let mut request = self.http.get(self.url(path)).bearer_auth(token);
+                    if let Some(ref value) = cursor {
+                        request = request.query(&[("cursor", value.as_str())]);
+                    }
+                    self.json(request).await
+                })
+                .await?;
+            if let Some(items) = page["items"].as_array() {
+                all_items.extend(items.iter().cloned());
+            }
+            match page["next"].as_str().filter(|s| !s.is_empty()) {
+                Some(next) => cursor = Some(next.to_string()),
+                None => break,
+            }
+        }
+        Ok(json!({ "items": all_items }))
+    }
+
+    /// The identity's own offers with their states and reasons.
+    pub async fn mine(&self, fingerprint: &str) -> StoreResult<serde_json::Value> {
+        let token = self.token(fingerprint)?;
+        self.paginated_items(&token, "/v1/store/mine").await
+    }
+
+    pub async fn withdraw(
+        &self,
+        fingerprint: &str,
+        item_id: &str,
+    ) -> StoreResult<serde_json::Value> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .delete(self.url(&format!("/v1/store/items/{}", path_part(item_id)?)))
+                .bearer_auth(&token),
+        )
+        .await
+    }
+
+    /// The owner's review queue, oldest first.
+    pub async fn review_queue(&self, fingerprint: &str) -> StoreResult<serde_json::Value> {
+        let token = self.token(fingerprint)?;
+        self.paginated_items(&token, "/v1/store/review").await
+    }
+
+    /// A waiting or listed offer's artifact, for the owner's sandboxed preview.
+    pub async fn review_artifact(&self, fingerprint: &str, item_id: &str) -> StoreResult<Vec<u8>> {
+        let token = self.token(fingerprint)?;
+        let part = path_part(item_id)?;
+        self.retry_read(|| async {
+            self.bytes(
+                self.http
+                    .get(self.url(&format!("/v1/store/review/{part}/artifact")))
+                    .bearer_auth(&token),
+                MAX_ARTIFACT_RESPONSE_BYTES,
+            )
+            .await
+        })
+        .await
+    }
+
+    /// The owner's decision; a decline may carry the owner's signed review
+    /// of the offer for its publisher (issue #1748, DET-PAP-420).
+    pub async fn decide(
+        &self,
+        fingerprint: &str,
+        item_id: &str,
+        decision: &str,
+        reason: Option<&str>,
+        review: Option<&serde_json::Value>,
+    ) -> StoreResult<serde_json::Value> {
+        let token = self.token(fingerprint)?;
+        let mut body = json!({ "decision": decision, "reason": reason });
+        if let Some(review) = review {
+            body["review"] = review.clone();
+        }
+        self.json(
+            self.http
+                .post(self.url(&format!("/v1/store/review/{}", path_part(item_id)?)))
+                .bearer_auth(&token)
+                .json(&body),
+        )
+        .await
+    }
+
+    /// The review that came with a decline of this publisher's offer
+    /// (issue #1748): `{review, decided_by}`.
+    pub async fn mine_review(
+        &self,
+        fingerprint: &str,
+        item_id: &str,
+    ) -> StoreResult<serde_json::Value> {
+        let token = self.token(fingerprint)?;
+        let part = path_part(item_id)?;
+        self.retry_read(|| async {
+            self.json(
+                self.http
+                    .get(self.url(&format!("/v1/store/mine/{part}/review")))
+                    .bearer_auth(&token),
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn take_down(
+        &self,
+        fingerprint: &str,
+        item_id: &str,
+        reason: &str,
+    ) -> StoreResult<serde_json::Value> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .post(self.url(&format!(
+                    "/v1/store/items/{}/take-down",
+                    path_part(item_id)?
+                )))
+                .bearer_auth(&token)
+                .json(&json!({ "reason": reason })),
+        )
+        .await
+    }
+
+    /// Change kind (issue #1749, DET-PAP-420): the owner moves any waiting or
+    /// listed offer, a publisher their own; the Store answers `{item}`.
+    pub async fn set_kind(
+        &self,
+        fingerprint: &str,
+        item_id: &str,
+        kind: &str,
+    ) -> StoreResult<serde_json::Value> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .post(self.url(&format!("/v1/store/items/{}/kind", path_part(item_id)?)))
+                .bearer_auth(&token)
+                .json(&json!({ "kind": kind })),
+        )
+        .await
+    }
+
+    /// Get a listed document (DD-199): a one-time code, signed with the
+    /// identity's key over the exact get message. No device token is needed.
+    pub async fn get(&self, identity: &NodeIdentity, item_id: &str) -> StoreResult<Vec<u8>> {
+        #[derive(Deserialize)]
+        struct Code {
+            code: String,
+        }
+        let id = path_part(item_id)?;
+        let fingerprint = identity.fingerprint();
+        let code: Code = self
+            .retry_read(|| async {
+                self.json(
+                    self.http
+                        .post(self.url(&format!("/v1/store/items/{id}/get/code")))
+                        .json(&json!({ "fingerprint": fingerprint })),
+                )
+                .await
+            })
+            .await?;
+        let message = get_message(&self.origin, &fingerprint, id, &code.code);
+        let signature = identity.sign(message.as_bytes());
+        let public_key_b64 = URL_SAFE_NO_PAD.encode(identity.public_key().as_bytes());
+        let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
+        self.retry_read(|| async {
+            self.bytes(
+                self.http
+                    .post(self.url(&format!("/v1/store/items/{id}/get")))
+                    .json(&json!({
+                        "fingerprint": fingerprint,
+                        "public_key": public_key_b64,
+                        "code": code.code,
+                        "signature": signature_b64,
+                    })),
+                MAX_ARTIFACT_RESPONSE_BYTES,
+            )
+            .await
+        })
+        .await
+    }
+
+    async fn bytes(
+        &self,
+        request: reqwest::RequestBuilder,
+        max_bytes: usize,
+    ) -> StoreResult<Vec<u8>> {
+        let response = self.send(request).await?;
+        read_bounded_bytes(response, max_bytes).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest as _;
+
+    #[test]
+    fn ut_pap_886_the_connect_message_is_the_five_specified_lines() {
+        // CONFORMANCE: REQ-PAP-370 / UT-PAP-886
+        // COUNTEREXAMPLE: the app signs a message the Store does not rebuild byte for byte, so every connect fails or a signature for one origin works at another.
+        let message = connect_message(
+            "https://store.papyrusapp.net",
+            &"ab".repeat(32),
+            "challenge-id",
+            "challenge-code",
+        );
+        assert_eq!(
+            message.as_bytes(),
+            format!("papyrus-store-connect-v1\nhttps://store.papyrusapp.net\n{}\nchallenge-id\nchallenge-code", "ab".repeat(32)).as_bytes()
+        );
+        assert!(!message.ends_with('\n'));
+    }
+
+    #[test]
+    fn ut_pap_886_the_base_address_rule() {
+        // CONFORMANCE: REQ-PAP-370 / UT-PAP-886
+        // COUNTEREXAMPLE: a release build talks to an address from the environment, or a development build accepts plain http to another host.
+        assert_eq!(base_from(None, true).unwrap(), PRODUCTION_ORIGIN);
+        assert_eq!(base_from(Some(""), true).unwrap(), PRODUCTION_ORIGIN);
+        assert_eq!(
+            base_from(Some("http://127.0.0.1:8787"), true).unwrap(),
+            "http://127.0.0.1:8787"
+        );
+        assert_eq!(
+            base_from(Some("http://localhost:9000/"), true).unwrap(),
+            "http://localhost:9000"
+        );
+        assert_eq!(
+            base_from(Some("https://papyrus-store-preview.example.dev"), true).unwrap(),
+            "https://papyrus-store-preview.example.dev"
+        );
+        for bad in [
+            "ftp://x",
+            "http://example.com",
+            "http://10.0.0.1",
+            "https://x.example/path",
+            "not a url",
+        ] {
+            let error = base_from(Some(bad), true).unwrap_err();
+            assert!(error.contains("PAPYRUS_STORE_URL"), "{bad}: {error}");
+        }
+        // A release build ignores the variable entirely.
+        assert_eq!(
+            base_from(Some("http://127.0.0.1:8787"), false).unwrap(),
+            PRODUCTION_ORIGIN
+        );
+        assert_eq!(
+            base_from(Some("ftp://x"), false).unwrap(),
+            PRODUCTION_ORIGIN
+        );
+    }
+
+    #[test]
+    fn ut_pap_895_the_test_key_rule_and_retrying_a_limit() {
+        // CONFORMANCE: REQ-PAP-376 / UT-PAP-895
+        // COUNTEREXAMPLE: a release build reads or sends a test key, or the Store's limit fails a backup outright.
+        assert_eq!(
+            test_key_from(Some("preview-key"), true).as_deref(),
+            Some("preview-key")
+        );
+        assert_eq!(test_key_from(Some("  "), true), None);
+        assert_eq!(test_key_from(None, true), None);
+        assert_eq!(test_key_from(Some("preview-key"), false), None);
+        let limited = StoreError::new("too_many_requests", "Too many requests");
+        assert!(limited.retryable());
+        assert!(!StoreError::new("vault_not_open", "not open").retryable());
+        let client = StoreClient::with_origin("https://store.example")
+            .with_test_key(Some("preview-key".into()));
+        assert!(!format!("{client:?}").contains("preview-key"));
+        // Retry-After header parsing & jittered retry_delay bounds (#1883).
+        let mut hdrs = reqwest::header::HeaderMap::new();
+        hdrs.insert(reqwest::header::RETRY_AFTER, "7".parse().unwrap());
+        assert_eq!(parse_retry_after(&hdrs), Some(Duration::from_secs(7)));
+        hdrs.insert(reqwest::header::RETRY_AFTER, "999".parse().unwrap());
+        assert_eq!(parse_retry_after(&hdrs), Some(Duration::from_secs(60)));
+        hdrs.insert(reqwest::header::RETRY_AFTER, "0".parse().unwrap());
+        assert_eq!(parse_retry_after(&hdrs), None);
+        let base = Duration::from_secs(2);
+        let mut distinct = std::collections::HashSet::new();
+        for _ in 0..32 {
+            let d = retry_delay(base, Some(Duration::from_secs(4)));
+            assert!(
+                d >= Duration::from_secs(4) && d <= Duration::from_secs(6),
+                "got {d:?}"
+            );
+            distinct.insert(d.as_millis());
+        }
+        assert!(distinct.len() > 1, "retry_delay includes random jitter");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn ut_pap_895_connect_sends_the_test_key_and_an_unlisted_identity_is_refused() {
+        // CONFORMANCE: REQ-PAP-370 / UT-PAP-895
+        // COUNTEREXAMPLE: the test key is not sent, a client without one sends a header, or an unlisted identity is connected.
+        let fake = crate::library_vault::fake_store::FakeStore::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let identity = NodeIdentity::load_or_generate(&dir.path().join("node.key")).unwrap();
+        let fingerprint = identity.fingerprint();
+        let plain = StoreClient::with_origin(&fake.origin);
+        let error = plain.connect(&identity, "this computer").await.unwrap_err();
+        assert_eq!(error.code, "vault_not_open");
+        assert_eq!(plain.device_token(&fingerprint).unwrap(), None);
+        fake.allow(&fingerprint, 1 << 20);
+        let keyed =
+            StoreClient::with_origin(&fake.origin).with_test_key(Some("preview-key".into()));
+        keyed.connect(&identity, "this computer").await.unwrap();
+        assert_eq!(
+            fake.state.lock().unwrap().test_keys,
+            vec![None, Some("preview-key".to_string())]
+        );
+        keyed.disconnect(&fingerprint).await.unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn ut_pap_886_connect_keeps_the_token_only_in_the_secret_store_and_disconnect_revokes_it()
+    {
+        // CONFORMANCE: REQ-PAP-370 / UT-PAP-886
+        // COUNTEREXAMPLE: the token is kept in clear outside the secret store, shows in Debug output, or stays valid at the Store after disconnect.
+        let fake = crate::library_vault::fake_store::FakeStore::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let identity = NodeIdentity::load_or_generate(&dir.path().join("node.key")).unwrap();
+        let fingerprint = identity.fingerprint();
+        let client = StoreClient::with_origin(&fake.origin);
+        assert_eq!(
+            client.token_account(&fingerprint),
+            format!("{} {fingerprint}", fake.origin)
+        );
+        fake.allow(&fingerprint, 1 << 20);
+        client.connect(&identity, "this computer").await.unwrap();
+        let token = secrets::get_item(secrets::STORE_SERVICE, &client.token_account(&fingerprint))
+            .unwrap()
+            .expect("the token is in the secret store");
+        let digest = crate::library_vault::chunks::hex(&sha2::Sha256::digest(token.as_bytes()));
+        {
+            let state = fake.state.lock().unwrap();
+            assert_eq!(
+                state.tokens.get(&digest),
+                Some(&(fingerprint.clone(), false))
+            );
+        }
+        assert!(!format!("{client:?}").contains(&token));
+        // A Vault session the token opened ends when the identity disconnects.
+        client
+            .create_vault(&fingerprint, "AAAAAAAAAAAAAAAAAAAAAA", "access", "{}")
+            .await
+            .unwrap();
+        let session = client.open_session(&fingerprint).await.unwrap();
+        assert!(!format!("{session:?}").contains(&session.token));
+        client.disconnect(&fingerprint).await.unwrap();
+        assert_eq!(
+            secrets::get_item(secrets::STORE_SERVICE, &client.token_account(&fingerprint)).unwrap(),
+            None
+        );
+        assert_eq!(
+            fake.state.lock().unwrap().tokens.get(&digest),
+            Some(&(fingerprint.clone(), true))
+        );
+        assert_eq!(
+            client.status(&session).await.unwrap_err().code,
+            "unauthorized"
+        );
+        assert_eq!(
+            client.open_session(&fingerprint).await.unwrap_err().code,
+            "not_connected"
+        );
+    }
+
+    #[test]
+    fn ut_pap_886_secret_store_items_are_limited_to_the_two_services() {
+        // CONFORMANCE: REQ-PAP-370 / UT-PAP-886
+        // COUNTEREXAMPLE: the item functions write under an arbitrary service, so a caller could overwrite another application's secret.
+        assert_eq!(
+            secrets::set_item("Some Other App", "a", "b").unwrap_err(),
+            "unknown secret-store service"
+        );
+        assert_eq!(
+            secrets::get_item("Some Other App", "a").unwrap_err(),
+            "unknown secret-store service"
+        );
+        assert_eq!(
+            secrets::delete_item("ch.manfredm.papyrus.llm-provider-keys", "a").unwrap_err(),
+            "unknown secret-store service"
+        );
+    }
+
+    // ---- issue #1697: the Store's catalogue (UT-PAP-1040) -----------------
+
+    /// A published artifact of `identity`, made by the app's own ledger.
+    fn published(dir: &std::path::Path, identity: &NodeIdentity, body: &str) -> Vec<u8> {
+        let ledger = crate::ledger::Ledger::new(dir.join("ledger.jsonl"));
+        let canonical = format!("<!doctype html><html><head><title>Offer &amp; terms</title></head>\n<body data-papyrus-body><div data-papyrus-share-banner>Drafted with Papyrus</div>{body}</body>\n</html>\n");
+        let entry = ledger
+            .record(
+                identity,
+                "doc-store",
+                canonical.as_bytes(),
+                "2026-11-23T12:00:00Z".into(),
+            )
+            .unwrap();
+        crate::ledger::proof::embed(&canonical, &entry)
+            .unwrap()
+            .into_bytes()
+    }
+
+    #[test]
+    fn ut_pap_1040_the_get_message_and_listing_ids_are_exact() {
+        // CONFORMANCE: REQ-PAP-418 / UT-PAP-1040
+        // COUNTEREXAMPLE: the app signs a get message the Store does not rebuild byte for byte, or a listing id with a slash or dot reaches a Store path.
+        assert_eq!(
+            get_message("https://store.papyrusapp.net", &"ab".repeat(32), "abcdefghijklmnopqrstuv", "nonce.123.mac"),
+            format!("papyrus-store-get-v1\nhttps://store.papyrusapp.net\n{}\nabcdefghijklmnopqrstuv\nnonce.123.mac", "ab".repeat(32))
+        );
+        assert_eq!(
+            path_part("abcdefghijklmnopqrstu_").unwrap(),
+            "abcdefghijklmnopqrstu_"
+        );
+        for bad in [
+            "",
+            "abc",
+            "abcdefghijklmnopqrstu/",
+            "../abcdefghijklmnopqrs",
+            "abcdefghijklmnopqrstuvw",
+        ] {
+            assert_eq!(path_part(bad).unwrap_err().code, "not_found", "{bad}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn ut_pap_1040_offer_review_list_and_signed_get_through_the_client() {
+        // CONFORMANCE: REQ-PAP-418 / UT-PAP-1040
+        // COUNTEREXAMPLE: an offer sends other bytes than the chosen version or misses a field, the progress never reaches the whole, a get is not signed by the identity, or a waiting document can be got.
+        let fake = crate::library_vault::fake_store::FakeStore::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let key = |name: &str| {
+            let home = dir.path().join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            NodeIdentity::load_or_generate(&home.join("node.key")).unwrap()
+        };
+        let (publisher, owner, reader) = (key("publisher"), key("owner"), key("reader"));
+        let client = StoreClient::with_origin(&fake.origin);
+        // Not invited: no connection; then a publisher and the owner connect.
+        assert_eq!(
+            client
+                .connect(&publisher, "Papyrus")
+                .await
+                .unwrap_err()
+                .code,
+            "vault_not_open"
+        );
+        fake.allow_publisher(&publisher.fingerprint());
+        fake.set_owner(&owner.fingerprint());
+        client.connect(&publisher, "Papyrus").await.unwrap();
+        client.connect(&owner, "Papyrus").await.unwrap();
+        assert_eq!(
+            client.me(&publisher.fingerprint()).await.unwrap(),
+            StoreRole {
+                fingerprint: publisher.fingerprint(),
+                publisher: true,
+                owner: false
+            }
+        );
+        assert_eq!(
+            client.me(&owner.fingerprint()).await.unwrap(),
+            StoreRole {
+                fingerprint: owner.fingerprint(),
+                publisher: false,
+                owner: true
+            }
+        );
+        assert_eq!(
+            client.me(&reader.fingerprint()).await.unwrap_err().code,
+            "not_connected",
+            "no token, no request"
+        );
+
+        // Offer: the exact artifact, the picture and every field; progress reaches the whole.
+        let artifact = published(
+            &dir.path().join("publisher"),
+            &publisher,
+            &format!("<p>{}</p>", "scope ".repeat(30_000)),
+        );
+        let picture = vec![0x89, 0x50, 0x4e, 0x47, 1, 2, 3];
+        let meta = json!({"kind": "templates", "summary": "One sentence.", "description": "About it.", "author_name": "Lena", "rights": true});
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let offered = client
+            .offer(
+                &publisher.fingerprint(),
+                artifact.clone(),
+                picture.clone(),
+                &meta,
+                sent.clone(),
+            )
+            .await
+            .unwrap();
+        let id = offered["item"]["item_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            sent.load(std::sync::atomic::Ordering::Relaxed),
+            artifact.len() as u64,
+            "the whole artifact was counted"
+        );
+        {
+            let state = fake.state.lock().unwrap();
+            assert_eq!(state.offers.len(), 1);
+            assert_eq!(state.offers[0].0, meta, "every field as given");
+            assert_eq!(state.offers[0].1, artifact, "the exact signed bytes");
+            assert_eq!(state.offers[0].2, picture);
+        }
+        assert_eq!(
+            client.mine(&publisher.fingerprint()).await.unwrap()["items"][0]["state"],
+            "in_review"
+        );
+
+        // Waiting: not public, not gettable; only the owner reviews.
+        assert_eq!(client.item(&id).await.unwrap_err().code, "not_found");
+        assert_eq!(
+            client.get(&reader, &id).await.unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            client
+                .review_queue(&publisher.fingerprint())
+                .await
+                .unwrap_err()
+                .code,
+            "not_owner"
+        );
+        assert_eq!(
+            client.review_queue(&owner.fingerprint()).await.unwrap()["items"][0]["item_id"],
+            id.as_str()
+        );
+        assert_eq!(
+            client
+                .review_artifact(&owner.fingerprint(), &id)
+                .await
+                .unwrap(),
+            artifact
+        );
+        assert_eq!(
+            client.picture_for(&owner.fingerprint(), &id).await.unwrap(),
+            picture,
+            "the owner sees a waiting offer's picture"
+        );
+        assert_eq!(
+            client.picture(&id).await.unwrap_err().code,
+            "not_found",
+            "but nobody without a token"
+        );
+        assert_eq!(
+            client
+                .decide(&owner.fingerprint(), &id, "approve", None, None)
+                .await
+                .unwrap()["item"]["state"],
+            "listed"
+        );
+
+        // Listed: public fields, picture, and a get signed by the reader returns the exact bytes.
+        let item = client.item(&id).await.unwrap();
+        assert_eq!(
+            (
+                item.title.as_str(),
+                item.author_fingerprint.as_str(),
+                item.kind.as_str()
+            ),
+            (
+                "Offer & terms",
+                publisher.fingerprint().as_str(),
+                "templates"
+            )
+        );
+        assert_eq!(item.size_bytes, artifact.len() as u64);
+        assert_eq!(client.picture(&id).await.unwrap(), picture);
+        assert_eq!(
+            client.catalogue(None, None, None).await.unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            client.get(&reader, &id).await.unwrap(),
+            artifact,
+            "the exact signed bytes"
+        );
+        assert_eq!(
+            fake.state.lock().unwrap().gets,
+            vec![(reader.fingerprint(), id.clone())],
+            "signed by the reader's own key"
+        );
+
+        // Taken down: gone from the catalogue and from Get.
+        client
+            .take_down(&owner.fingerprint(), &id, "Names a client.")
+            .await
+            .unwrap();
+        assert_eq!(
+            client.get(&reader, &id).await.unwrap_err().code,
+            "not_found"
+        );
+        assert!(client.catalogue(None, None, None).await.unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        client.disconnect(&publisher.fingerprint()).await.unwrap();
+        client.disconnect(&owner.fingerprint()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1040_bounded_reads_disambiguated_authors_and_dismissed_reviews() {
+        // CONFORMANCE: REQ-PAP-415 / UT-PAP-1040
+        // COUNTEREXAMPLE: StoreClient buffers unbounded response bytes without
+        // rejecting with too_large, colliding or 100-char Store author names fail
+        // after import, or rejecting a received Store decline review allows
+        // accept_store_received to resurrect it on the next store_mine poll.
+        let dir = tempfile::tempdir().unwrap();
+        let key = |name: &str| {
+            let home = dir.path().join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            NodeIdentity::load_or_generate(&home.join("node.key")).unwrap()
+        };
+        let (author_a, author_b, owner) = (key("a"), key("b"), key("owner"));
+        let art_a = published(
+            &dir.path().join("a"),
+            &author_a,
+            "<p data-papyrus-anchor=\"0123456789abcdef\">Passage one</p>",
+        );
+        let art_b = published(&dir.path().join("b"), &author_b, "<p>Other</p>");
+
+        // 1. AuthorStore::remember_disambiguated handles 100-char names and colliding names.
+        let authors = crate::authors::AuthorStore::new(&dir.path().join("recipient"));
+        let long_name = "L".repeat(100);
+        let view_long = authors
+            .remember_disambiguated(&art_a, &long_name, None)
+            .unwrap();
+        assert_eq!(view_long.label.chars().count(), 80);
+
+        let authors_collide = crate::authors::AuthorStore::new(&dir.path().join("recipient-2"));
+        let first = authors_collide
+            .remember_disambiguated(&art_a, "Alex", None)
+            .unwrap();
+        assert_eq!(first.label, "Alex");
+        let second = authors_collide
+            .remember_disambiguated(&art_b, "alex", None)
+            .unwrap();
+        assert_eq!(
+            second.label,
+            format!("alex ({})", &author_b.fingerprint()[..8])
+        );
+
+        // 2. ReviewStore::accept_store_received does not resurrect a discarded review.
+        let entry_a = crate::ledger::proof::verify_presented(&art_a)
+            .entry
+            .unwrap();
+        let pub_root = dir.path().join("pub-profile");
+        let pub_dir = pub_root
+            .join("documents")
+            .join(&entry_a.document_id)
+            .join("published");
+        std::fs::create_dir_all(&pub_dir).unwrap();
+        std::fs::write(
+            pub_dir.join(format!("{}.html", entry_a.display_version())),
+            &art_a,
+        )
+        .unwrap();
+        let reviews = crate::reviews::ReviewStore::new(&pub_root).unwrap();
+        let payload = crate::reviews::ReviewEnvelopePayload {
+            schema: crate::reviews::REVIEW_SCHEMA,
+            protocol: crate::reviews::REVIEW_PROTOCOL.into(),
+            envelope_id: "0123456789abcdef0123456789abcdef".into(),
+            recipient: author_a.fingerprint(),
+            source: crate::reviews::ReviewSource {
+                author: author_a.fingerprint(),
+                document_id: entry_a.document_id.clone(),
+                version: entry_a.display_version(),
+                content_hash: entry_a.content_hash.clone(),
+            },
+            commenter: owner.fingerprint(),
+            endpoint: owner.fingerprint(),
+            comments: vec![crate::reviews::EnvelopeComment {
+                comment_id: "fedcba9876543210fedcba9876543210".into(),
+                target: crate::reviews::ReviewTarget {
+                    anchor: "0123456789abcdef".into(),
+                    content_digest: sha2::Sha256::digest(b"Passage one")
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect(),
+                    context: "Passage one".into(),
+                },
+                text: "Clarify scope.".into(),
+            }],
+            created_at: "2026-11-30T10:00:00Z".into(),
+        };
+        let signed = crate::reviews::SignedReviewEnvelope::sign(payload, &owner).unwrap();
+        let encoded = signed.encode().unwrap();
+        assert!(reviews
+            .accept_store_received(&encoded, &owner.fingerprint(), &author_a.fingerprint())
+            .unwrap());
+        assert_eq!(reviews.list_received().unwrap().len(), 1);
+        reviews
+            .reject_received("0123456789abcdef0123456789abcdef")
+            .unwrap();
+        assert!(reviews.list_received().unwrap().is_empty());
+        assert!(
+            !reviews
+                .accept_store_received(&encoded, &owner.fingerprint(), &author_a.fingerprint())
+                .unwrap(),
+            "discarded Store decline review must stay dismissed"
+        );
+        assert!(reviews.list_received().unwrap().is_empty());
+
+        // 3. StoreClient::picture rejects responses exceeding MAX_PICTURE_RESPONSE_BYTES (2 MiB).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/v1/store/items/{id}/picture",
+            axum::routing::get(|| async { vec![0x89u8; MAX_PICTURE_RESPONSE_BYTES + 1024] }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let oversized_client = StoreClient::with_origin(&format!("http://{addr}"));
+        let err = oversized_client
+            .picture("abcdefghijklmnopqrstuv")
+            .await
+            .unwrap_err();
+        server.abort();
+        assert_eq!(err.code, "too_large");
+
+        // 4. StoreClient::mine and StoreClient::review_queue follow paginated `next` cursors.
+        let pg_dir = tempfile::tempdir().unwrap();
+        let pg_id = NodeIdentity::load_or_generate(&pg_dir.path().join("pg.key")).unwrap();
+        let pg_fp = pg_id.fingerprint();
+        let pg_tok = "tok_pg_0123456789abcdefghijklmnopqrstuvwxyz";
+        let pg_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pg_addr = pg_listener.local_addr().unwrap();
+        let pg_app = axum::Router::new()
+            .route(
+                "/v1/store/mine",
+                axum::routing::get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                    match q.get("cursor").map(String::as_str) {
+                        None => axum::Json(json!({"items": [{"item_id": "a"}, {"item_id": "b"}], "next": "p2"})),
+                        Some(_) => axum::Json(json!({"items": [{"item_id": "c"}], "next": null})),
+                    }
+                }),
+            )
+            .route(
+                "/v1/store/review",
+                axum::routing::get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                    match q.get("cursor").map(String::as_str) {
+                        None => axum::Json(json!({"items": [{"item_id": "r1"}], "next": "c2"})),
+                        Some(_) => axum::Json(json!({"items": [{"item_id": "r2"}], "next": null})),
+                    }
+                }),
+            );
+        let pg_server = tokio::spawn(async move {
+            let _ = axum::serve(pg_listener, pg_app).await;
+        });
+        let pg_origin = format!("http://{pg_addr}");
+        let pg_client = StoreClient::with_origin(&pg_origin);
+        crate::secrets::set_item(
+            crate::secrets::STORE_SERVICE,
+            &pg_client.token_account(&pg_fp),
+            pg_tok,
+        )
+        .unwrap();
+        let mine_all = pg_client.mine(&pg_fp).await.unwrap();
+        assert_eq!(mine_all["items"].as_array().unwrap().len(), 3);
+        let review_all = pg_client.review_queue(&pg_fp).await.unwrap();
+        assert_eq!(review_all["items"].as_array().unwrap().len(), 2);
+        pg_server.abort();
+        let _ = crate::secrets::delete_item(
+            crate::secrets::STORE_SERVICE,
+            &pg_client.token_account(&pg_fp),
+        );
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1040_retries_429_and_503_on_store_and_restore_reads() {
+        // CONFORMANCE: REQ-PAP-376 / UT-PAP-1040
+        // CONFORMANCE: REQ-PAP-418 / UT-PAP-1040
+        // COUNTEREXAMPLE: Store reads (catalogue, item, picture, get) or Vault restore reads fail immediately on transient 429/503 instead of retrying with jitter.
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_cat = calls.clone();
+        let calls_chunk = calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/v1/store/catalogue",
+                axum::routing::get(move || {
+                    let c = calls_cat.clone();
+                    async move {
+                        let n = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if n < 2 {
+                            (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                [("retry-after", "1")],
+                                axum::Json(
+                                    json!({"error": "too_many_requests", "message": "wait"}),
+                                ),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                axum::http::StatusCode::OK,
+                                axum::Json(json!({"items": [], "next": null})),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/vaults/{account}/chunks/{id}",
+                axum::routing::get(move || {
+                    let c = calls_chunk.clone();
+                    async move {
+                        let n = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if n == 0 {
+                            (
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                axum::Json(
+                                    json!({"error": "storage_unavailable", "message": "busy"}),
+                                ),
+                            )
+                                .into_response()
+                        } else {
+                            (axum::http::StatusCode::OK, vec![1u8, 2, 3, 4]).into_response()
+                        }
+                    }
+                }),
+            );
+        use axum::response::IntoResponse;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = StoreClient::with_origin(&format!("http://{addr}"));
+        let cat = client.catalogue(None, None, None).await.unwrap();
+        assert_eq!(cat["items"], json!([]));
+        assert_eq!(calls.swap(0, std::sync::atomic::Ordering::SeqCst), 3);
+
+        let session = VaultSession::restore("acct".into(), "tok".into(), u64::MAX);
+        let chunk = client.get_chunk(&session, &"00".repeat(32)).await.unwrap();
+        assert_eq!(chunk, vec![1, 2, 3, 4]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        server.abort();
+    }
+}

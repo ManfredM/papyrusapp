@@ -1,0 +1,20 @@
+{
+  "menu.file": "파일(&F)",
+  "menu.print": "인쇄(&P)…",
+  "menu.exit": "끝내기(&X)",
+  "menu.edit": "편집(&E)",
+  "menu.cut": "잘라내기(&T)",
+  "menu.copy": "복사(&C)",
+  "menu.paste": "붙여넣기(&P)",
+  "menu.selectAll": "모두 선택(&A)",
+  "key.ctrl": "Ctrl",
+  "key.alt": "Alt",
+  "recovery.title": "Papyrus를 시작할 수 없음",
+  "recovery.fallback": "Papyrus를 시작할 수 없습니다.",
+  "recovery.serverNotReady": "로컬 Papyrus 서버가 준비되지 않았습니다.",
+  "recovery.webView2Required": "Microsoft Edge WebView2 런타임이 필요합니다.",
+  "recovery.appDataUnavailable": "로컬 응용 프로그램 데이터 폴더를 사용할 수 없습니다.",
+  "recovery.webView2InitFailed": "WebView2를 시작할 수 없습니다.",
+  "recovery.webView2ControllerFailed": "Papyrus 창을 준비할 수 없습니다.",
+  "recovery.serverNotStarted": "PapyrusServer.exe를 시작할 수 없습니다."
+}

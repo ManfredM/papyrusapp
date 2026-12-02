@@ -1,0 +1,61 @@
+<article data-papyrus-bundled-guide="tutorial-choose-a-model-v1">
+  <header>
+    <p><strong>Papyrus tutorial</strong></p>
+    <h1>Choose a model knowingly</h1>
+    <p>The model is the assistant that reads your request and writes. Papyrus lets you pick it for every document. This tutorial explains what the list tells you, what the thinking levels do, and how to read the small note under each answer.</p>
+  </header>
+
+  <section>
+    <h2>1. Open the model list</h2>
+    <p>The name of the current model stands at the top of the conversation, to the right of <strong>Dialog</strong>. Choose it to open the list.</p>
+    <figure style="margin:1.5rem 0"><img src="{{IMG:choose-a-model-list}}" alt="The open model list with the groups Cloud and Local; each model has a line that says where it runs and what it can do" style="display:block;width:100%;height:auto;border-radius:12px;border:1px solid #d9d4c7"><figcaption>The model list. The tick marks the model this document uses. Here both local models still need their one-time download.</figcaption></figure>
+    <p>The list has two groups.</p>
+    <ul>
+      <li><strong>Local</strong> models run on this computer. To the right of the name the list says "this machine". Your request and your document stay here.</li>
+      <li><strong>Cloud</strong> models run at a company, named to the right of the model. That company receives your request and the parts of the document the model needs.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>2. Read the line under each name</h2>
+    <ul>
+      <li><strong>Can search the web</strong>: the model may look things up while it answers.</li>
+      <li><strong>Accepts your files</strong>: the model can open pictures or PDF files you give it, not only read text.</li>
+      <li><strong>Ready on this machine</strong>: a local model that can answer straight away.</li>
+      <li><strong>Needs a first-run download</strong>: a local model that has to be fetched once before its first answer.</li>
+      <li>A greyed name followed by "key missing": the company needs a key before it answers. You add keys in <strong>Settings</strong> under <strong>API keys</strong>.</li>
+      <li>A greyed name followed by "(unavailable)": Papyrus cannot reach this model at the moment. Try again later.</li>
+    </ul>
+    <p>Choose a line to use that model for this document. Other documents keep their own choice.</p>
+  </section>
+
+  <section>
+    <h2>3. Decide how hard it should think</h2>
+    <p>For many models a menu named <strong>Thinking</strong> appears at the bottom of the conversation, next to <strong>Send</strong>. A higher level takes longer and often helps with a tricky request. A lower level answers faster.</p>
+    <figure style="margin:1.5rem 0"><img src="{{IMG:choose-a-model-thinking}}" alt="The Thinking menu open at the bottom of the conversation with the levels Low, Medium, High, Extra high and Max" style="display:block;width:100%;height:auto;border-radius:12px;border:1px solid #d9d4c7"><figcaption>The thinking levels of one model. Another model may offer fewer, or none.</figcaption></figure>
+    <p>Some companies offer several models. Then a second menu named <strong>Model</strong> appears beside it. Leave both on <strong>Auto</strong> and the company picks the model and the level for each request.</p>
+  </section>
+
+  <section>
+    <h2>4. Read the note under an answer</h2>
+    <p>Under each answer Papyrus shows a quiet note.</p>
+    <ul>
+      <li><strong>This answer</strong> counts the tokens of this one answer. A token is a small piece of text, roughly a short word.</li>
+      <li><strong>Input</strong> is what the model read, <strong>Output</strong> what it wrote. <strong>Thinking</strong> and <strong>Cache</strong> are filled in when the model reports them; otherwise they say <strong>Unavailable</strong>.</li>
+      <li><strong>Document so far</strong> adds up all answers for this document.</li>
+    </ul>
+    <p>The note counts tokens, never money. What a company charges for them is on your account with that company.</p>
+    <figure style="margin:1.5rem 0"><img src="{{IMG:choose-a-model-usage}}" alt="A note under an answer with This answer, the four counts and Document so far; it is marked in yellow and says the model is close to what it can hold" style="display:block;width:100%;height:auto;border-radius:12px;border:1px solid #d9d4c7"><figcaption>A note with the warning. The yellow mark means this model is nearly full.</figcaption></figure>
+    <p>Every model can hold only so much at once. When a request comes close to that, the note turns yellow and says so. Do what it suggests: ask for a smaller change next, or switch to a model that holds more. Your document stays as it is either way.</p>
+  </section>
+
+  <section>
+    <h2>Good to know</h2>
+    <ul>
+      <li>Not sure which to take? Start with a local model for private drafts, and switch to a cloud model when you need the web or a second opinion.</li>
+      <li>You can switch models in the middle of a document. The conversation and the document stay.</li>
+      <li>The guide <strong>Configure AI providers</strong> in your Library shows how to get a key and where to enter it.</li>
+    </ul>
+    <p>Next: <em>Give the chat your files and folders</em>.</p>
+  </section>
+</article>

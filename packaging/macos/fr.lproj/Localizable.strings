@@ -1,0 +1,32 @@
+/* Papyrus macOS shell — French: machine-translated pending native review (issue #136) — wrong or unnatural wording is a bug: report it and it will be fixed. "Papyrus" is a product name — never translated. */
+"Quit Papyrus" = "Quitter Papyrus";
+"Missing %@." = "%@ est introuvable.";
+"Papyrus Recovery" = "Récupération de Papyrus";
+"Papyrus could not start" = "Papyrus n'a pas pu démarrer";
+"The local editor service stopped before Papyrus was ready. You can still check for and install a signed update." = "Le service local de l'éditeur s'est arrêté avant que Papyrus ne soit prêt. Vous pouvez tout de même rechercher et installer une mise à jour signée.";
+"Check for Updates" = "Rechercher les mises à jour";
+"Check for Updates…" = "Rechercher les mises à jour…";
+"File" = "Fichier";
+"Print…" = "Imprimer…";
+"Edit" = "Édition";
+"Cut" = "Couper";
+"Copy" = "Copier";
+"Paste" = "Coller";
+"Select All" = "Tout sélectionner";
+
+/* Automatic library conversion at startup. */
+"Opening Papyrus…" = "Ouverture de Papyrus…";
+"Converting your library…" = "Conversion de votre bibliothèque…";
+"This happens once. Please wait until conversion finishes." = "Cette opération est unique. Veuillez attendre la fin de la conversion.";
+"Preparing your workspace…" = "Préparation de votre espace de travail…";
+"%llu of %llu objects · %llu%%" = "%llu sur %llu objets · %llu%%";
+
+/* Required startup checks before workspace readiness. */
+"Checking your library…" = "Vérification de votre bibliothèque…";
+"Catching up with recent changes…" = "Rattrapage des modifications récentes…";
+"Papyrus is reading what changed in your library while it was closed. This can take a few minutes." = "Papyrus lit ce qui a changé dans votre bibliothèque pendant sa fermeture. Cela peut prendre quelques minutes.";
+
+/* Joining an iCloud library at startup (issue #1309). */
+"Getting your iCloud library…" = "Récupération de votre bibliothèque iCloud…";
+"Bringing your documents to this Mac…" = "Transfert de vos documents sur ce Mac…";
+"Your library from “%@”, last changed %@" = "Votre bibliothèque de « %@ », dernière modification %@";

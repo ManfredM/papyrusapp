@@ -1,0 +1,227 @@
+<article data-papyrus-bundled-guide="white-paper-provenance-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Versions, provenance and proof</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p>This paper is for security, records-management and procurement reviewers, and for careful users, who need to know what a signed Papyrus document proves. It explains the signed history each identity keeps, how a version is made, what the signature covers, how anyone can check a received file without a network, and where the proof stops.</p>
+  </header>
+
+  <section>
+    <h2>The short answer</h2>
+    <p>Every Papyrus identity owns a signing key that is created on this computer. When a document leaves Papyrus, by peer-to-peer delivery, by email or as a downloaded file, Papyrus first fixes the exact file that will leave, computes its SHA-256 hash, signs a record of it with the identity's Ed25519 key and places that signed record inside the file. The signed file is then written once and never rewritten.</p>
+    <p>A recipient can take that one file, with no account, no server and no copy of the author's history, and establish two facts: the file is byte for byte what the signer signed, and it was signed by a particular key. It does not establish who in real life holds that key. That remains a question people answer between themselves, and Papyrus is built to make that answer easy to keep once it has been given.</p>
+  </section>
+
+  <section>
+    <h2>Identities and their keys</h2>
+    <p>An identity is the unit that writes, signs and shares. A person may keep several identities on one computer, for example one for their own work and one for a club, and each has its own library, its own signed history and its own people. Nothing moves between identities by itself; moving or copying work to another identity is an explicit action.</p>
+    <p>Each identity has a persistent Ed25519 key pair created on this computer. The public key, written as 64 hexadecimal characters, is the identity's fingerprint. The same key signs the identity's published documents and, as the peer-to-peer paper explains, serves as its address on the network, so the fingerprint a recipient sees on a document is also the identity they can connect with.</p>
+    <p>The private key is kept in a file that only the owning user account may read, inside that identity's own folder on this computer. It is never included in a document, a delivery or an ordinary response of the application. An identity can be backed up: Papyrus encrypts the key with AES-256-GCM under a freshly generated 256-bit recovery code, shows that code once, and binds the backup to the identity's fingerprint so that a restored key is exactly the original one. A backup that has been modified, or that is opened with the wrong code, is refused without changing anything.</p>
+    <p>Papyrus deliberately offers no way to replace the key of an existing identity. A replaced key would leave one identity holding documents signed by two different keys, with nothing in the documents able to say so, and every person who knew the old fingerprint would lose the connection. To start afresh, a person creates a new identity and copies across what is worth keeping, which records new provenance instead of quietly changing what an old signature means.</p>
+  </section>
+
+  <section>
+    <h2>The ledger: one signed history per identity</h2>
+    <p>Each identity keeps an append-only ledger on this computer. Every publication adds one entry, and each entry contains the hash of the entry before it, so the entries form a hash chain in the manner of a blockchain. There is no mining, no consensus network, no shared public ledger and no Papyrus service involved: the chain belongs to one identity and stays on this computer unless an individual signed file is deliberately sent.</p>
+    <p>An entry records its position in the ledger, the document's id, the document's own version number, the SHA-256 hash of the previous entry, the SHA-256 hash of the published file, the author's public key and the time. When peer-to-peer sharing is enabled it also carries a short peer introduction naming the identity's network endpoint. These fields are written in a fixed order and signed with the identity's Ed25519 key. The hash that the next entry chains to is taken over the signed fields together with the signature, so changing any earlier entry breaks every link after it.</p>
+    <p>Two numbers appear in each entry and they mean different things. The ledger index counts every publication the identity has made, of any document. The document version counts publications of one document only, starting at 0. A document published for the first time is version 0 even when the ledger already holds entries for other documents. The version number is inside the signature, so it cannot be changed without invalidating the entry.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="provenance-fig1-title" viewBox="0 0 640 250" width="100%">
+        <title id="provenance-fig1-title">Five ledger entries of one identity, chained by hashes, with three documents each counting their own versions from 0</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <text x="20" y="24" font-weight="600">One identity's ledger</text>
+          <g stroke="currentColor" stroke-width="1.2">
+            <rect x="20" y="40" width="100" height="70" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="145" y="40" width="100" height="70" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="270" y="40" width="100" height="70" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="395" y="40" width="100" height="70" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="520" y="40" width="100" height="70" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <line x1="120" y1="75" x2="141" y2="75" />
+            <line x1="245" y1="75" x2="266" y2="75" />
+            <line x1="370" y1="75" x2="391" y2="75" />
+            <line x1="495" y1="75" x2="516" y2="75" />
+          </g>
+          <g stroke="none">
+            <path d="M141 71 L145 75 L141 79 Z" />
+            <path d="M266 71 L270 75 L266 79 Z" />
+            <path d="M391 71 L395 75 L391 79 Z" />
+            <path d="M516 71 L520 75 L516 79 Z" />
+          </g>
+          <text x="30" y="60">Index 0</text>
+          <text x="30" y="80" font-weight="600">Document A</text>
+          <text x="30" y="98">version 0</text>
+          <text x="155" y="60">Index 1</text>
+          <text x="155" y="80" font-weight="600">Document A</text>
+          <text x="155" y="98">version 1</text>
+          <text x="280" y="60">Index 2</text>
+          <text x="280" y="80" font-weight="600">Document B</text>
+          <text x="280" y="98">version 0</text>
+          <text x="405" y="60">Index 3</text>
+          <text x="405" y="80" font-weight="600">Document A</text>
+          <text x="405" y="98">version 2</text>
+          <text x="530" y="60">Index 4</text>
+          <text x="530" y="80" font-weight="600">Document C</text>
+          <text x="530" y="98">version 0</text>
+          <text x="20" y="134">Each arrow: the entry holds the SHA-256 hash of the entry before it.</text>
+          <rect x="20" y="150" width="600" height="84" rx="6" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+          <text x="32" y="172" font-weight="600">Signed with the identity's Ed25519 key, in a fixed order:</text>
+          <text x="32" y="192">ledger index · document id · previous-entry hash · content hash (SHA-256 of the file)</text>
+          <text x="32" y="210">author public key · time · document version · peer introduction, when present</text>
+          <text x="32" y="226" fill-opacity="0.75">The ledger index orders the chain; the document version is what people see.</text>
+        </g>
+      </svg>
+      <figcaption>The ledger index always advances; each document counts its own versions from 0.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Making a version</h2>
+    <p>The document a person writes in stays editable and unsigned. A version is a moment they fix. Beside the document's name Papyrus shows its state: <strong>Initial version</strong> when nothing has been signed yet, <strong>Version 0</strong> when a signed version exists and the document has not changed since, and <strong>Modified from version 0</strong> when it has.</p>
+    <p>Creating a version is an act of freezing, in this order:</p>
+    <ol>
+      <li>Papyrus assembles the standalone document: the content and its design in one self-contained HTML file.</li>
+      <li>It derives the shareable rendering of that file, which adds the Papyrus attribution banner, a notice for readers whose browser has scripts turned off when the document needs them, and an initially hidden provenance panel. This rendering is a pure function of the document and contains no hash, signature or time, so the same document always yields the same bytes.</li>
+      <li>It computes the SHA-256 hash of exactly those bytes and appends a signed ledger entry that records it.</li>
+      <li>It places the signed entry in the file as an inert proof block and writes the result once, as an immutable file that is never rewritten.</li>
+    </ol>
+    <p>Every way a document leaves Papyrus goes through the same boundary. <strong>Share this document</strong>, <strong>Send by email</strong> and <strong>Download signed document</strong> each hand over a signed copy. If the document still matches its latest version and that frozen file is intact, Papyrus hands over that exact file again and creates no new version. If the document has changed, has never been signed, or its frozen file is missing or damaged, Papyrus signs the next version first.</p>
+    <p>Freezing matters for a reason that is easy to miss. The shareable rendering contains Papyrus's own banner. If Papyrus rebuilt the file whenever it was sent, a small correction to that banner in a later release would change the bytes of every document ever signed, and every recipient would see a result indistinguishable from forgery. Because the signed file is kept exactly as it was made, a published version stays a durable fact whatever version of Papyrus later reads it.</p>
+    <p>If a version has been signed but saving the downloaded copy then fails, Papyrus reports the failure, removes any partial file and leaves the signed version recorded. Signed history is never rolled back or rewritten to tidy up a failure.</p>
+  </section>
+
+  <section>
+    <h2>What the signature covers</h2>
+    <p>The hash is taken over the whole file a recipient receives, except for one part: the proof block that holds the signed entry itself, which cannot contain its own hash. Everything a reader can see is inside the hash. That includes the document text, its tables and pictures, every style rule, the Papyrus attribution banner, the provenance panel and its small script, and the passage anchors that review comments later refer to.</p>
+    <p>Excluding the proof block is safe because of how browsers treat it. It is a script element whose type is not JavaScript, so a browser never runs it and never displays it; nothing placed inside it can reach a reader. Excluding anything visible would be unsafe, because a forger could write text into the excluded region without disturbing the hash. Papyrus therefore never excludes a rendered element from the hash.</p>
+    <p>Reading the proof block fails closed. A file with no proof block is unsigned. A file with more than one, or with a block that cannot be read, is malformed, and Papyrus does not guess which part to trust. For the same reason Papyrus refuses to sign a document whose own content happens to contain the proof block's opening marker, since its signed file could never be checked.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="provenance-fig2-title" viewBox="0 0 640 270" width="100%">
+        <title id="provenance-fig2-title">The parts of a signed Papyrus file, showing that everything except the inert proof block is inside the SHA-256 hash</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <text x="40" y="22" font-weight="600">One signed HTML file</text>
+          <rect x="40" y="32" width="360" height="226" rx="8" fill="none" stroke="currentColor" stroke-width="1.2" />
+          <rect x="56" y="46" width="328" height="34" rx="4" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="68" y="68">Attribution banner, added by Papyrus</text>
+          <rect x="56" y="88" width="328" height="58" rx="4" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="68" y="110">Document content and design</text>
+          <text x="68" y="130" fill-opacity="0.75">text, tables, pictures, styles, passage anchors</text>
+          <rect x="56" y="154" width="328" height="34" rx="4" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="68" y="176">Provenance panel and its script</text>
+          <rect x="56" y="204" width="328" height="40" rx="4" fill="none" stroke="currentColor" stroke-dasharray="5 4" />
+          <text x="68" y="222">Proof block: the signed ledger entry</text>
+          <text x="68" y="238" fill-opacity="0.75">inert: never displayed, never run</text>
+          <g stroke="currentColor" stroke-width="1.2" fill="none">
+            <path d="M412 46 H424 V188 H412" />
+            <line x1="424" y1="117" x2="436" y2="117" />
+            <path d="M412 204 H424 V244 H412" />
+            <line x1="424" y1="224" x2="436" y2="224" />
+          </g>
+          <text x="444" y="112" font-weight="600">Inside the hash</text>
+          <text x="444" y="130">SHA-256 over every</text>
+          <text x="444" y="146">byte a reader can see</text>
+          <text x="444" y="220" font-weight="600">The only part left out</text>
+          <text x="444" y="238">it carries the hash</text>
+        </g>
+      </svg>
+      <figcaption>Change one character anywhere above the proof block, including in the banner, and the file no longer matches its signature.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>How a received file proves itself</h2>
+    <p>Checking a file needs the file and nothing else. Papyrus removes the one proof block, computes the SHA-256 hash of what remains, compares it with the hash recorded in the entry, and checks the entry's Ed25519 signature under the public key the entry names. It consults no ledger and makes no network connection, so the result is the same on a computer that has never seen the document, which is the only situation a recipient is ever in. A person can check a signed file that arrived by email or on a memory stick by dropping it onto the Papyrus window; files that arrive by peer-to-peer delivery are checked automatically before they are stored.</p>
+    <p>The check ends in exactly one of five results:</p>
+    <ul>
+      <li><strong>verified</strong>: these bytes were signed by this key, and not one has changed since;</li>
+      <li><strong>tampered</strong>: the signed entry is genuine, but the file no longer matches the bytes it covers;</li>
+      <li><strong>bad signature</strong>: the entry itself does not validate under the key it names;</li>
+      <li><strong>unsigned</strong>: the file carries no proof block;</li>
+      <li><strong>malformed</strong>: the proof block is duplicated, unreadable or structurally invalid.</li>
+    </ul>
+    <p>A forger who edits a signed file has three options, and none of them succeeds. Leaving the proof block alone gives <strong>tampered</strong>, because the hash no longer matches. Updating the recorded hash gives <strong>bad signature</strong>, because the signature was made over the old hash. Re-signing produces a file that checks as verified, but only under the forger's own key, because a signature that validates under the author's key needs the author's private key. The file therefore carries a claim that cannot be rewritten without changing who it says made it.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="provenance-fig3-title" viewBox="0 0 640 230" width="100%">
+        <title id="provenance-fig3-title">The offline check of a received file, from removing the proof block to the five possible results</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <g stroke="currentColor" stroke-width="1.2">
+            <rect x="10" y="30" width="110" height="56" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="140" y="30" width="110" height="56" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="270" y="30" width="110" height="56" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="400" y="30" width="110" height="56" rx="6" fill="currentColor" fill-opacity="0.08" />
+            <rect x="530" y="30" width="100" height="56" rx="6" fill="none" />
+            <line x1="120" y1="58" x2="136" y2="58" />
+            <line x1="250" y1="58" x2="266" y2="58" />
+            <line x1="380" y1="58" x2="396" y2="58" />
+            <line x1="510" y1="58" x2="526" y2="58" />
+          </g>
+          <g stroke="none">
+            <path d="M136 54 L140 58 L136 62 Z" />
+            <path d="M266 54 L270 58 L266 62 Z" />
+            <path d="M396 54 L400 58 L396 62 Z" />
+            <path d="M526 54 L530 58 L526 62 Z" />
+          </g>
+          <text x="20" y="52">Received file,</text>
+          <text x="20" y="70">one only</text>
+          <text x="150" y="52">Remove the</text>
+          <text x="150" y="70">proof block</text>
+          <text x="280" y="52">SHA-256 the rest;</text>
+          <text x="280" y="70">compare hashes</text>
+          <text x="410" y="52">Check Ed25519</text>
+          <text x="410" y="70">signature</text>
+          <text x="540" y="52" font-weight="600">One result</text>
+          <text x="540" y="70">of five</text>
+          <text x="10" y="116" font-weight="600">Needs nothing else:</text>
+          <text x="10" y="134">no network, no account, no copy of the author's ledger.</text>
+          <text x="10" y="164" font-weight="600">Results:</text>
+          <text x="10" y="182">verified · tampered · bad signature · unsigned · malformed</text>
+          <text x="10" y="212" fill-opacity="0.75">One fact must come from outside the file: whose key is that?</text>
+        </g>
+      </svg>
+      <figcaption>The verifier is independent of the document it judges.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>The panel inside the document</h2>
+    <p>A signed file opened in an ordinary web browser, without Papyrus, shows a provenance panel at the bottom with what the file claims: the signing key's fingerprint, the recorded time, the content hash, the document id and its position in the ledger. The panel never says the document is verified and never shows a check mark. It states plainly that a document cannot vouch for itself, because anyone able to alter the document could alter the panel too.</p>
+    <p>This restraint is technical, not modest. A page opened from a file cannot read its own bytes, so no script inside it can recompute the hash, and a forger who changed the document could change the script. The panel's script performs no cryptography and makes no network request. A copy that was never signed shows no panel at all, so it makes no claim rather than an empty one.</p>
+  </section>
+
+  <section>
+    <h2>What a signature does not prove</h2>
+    <p>A verified result means that these bytes were signed by this key. It does not mean the key belongs to a particular person or organisation, and Papyrus says so. A forger can take a document, change it and sign it with their own key; it will verify, under the forger's fingerprint. Papyrus has no central registry that vouches for who owns which key, and adding one would create the single trusted service this design avoids.</p>
+    <p>What connects a key to a person is a fact learned once, outside the file: the fingerprint read over the telephone, an invitation passed by the person themselves, or a peer-to-peer connection made with them. From then on the signature gives continuity: the same key that signed this document signed the earlier ones. The names Papyrus shows for people, such as "Jonas", are labels kept on this computer. When a recipient's Papyrus knows the signing key, it shows that local name beside the result.</p>
+    <p>A single file also cannot show that a later version exists. An author who signed version 1 and then version 2 can hand out version 1, and it verifies, because nothing in that file reveals its successor. Recipients who receive versions directly see them grouped by document with the latest first, but a reviewer should not read a verified file as proof that it is current.</p>
+  </section>
+
+  <section>
+    <h2>Received documents stay as they were signed</h2>
+    <p>When a recipient opens a received document, Papyrus stores the exact signed bytes together with the signer's fingerprint, the document id, the signed version and the content hash, and opens it read-only. Beside its name it says <strong>Immutable received version 0</strong>, or whichever version it is.</p>
+    <p>Every route that could change the stored bytes refuses before it writes: typing, the assistant and its tools, review comments turned into edits, changes of design or title, undo and redo. The refusal is enforced where documents are stored, not only in the page, so no path around the interface can alter a received document. A refused attempt leaves the stored document, its signed file and its verification result unchanged.</p>
+    <p>Where the author has opened parts of a document for recipients to fill in, the recipient's entries and text are kept beside the document on the recipient's computer. They never alter the signed file, its content hash or its verification result, and they are never sent, mailed or downloaded with it. Downloading or mailing a received document hands over the exact signed file. A copy whose check reports <strong>tampered</strong> or <strong>bad signature</strong> is not added to the library and is never presented as the author's document.</p>
+    <p>To work on received content, a person chooses <strong>Create editable clone</strong>. The clone is a new document under their own identity, with a new id, and it records where it came from: its direct parent and the original root. The received document stays untouched beside it, and cloning a clone keeps the root while adding the new parent.</p>
+  </section>
+
+  <section>
+    <h2>When a document changes hands</h2>
+    <p>A document can be moved to another identity, for example from a personal identity to a project identity. Moving an editable document produces a hand-over statement signed with the source identity's key. It names the document, the source and target fingerprints, the hash of any previous statement, the last published version and its content hash, and the time. Statements form a chain that Papyrus checks link by link, and it refuses to store or move a document whose chain is broken.</p>
+    <p>Versions published after a hand-over continue the numbering: the new maintainer's first version is one more than the last version published before the move. Each such version carries the whole hand-over chain inside its signed content, so a recipient can check offline that the document was handed over, and by whom. Recipients' Papyrus groups the new maintainer's versions with the earlier ones as one document, while each received version keeps its exact signer. Earlier versions signed by the source identity stay valid and keep their signer; nothing is signed again.</p>
+  </section>
+
+  <section>
+    <h2>The library's own saved history</h2>
+    <p>The same principles protect the library itself. Each save that changes the library completes only after the changed files and a signed manifest of the new state have been written and checked. The manifest lists every file with its length and SHA-256 digest and carries an Ed25519 signature made with a key that stays on this computer. Completed files are kept read-only, and a save that fails restores the previous state and reports the failure rather than claiming success.</p>
+  </section>
+
+  <section>
+    <h2>What remains with the organisation</h2>
+    <p>Papyrus provides the mechanism; some decisions stay with the people and organisations using it:</p>
+    <ul>
+      <li>Confirming, once and through a trusted channel, which fingerprint belongs to which correspondent, and treating a familiar name with a new fingerprint as a new party.</li>
+      <li>Backing up identities and keeping each recovery code somewhere safe. Without the key or a backup and its code, an identity cannot be recovered, and no service can recover it on anyone's behalf.</li>
+      <li>Protecting the computer and the user account that hold the keys, since anyone who controls that account can sign as its identities.</li>
+      <li>Deciding which signed versions count as records, and keeping them for as long as the organisation's own rules require.</li>
+      <li>Remembering that a verified file proves integrity and continuity of a key, not that it is the latest version or that its content is correct.</li>
+    </ul>
+  </section>
+</article>

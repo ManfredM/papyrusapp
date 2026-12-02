@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AppInstaller xmlns="http://schemas.microsoft.com/appx/appinstaller/2017/2"
+  Version="@VERSION@" Uri="@FEED_URI@">
+  <MainPackage Name="ManfredM.Papyrus" Publisher="@PUBLISHER@" Version="@VERSION@"
+    ProcessorArchitecture="x64" Uri="@MSIX_URI@" />
+  <UpdateSettings>
+    <OnLaunch HoursBetweenUpdateChecks="12" ShowPrompt="true" UpdateBlocksActivation="false" />
+  </UpdateSettings>
+</AppInstaller>

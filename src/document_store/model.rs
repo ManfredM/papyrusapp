@@ -1,0 +1,392 @@
+//! Document package values, optimistic versioning, and repository failures.
+
+use std::io;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::store::{hex, now_rfc3339};
+
+/// Version-token envelope. Bumped only if the digest set or its meaning
+/// changes; an older prefix then fails `decode` and is refused rather than
+/// silently compared against a token that means something else.
+const TOKEN_PREFIX: &str = "v1";
+
+/// DET-PAP-067: one SHA-256 digest per *separately writable* part of a
+/// document — the unit at which a write can actually clobber another.
+///
+/// Per field, not per document (DD-060). `update` re-reads the stored
+/// document and substitutes only the fields it was given, so a title-only
+/// write genuinely preserves a body someone else just rewrote. A
+/// whole-document comparison would refuse that write even though it discards
+/// nothing, and would fire every time a rename raced an assistant turn —
+/// often enough that users would learn to dismiss it.
+///
+/// Derived on demand from stored state and never persisted: nothing can drift
+/// out of agreement with it, and no `meta.json` migration is needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionToken {
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) design: String,
+    pub(crate) archived: String,
+}
+
+/// A digest is exactly 64 lowercase hex characters. Anything else is not a
+/// token this version produced, so it can never be treated as a match.
+pub(crate) fn is_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl VersionToken {
+    pub(crate) fn digest(value: &str) -> String {
+        hex(&Sha256::digest(value.as_bytes()))
+    }
+
+    /// Derive from stored state. `archived` is digested through its literal
+    /// `true`/`false` rendering so the two states differ.
+    pub fn derive(meta: &DocumentMeta, body_html: &str) -> Self {
+        VersionToken {
+            title: Self::digest(&meta.title),
+            body: Self::digest(body_html),
+            design: Self::digest(&meta.design),
+            archived: Self::digest(if meta.archived { "true" } else { "false" }),
+        }
+    }
+
+    /// The opaque wire form. Clients must not parse, split, or construct it.
+    pub fn encode(&self) -> String {
+        format!(
+            "{TOKEN_PREFIX}:{}:{}:{}:{}",
+            self.title, self.body, self.design, self.archived
+        )
+    }
+
+    /// Parse a client-supplied expectation. Returns `None` for anything that
+    /// is not exactly a token this version produced — a malformed expectation
+    /// must become a refusal, never an accidental pass.
+    pub fn decode(raw: &str) -> Option<Self> {
+        let parts: Vec<&str> = raw.split(':').collect();
+        if parts.len() != 5 || parts[0] != TOKEN_PREFIX || !parts[1..].iter().all(|p| is_digest(p))
+        {
+            return None;
+        }
+        Some(VersionToken {
+            title: parts[1].to_string(),
+            body: parts[2].to_string(),
+            design: parts[3].to_string(),
+            archived: parts[4].to_string(),
+        })
+    }
+}
+
+/// Which digests an operation must compare — precisely the fields it writes.
+#[derive(Debug, Clone, Copy)]
+pub enum WriteFields {
+    TitleBody { title: bool, body: bool },
+    Design,
+    Archived,
+}
+
+impl WriteFields {
+    /// True when every field this operation writes is unchanged since
+    /// `expected` was taken. Fields it does not write are ignored, so
+    /// concurrent disjoint writes never obstruct one another.
+    pub(crate) fn unchanged(&self, expected: &VersionToken, current: &VersionToken) -> bool {
+        match self {
+            WriteFields::TitleBody { title, body } => {
+                (!title || expected.title == current.title)
+                    && (!body || expected.body == current.body)
+            }
+            WriteFields::Design => expected.design == current.design,
+            WriteFields::Archived => expected.archived == current.archived,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocumentMeta {
+    /// Stable, globally-unique document id combined with the node identity
+    /// (REQ-PAP-044): `<node8>-<rand>`. The primary key; never changes on rename.
+    pub id: String,
+    /// The full fingerprint of the node that authored this document — the
+    /// authoritative identity binding (REQ-PAP-044, SREQ-PAP-007).
+    pub node: String,
+    pub title: String,
+    pub design: String,
+    pub created: String,
+    pub modified: String,
+    /// Archive-before-delete lifecycle (REQ-PAP-034). Legacy metadata files
+    /// without the field load as active.
+    #[serde(default)]
+    pub archived: bool,
+    /// Received originals are preserved read-only. Legacy/local packages are
+    /// editable by default (REQ-PAP-077 / DET-PAP-047).
+    #[serde(default)]
+    pub immutable: bool,
+    /// Durable ancestry for received originals and every clone. Presentation of
+    /// the graph is deliberately deferred; the edges are not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pedigree: Option<DocumentPedigree>,
+    /// REQ-PAP-393 / DET-PAP-393 (issue #1488): the signed hand-overs of this
+    /// document's maintenance, oldest first. `node` is the last statement's
+    /// target; the id prefix keeps naming the identity that created it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handovers: Vec<crate::handover::HandoverStatement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PedigreeRoot {
+    pub node: String,
+    pub document_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    pub content_hash: String,
+    /// REQ-PAP-394 (issue #1488): for a received version signed by a later
+    /// maintainer, the identity that created the document line. `node` stays
+    /// the signer of this exact version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+}
+
+impl PedigreeRoot {
+    /// The author whose document line this version belongs to.
+    pub fn line_author(&self) -> &str {
+        self.line.as_deref().unwrap_or(&self.node)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PedigreeParent {
+    pub document_id: String,
+    pub node: String,
+    pub title: String,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentPedigree {
+    pub schema: u32,
+    pub relation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<PedigreeParent>,
+    pub root: PedigreeRoot,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Document {
+    #[serde(flatten)]
+    pub meta: DocumentMeta,
+    pub body_html: String,
+    /// Exact signed bytes for immutable received packages. They render in the
+    /// opaque-origin canvas and remain independently verifiable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_html: Option<String>,
+}
+
+/// One turn of the authoring dialog, stored in the document package
+/// (DET-PAP-017, REQ-PAP-DM-002).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChatTurn {
+    pub role: String,
+    pub text: String,
+    pub timestamp: String,
+    /// REQ-PAP-109 / DET-PAP-078: the stable code for a Papyrus-authored
+    /// condition, stored beside the English `text` so the log still reads in
+    /// the user's language when it is re-rendered from history. Additive and
+    /// omitted when absent, so a history written before this field loads
+    /// unchanged and re-serializes without inventing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    /// REQ-PAP-194 / DET-PAP-174: the non-sensitive concrete OpenAI route
+    /// chosen for this assistant turn. Additive for legacy histories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::llm::ModelRoute>,
+    /// Provider-stated, honestly aggregated usage for this terminal assistant
+    /// turn. Additive for legacy histories; `None` means Papyrus did not have
+    /// complete measurements and therefore persisted no partial total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<serde_json::Value>,
+    /// REQ-PAP-DM-002 / DET-PAP-017 (issue #934): whether the dialog turn this
+    /// assistant reply ends changed the document. Additive: user turns,
+    /// helper-composed notes and histories written before it carry `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<bool>,
+    /// REQ-PAP-402 / DET-PAP-404 (issue #1597): `Some(true)` only on the
+    /// failure turn of a temporary failure, so Try again survives a reload.
+    /// Additive: every other turn and older histories carry `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    /// REQ-PAP-422 / DET-PAP-427 (issue #1702): the delivery plan this turn
+    /// carried out, with each step's outcome, so the plan is shown again after
+    /// reopening and Continue can resume it. Additive: every other turn and
+    /// older histories carry `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<DeliveryPlan>,
+}
+
+impl ChatTurn {
+    pub fn now(role: &str, text: &str) -> Self {
+        ChatTurn {
+            role: role.to_string(),
+            text: text.to_string(),
+            timestamp: now_rfc3339(),
+            notice: None,
+            route: None,
+            usage: None,
+            changed: None,
+            retryable: None,
+            plan: None,
+        }
+    }
+
+    /// A turn whose text Papyrus itself authored: the English stays as the
+    /// durable record, the code is what a client localizes (DET-PAP-078).
+    pub fn now_with_notice(role: &str, text: &str, notice: &str) -> Self {
+        ChatTurn {
+            notice: Some(notice.to_string()),
+            ..ChatTurn::now(role, text)
+        }
+    }
+}
+
+/// REQ-PAP-402 / DET-PAP-404 (issue #1597): remove a failed attempt that a
+/// retry replaces — the last two turns, exactly when they are a user turn and
+/// the assistant failure with `failure_timestamp` that was marked temporary.
+/// Anything else (a later turn, another failure, a permanent one) is kept.
+pub(crate) fn drop_failed_attempt(history: &mut Vec<ChatTurn>, failure_timestamp: &str) -> bool {
+    let [.., user, failure] = history.as_slice() else {
+        return false;
+    };
+    let replaceable = user.role == "user"
+        && failure.role == "assistant"
+        && failure.timestamp == failure_timestamp
+        && failure.retryable == Some(true);
+    if replaceable {
+        history.truncate(history.len() - 2);
+    }
+    replaceable
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    InvalidId,
+    NotFound,
+    Io(io::Error),
+    Corrupt(String),
+    /// Deletion attempted on an active document (REQ-PAP-034).
+    NotArchived(String),
+    Immutable(String),
+    HistoryUnavailable(String),
+    /// DET-PAP-161: a structurally valid request cannot be applied to the
+    /// authoritative JSON object. This is a caller-visible atomic refusal.
+    InvalidState(String),
+    /// REQ-PAP-176 / DET-PAP-161 (issue #1282): the state as stored would take
+    /// the document past its maximum. `available` is the most state the
+    /// document can hold beside its current rest.
+    StateTooLarge {
+        actual: usize,
+        available: usize,
+    },
+    /// REQ-PAP-006 / DET-PAP-008 (issue #1282): the body a write would store
+    /// is past the document maximum and larger than the body it replaces.
+    DocumentTooLarge {
+        actual: usize,
+        limit: usize,
+    },
+    /// REQ-PAP-098: a write was refused because a field it writes changed
+    /// since the caller last read the document. Carries the document's current
+    /// token so the caller can recover without a second request.
+    VersionMismatch {
+        current: Box<VersionToken>,
+    },
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoreError::InvalidId => write!(f, "invalid document id"),
+            StoreError::NotFound => write!(f, "document not found"),
+            StoreError::Io(e) => write!(f, "i/o error: {e}"),
+            StoreError::Corrupt(what) => write!(f, "corrupt document state: {what}"),
+            StoreError::NotArchived(id) => write!(
+                f,
+                "document '{id}' is not archived — archive it before deleting"
+            ),
+            StoreError::Immutable(id) => {
+                write!(f, "document '{id}' is immutable — clone it before editing")
+            }
+            StoreError::HistoryUnavailable(direction) => {
+                write!(f, "no {direction} operation is available")
+            }
+            StoreError::InvalidState(reason) => write!(f, "invalid document state: {reason}"),
+            StoreError::StateTooLarge { actual, available } => write!(
+                f,
+                "this document's saved state would be {actual} bytes; this document has room for {available}"
+            ),
+            StoreError::DocumentTooLarge { actual, limit } => write!(
+                f,
+                "this document would be {actual} bytes; a Papyrus document holds up to {limit}"
+            ),
+            // States the fact; it does not instruct. The editor performs the
+            // recovery itself and asks its own question (DET-PAP-068), so an
+            // instruction here would name a step the reader cannot find and
+            // no longer needs.
+            StoreError::VersionMismatch { .. } => {
+                write!(f, "the document changed elsewhere since it was last read")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<io::Error> for StoreError {
+    fn from(e: io::Error) -> Self {
+        StoreError::Io(e)
+    }
+}
+
+/// REQ-PAP-422 / DET-PAP-427 (issue #1702): a turn's delivery plan as stored
+/// with the conversation. Its rules live in `authoring::delivery_plan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Pending,
+    Working,
+    Done,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub title: String,
+    /// Kept in the stored turn so Continue can brief the step again; left out
+    /// of the live `plan` event, which shows titles only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instruction: String,
+    pub state: StepState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The latest revision added or changed this step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeliveryPlan {
+    /// The author's request the plan delivers; kept in the stored turn so a
+    /// Continue briefs the remaining steps with it, left out of the event.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub request: String,
+    #[serde(default)]
+    pub revision: u32,
+    pub steps: Vec<PlanStep>,
+}

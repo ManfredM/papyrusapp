@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "repo": "mistralai/Voxtral-Mini-4B-Realtime-2602",
+  "revision": "2769294da9567371363522aac9bbcfdd19447add",
+  "files": [
+    { "name": "params.json", "bytes": 1343 },
+    { "name": "tekken.json", "bytes": 14910348 },
+    { "name": "consolidated.safetensors", "bytes": 8859462744 }
+  ],
+  "total_bytes": 8874374435
+}

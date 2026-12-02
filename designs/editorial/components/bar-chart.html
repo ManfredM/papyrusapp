@@ -1,0 +1,39 @@
+<div class="pap-bar-chart" data-title="Chart title" data-unit="" data-values="Label A:120,Label B:180,Label C:150"></div>
+<script>
+(function () {
+  "use strict";
+  document.querySelectorAll(".pap-bar-chart:not([data-pap-init])").forEach(function (el) {
+    el.setAttribute("data-pap-init", "1");
+    var pairs = (el.dataset.values || "").split(",").map(function (p) {
+      var i = p.lastIndexOf(":");
+      return { label: p.slice(0, i).trim(), value: parseFloat(p.slice(i + 1)) };
+    }).filter(function (d) { return d.label && isFinite(d.value); });
+    if (!pairs.length) { return; }
+    var W = 700, H = 320, padL = 60, padR = 16, padT = 40, padB = 40;
+    var max = Math.max.apply(null, pairs.map(function (d) { return d.value; }));
+    var scale = (H - padT - padB) / (max * 1.1);
+    var band = (W - padL - padR) / pairs.length;
+    var barW = Math.min(band * 0.6, 80);
+    var unit = el.dataset.unit || "";
+    var svg = '<svg viewBox="0 0 ' + W + " " + H + '" xmlns="http://www.w3.org/2000/svg" role="img" style="width:100%;height:auto">';
+    svg += '<text x="' + (W / 2) + '" y="20" text-anchor="middle" style="font:700 15px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)">' + (el.dataset.title || "") + "</text>";
+    for (var g = 0; g <= 4; g++) {
+      var gv = (max * 1.1 / 4) * g;
+      var gy = H - padB - gv * scale;
+      svg += '<line x1="' + padL + '" y1="' + gy + '" x2="' + (W - padR) + '" y2="' + gy + '" stroke="var(--pap-color-line, #ddd)" stroke-dasharray="3 3"/>';
+      svg += '<text x="' + (padL - 6) + '" y="' + (gy + 4) + '" text-anchor="end" style="font:11px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)">' + Math.round(gv) + "</text>";
+    }
+    pairs.forEach(function (d, i) {
+      var x = padL + band * i + (band - barW) / 2;
+      var h = d.value * scale;
+      var y = H - padB - h;
+      svg += '<rect x="' + x + '" y="' + y + '" width="' + barW + '" height="' + h + '" rx="2" fill="var(--pap-color-accent, #b4552d)"/>';
+      svg += '<text x="' + (x + barW / 2) + '" y="' + (y - 6) + '" text-anchor="middle" style="font:700 12px var(--pap-font-head, sans-serif);fill:var(--pap-color-ink, #222)">' + d.value + (unit ? " " + unit : "") + "</text>";
+      svg += '<text x="' + (x + barW / 2) + '" y="' + (H - padB + 18) + '" text-anchor="middle" style="font:12px var(--pap-font-head, sans-serif);fill:var(--pap-color-muted, #777)">' + d.label + "</text>";
+    });
+    svg += '<line x1="' + padL + '" y1="' + (H - padB) + '" x2="' + (W - padR) + '" y2="' + (H - padB) + '" stroke="var(--pap-color-ink, #222)"/>';
+    svg += "</svg>";
+    el.innerHTML = svg;
+  });
+})();
+</script>

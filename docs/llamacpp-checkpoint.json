@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "repo": "ggml-org/gemma-4-31B-it-GGUF",
+  "revision": "4fa4fdf38bee237b5c9e8a5b4e72cf39404c9dcc",
+  "files": [
+    { "name": "gemma-4-31B-it-Q4_0.gguf", "bytes": 17992313088 },
+    { "name": "mmproj-gemma-4-31B-it-Q8_0.gguf", "bytes": 809541728 }
+  ],
+  "total_bytes": 18801854816,
+  "separate_slots": { "min_bytes": 68719476736, "parallel": 2 },
+  "cache_type": "q8_0"
+}

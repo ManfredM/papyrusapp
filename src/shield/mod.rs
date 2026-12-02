@@ -16,6 +16,7 @@ pub mod table;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use futures::StreamExt;
@@ -139,6 +140,7 @@ pub struct Session {
     pub conversation: String,
     pub table_path: Option<PathBuf>,
     pub table: Mutex<Table>,
+    pub(crate) dirty: AtomicBool,
     pub choice: Choice,
     pub detector: Arc<dyn Detector>,
     pub provider: String,
@@ -158,6 +160,7 @@ impl Session {
             conversation: conversation.to_string(),
             table_path: Some(table_path),
             table: Mutex::new(table),
+            dirty: AtomicBool::new(false),
             choice,
             detector,
             provider: provider.to_string(),

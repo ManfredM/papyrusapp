@@ -98,8 +98,13 @@ impl ShieldClient {
     }
 
     fn save(&self, changed: bool) -> Result<(), LlmError> {
+        use std::sync::atomic::Ordering;
         if changed {
+            self.session.dirty.store(true, Ordering::SeqCst);
+        }
+        if self.session.dirty.load(Ordering::SeqCst) {
             self.session.save().map_err(LlmError::Unavailable)?;
+            self.session.dirty.store(false, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -805,6 +810,7 @@ mod tests {
             conversation: "doc".into(),
             table_path: None,
             table: Mutex::new(Table::default()),
+            dirty: std::sync::atomic::AtomicBool::new(false),
             choice,
             detector: detector.clone(),
             provider: "moonshot".into(),
@@ -1095,6 +1101,73 @@ mod tests {
             prompt.matches("<<text>>").count(),
             1,
             "only HEAD may carry <<text>>"
+        );
+    }
+
+    /// CONFORMANCE: REQ-PAP-378 / UT-PAP-1138
+    /// COUNTEREXAMPLE: if `Session::save` fails on `summarize_document`, the
+    /// in-memory table entry makes `changed == false` on the next
+    /// `resolve_turn` so it succeeds and sends placeholders without persisting
+    /// the replacement table.
+    #[tokio::test]
+    async fn ut_pap_1138_failed_save_stays_dirty_across_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocking_file = dir.path().join("not-a-dir");
+        std::fs::write(&blocking_file, b"blocker").unwrap();
+        let blocker_table = blocking_file.join("privacy-shield").join("table.json");
+
+        let detector = Arc::new(Scripted {
+            planted: planted(),
+            calls: Mutex::new(Vec::new()),
+            fail: false,
+        });
+        let session = Arc::new(Session {
+            conversation: "doc".into(),
+            table_path: Some(blocker_table),
+            table: Mutex::new(Table::default()),
+            dirty: std::sync::atomic::AtomicBool::new(false),
+            choice: Choice::ReplaceAll,
+            detector,
+            provider: "openai".into(),
+        });
+        let inner = Arc::new(Recorder::default());
+        let client = ShieldClient::wrap(inner.clone(), session);
+
+        let err1 = client
+            .summarize_document(
+                "Contract with Ann Lee.",
+                &crate::document_insights::Structure::default(),
+            )
+            .await
+            .expect_err("summarize_document must fail closed");
+        assert!(matches!(err1, LlmError::Unavailable(_)), "{err1:?}");
+
+        let Err(err2) = client
+            .resolve_turn(TurnRouteRequest {
+                instruction: "Review Ann Lee's clause.".into(),
+                selection: crate::llm::TurnSelection {
+                    mode: "automatic".into(),
+                    reasoning_effort: None,
+                },
+                insight: None,
+                document_context: None,
+                source_context: None,
+                visible_history: Vec::new(),
+                scope: None,
+                available_tools: Vec::new(),
+            })
+            .await
+        else {
+            panic!("resolve_turn must fail closed while save is pending");
+        };
+        assert!(matches!(err2, LlmError::Unavailable(_)), "{err2:?}");
+        assert!(
+            inner.summarized.lock().unwrap().is_empty(),
+            "summarize_document reached inner client despite failed save"
+        );
+        assert!(
+            inner.routed.lock().unwrap().is_empty(),
+            "resolve_turn reached inner client despite pending unsaved table"
         );
     }
 }

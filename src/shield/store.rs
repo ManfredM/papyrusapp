@@ -49,9 +49,57 @@ pub fn table_path(profile_dir: &Path, conversation: &str) -> PathBuf {
         .join(format!("{digest}.json"))
 }
 
+fn is_long_windows_path(path: &Path) -> bool {
+    cfg!(windows) && path.as_os_str().len() >= crate::private_fs::WINDOWS_MAX_PATH_MARGIN
+}
+
+pub(super) fn read_to_string(path: &Path) -> std::io::Result<String> {
+    if is_long_windows_path(path) {
+        std::fs::read_to_string(crate::private_fs::windows_fs_path(path).as_ref())
+    } else {
+        crate::library_fs::read_to_string(path)
+    }
+}
+
+fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    if is_long_windows_path(path) {
+        std::fs::read(crate::private_fs::windows_fs_path(path).as_ref())
+    } else {
+        crate::library_fs::read(path)
+    }
+}
+
+fn create_dir_all(path: &Path) -> std::io::Result<()> {
+    if is_long_windows_path(path) {
+        crate::library_fs::ensure_write(path)?;
+        std::fs::create_dir_all(crate::private_fs::windows_fs_path(path).as_ref())
+    } else {
+        crate::library_fs::create_dir_all(path)
+    }
+}
+
+fn remove_if_present(path: &Path, label: &str) -> Result<(), String> {
+    let outcome = if is_long_windows_path(path) {
+        crate::library_fs::ensure_write(path)
+            .and_then(|()| std::fs::remove_file(crate::private_fs::windows_fs_path(path).as_ref()))
+    } else {
+        crate::library_fs::remove_file(path)
+    };
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("cannot remove {label} {}: {error}", path.display())),
+    }
+}
+
+fn temporary_sibling_path(parent: &Path) -> PathBuf {
+    let token = crate::security::SessionToken::generate();
+    parent.join(format!(".{}.tmp", &token.as_str()[..16]))
+}
+
 pub fn load_choices(profile_dir: &Path) -> Result<BTreeMap<String, Choice>, String> {
     let path = choices_path(profile_dir);
-    match crate::library_fs::read_to_string(&path) {
+    match read_to_string(&path) {
         Ok(raw) => serde_json::from_str(&raw).map_err(|error| {
             format!(
                 "the privacy shield choices {} are damaged: {error}",
@@ -94,7 +142,7 @@ pub fn hosted(provider: &str) -> bool {
 /// Remove a deleted document's stored choice and replacement table (REQ-PAP-379).
 pub fn purge_document(profile_dir: &Path, document: &str) -> Result<(), String> {
     let choices_file = choices_path(profile_dir);
-    if choices_file.exists() {
+    if crate::private_fs::windows_fs_path(&choices_file).exists() {
         let mut choices = load_choices(profile_dir)?;
         if choices.remove(document).is_some() {
             let raw = serde_json::to_vec_pretty(&choices).map_err(|error| error.to_string())?;
@@ -102,16 +150,7 @@ pub fn purge_document(profile_dir: &Path, document: &str) -> Result<(), String> 
         }
     }
     let table_file = table_path(profile_dir, document);
-    match crate::library_fs::remove_file(&table_file) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "cannot remove privacy shield table {}: {error}",
-                table_file.display()
-            ))
-        }
-    }
+    remove_if_present(&table_file, "privacy shield table")?;
     Ok(())
 }
 
@@ -127,20 +166,11 @@ pub fn move_document(
         set_document_choice(target_profile, document, Some(choice))?;
     }
     let src_table = table_path(source_profile, document);
-    match crate::library_fs::read(&src_table) {
+    match read_bytes(&src_table) {
         Ok(bytes) => {
             let dst_table = table_path(target_profile, document);
             write_atomically(&dst_table, &bytes)?;
-            match crate::library_fs::remove_file(&src_table) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!(
-                        "cannot remove source privacy shield table {}: {error}",
-                        src_table.display()
-                    ))
-                }
-            }
+            remove_if_present(&src_table, "source privacy shield table")?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("cannot read {}: {error}", src_table.display())),
@@ -154,7 +184,7 @@ pub fn move_document(
 /// Write to a sibling temporary file with owner-only permissions, then rename over the target.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("a privacy shield file has no folder")?;
-    crate::library_fs::create_dir_all(parent)
+    create_dir_all(parent)
         .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     if let Some(grandparent) = parent.parent() {
         if grandparent.file_name().and_then(|n| n.to_str()) == Some("privacy-shield") {
@@ -164,19 +194,17 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     crate::private_fs::owner_only_directory(parent)
         .map_err(|error| format!("cannot restrict {}: {error}", parent.display()))?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let temporary = parent.join(format!(
-        ".{name}.{}.tmp",
-        crate::security::SessionToken::generate().as_str()
-    ));
-    std::fs::write(&temporary, bytes)
+    let temporary = temporary_sibling_path(parent);
+    let temp_fs = crate::private_fs::windows_fs_path(&temporary);
+    let target_fs = crate::private_fs::windows_fs_path(path);
+    std::fs::write(temp_fs.as_ref(), bytes)
         .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
     if let Err(error) = crate::private_fs::owner_only_file(&temporary) {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(temp_fs.as_ref());
         return Err(format!("cannot restrict {}: {error}", temporary.display()));
     }
-    std::fs::rename(&temporary, path).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
+    std::fs::rename(temp_fs.as_ref(), target_fs.as_ref()).map_err(|error| {
+        let _ = std::fs::remove_file(temp_fs.as_ref());
         format!("cannot replace {}: {error}", path.display())
     })
 }
@@ -304,5 +332,83 @@ mod tests {
         assert_eq!(document_choice(source.path(), "doc-2").unwrap(), None);
         assert!(!src_table_2.exists());
         purge_document(source.path(), "doc-2").unwrap();
+    }
+
+    /// CONFORMANCE: REQ-PAP-379 / UT-PAP-1138
+    /// COUNTEREXAMPLE: `write_atomically` builds a long sibling temporary name
+    /// or fails on nested profile paths exceeding Windows `MAX_PATH` limits.
+    #[test]
+    fn ut_pap_1138_atomic_temp_name_is_compact_and_deep_paths_succeed() {
+        let root = tempfile::tempdir().unwrap();
+        let nested_profile = root
+            .path()
+            .join("identities")
+            .join("profiles")
+            .join("a".repeat(64));
+        let table = table_path(&nested_profile, "doc-deep");
+        let parent = table.parent().unwrap();
+        let first = temporary_sibling_path(parent);
+        let second = temporary_sibling_path(parent);
+        assert_ne!(first, second);
+        let first_name = first.file_name().unwrap().to_str().unwrap();
+        assert!(first_name.starts_with('.'));
+        assert!(first_name.ends_with(".tmp"));
+        assert!(
+            first_name.len() <= 24,
+            "sibling temporary filename must stay compact, got {first_name} ({} bytes)",
+            first_name.len()
+        );
+        assert!(table.to_string_lossy().len() >= 180);
+        write_atomically(&table, br#"{"schema":1,"entries":[]}"#).unwrap();
+        assert_eq!(
+            crate::shield::table::Table::load(&table)
+                .unwrap()
+                .entries
+                .len(),
+            0
+        );
+        assert!(crate::private_fs::is_owner_only(
+            crate::private_fs::windows_fs_path(&table).as_ref()
+        )
+        .unwrap());
+
+        let deeper_profile = root
+            .path()
+            .join("x".repeat(80))
+            .join("identities")
+            .join("profiles")
+            .join("b".repeat(64));
+        let deep_table = table_path(&deeper_profile, "doc-over-260");
+        assert!(deep_table.to_string_lossy().len() >= 280);
+        write_atomically(&deep_table, br#"{"schema":1,"entries":[]}"#).unwrap();
+        assert_eq!(
+            crate::shield::table::Table::load(&deep_table)
+                .unwrap()
+                .entries
+                .len(),
+            0
+        );
+
+        assert_eq!(
+            crate::private_fs::windows_verbatim_path(r"C:\Users\alice/AppData\file.json"),
+            r"\\?\C:\Users\alice\AppData\file.json"
+        );
+        assert_eq!(crate::private_fs::windows_verbatim_path(r"D:\"), r"\\?\D:\");
+        assert_eq!(
+            crate::private_fs::windows_verbatim_path(r"C:\a\..\b"),
+            r"C:\a\..\b"
+        );
+        assert_eq!(
+            crate::private_fs::windows_verbatim_path(r"\\?\C:\a\b"),
+            r"\\?\C:\a\b"
+        );
+        assert_eq!(
+            crate::private_fs::windows_verbatim_path(r"\\server\share\file"),
+            r"\\server\share\file"
+        );
+        assert_eq!(
+            crate::private_fs::windows_verbatim_path(r"relative\path"),
+            r"relative\path"
+        );
     }
 }

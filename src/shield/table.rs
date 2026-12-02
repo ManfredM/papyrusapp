@@ -173,7 +173,7 @@ impl Table {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        match crate::library_fs::read_to_string(path) {
+        match super::store::read_to_string(path) {
             Ok(raw) => {
                 let file: TableFile = serde_json::from_str(&raw).map_err(|error| {
                     format!(

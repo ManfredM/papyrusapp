@@ -10,6 +10,55 @@
 use std::io;
 use std::path::Path;
 
+/// Minimum path length on Windows before converting to a `\\?\` verbatim path.
+pub(crate) const WINDOWS_MAX_PATH_MARGIN: usize = 240;
+
+/// Normalize a clean absolute Windows drive path (`C:\...`) to `\\?\C:\...`
+/// when `raw` does not already begin with `\\` and has no `.` or `..` segments.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_verbatim_path(raw: &str) -> String {
+    if raw.starts_with(r"\\") {
+        return raw.to_string();
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || (bytes[2] != b'\\' && bytes[2] != b'/')
+    {
+        return raw.to_string();
+    }
+    let mut segments = Vec::new();
+    for segment in raw[3..].split(['\\', '/']) {
+        if segment.is_empty() {
+            continue;
+        }
+        if segment == "." || segment == ".." {
+            return raw.to_string();
+        }
+        segments.push(segment);
+    }
+    if segments.is_empty() {
+        format!(r"\\?\{}:\", &raw[..1])
+    } else {
+        format!(r"\\?\{}:\{}", &raw[..1], segments.join(r"\"))
+    }
+}
+
+/// Convert deep Windows paths (`>= 240` characters) to extended-length `\\?\` paths.
+pub(crate) fn windows_fs_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    if path.as_os_str().len() >= WINDOWS_MAX_PATH_MARGIN {
+        if let Some(raw) = path.to_str() {
+            let verbatim = windows_verbatim_path(raw);
+            if verbatim != raw {
+                return std::borrow::Cow::Owned(std::path::PathBuf::from(verbatim));
+            }
+        }
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
 /// Make an existing file readable and writable by the current user only.
 pub fn owner_only_file(path: &Path) -> io::Result<()> {
     imp::restrict(path, false)
@@ -88,7 +137,11 @@ mod imp {
     }
 
     fn wide_path(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain(Some(0)).collect()
+        super::windows_fs_path(path)
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect()
     }
 
     /// Read a NUL-terminated UTF-16 string that the system allocated, then free it.

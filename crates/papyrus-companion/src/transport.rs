@@ -27,6 +27,9 @@ const UNAUTHORIZED_IDLE: Duration = Duration::from_secs(30);
 /// closes the oldest, covering a phone that relaunched before its old
 /// connection timed out.
 const DEVICE_CONNECTIONS: usize = 2;
+/// Issue #2004: at most this many concurrent `0x02` push event streams per
+/// companion connection, preventing an authorized peer from spawning unbounded tasks.
+const MAX_EVENTS_PER_CONNECTION: usize = 8;
 /// Issue #1675 / DET-PAP-272: a streamed document fails only when no bytes
 /// move for this long; there is no limit on the whole transfer.
 pub const STREAM_STALL: Duration = Duration::from_secs(30);
@@ -208,6 +211,29 @@ async fn stream_header(
 #[async_trait::async_trait]
 pub trait Library: Send + Sync + 'static {
     async fn read(&self, request: Request) -> Result<Response>;
+    /// REQ-PAP-432 / DET-PAP-444 (issue #1739): only validated `WriteState`
+    /// requests reach `write`, never any read path.
+    async fn write(&self, _request: WriteRequest) -> Result<Response> {
+        Err(Error("Entry writes are not supported"))
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #1740): validated `ConversationSend`
+    /// requests only.
+    async fn send_conversation(&self, _request: ConversationSendRequest) -> Result<Response> {
+        Err(Error("Document conversations are not supported"))
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #1740): validated `ConversationStop`
+    /// requests only.
+    async fn stop_conversation(&self, _request: ConversationStopRequest) -> Result<Response> {
+        Err(Error("Document conversations are not supported"))
+    }
+    /// REQ-PAP-448 / REQ-PAP-449 (issue #1959): subscribe to live push events
+    /// for one document without polling.
+    async fn subscribe_document(
+        &self,
+        _request: SubscribeDocumentRequest,
+    ) -> Result<tokio::sync::mpsc::Receiver<DocumentEventFrame>> {
+        Err(Error("Document events are not supported"))
+    }
 }
 struct State {
     registry: Registry,
@@ -229,8 +255,11 @@ pub struct Server {
     endpoint: Endpoint,
     state: Mutex<State>,
     library: Arc<dyn Library>,
+    local_only: bool,
     unauthorized_idle_ms: AtomicU64,
     stream_stall_ms: AtomicU64,
+    #[cfg(test)]
+    event_slot_released: Arc<tokio::sync::Notify>,
 }
 impl Server {
     pub async fn bind(
@@ -257,8 +286,11 @@ impl Server {
                 sessions: HashMap::new(),
             }),
             library,
+            local_only,
             unauthorized_idle_ms: AtomicU64::new(UNAUTHORIZED_IDLE.as_millis() as u64),
             stream_stall_ms: AtomicU64::new(STREAM_STALL.as_millis() as u64),
+            #[cfg(test)]
+            event_slot_released: Arc::new(tokio::sync::Notify::new()),
         });
         let weak = Arc::downgrade(&server);
         let endpoint = server.endpoint.clone();
@@ -295,9 +327,11 @@ impl Server {
         host
     }
     pub async fn pairing(&self) -> Result<PairingCode> {
-        // Direct addresses do not require an internet-dependent online() wait.
+        // Wait briefly for local addresses and (when online) a home relay URL so
+        // reconnects succeed even if the server restarts on a different UDP port.
         for _ in 0..30 {
-            if !self.host().ips.is_empty() {
+            let host = self.host();
+            if !host.ips.is_empty() && (self.local_only || host.relay.is_some()) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -347,7 +381,301 @@ impl Server {
             .store(idle.as_millis() as u64, Ordering::SeqCst);
     }
 
-    async fn serve(&self, connection: Connection) {
+    async fn read_framed_body(
+        recv: &mut iroh::endpoint::RecvStream,
+        target_len: usize,
+        expected_sha256: &str,
+        stall: Duration,
+        incomplete: &'static str,
+    ) -> std::result::Result<Vec<u8>, Box<Response>> {
+        let mut body = Vec::with_capacity(target_len.min(STREAM_CHUNK));
+        let mut hasher = Sha256::new();
+        let mut chunk = vec![0u8; STREAM_CHUNK];
+        loop {
+            let read = match tokio::time::timeout(stall, recv.read(&mut chunk)).await {
+                Ok(Ok(Some(n))) => n,
+                Ok(Ok(None)) => break,
+                Ok(Err(_)) | Err(_) => return Err(Box::new(Response::error(Error(incomplete)))),
+            };
+            if body.len() + read > target_len {
+                return Err(Box::new(Response::error(Error(incomplete))));
+            }
+            hasher.update(&chunk[..read]);
+            body.extend_from_slice(&chunk[..read]);
+        }
+        if body.len() != target_len || sha256_hex(&hasher.finalize()) != expected_sha256 {
+            return Err(Box::new(Response::error(Error(incomplete))));
+        }
+        Ok(body)
+    }
+
+    async fn serve_framed(&self, id: &str, recv: &mut iroh::endpoint::RecvStream) -> Response {
+        // Check authorization before reading header length or allocating buffers (issue #2004).
+        if !self.state.lock().await.registry.authorized(id) {
+            return Response::Refused;
+        }
+        let mut len_tail = [0u8; 3];
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut len_tail)).await,
+            Ok(Ok(()))
+        ) {
+            return Response::Refused;
+        }
+        let header_len = u32::from_be_bytes([0x00, len_tail[0], len_tail[1], len_tail[2]]) as usize;
+        if header_len == 0 || header_len > MAX_REQUEST {
+            return Response::Refused;
+        }
+        let mut header_buf = vec![0u8; header_len];
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut header_buf)).await,
+            Ok(Ok(()))
+        ) {
+            return Response::Refused;
+        }
+        let Ok(header) = decode_framed_header(&header_buf) else {
+            return Response::Refused;
+        };
+        let stall = Duration::from_millis(self.stream_stall_ms.load(Ordering::SeqCst));
+        match header {
+            FramedHeader::WriteState {
+                identity,
+                source,
+                document_id,
+                sent_ms,
+                length,
+                sha256,
+            } => {
+                let body = match Self::read_framed_body(
+                    recv,
+                    length as usize,
+                    &sha256,
+                    stall,
+                    "Entry write was incomplete",
+                )
+                .await
+                {
+                    Ok(body) => body,
+                    Err(err_response) => return *err_response,
+                };
+                let Ok(operations) = decode_write_body(&body, sent_ms) else {
+                    return Response::Refused;
+                };
+                if !self.state.lock().await.registry.authorized(id) {
+                    return Response::Refused;
+                }
+                let write_request = WriteRequest {
+                    identity,
+                    source,
+                    document_id,
+                    sent_ms,
+                    operations,
+                };
+                match tokio::time::timeout(
+                    Duration::from_secs(60),
+                    self.library.write(write_request),
+                )
+                .await
+                {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => Response::error(error),
+                    Err(_) => Response::error(Error("Desktop entry write timed out")),
+                }
+            }
+            FramedHeader::ConversationSend {
+                identity,
+                source,
+                document_id,
+                client_message_id,
+                origin,
+                length,
+                sha256,
+            } => {
+                let body = match Self::read_framed_body(
+                    recv,
+                    length as usize,
+                    &sha256,
+                    stall,
+                    "Conversation message was incomplete",
+                )
+                .await
+                {
+                    Ok(body) => body,
+                    Err(err_response) => return *err_response,
+                };
+                let Ok(text) = decode_conversation_send_body(&body) else {
+                    return Response::Refused;
+                };
+                if !self.state.lock().await.registry.authorized(id) {
+                    return Response::Refused;
+                }
+                let send_request = ConversationSendRequest {
+                    identity,
+                    source,
+                    document_id,
+                    client_message_id,
+                    origin,
+                    text,
+                };
+                match tokio::time::timeout(
+                    Duration::from_secs(60),
+                    self.library.send_conversation(send_request),
+                )
+                .await
+                {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => Response::error(error),
+                    Err(_) => Response::error(Error("Desktop conversation send timed out")),
+                }
+            }
+            FramedHeader::ConversationStop {
+                identity,
+                source,
+                document_id,
+                ..
+            } => {
+                if !self.state.lock().await.registry.authorized(id) {
+                    return Response::Refused;
+                }
+                let stop_request = ConversationStopRequest {
+                    identity,
+                    source,
+                    document_id,
+                };
+                match tokio::time::timeout(
+                    Duration::from_secs(60),
+                    self.library.stop_conversation(stop_request),
+                )
+                .await
+                {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => Response::error(error),
+                    Err(_) => Response::error(Error("Desktop conversation stop timed out")),
+                }
+            }
+        }
+    }
+
+    async fn serve_document_events(
+        self: Arc<Self>,
+        id: String,
+        connection: Connection,
+        mut send: iroh::endpoint::SendStream,
+        mut recv: iroh::endpoint::RecvStream,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let mut len_buf = [0u8; 4];
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut len_buf)).await,
+            Ok(Ok(()))
+        ) {
+            return;
+        }
+        let header_len = u32::from_be_bytes(len_buf) as usize;
+        if header_len == 0 || header_len > MAX_REQUEST {
+            return;
+        }
+        let mut header_buf = vec![0u8; header_len];
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut header_buf)).await,
+            Ok(Ok(()))
+        ) {
+            return;
+        }
+        let Ok(req) = serde_json::from_slice::<SubscribeDocumentRequest>(&header_buf) else {
+            return;
+        };
+        if !self.state.lock().await.registry.authorized(&id) {
+            let refused = DocumentEventFrame {
+                event: "refused".into(),
+                identity: req.identity,
+                source: req.source,
+                document_id: req.document_id,
+                sha256: None,
+                modified: None,
+            };
+            if let Ok(mut line) = serde_json::to_vec(&refused) {
+                line.push(b'\n');
+                let _ = send.write_all(&line).await;
+            }
+            let _ = send.finish();
+            return;
+        }
+        let mut rx = match self.library.subscribe_document(req.clone()).await {
+            Ok(rx) => rx,
+            Err(_) => {
+                let refused = DocumentEventFrame {
+                    event: "refused".into(),
+                    identity: req.identity,
+                    source: req.source,
+                    document_id: req.document_id,
+                    sha256: None,
+                    modified: None,
+                };
+                if let Ok(mut line) = serde_json::to_vec(&refused) {
+                    line.push(b'\n');
+                    let _ = send.write_all(&line).await;
+                }
+                let _ = send.finish();
+                return;
+            }
+        };
+        let subscribed = DocumentEventFrame {
+            event: "subscribed".into(),
+            identity: req.identity.clone(),
+            source: req.source.clone(),
+            document_id: req.document_id.clone(),
+            sha256: None,
+            modified: None,
+        };
+        let Ok(mut first_line) = serde_json::to_vec(&subscribed) else {
+            return;
+        };
+        first_line.push(b'\n');
+        let stall = Duration::from_millis(self.stream_stall_ms.load(Ordering::SeqCst));
+        if !write_stalled(&mut send, &first_line, stall).await || send.flush().await.is_err() {
+            return;
+        }
+        let mut drain = [0u8; 64];
+        loop {
+            tokio::select! {
+                maybe = rx.recv() => {
+                    let Some(frame) = maybe else { break; };
+                    let authorized = self.state.lock().await.registry.authorized(&id);
+                    let outbound = if authorized {
+                        frame
+                    } else {
+                        DocumentEventFrame {
+                            event: "refused".into(),
+                            identity: req.identity.clone(),
+                            source: req.source.clone(),
+                            document_id: req.document_id.clone(),
+                            sha256: None,
+                            modified: None,
+                        }
+                    };
+                    let Ok(mut line) = serde_json::to_vec(&outbound) else {
+                        break;
+                    };
+                    line.push(b'\n');
+                    if !write_stalled(&mut send, &line, stall).await || send.flush().await.is_err() {
+                        break;
+                    }
+                    if !authorized {
+                        break;
+                    }
+                }
+                _ = connection.closed() => break,
+                read_res = recv.read(&mut drain) => {
+                    if !matches!(read_res, Ok(Some(_))) {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = send.finish();
+    }
+
+    async fn serve(self: Arc<Self>, connection: Connection) {
         let id = connection.remote_id().to_string();
         let evicted: Vec<Connection> = {
             let mut state = self.state.lock().await;
@@ -359,6 +687,7 @@ impl Server {
         for old in evicted {
             old.close(2u32.into(), b"replaced");
         }
+        let event_slots = Arc::new(Semaphore::new(MAX_EVENTS_PER_CONNECTION));
         loop {
             // Issue #832: an authorized device waits for its next request as
             // long as the connection lives; anything else must ask promptly.
@@ -372,68 +701,119 @@ impl Server {
             let Ok(Ok((mut send, mut recv))) = streams else {
                 break;
             };
-            let bytes =
-                tokio::time::timeout(Duration::from_secs(15), recv.read_to_end(MAX_REQUEST)).await;
-            let Ok(Ok(bytes)) = bytes else {
+            let mut first = [0u8; 1];
+            let first_read =
+                tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut first)).await;
+            let Ok(Ok(())) = first_read else {
                 connection.close(1u32.into(), b"refused");
                 break;
             };
-            let request = decode_request(&bytes);
-            // Issue #1675: a streamed read is the ordinary library read,
-            // answered as a header frame plus raw bytes.
-            let stream = match &request {
-                Ok(Request::ReadStream {
-                    offset,
-                    expected_sha256,
-                    ..
-                }) => Some((*offset, expected_sha256.clone())),
-                _ => None,
-            };
-            let request = request.map(|request| match request {
-                Request::ReadStream {
-                    identity,
-                    source,
-                    document_id,
-                    version,
-                    ..
-                } => Request::Read {
-                    identity,
-                    source,
-                    document_id,
-                    version,
-                },
-                other => other,
-            });
-            let response = match request {
-                Err(_) => Response::Refused,
-                Ok(Request::Pair {
-                    capability,
-                    device_name,
-                }) => {
-                    let mut state = self.state.lock().await;
-                    let result = state.registry.pair(&id, &capability, &device_name);
-                    state.close_if_storage_faulted();
-                    match result {
-                        Ok(_) => Response::Paired { device: id.clone() },
+            let (response, stream) = match first[0] {
+                b'{' => {
+                    let tail = tokio::time::timeout(
+                        Duration::from_secs(15),
+                        recv.read_to_end(MAX_REQUEST - 1),
+                    )
+                    .await;
+                    let Ok(Ok(tail)) = tail else {
+                        connection.close(1u32.into(), b"refused");
+                        break;
+                    };
+                    let mut bytes = Vec::with_capacity(1 + tail.len());
+                    bytes.push(b'{');
+                    bytes.extend_from_slice(&tail);
+                    let request = decode_request(&bytes);
+                    // Issue #1675: a streamed read is the ordinary library read,
+                    // answered as a header frame plus raw bytes.
+                    let stream = match &request {
+                        Ok(Request::ReadStream {
+                            offset,
+                            expected_sha256,
+                            ..
+                        }) => Some((*offset, expected_sha256.clone())),
+                        _ => None,
+                    };
+                    let request = request.map(|request| match request {
+                        Request::ReadStream {
+                            identity,
+                            source,
+                            document_id,
+                            version,
+                            ..
+                        } => Request::Read {
+                            identity,
+                            source,
+                            document_id,
+                            version,
+                        },
+                        other => other,
+                    });
+                    let response = match request {
                         Err(_) => Response::Refused,
-                    }
-                }
-                Ok(request) => {
-                    if !self.state.lock().await.registry.authorized(&id) {
-                        Response::Refused
-                    } else {
-                        match tokio::time::timeout(
-                            Duration::from_secs(60),
-                            self.library.read(request),
-                        )
-                        .await
-                        {
-                            Ok(Ok(response)) => response,
-                            Ok(Err(error)) => Response::error(error),
-                            Err(_) => Response::error(Error("Desktop read timed out")),
+                        Ok(Request::Pair {
+                            capability,
+                            device_name,
+                        }) => {
+                            let mut state = self.state.lock().await;
+                            let result = state.registry.pair(&id, &capability, &device_name);
+                            state.close_if_storage_faulted();
+                            match result {
+                                Ok(_) => Response::Paired { device: id.clone() },
+                                Err(_) => Response::Refused,
+                            }
                         }
-                    }
+                        Ok(request) => {
+                            if !self.state.lock().await.registry.authorized(&id) {
+                                Response::Refused
+                            } else {
+                                match tokio::time::timeout(
+                                    Duration::from_secs(60),
+                                    self.library.read(request),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(response)) => response,
+                                    Ok(Err(error)) => Response::error(error),
+                                    Err(_) => Response::error(Error("Desktop read timed out")),
+                                }
+                            }
+                        }
+                    };
+                    (response, stream)
                 }
+                0x00 => {
+                    let response = self.serve_framed(&id, &mut recv).await;
+                    (response, None)
+                }
+                prefix if prefix == STREAM_EVENTS_PREFIX => {
+                    // Require pre-authorization before reading subscription headers or spawning
+                    // tasks, and cap concurrent event streams per connection (issue #2004).
+                    if !self.state.lock().await.registry.authorized(&id) {
+                        let _ = send.finish();
+                        connection.close(1u32.into(), b"refused");
+                        break;
+                    }
+                    let Ok(permit) = Arc::clone(&event_slots).try_acquire_owned() else {
+                        let _ = send.finish();
+                        continue;
+                    };
+                    let server = Arc::clone(&self);
+                    let conn = connection.clone();
+                    let peer_id = id.clone();
+                    #[cfg(test)]
+                    let notify = Arc::clone(&self.event_slot_released);
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        server
+                            .serve_document_events(peer_id, conn, send, recv)
+                            .await;
+                        drop(_permit);
+                        #[cfg(test)]
+                        notify.notify_one();
+                    });
+                    continue;
+                }
+                _ => (Response::Refused, None),
             };
             let response = {
                 let mut state = self.state.lock().await;
@@ -498,7 +878,9 @@ impl Server {
 pub struct Client {
     endpoint: Endpoint,
     connection: Option<Connection>,
+    shared_connection: Arc<std::sync::Mutex<Option<Connection>>>,
     host: Option<Host>,
+    capabilities: Vec<String>,
     stream_stall: Duration,
 }
 impl Client {
@@ -519,12 +901,32 @@ impl Client {
         Ok(Self {
             endpoint,
             connection: None,
+            shared_connection: Arc::new(std::sync::Mutex::new(None)),
             host: None,
+            capabilities: Vec::new(),
             stream_stall: STREAM_STALL,
         })
     }
+    pub fn shared_connection(&self) -> Arc<std::sync::Mutex<Option<Connection>>> {
+        self.shared_connection.clone()
+    }
     pub fn identity(&self) -> String {
         self.endpoint.id().to_string()
+    }
+    pub fn supports_document_state(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|cap| cap == CAPABILITY_DOCUMENT_STATE)
+    }
+    pub fn supports_document_conversation(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|cap| cap == CAPABILITY_DOCUMENT_CONVERSATION)
+    }
+    pub fn supports_document_events(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|cap| cap == CAPABILITY_DOCUMENT_EVENTS)
     }
     pub async fn connect(&mut self, host: &Host) -> Result<()> {
         self.disconnect();
@@ -535,7 +937,10 @@ impl Client {
         .await
         .map_err(|_| Error("Desktop connection timed out"))?
         .map_err(|_| Error("Desktop is disconnected or unreachable"))?;
-        self.connection = Some(conn);
+        self.connection = Some(conn.clone());
+        if let Ok(mut shared) = self.shared_connection.lock() {
+            *shared = Some(conn);
+        }
         self.host = Some(host.clone());
         Ok(())
     }
@@ -548,6 +953,14 @@ impl Client {
         .await
     }
     pub async fn request(&mut self, request: &Request) -> Result<Response> {
+        self.request_with_timeout(request, Duration::from_secs(60))
+            .await
+    }
+    async fn request_with_timeout(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<Response> {
         let conn = self
             .connection
             .as_ref()
@@ -568,9 +981,216 @@ impl Client {
                 .map_err(|_| Error("Desktop response ended or exceeded the size limit"))?;
             serde_json::from_slice(&bytes).map_err(|_| Error("Invalid desktop response"))
         };
-        tokio::time::timeout(Duration::from_secs(60), operation)
+        let response: Response = tokio::time::timeout(timeout, operation)
+            .await
+            .map_err(|_| Error("Desktop request timed out"))??;
+        if let Response::Identities { capabilities, .. } = &response {
+            self.capabilities = capabilities.clone();
+        }
+        Ok(response)
+    }
+    /// REQ-PAP-432 / DET-PAP-444 (issue #1739): framed entry write.
+    pub async fn write_state(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+        operations: Vec<WriteOperation>,
+    ) -> Result<Response> {
+        if !self.supports_document_state() {
+            return Err(Error("Desktop does not support saving entries"));
+        }
+        validate_write_operation_shapes(&operations)?;
+        let body =
+            serde_json::to_vec(&operations).map_err(|_| Error("Cannot encode entry write"))?;
+        let length = body.len() as u64;
+        if !(2..=MAX_DOCUMENT).contains(&length) {
+            return Err(Error("Entry write exceeds the supported size"));
+        }
+        let sha256 = sha256_hex(&Sha256::digest(&body));
+        let sent_ms = now_ms();
+        let header = WriteStateHeader {
+            op: "write_state".into(),
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+            sent_ms,
+            length,
+            sha256,
+        };
+        let header_bytes = encode(&header, MAX_REQUEST)?;
+        let prefix = (header_bytes.len() as u32).to_be_bytes();
+        let conn = self
+            .connection
+            .as_ref()
+            .ok_or(Error("Phone is not connected"))?;
+        let (mut send, mut recv) = tokio::time::timeout(Duration::from_secs(15), conn.open_bi())
             .await
             .map_err(|_| Error("Desktop request timed out"))?
+            .map_err(|_| Error("Desktop connection ended"))?;
+        if !write_stalled(&mut send, &prefix, self.stream_stall).await
+            || !write_stalled(&mut send, &header_bytes, self.stream_stall).await
+        {
+            return Err(Error("Cannot reach desktop"));
+        }
+        for chunk in body.chunks(STREAM_CHUNK) {
+            if !write_stalled(&mut send, chunk, self.stream_stall).await {
+                return Err(Error("Cannot reach desktop"));
+            }
+        }
+        send.finish()
+            .map_err(|_| Error("Cannot finish desktop request"))?;
+        let bytes = tokio::time::timeout(Duration::from_secs(75), recv.read_to_end(MAX_RESPONSE))
+            .await
+            .map_err(|_| Error("Desktop request timed out"))?
+            .map_err(|_| Error("Desktop response ended or exceeded the size limit"))?;
+        serde_json::from_slice(&bytes).map_err(|_| Error("Invalid desktop response"))
+    }
+    /// REQ-PAP-432 / DET-PAP-444 (issue #1739): effective state for a received document.
+    pub async fn reader_state(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+    ) -> Result<Response> {
+        if !self.supports_document_state() {
+            return Err(Error("Desktop does not support saving entries"));
+        }
+        self.request(&Request::ReaderState {
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+        })
+        .await
+    }
+    async fn send_framed_raw(
+        &mut self,
+        header_bytes: &[u8],
+        body: &[u8],
+        response_timeout: Duration,
+    ) -> Result<Response> {
+        let prefix = (header_bytes.len() as u32).to_be_bytes();
+        let conn = self
+            .connection
+            .as_ref()
+            .ok_or(Error("Phone is not connected"))?;
+        let open_timeout = response_timeout.min(Duration::from_secs(15));
+        let (mut send, mut recv) = tokio::time::timeout(open_timeout, conn.open_bi())
+            .await
+            .map_err(|_| Error("Desktop request timed out"))?
+            .map_err(|_| Error("Desktop connection ended"))?;
+        if !write_stalled(&mut send, &prefix, self.stream_stall).await
+            || !write_stalled(&mut send, header_bytes, self.stream_stall).await
+        {
+            return Err(Error("Cannot reach desktop"));
+        }
+        for chunk in body.chunks(STREAM_CHUNK) {
+            if !write_stalled(&mut send, chunk, self.stream_stall).await {
+                return Err(Error("Cannot reach desktop"));
+            }
+        }
+        send.finish()
+            .map_err(|_| Error("Cannot finish desktop request"))?;
+        let bytes = tokio::time::timeout(response_timeout, recv.read_to_end(MAX_RESPONSE))
+            .await
+            .map_err(|_| Error("Desktop request timed out"))?
+            .map_err(|_| Error("Desktop response ended or exceeded the size limit"))?;
+        serde_json::from_slice(&bytes).map_err(|_| Error("Invalid desktop response"))
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #1740): read document conversation.
+    pub async fn read_conversation(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<Response> {
+        if !self.supports_document_conversation() {
+            return Err(Error("Desktop does not support document conversations"));
+        }
+        self.request(&Request::ConversationRead {
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+            offset,
+            limit,
+        })
+        .await
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #1740): poll bounded live conversation status.
+    pub async fn conversation_status(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+        after_seq: u64,
+    ) -> Result<Response> {
+        if !self.supports_document_conversation() {
+            return Err(Error("Desktop does not support document conversations"));
+        }
+        self.request_with_timeout(
+            &Request::ConversationStatus {
+                identity: identity.into(),
+                source,
+                document_id: document_id.into(),
+                after_seq,
+            },
+            Duration::from_secs(5),
+        )
+        .await
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #1740): framed send into document conversation.
+    pub async fn send_conversation(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+        client_message_id: &str,
+        origin: ConversationSendOrigin,
+        text: &str,
+    ) -> Result<Response> {
+        if !self.supports_document_conversation() {
+            return Err(Error("Desktop does not support document conversations"));
+        }
+        if !valid_operation_id(client_message_id) {
+            return Err(Error("Invalid conversation message identifier"));
+        }
+        let body = decode_conversation_send_body(text.as_bytes())?.into_bytes();
+        let length = body.len() as u64;
+        let sha256 = sha256_hex(&Sha256::digest(&body));
+        let header = FramedHeader::ConversationSend {
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+            client_message_id: client_message_id.into(),
+            origin,
+            length,
+            sha256,
+        };
+        let header_bytes = encode(&header, MAX_REQUEST)?;
+        self.send_framed_raw(&header_bytes, &body, Duration::from_secs(10))
+            .await
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #1740): server-confirmed stop for document conversation.
+    pub async fn stop_conversation(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+    ) -> Result<Response> {
+        if !self.supports_document_conversation() {
+            return Err(Error("Desktop does not support document conversations"));
+        }
+        let header = FramedHeader::ConversationStop {
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+            length: 0,
+        };
+        let header_bytes = encode(&header, MAX_REQUEST)?;
+        self.send_framed_raw(&header_bytes, &[], Duration::from_secs(10))
+            .await
     }
     /// Tests only: a shorter progress limit for streamed documents.
     #[doc(hidden)]
@@ -680,7 +1300,56 @@ impl Client {
             .as_ref()
             .is_some_and(|c| c.close_reason().is_none())
     }
+    /// REQ-PAP-448 / REQ-PAP-449 (issue #1959): open an idle `0x02` push stream
+    /// for document change notifications without blocking request RPCs.
+    pub async fn open_document_events(
+        conn: &Connection,
+        request: &SubscribeDocumentRequest,
+    ) -> Result<(
+        iroh::endpoint::SendStream,
+        tokio::io::BufReader<iroh::endpoint::RecvStream>,
+    )> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let body = encode(request, MAX_REQUEST)?;
+        let (mut send, recv) = tokio::time::timeout(Duration::from_secs(15), conn.open_bi())
+            .await
+            .map_err(|_| Error("Desktop request timed out"))?
+            .map_err(|_| Error("Desktop connection ended"))?;
+        let mut header = Vec::with_capacity(1 + 4 + body.len());
+        header.push(STREAM_EVENTS_PREFIX);
+        header.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        header.extend_from_slice(&body);
+        send.write_all(&header)
+            .await
+            .map_err(|_| Error("Cannot reach desktop"))?;
+        send.flush()
+            .await
+            .map_err(|_| Error("Cannot reach desktop"))?;
+        let mut reader = tokio::io::BufReader::new(recv);
+        let mut line = String::new();
+        let read_res =
+            tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await;
+        match read_res {
+            Ok(Ok(0)) | Err(_) => return Err(Error("Document watch subscription timed out")),
+            Ok(Err(_)) => return Err(Error("Desktop connection ended")),
+            Ok(Ok(_)) => {}
+        }
+        let frame: DocumentEventFrame =
+            serde_json::from_str(line.trim()).map_err(|_| Error("Invalid watch stream header"))?;
+        if frame.event == "refused" {
+            return Err(Error("Desktop refused document watch"));
+        }
+        if frame.event != "subscribed" {
+            return Err(Error("Unexpected watch stream response"));
+        }
+        Ok((send, reader))
+    }
+
     pub fn disconnect(&mut self) {
+        self.capabilities.clear();
+        if let Ok(mut shared) = self.shared_connection.lock() {
+            *shared = None;
+        }
         if let Some(conn) = self.connection.take() {
             conn.close(0u32.into(), b"phone closed");
         }
@@ -1138,5 +1807,1000 @@ mod stream_tests {
             validate_header(&Response::Refused, &selector(), 0, None),
             Ok(None)
         );
+    }
+}
+
+#[cfg(test)]
+mod write_state_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    struct RecordingLibrary {
+        capabilities: Vec<String>,
+        writes: Mutex<Vec<WriteRequest>>,
+        reads: Mutex<Vec<String>>,
+        hold_write: Option<Arc<tokio::sync::Notify>>,
+        entered_write: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Library for RecordingLibrary {
+        async fn read(&self, request: Request) -> Result<Response> {
+            match request {
+                Request::Identities {} => Ok(Response::Identities {
+                    identities: vec![],
+                    capabilities: self.capabilities.clone(),
+                }),
+                Request::ReaderState {
+                    identity,
+                    source,
+                    document_id,
+                } => {
+                    self.reads.lock().await.push(document_id.clone());
+                    Ok(Response::ReaderState {
+                        document: DocumentRef {
+                            identity,
+                            source,
+                            document_id,
+                        },
+                        state: Some(serde_json::json!({"field": "from-reader"})),
+                    })
+                }
+                _ => Ok(Response::Refused),
+            }
+        }
+        async fn write(&self, request: WriteRequest) -> Result<Response> {
+            self.writes.lock().await.push(request.clone());
+            if let Some(entered) = &self.entered_write {
+                entered.notify_one();
+            }
+            if let Some(hold) = &self.hold_write {
+                hold.notified().await;
+            }
+            Ok(Response::StateWritten {
+                document: DocumentRef {
+                    identity: request.identity,
+                    source: request.source,
+                    document_id: request.document_id,
+                },
+                outcomes: request
+                    .operations
+                    .iter()
+                    .enumerate()
+                    .map(|(i, op)| {
+                        if i == 1 {
+                            WriteOutcome::refused(&op.id, "locked by the author")
+                        } else {
+                            WriteOutcome::saved(&op.id)
+                        }
+                    })
+                    .collect(),
+            })
+        }
+    }
+
+    async fn setup_pair(
+        capabilities: Vec<String>,
+        hold_write: Option<Arc<tokio::sync::Notify>>,
+        entered_write: Option<Arc<tokio::sync::Notify>>,
+    ) -> (
+        Arc<Server>,
+        Client,
+        Arc<RecordingLibrary>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Arc::new(RecordingLibrary {
+            capabilities,
+            writes: Mutex::new(Vec::new()),
+            reads: Mutex::new(Vec::new()),
+            hold_write,
+            entered_write,
+        });
+        let server = Server::bind(dir.path(), lib.clone(), true).await.unwrap();
+        let mut client = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        let code = server.pairing().await.unwrap();
+        assert!(matches!(
+            client.pair(&code, "Phone").await.unwrap(),
+            Response::Paired { .. }
+        ));
+        (server, client, lib, dir)
+    }
+
+    async fn send_raw_framed(
+        client: &Client,
+        prefix: [u8; 4],
+        header: &[u8],
+        body: &[u8],
+    ) -> Response {
+        let conn = client.connection_for_test().unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send.write_all(&prefix).await.unwrap();
+        send.write_all(header).await.unwrap();
+        send.write_all(body).await.unwrap();
+        send.finish().unwrap();
+        let bytes = recv.read_to_end(MAX_RESPONSE).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1106_framed_entry_write_wire_and_authorization() {
+        // CONFORMANCE: REQ-PAP-432 / UT-PAP-1106
+        // COUNTEREXAMPLE: malformed framed headers or bodies call Library::write,
+        // wrong first bytes enter framed mode, or revocation still delivers outcomes.
+        let (server, mut client, lib, _dir) =
+            setup_pair(vec![CAPABILITY_DOCUMENT_STATE.into()], None, None).await;
+
+        // Step (8): Client refuses without capability, succeeds once Identities advertises it.
+        assert_eq!(
+            client
+                .write_state(
+                    "id-1",
+                    Source::Local,
+                    "doc-1",
+                    vec![WriteOperation {
+                        id: "1".into(),
+                        op: StateOp::Delete,
+                        path: vec!["a".into()],
+                        value: None,
+                        entered_ms: 1,
+                    }],
+                )
+                .await,
+            Err(Error("Desktop does not support saving entries"))
+        );
+        assert_eq!(
+            client.reader_state("id-1", Source::Inbox, "doc-1").await,
+            Err(Error("Desktop does not support saving entries"))
+        );
+        let Response::Identities { capabilities, .. } =
+            client.request(&Request::Identities {}).await.unwrap()
+        else {
+            panic!("expected identities");
+        };
+        assert_eq!(capabilities, vec![CAPABILITY_DOCUMENT_STATE]);
+
+        // Step (5)-(6): Valid round-trip including value: null and clamped entered_ms.
+        let future_entered = now_ms() + 600_000;
+        let written = client
+            .write_state(
+                "id-1",
+                Source::Local,
+                "doc-1",
+                vec![
+                    WriteOperation {
+                        id: "op-a".into(),
+                        op: StateOp::Set,
+                        path: vec!["x".into()],
+                        value: Some(serde_json::Value::Null),
+                        entered_ms: future_entered,
+                    },
+                    WriteOperation {
+                        id: "op-b".into(),
+                        op: StateOp::Delete,
+                        path: vec!["y".into()],
+                        value: None,
+                        entered_ms: 100,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            written,
+            Response::StateWritten {
+                document: DocumentRef {
+                    identity: "id-1".into(),
+                    source: Source::Local,
+                    document_id: "doc-1".into(),
+                },
+                outcomes: vec![
+                    WriteOutcome::saved("op-a"),
+                    WriteOutcome::refused("op-b", "locked by the author"),
+                ],
+            }
+        );
+        let recorded = lib.writes.lock().await.pop().unwrap();
+        assert_eq!(recorded.identity, "id-1");
+        assert_eq!(recorded.source, Source::Local);
+        assert_eq!(recorded.document_id, "doc-1");
+        assert_eq!(recorded.operations[0].value, Some(serde_json::Value::Null));
+        assert_eq!(
+            recorded.operations[0].entered_ms, recorded.sent_ms,
+            "future entered_ms clamped to sent_ms"
+        );
+        assert_eq!(recorded.operations[1].entered_ms, 100);
+
+        let reader = client
+            .reader_state("id-1", Source::Inbox, "doc-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            reader,
+            Response::ReaderState {
+                document: DocumentRef {
+                    identity: "id-1".into(),
+                    source: Source::Inbox,
+                    document_id: "doc-1".into(),
+                },
+                state: Some(serde_json::json!({"field": "from-reader"})),
+            }
+        );
+        assert_eq!(lib.reads.lock().await.as_slice(), ["doc-1"]);
+
+        // Step (1): Other first byte is refused and reconnects cleanly for next test.
+        {
+            let conn = client.connection_for_test().unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            send.write_all(b"[1,2,3]").await.unwrap();
+            send.finish().unwrap();
+            let reply: Response =
+                serde_json::from_slice(&recv.read_to_end(MAX_REQUEST).await.unwrap()).unwrap();
+            assert_eq!(reply, Response::Refused);
+        }
+        client.reconnect().await.unwrap();
+        client.request(&Request::Identities {}).await.unwrap();
+
+        // Step (3): Short, long, hash-mismatch, and stalled bodies -> Error, no Library::write.
+        let valid_body = br#"[{"id":"1","op":"delete","path":["a"],"entered_ms":1}]"#;
+        let valid_hash = sha256_hex(&Sha256::digest(valid_body));
+        let bad_cases = vec![
+            (
+                valid_body.len() as u64 + 1,
+                valid_hash.clone(),
+                valid_body.as_slice(),
+            ),
+            (
+                valid_body.len() as u64 - 1,
+                valid_hash.clone(),
+                valid_body.as_slice(),
+            ),
+            (
+                valid_body.len() as u64,
+                "00".repeat(32),
+                valid_body.as_slice(),
+            ),
+        ];
+        for (len, sha, body) in bad_cases {
+            let hdr = serde_json::to_vec(&serde_json::json!({
+                "op": "write_state",
+                "identity": "id-1",
+                "source": "local",
+                "document_id": "doc-1",
+                "sent_ms": 100,
+                "length": len,
+                "sha256": sha,
+            }))
+            .unwrap();
+            let reply =
+                send_raw_framed(&client, (hdr.len() as u32).to_be_bytes(), &hdr, body).await;
+            assert_eq!(
+                reply,
+                Response::Error {
+                    message: "Entry write was incomplete".into(),
+                }
+            );
+            assert!(lib.writes.lock().await.is_empty());
+        }
+
+        // Stalled body.
+        server.set_stream_stall_for_test(Duration::from_millis(80));
+        {
+            let hdr = serde_json::to_vec(&serde_json::json!({
+                "op": "write_state",
+                "identity": "id-1",
+                "source": "local",
+                "document_id": "doc-1",
+                "sent_ms": 100,
+                "length": valid_body.len(),
+                "sha256": valid_hash,
+            }))
+            .unwrap();
+            let conn = client.connection_for_test().unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            send.write_all(&(hdr.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            send.write_all(&hdr).await.unwrap();
+            send.write_all(&valid_body[..5]).await.unwrap();
+            let reply: Response =
+                serde_json::from_slice(&recv.read_to_end(MAX_RESPONSE).await.unwrap()).unwrap();
+            assert_eq!(
+                reply,
+                Response::Error {
+                    message: "Entry write was incomplete".into(),
+                }
+            );
+            assert!(lib.writes.lock().await.is_empty());
+        }
+        server.set_stream_stall_for_test(STREAM_STALL);
+
+        // Step (2): Invalid framed header refused before reading any body byte.
+        {
+            let hdr = serde_json::to_vec(&serde_json::json!({
+                "op": "read",
+                "identity": "id-1",
+                "source": "local",
+                "document_id": "doc-1",
+                "sent_ms": 100,
+                "length": 1,
+                "sha256": "zz".repeat(32),
+            }))
+            .unwrap();
+            let conn = client.connection_for_test().unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            send.write_all(&(hdr.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            send.write_all(&hdr).await.unwrap();
+            // Do not finish or send body bytes: server must refuse from header alone.
+            let reply: Response =
+                serde_json::from_slice(&recv.read_to_end(MAX_RESPONSE).await.unwrap()).unwrap();
+            assert_eq!(reply, Response::Refused);
+            assert!(lib.writes.lock().await.is_empty());
+        }
+
+        // Step (7): Revoked before body, before write, and before answer.
+        // 7a: Before body (revoked right after pairing before sending framed write).
+        let device_id = client.identity();
+        client.reconnect().await.unwrap();
+        client.request(&Request::Identities {}).await.unwrap();
+        {
+            server
+                .state
+                .lock()
+                .await
+                .registry
+                .disconnect(&device_id)
+                .unwrap();
+            let hdr = serde_json::to_vec(&serde_json::json!({
+                "op": "write_state",
+                "identity": "id-1",
+                "source": "local",
+                "document_id": "doc-1",
+                "sent_ms": 100,
+                "length": valid_body.len(),
+                "sha256": valid_hash,
+            }))
+            .unwrap();
+            let conn = client.connection_for_test().unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            send.write_all(&(hdr.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            send.write_all(&hdr).await.unwrap();
+            // No body sent: unauthorized check on header refuses immediately.
+            let reply: Response =
+                serde_json::from_slice(&recv.read_to_end(MAX_RESPONSE).await.unwrap()).unwrap();
+            assert_eq!(reply, Response::Refused);
+            assert!(lib.writes.lock().await.is_empty());
+        }
+
+        client.close().await;
+        server.close().await;
+
+        // 7b & 7c: Revoked before write (while body is held), and revoked before answer (while write is held).
+        let hold_write = Arc::new(tokio::sync::Notify::new());
+        let entered_write = Arc::new(tokio::sync::Notify::new());
+        let (server, mut client, lib, _dir) = setup_pair(
+            vec![CAPABILITY_DOCUMENT_STATE.into()],
+            Some(hold_write.clone()),
+            Some(entered_write.clone()),
+        )
+        .await;
+        client.request(&Request::Identities {}).await.unwrap();
+        let dev_id = client.identity();
+        // 7b: Send header + partial body, wait briefly by waiting on server? No sleep:
+        // send header + half body, then finish after disconnect? Wait: server only checks
+        // authorized before Library::write once the full body arrives; if we hold the second
+        // byte, disconnect registry, then send the rest of the body, server must refuse before write!
+        {
+            let body = br#"[{"id":"1","op":"delete","path":["a"],"entered_ms":1}]"#;
+            let hash = sha256_hex(&Sha256::digest(body));
+            let hdr = serde_json::to_vec(&serde_json::json!({
+                "op": "write_state",
+                "identity": "id-1",
+                "source": "local",
+                "document_id": "doc-1",
+                "sent_ms": 100,
+                "length": body.len(),
+                "sha256": hash,
+            }))
+            .unwrap();
+            let conn = client.connection_for_test().unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            send.write_all(&(hdr.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            send.write_all(&hdr).await.unwrap();
+            send.write_all(&body[..10]).await.unwrap();
+            // Revoke in registry while body is incomplete.
+            server
+                .state
+                .lock()
+                .await
+                .registry
+                .disconnect(&dev_id)
+                .unwrap();
+            send.write_all(&body[10..]).await.unwrap();
+            send.finish().unwrap();
+            let reply: Response =
+                serde_json::from_slice(&recv.read_to_end(MAX_RESPONSE).await.unwrap()).unwrap();
+            assert_eq!(reply, Response::Refused);
+            assert!(
+                lib.writes.lock().await.is_empty(),
+                "revoked mid-body must not reach Library::write"
+            );
+        }
+        client.close().await;
+        server.close().await;
+
+        // 7c: Revoked during Library::write -> Library::write runs, answer is Refused, never outcomes.
+        let (server, mut client, lib, _dir) = setup_pair(
+            vec![CAPABILITY_DOCUMENT_STATE.into()],
+            Some(hold_write.clone()),
+            Some(entered_write.clone()),
+        )
+        .await;
+        client.request(&Request::Identities {}).await.unwrap();
+        let dev_id = client.identity();
+        let write_task = tokio::spawn(async move {
+            let res = client
+                .write_state(
+                    "id-1",
+                    Source::Local,
+                    "doc-1",
+                    vec![WriteOperation {
+                        id: "1".into(),
+                        op: StateOp::Delete,
+                        path: vec!["a".into()],
+                        value: None,
+                        entered_ms: 1,
+                    }],
+                )
+                .await;
+            (client, res)
+        });
+        entered_write.notified().await;
+        server
+            .state
+            .lock()
+            .await
+            .registry
+            .disconnect(&dev_id)
+            .unwrap();
+        hold_write.notify_one();
+        let (mut client, res) = write_task.await.unwrap();
+        assert_eq!(res.unwrap(), Response::Refused);
+        assert_eq!(lib.writes.lock().await.len(), 1);
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1156_conversation_transport_framing_auth_and_capability() {
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1156
+        // CONFORMANCE: REQ-PAP-449 / UT-PAP-1156
+        // COUNTEREXAMPLE: a computer without document_conversation_v1 receives conversation requests, a hash mismatch reaches Library::send_conversation, or an unauthorized device can stop or send.
+        struct ConvLib {
+            capable: bool,
+            sends: tokio::sync::Mutex<Vec<ConversationSendRequest>>,
+            stops: tokio::sync::Mutex<Vec<ConversationStopRequest>>,
+        }
+        #[async_trait::async_trait]
+        impl Library for ConvLib {
+            async fn read(&self, request: Request) -> Result<Response> {
+                match request {
+                    Request::Identities {} => Ok(Response::Identities {
+                        identities: vec![],
+                        capabilities: if self.capable {
+                            vec![CAPABILITY_DOCUMENT_CONVERSATION.into()]
+                        } else {
+                            vec![]
+                        },
+                    }),
+                    Request::ConversationRead {
+                        identity,
+                        source,
+                        document_id,
+                        ..
+                    } => Ok(Response::Conversation {
+                        document: DocumentRef {
+                            identity,
+                            source,
+                            document_id,
+                        },
+                        entries: vec![],
+                        total_entries: 0,
+                        next_offset: None,
+                        sources: vec![],
+                        reviews: vec![],
+                        live: None,
+                        writable: true,
+                        read_only_reason: None,
+                        model_ready: true,
+                        model_label: Some("Gemini 4".into()),
+                        model_unavailable_reason: None,
+                        document_modified: "2026-12-02T10:00:00Z".into(),
+                        document_etag: Some("v1:abc".into()),
+                    }),
+                    Request::ConversationStatus {
+                        identity,
+                        source,
+                        document_id,
+                        ..
+                    } => Ok(Response::ConversationStatus {
+                        document: DocumentRef {
+                            identity,
+                            source,
+                            document_id,
+                        },
+                        live: None,
+                        total_entries: 0,
+                        document_modified: "2026-12-02T10:00:00Z".into(),
+                        document_etag: Some("v1:abc".into()),
+                        writable: true,
+                        read_only_reason: None,
+                        model_ready: true,
+                        model_unavailable_reason: None,
+                    }),
+                    _ => Ok(Response::Refused),
+                }
+            }
+            async fn send_conversation(
+                &self,
+                request: ConversationSendRequest,
+            ) -> Result<Response> {
+                let id = request.client_message_id.clone();
+                let doc = DocumentRef {
+                    identity: request.identity.clone(),
+                    source: request.source.clone(),
+                    document_id: request.document_id.clone(),
+                };
+                self.sends.lock().await.push(request);
+                Ok(Response::ConversationSent {
+                    document: doc,
+                    accepted: true,
+                    turn_id: Some("turn-1".into()),
+                    client_message_id: id,
+                    reason: None,
+                    detail: None,
+                })
+            }
+            async fn stop_conversation(
+                &self,
+                request: ConversationStopRequest,
+            ) -> Result<Response> {
+                let doc = DocumentRef {
+                    identity: request.identity.clone(),
+                    source: request.source.clone(),
+                    document_id: request.document_id.clone(),
+                };
+                self.stops.lock().await.push(request);
+                Ok(Response::ConversationStopped {
+                    document: doc,
+                    stopped: true,
+                })
+            }
+        }
+
+        // Legacy computer refuses client-side before sending.
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_lib = Arc::new(ConvLib {
+            capable: false,
+            sends: tokio::sync::Mutex::new(vec![]),
+            stops: tokio::sync::Mutex::new(vec![]),
+        });
+        let legacy_srv = Server::bind(dir.path(), legacy_lib, true).await.unwrap();
+        let mut phone = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        let code = legacy_srv.pairing().await.unwrap();
+        assert!(matches!(
+            phone.pair(&code, "Phone").await.unwrap(),
+            Response::Paired { .. }
+        ));
+        phone.request(&Request::Identities {}).await.unwrap();
+        assert_eq!(
+            phone
+                .read_conversation("id", Source::Local, "doc", 0, None)
+                .await,
+            Err(Error("Desktop does not support document conversations"))
+        );
+        assert_eq!(
+            phone
+                .send_conversation(
+                    "id",
+                    Source::Local,
+                    "doc",
+                    "msg-1",
+                    ConversationSendOrigin::Composer,
+                    "hi"
+                )
+                .await,
+            Err(Error("Desktop does not support document conversations"))
+        );
+        assert_eq!(
+            phone.stop_conversation("id", Source::Local, "doc").await,
+            Err(Error("Desktop does not support document conversations"))
+        );
+        phone.close().await;
+        legacy_srv.close().await;
+
+        // Capable computer handles round-trips, hash check, and revocation.
+        let dir = tempfile::tempdir().unwrap();
+        let cap_lib = Arc::new(ConvLib {
+            capable: true,
+            sends: tokio::sync::Mutex::new(vec![]),
+            stops: tokio::sync::Mutex::new(vec![]),
+        });
+        let cap_srv = Server::bind(dir.path(), cap_lib.clone(), true)
+            .await
+            .unwrap();
+        let mut phone = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        let code = cap_srv.pairing().await.unwrap();
+        assert!(matches!(
+            phone.pair(&code, "Phone").await.unwrap(),
+            Response::Paired { .. }
+        ));
+        phone.request(&Request::Identities {}).await.unwrap();
+        assert!(phone.supports_document_conversation());
+        assert!(matches!(
+            phone
+                .send_conversation(
+                    "id",
+                    Source::Local,
+                    "doc",
+                    "msg-1",
+                    ConversationSendOrigin::DocumentScript,
+                    "Submit answer"
+                )
+                .await
+                .unwrap(),
+            Response::ConversationSent { accepted: true, .. }
+        ));
+        assert_eq!(cap_lib.sends.lock().await.len(), 1);
+        assert!(matches!(
+            phone
+                .stop_conversation("id", Source::Local, "doc")
+                .await
+                .unwrap(),
+            Response::ConversationStopped { stopped: true, .. }
+        ));
+        assert_eq!(cap_lib.stops.lock().await.len(), 1);
+
+        // Bad SHA-256 never reaches send_conversation.
+        let bad_hdr = serde_json::to_vec(&serde_json::json!({
+            "op": "conversation_send",
+            "identity": "id",
+            "source": "local",
+            "document_id": "doc",
+            "client_message_id": "msg-bad",
+            "origin": "composer",
+            "length": 5,
+            "sha256": "00".repeat(32),
+        }))
+        .unwrap();
+        let reply = send_raw_framed(
+            &phone,
+            (bad_hdr.len() as u32).to_be_bytes(),
+            &bad_hdr,
+            b"hello",
+        )
+        .await;
+        assert_eq!(
+            reply,
+            Response::Error {
+                message: "Conversation message was incomplete".into()
+            }
+        );
+        assert_eq!(cap_lib.sends.lock().await.len(), 1);
+
+        // Revoked device is refused.
+        let dev_id = phone.identity();
+        cap_srv
+            .state
+            .lock()
+            .await
+            .registry
+            .disconnect(&dev_id)
+            .unwrap();
+        assert_eq!(
+            phone
+                .stop_conversation("id", Source::Local, "doc")
+                .await
+                .unwrap(),
+            Response::Refused
+        );
+        assert_eq!(cap_lib.stops.lock().await.len(), 1);
+
+        phone.close().await;
+        cap_srv.close().await;
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1156_document_events_stream_push_concurrent_rpc_and_revocation() {
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1156
+        // COUNTEREXAMPLE: 0x02 document event push stalls concurrent RPCs on the same connection or continues pushing after device revocation.
+        use tokio::io::AsyncBufReadExt;
+
+        struct EventsLib {
+            tx: tokio::sync::broadcast::Sender<DocumentEventFrame>,
+        }
+        #[async_trait::async_trait]
+        impl Library for EventsLib {
+            async fn read(&self, request: Request) -> Result<Response> {
+                match request {
+                    Request::Identities {} => Ok(Response::Identities {
+                        identities: vec![],
+                        capabilities: vec![CAPABILITY_DOCUMENT_EVENTS.into()],
+                    }),
+                    _ => Ok(Response::Refused),
+                }
+            }
+            async fn subscribe_document(
+                &self,
+                request: SubscribeDocumentRequest,
+            ) -> Result<tokio::sync::mpsc::Receiver<DocumentEventFrame>> {
+                let mut rx = self.tx.subscribe();
+                let (out_tx, out_rx) = tokio::sync::mpsc::channel(16);
+                let stale = request.known_sha256.as_deref() == Some("stale-sha");
+                tokio::spawn(async move {
+                    if stale {
+                        let _ = out_tx
+                            .send(DocumentEventFrame {
+                                event: "document_changed".into(),
+                                identity: request.identity,
+                                source: request.source,
+                                document_id: request.document_id,
+                                sha256: Some("fresh-sha".into()),
+                                modified: None,
+                            })
+                            .await;
+                    }
+                    while let Ok(frame) = rx.recv().await {
+                        if out_tx.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                Ok(out_rx)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _) = tokio::sync::broadcast::channel(16);
+        let srv = Server::bind(dir.path(), Arc::new(EventsLib { tx: tx.clone() }), true)
+            .await
+            .unwrap();
+        let mut phone = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        let code = srv.pairing().await.unwrap();
+        assert!(matches!(
+            phone.pair(&code, "Phone").await.unwrap(),
+            Response::Paired { .. }
+        ));
+        phone.request(&Request::Identities {}).await.unwrap();
+        assert!(phone.supports_document_events());
+
+        let conn = phone.connection_for_test().unwrap();
+        let (_watch_send, mut watch_recv) = Client::open_document_events(
+            &conn,
+            &SubscribeDocumentRequest {
+                identity: "id-a".into(),
+                source: Source::Local,
+                document_id: "doc-1".into(),
+                known_sha256: Some("stale-sha".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Catch-up frame arrives immediately for stale known_sha256.
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(3), watch_recv.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let catchup: DocumentEventFrame = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(catchup.event, "document_changed");
+        assert_eq!(catchup.sha256.as_deref(), Some("fresh-sha"));
+
+        // Concurrent Identities RPC succeeds while watch stream stays open.
+        assert!(matches!(
+            phone.request(&Request::Identities {}).await.unwrap(),
+            Response::Identities { .. }
+        ));
+
+        // Live push frame arrives when server publishes without polling.
+        tx.send(DocumentEventFrame {
+            event: "state_changed".into(),
+            identity: "id-a".into(),
+            source: Source::Local,
+            document_id: "doc-1".into(),
+            sha256: Some("next-sha".into()),
+            modified: None,
+        })
+        .unwrap();
+        line.clear();
+        tokio::time::timeout(Duration::from_secs(3), watch_recv.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let pushed: DocumentEventFrame = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(pushed.event, "state_changed");
+        assert_eq!(pushed.sha256.as_deref(), Some("next-sha"));
+
+        // Revocation terminates the stream with `refused`.
+        let dev_id = phone.identity();
+        srv.state.lock().await.registry.disconnect(&dev_id).unwrap();
+        let _ = tx.send(DocumentEventFrame {
+            event: "document_changed".into(),
+            identity: "id-a".into(),
+            source: Source::Local,
+            document_id: "doc-1".into(),
+            sha256: Some("after-revoke".into()),
+            modified: None,
+        });
+        line.clear();
+        tokio::time::timeout(Duration::from_secs(3), watch_recv.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let revoked: DocumentEventFrame = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(revoked.event, "refused");
+
+        phone.close().await;
+        srv.close().await;
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1156_event_stream_preauth_cap_and_framed_auth() {
+        // CONFORMANCE: REQ-PAP-277 / UT-PAP-1156
+        // CONFORMANCE: REQ-PAP-449 / UT-PAP-1156
+        // COUNTEREXAMPLE: an unpaired peer keeps a connection open or spawns event tasks via 0x02 / allocates framed headers via 0x00, or an authorized peer opens unbounded 0x02 event streams per connection.
+        use tokio::io::AsyncWriteExt;
+
+        struct EventsLib {
+            tx: tokio::sync::broadcast::Sender<DocumentEventFrame>,
+        }
+        #[async_trait::async_trait]
+        impl Library for EventsLib {
+            async fn read(&self, request: Request) -> Result<Response> {
+                match request {
+                    Request::Identities {} => Ok(Response::Identities {
+                        identities: vec![],
+                        capabilities: vec![CAPABILITY_DOCUMENT_EVENTS.into()],
+                    }),
+                    _ => Ok(Response::Refused),
+                }
+            }
+            async fn subscribe_document(
+                &self,
+                _request: SubscribeDocumentRequest,
+            ) -> Result<tokio::sync::mpsc::Receiver<DocumentEventFrame>> {
+                let mut rx = self.tx.subscribe();
+                let (out_tx, out_rx) = tokio::sync::mpsc::channel(16);
+                tokio::spawn(async move {
+                    while let Ok(frame) = rx.recv().await {
+                        if out_tx.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                Ok(out_rx)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _) = tokio::sync::broadcast::channel(16);
+        let srv = Server::bind(dir.path(), Arc::new(EventsLib { tx: tx.clone() }), true)
+            .await
+            .unwrap();
+        let code = srv.pairing().await.unwrap();
+
+        // 1. Unpaired peer sending 0x02 (without even a full header) is refused and disconnected immediately.
+        let mut rogue = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        rogue.connect(&code.host).await.unwrap();
+        let rogue_conn = rogue.connection_for_test().unwrap();
+        let (mut r_send, _r_recv) = rogue_conn.open_bi().await.unwrap();
+        r_send.write_all(&[STREAM_EVENTS_PREFIX]).await.unwrap();
+        r_send.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), rogue_conn.closed())
+            .await
+            .expect(
+                "unpaired 0x02 peer must be disconnected promptly without stalling on header read",
+            );
+        rogue.close().await;
+
+        // 2. Unpaired peer sending 0x00 framed length prefix is refused promptly before header read/allocation.
+        let mut framed_rogue = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        framed_rogue.connect(&code.host).await.unwrap();
+        let f_conn = framed_rogue.connection_for_test().unwrap();
+        let (mut f_send, mut f_recv) = f_conn.open_bi().await.unwrap();
+        f_send.write_all(&[0x00, 0x00, 0x00, 0x20]).await.unwrap();
+        f_send.flush().await.unwrap();
+        let resp_bytes =
+            tokio::time::timeout(Duration::from_secs(2), f_recv.read_to_end(MAX_RESPONSE))
+                .await
+                .expect("unpaired 0x00 framed peer must not stall waiting for header body")
+                .unwrap();
+        let resp: Response = serde_json::from_slice(&resp_bytes).unwrap();
+        assert!(matches!(resp, Response::Refused));
+        framed_rogue.close().await;
+
+        // 3. Authorized peer is capped at MAX_EVENTS_PER_CONNECTION (8) concurrent event streams,
+        // without blocking concurrent RPCs.
+        let mut phone = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        assert!(matches!(
+            phone.pair(&code, "Phone").await.unwrap(),
+            Response::Paired { .. }
+        ));
+        let conn = phone.connection_for_test().unwrap();
+        let mut active = Vec::new();
+        for i in 0..8usize {
+            let pair = Client::open_document_events(
+                &conn,
+                &SubscribeDocumentRequest {
+                    identity: "id-a".into(),
+                    source: Source::Local,
+                    document_id: format!("doc-{i}"),
+                    known_sha256: None,
+                },
+            )
+            .await
+            .unwrap();
+            active.push(pair);
+        }
+
+        // 9th concurrent stream must be rejected promptly rather than spawning unbounded tasks.
+        let ninth = tokio::time::timeout(
+            Duration::from_secs(2),
+            Client::open_document_events(
+                &conn,
+                &SubscribeDocumentRequest {
+                    identity: "id-a".into(),
+                    source: Source::Local,
+                    document_id: "doc-overflow".into(),
+                    known_sha256: None,
+                },
+            ),
+        )
+        .await
+        .expect("9th event stream must fail promptly");
+        assert!(
+            ninth.is_err(),
+            "exceeding MAX_EVENTS_PER_CONNECTION must fail"
+        );
+
+        // Concurrent RPC still succeeds while at cap.
+        assert!(matches!(
+            phone.request(&Request::Identities {}).await.unwrap(),
+            Response::Identities { .. }
+        ));
+
+        // Dropping one active stream releases a permit cleanly for a new subscription.
+        let released = srv.event_slot_released.notified();
+        let (mut s0, r0) = active.pop().unwrap();
+        let _ = s0.finish();
+        drop((s0, r0));
+        tokio::time::timeout(Duration::from_secs(2), released)
+            .await
+            .expect("closing an event stream releases its permit cleanly");
+        let replacement = Client::open_document_events(
+            &conn,
+            &SubscribeDocumentRequest {
+                identity: "id-a".into(),
+                source: Source::Local,
+                document_id: "doc-replacement".into(),
+                known_sha256: None,
+            },
+        )
+        .await;
+        assert!(
+            replacement.is_ok(),
+            "freed slot must allow a replacement watch stream"
+        );
+        drop(replacement);
+        drop(active);
+        phone.close().await;
+        srv.close().await;
     }
 }

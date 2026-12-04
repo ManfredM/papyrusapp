@@ -1178,3 +1178,70 @@ async fn ut_pap_1096_explicit_thinking_defaults_and_resolve() {
         ]
     );
 }
+
+// CONFORMANCE: REQ-PAP-353 / UT-PAP-650
+// COUNTEREXAMPLE: unconfigured `ollama-cloud` entries remain visible in
+// `GET /api/models?function=writing` when `PAPYRUS_OLLAMA_API_KEY` is absent.
+#[tokio::test]
+async fn ut_pap_650_unconfigured_ollama_cloud_hidden_from_listing() {
+    let cfg = LlmConfig {
+        provider: "ollama-cloud".into(),
+        model: "gpt-oss:120b".into(),
+        url: "https://ollama.com".into(),
+        api_key_env: Some("PAPYRUS_TEST_UNCONFIGURED_OLLAMA_CLOUD_KEY".into()),
+        api_key: None,
+        web_search: false,
+        thinking_level: None,
+        chaining: false,
+        context_window: None,
+        file_upload: None,
+        native: None,
+        tool_loop: ToolLoopConfig {
+            max_iterations: 60,
+            max_identical_calls: 4,
+            max_stale_reads: 8,
+            max_no_progress_writes: 5,
+            max_request_chars: 0,
+        },
+    };
+    let unconfigured = ModelEntry {
+        id: "ollama-cloud/gpt-oss:120b".into(),
+        label: "gpt-oss 120b".into(),
+        client: None,
+        unavailable_reason: Some(
+            "API key missing: PAPYRUS_TEST_UNCONFIGURED_OLLAMA_CLOUD_KEY".into(),
+        ),
+        tool_loop: cfg.tool_loop,
+        file_upload: None,
+        provider: "ollama-cloud".into(),
+        web_search: false,
+        blurb: None,
+    };
+    let registry_no_key = ModelRegistry::configured(vec![unconfigured.clone()], vec![cfg.clone()]);
+    assert!(!registry_no_key.ollama_cloud_configured());
+    let tmp = tempfile::tempdir().unwrap();
+    let prefs = UiPreferenceStore::open(tmp.path());
+    let empty_listing = listing(&Arc::new(registry_no_key), &prefs, Function::Writing);
+    assert!(
+        empty_listing.providers.is_empty(),
+        "unconfigured ollama-cloud models must be omitted"
+    );
+
+    let configured = ModelEntry {
+        client: Some(Arc::new(RecordingClient {
+            provider: "ollama-cloud".into(),
+            level: None,
+            routed: None,
+            requests: Arc::new(Mutex::new(Vec::new())),
+            route_requests: Arc::new(Mutex::new(Vec::new())),
+        })),
+        unavailable_reason: None,
+        ..unconfigured
+    };
+    let registry_with_key = ModelRegistry::configured(vec![configured], vec![cfg]);
+    assert!(registry_with_key.ollama_cloud_configured());
+    let populated = listing(&Arc::new(registry_with_key), &prefs, Function::Writing);
+    assert_eq!(populated.providers.len(), 1);
+    assert_eq!(populated.providers[0].provider, "ollama-cloud");
+    assert_eq!(populated.providers[0].models.len(), 1);
+}

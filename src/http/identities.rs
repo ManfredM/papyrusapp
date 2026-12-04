@@ -1,6 +1,24 @@
+/// REQ-PAP-441 / DET-PAP-457 (issue #1936): runtime host capability manifest.
+pub(crate) fn host_capabilities(state: &AppState) -> crate::platform::CapabilityManifest {
+    crate::platform::CapabilityManifest::for_host(
+        crate::platform::current(),
+        crate::ambient::admitted(),
+        state.models.privacy_shield_dir().is_some(),
+        crate::platform::local_models_supported(),
+    )
+}
+
+/// GET /api/capabilities — runtime capability manifest for the active host.
+async fn capabilities_info(
+    State(state): State<AppState>,
+) -> Json<crate::platform::CapabilityManifest> {
+    Json(host_capabilities(&state))
+}
+
 /// GET /api/node — this node's public identity (no private key material).
 async fn node_info(State(state): State<AppState>) -> Json<serde_json::Value> {
     let ctx = state.identity_runtime();
+    let capabilities = host_capabilities(&state);
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "build_kind": BUILD_KIND,
@@ -12,6 +30,8 @@ async fn node_info(State(state): State<AppState>) -> Json<serde_json::Value> {
         "platform": crate::platform::current().as_str(),
         "secure_store": crate::platform::secure_store_name(),
         "dictation_available": crate::platform::dictation_available(),
+        // REQ-PAP-441 (issue #1936): full capability manifest.
+        "capabilities": capabilities,
         "fingerprint": ctx.identity.fingerprint(),
         "algorithm": "ed25519",
         "p2p_endpoint": ctx.p2p.as_ref().map(|p| p.endpoint_id()),

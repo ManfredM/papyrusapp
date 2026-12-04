@@ -13,6 +13,7 @@
 # only real directories, which would leave the symlink visible to staging.
 node_modules
 dist/
+/web/dist/
 /output/
 # Playwright writes its last-run marker here even when outputDir points elsewhere.
 /test-results/

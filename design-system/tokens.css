@@ -30,6 +30,9 @@
   --reference-flow-inline: calc(var(--reference-document-inline) * var(--reference-preview-scale) + 2 * (var(--space-related) + var(--stroke-structural)));
   /* REQ-PAP-357: bounded content cards and their informational annotation. */
   --reference-content-inline: 174px;
+  --reference-content-document-inline: 794px;
+  --reference-content-document-block: 1123px;
+  --reference-content-preview-scale: .1821;
   --radius-preview-card: var(--r-lg);
   --position-preview-archive-inline: 4%;
   --position-preview-archive-block: 12%;

@@ -1,0 +1,35 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "papyrus-web",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "app.papyrusapp.net", "custom_domain": true }],
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/", "/index.html", "/web-config.json", "/v1/*"]
+  },
+  "vars": {
+    "WEB_APP_ORIGINS": "https://app.papyrusapp.net",
+    "STORE_ORIGIN": "https://store.papyrusapp.net",
+    "ENVIRONMENT": "production"
+  },
+  "env": {
+    "preview": {
+      "name": "papyrus-web-preview",
+      "workers_dev": true,
+      "routes": [],
+      "assets": {
+        "directory": "../dist",
+        "binding": "ASSETS",
+        "run_worker_first": ["/", "/index.html", "/web-config.json", "/v1/*"]
+      },
+      "vars": {
+        "WEB_APP_ORIGINS": "https://papyrus-web-preview.manfred-c32.workers.dev,https://app.papyrusapp.net",
+        "STORE_ORIGIN": "https://papyrus-store-preview.manfred-c32.workers.dev",
+        "ENVIRONMENT": "preview"
+      }
+    }
+  }
+}

@@ -2710,7 +2710,7 @@
   {
    "license": "Apache-2.0 OR MIT",
    "name": "pin-project-lite",
-   "version": "0.2.18"
+   "version": "0.2.19"
   },
   {
    "license": "Apache-2.0 OR MIT",
@@ -4773,7 +4773,7 @@
   "name": "Papyrus",
   "purpose": "The app you are using. Its source code is open under the GNU Affero General Public License.",
   "textKey": "LICENSES/AGPL-3.0-only.txt",
-  "url": null
+  "url": "https://github.com/ManfredM/papyrusapp"
  },
  "schema": 1,
  "texts": {

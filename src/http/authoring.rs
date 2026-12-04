@@ -33,6 +33,11 @@ pub(crate) struct ChatDialogRequest {
     /// stopped plan; the turn resumes at the plan's next unfinished step.
     #[serde(default)]
     continue_plan: bool,
+    /// REQ-PAP-441 / DET-PAP-458 (issue #1936): explicit confirmation to proceed
+    /// unshielded when Privacy Shield was enabled for this conversation on another
+    /// host and is unavailable on the current host.
+    #[serde(default)]
+    acknowledge_shield_downgrade: bool,
     /// Legacy helper flag accepted and ignored for backward compatibility (IT-PAP-150).
     #[serde(default)]
     #[allow(dead_code)]
@@ -229,6 +234,151 @@ fn authoring_continuation_routes() -> Router<AppState> {
             "/documents/{id}/helper-consents",
             post(decide_helper_consent),
         )
+        .route("/documents/{id}/turns/active", get(list_active_durable_turns))
+        .route("/documents/{id}/turns/{turn_id}", get(get_durable_turn))
+        .route(
+            "/documents/{id}/turns/{turn_id}/events",
+            get(tail_durable_turn_events),
+        )
+        .route(
+            "/documents/{id}/turns/{turn_id}/stop",
+            post(stop_durable_turn),
+        )
+        .route(
+            "/documents/{id}/turns/{turn_id}/decision",
+            post(submit_durable_turn_decision),
+        )
+}
+
+#[derive(Deserialize)]
+struct DurableTurnEventsQuery {
+    #[serde(default)]
+    cursor: u64,
+}
+
+#[derive(Deserialize)]
+struct DurableTurnDecisionRequest {
+    decision_id: String,
+    choice: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+fn durable_turn_error(
+    err: papyrus_core::stores::CoreStoreError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    use papyrus_core::stores::CoreStoreError;
+    match err {
+        CoreStoreError::InvalidInput(msg) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
+        }
+        CoreStoreError::NotFound => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "durable turn not found" })),
+        ),
+        CoreStoreError::PreconditionFailed { current } => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "precondition failed", "current": current })),
+        ),
+        CoreStoreError::Immutable(msg) => (StatusCode::CONFLICT, Json(json!({ "error": msg }))),
+        CoreStoreError::Corrupt(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": msg })),
+        ),
+        CoreStoreError::Blob(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.to_string() })),
+        ),
+    }
+}
+
+fn durable_turn_store(state: &AppState) -> papyrus_core::turns::DurableTurnStore {
+    let ctx = state.identity_runtime();
+    let blob_store = Arc::new(papyrus_core::blob_store::FsBlobStore::new(&ctx.profile_dir));
+    papyrus_core::turns::DurableTurnStore::new(blob_store)
+}
+
+/// REQ-PAP-443 / DET-PAP-462 (issue #1938): active and recent durable turn IDs for `id`.
+async fn list_active_durable_turns(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<papyrus_core::turns::ActiveTurnsIndex>, (StatusCode, Json<serde_json::Value>)> {
+    let turns = durable_turn_store(&state);
+    let active = turns.get_active(&id).await.map_err(durable_turn_error)?;
+    Ok(Json(active.value))
+}
+
+/// REQ-PAP-443 / DET-PAP-462 (issue #1938): persisted durable turn snapshot.
+async fn get_durable_turn(
+    State(state): State<AppState>,
+    Path((id, turn_id)): Path<(String, String)>,
+) -> Result<Json<papyrus_core::turns::DurableTurnState>, (StatusCode, Json<serde_json::Value>)> {
+    let turns = durable_turn_store(&state);
+    let snapshot = turns
+        .get_state(&id, &turn_id)
+        .await
+        .map_err(durable_turn_error)?;
+    Ok(Json(snapshot.value))
+}
+
+/// REQ-PAP-443 / DET-PAP-462 (issue #1938): cursor-tailed event log (`?cursor=<n>`).
+async fn tail_durable_turn_events(
+    State(state): State<AppState>,
+    Path((id, turn_id)): Path<(String, String)>,
+    Query(query): Query<DurableTurnEventsQuery>,
+) -> Result<Json<papyrus_core::turns::EventTail>, (StatusCode, Json<serde_json::Value>)> {
+    let turns = durable_turn_store(&state);
+    let tail = turns
+        .tail_events(&id, &turn_id, query.cursor)
+        .await
+        .map_err(durable_turn_error)?;
+    Ok(Json(tail))
+}
+
+/// REQ-PAP-443 / DET-PAP-462 (issue #1938): store-backed Stop flag + live turn stop.
+async fn stop_durable_turn(
+    State(state): State<AppState>,
+    Path((id, turn_id)): Path<(String, String)>,
+) -> Result<Json<papyrus_core::turns::DurableTurnState>, (StatusCode, Json<serde_json::Value>)> {
+    let turns = durable_turn_store(&state);
+    let now = crate::store::now_rfc3339();
+    let updated = turns
+        .request_stop(&id, &turn_id, &now)
+        .await
+        .map_err(durable_turn_error)?;
+    let ctx = state.identity_runtime();
+    if let Some(stop_wait) = ctx.turn_stops.stop(&id) {
+        stop_wait.await;
+    }
+    Ok(Json(updated.value))
+}
+
+/// REQ-PAP-443 / DET-PAP-462 (issue #1938): resolve a pending user decision.
+async fn submit_durable_turn_decision(
+    State(state): State<AppState>,
+    Path((id, turn_id)): Path<(String, String)>,
+    Json(req): Json<DurableTurnDecisionRequest>,
+) -> Result<Json<papyrus_core::turns::DurableTurnState>, (StatusCode, Json<serde_json::Value>)> {
+    let decision_id = req.decision_id.trim();
+    let choice = req.choice.trim();
+    if decision_id.is_empty() || choice.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "decision_id and choice must not be empty" })),
+        ));
+    }
+    let now = crate::store::now_rfc3339();
+    let resolution = papyrus_core::turns::DecisionResolution {
+        choice: choice.to_string(),
+        note: req.note,
+        recorded_at: now.clone(),
+    };
+    let turns = durable_turn_store(&state);
+    let updated = turns
+        .submit_decision(&id, &turn_id, decision_id, resolution, &now)
+        .await
+        .map_err(durable_turn_error)?;
+    Ok(Json(updated.value))
 }
 
 #[derive(Deserialize)]
@@ -484,6 +634,75 @@ async fn helper_events(
 
 fn ndjson_line(value: serde_json::Value) -> String {
     value.to_string() + "\n"
+}
+
+type NdjsonStream =
+    std::pin::Pin<Box<dyn futures::Stream<Item = Result<String, std::convert::Infallible>> + Send>>;
+
+fn ndjson_response(stream: NdjsonStream) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+struct LiveTurnDropGuard {
+    tracker: Arc<crate::conversation_live::LiveConversationTracker>,
+    identity: String,
+    document_id: String,
+    turn_id: String,
+    settled: bool,
+}
+
+impl Drop for LiveTurnDropGuard {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.tracker
+                .finish_if_active(&self.identity, &self.document_id, &self.turn_id, true);
+        }
+    }
+}
+
+fn track_turn_stream(
+    tracker: Arc<crate::conversation_live::LiveConversationTracker>,
+    identity: String,
+    document_id: String,
+    turn_id: String,
+    inner: NdjsonStream,
+) -> NdjsonStream {
+    use futures::StreamExt;
+    let stream = async_stream::stream! {
+        let mut guard = LiveTurnDropGuard {
+            tracker: tracker.clone(),
+            identity: identity.clone(),
+            document_id: document_id.clone(),
+            turn_id: turn_id.clone(),
+            settled: false,
+        };
+        let mut inner = inner;
+        while let Some(item) = inner.next().await {
+            let Ok(ref line) = item;
+            if let Ok(event) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                if matches!(
+                    event.get("type").and_then(|v| v.as_str()),
+                    Some("done" | "error" | "review_anchor_conflict")
+                ) {
+                    guard.settled = true;
+                }
+                tracker.apply_event(&identity, &document_id, &turn_id, &event);
+            }
+            yield item;
+        }
+        if !guard.settled {
+            guard.settled = true;
+            tracker.finish_if_active(&identity, &document_id, &turn_id, false);
+        }
+    };
+    Box::pin(stream)
 }
 
 // Keep content capability and immutable approval explicit at the worker boundary.
@@ -1281,6 +1500,17 @@ async fn run_compose(
             return;
         }
         ctx.document_search.schedule_upsert(document_id.clone());
+        if let Ok(saved) = ctx.store.read(&document_id) {
+            emit_document_event(
+                &state.identities,
+                &ctx,
+                &document_id,
+                "local",
+                crate::document_events::DocumentEventKind::DocumentChanged,
+                Some(&saved.body_html),
+                Some(saved.meta.modified),
+            );
+        }
     }
     let etag = ctx
         .store
@@ -1868,6 +2098,9 @@ struct ChatTurnRecorder {
     /// REQ-PAP-422 / DET-PAP-427: the turn's delivery plan, stored on the
     /// terminal turn whichever way the turn ends.
     delivery: Option<crate::authoring::delivery_plan::Shared>,
+    /// REQ-PAP-356 / DET-PAP-349 (issue #1933): structured library items
+    /// presented by this turn, persisted on the terminal turn.
+    library_items: Option<crate::store::LibraryPresentation>,
 }
 
 impl ChatTurnRecorder {
@@ -1896,11 +2129,16 @@ impl ChatTurnRecorder {
             retryable: false,
             terminal_timestamp: None,
             delivery: None,
+            library_items: None,
         })
     }
 
     fn set_delivery(&mut self, delivery: crate::authoring::delivery_plan::Shared) {
         self.delivery = Some(delivery);
+    }
+
+    fn set_library_items(&mut self, items: Option<crate::store::LibraryPresentation>) {
+        self.library_items = items;
     }
 
     fn mark_committed(&mut self) {
@@ -1944,6 +2182,7 @@ impl ChatTurnRecorder {
         }
         turn.changed = Some(self.committed);
         turn.retryable = self.retryable.then_some(true);
+        turn.library_items = self.library_items.clone();
         let timestamp = turn.timestamp.clone();
         if let Some(client) = &self.context_client {
             let accounted = context_maintenance_json(
@@ -2011,6 +2250,7 @@ impl Drop for ChatTurnRecorder {
 fn stale_turn_message(error: StoreError) -> String {
     match error {
         StoreError::VersionMismatch { .. } => "This document changed while this turn was running, so its changes were not saved. The document shown is the current one.".to_string(),
+        StoreError::LockedContent(reason) => reason,
         other => other.to_string(),
     }
 }
@@ -2186,6 +2426,17 @@ fn commit_review_scoped(
         }
     };
     ctx.document_search.schedule_upsert(doc.meta.id.clone());
+    if let Ok(saved) = ctx.store.read(&doc.meta.id) {
+        emit_document_event(
+            &state.identities,
+            ctx,
+            &doc.meta.id,
+            "local",
+            crate::document_events::DocumentEventKind::DocumentChanged,
+            Some(&saved.body_html),
+            Some(saved.meta.modified),
+        );
+    }
     if let Some(scope) = scope {
         ctx.reviews
             .mark_addressed_guarded(scope)
@@ -2363,6 +2614,26 @@ async fn chat_document(
     headers: HeaderMap,
     Json(req): Json<ChatDialogRequest>,
 ) -> Result<Response, ApiError> {
+    let (_turn_id, stream) = chat_document_stream(
+        state,
+        id,
+        headers,
+        req,
+        papyrus_companion::ConversationSendOrigin::Composer,
+        None,
+    )
+    .await?;
+    Ok(ndjson_response(stream))
+}
+
+async fn chat_document_stream(
+    state: AppState,
+    id: String,
+    headers: HeaderMap,
+    req: ChatDialogRequest,
+    origin: papyrus_companion::ConversationSendOrigin,
+    client_message_id: Option<String>,
+) -> Result<(String, NdjsonStream), ApiError> {
     let fallback_choice = if req.model_choice.is_none() {
         document_writing_choice(&state, &id)?
     } else {
@@ -2445,10 +2716,19 @@ async fn chat_document(
             llm.supports_tools(),
         );
     }
+    let live_turn_id = crate::model_uploads::new_turn_id();
+    state.identities.live_conversations.begin_turn(
+        &ctx.fingerprint,
+        &id,
+        &live_turn_id,
+        origin,
+        &req.message,
+        client_message_id.as_deref(),
+    );
     // Tool path (DD-008): tool-capable models edit via the toolset.
     if llm.supports_tools() {
-        return chat_with_tools(
-            state,
+        match chat_with_tools_stream(
+            state.clone(),
             ConversationContent::Document {
                 document: Box::new(doc),
                 token: turn_token,
@@ -2459,7 +2739,28 @@ async fn chat_document(
             history,
             recorder,
         )
-        .await;
+        .await
+        {
+            Ok(inner) => {
+                let tracked = track_turn_stream(
+                    state.identities.live_conversations.clone(),
+                    ctx.fingerprint.clone(),
+                    id,
+                    live_turn_id.clone(),
+                    inner,
+                );
+                return Ok((live_turn_id, tracked));
+            }
+            Err(error) => {
+                state.identities.live_conversations.finish_if_active(
+                    &ctx.fingerprint,
+                    &id,
+                    &live_turn_id,
+                    true,
+                );
+                return Err(error);
+            }
+        }
     }
 
     // Stateless turn (DD-013): current document + instruction, no history.
@@ -2497,11 +2798,23 @@ async fn chat_document(
         Ok(tokens) => tokens,
         Err(error) => {
             recorder.fail(&error.to_string())?;
+            state.identities.live_conversations.finish_if_active(
+                &ctx.fingerprint,
+                &id,
+                &live_turn_id,
+                true,
+            );
             return Err(ApiError::Llm(error));
         }
     };
-
+    let live_tracker = state.identities.live_conversations.clone();
+    let live_identity = ctx.fingerprint.clone();
+    let live_doc_id = id.clone();
+    let stream_state = state.clone();
+    let stream_doc = doc.clone();
     let stream = async_stream::stream! {
+        let state = stream_state;
+        let doc = stream_doc;
         use futures::StreamExt;
         // Flush the NDJSON response immediately. Native models load lazily and
         // a 20 GB checkpoint can otherwise leave Safari waiting for the first
@@ -2632,14 +2945,14 @@ async fn chat_document(
         }
     };
 
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        axum::body::Body::from_stream(stream),
-    )
-        .into_response())
+    let tracked = track_turn_stream(
+        live_tracker,
+        live_identity,
+        live_doc_id,
+        live_turn_id.clone(),
+        Box::pin(stream),
+    );
+    Ok((live_turn_id, tracked))
 }
 
 fn several_helpers_advertised(provider: &str) -> bool {
@@ -2854,8 +3167,20 @@ async fn chat_with_tools(
     req: ChatDialogRequest,
     prepared: crate::model_selection::resolve::PreparedChoice,
     history: Vec<ChatTurn>,
-    mut recorder: ChatTurnRecorder,
+    recorder: ChatTurnRecorder,
 ) -> Result<Response, ApiError> {
+    let stream = chat_with_tools_stream(state, content, req, prepared, history, recorder).await?;
+    Ok(ndjson_response(stream))
+}
+
+async fn chat_with_tools_stream(
+    state: AppState,
+    content: ConversationContent,
+    req: ChatDialogRequest,
+    prepared: crate::model_selection::resolve::PreparedChoice,
+    history: Vec<ChatTurn>,
+    mut recorder: ChatTurnRecorder,
+) -> Result<NdjsonStream, ApiError> {
     let llm = prepared.client;
     let loop_config = prepared.entry.tool_loop;
     let model_id = prepared.entry.id;
@@ -2990,8 +3315,16 @@ async fn chat_with_tools(
         prompt_suffix.push_str("\n\n");
         prompt_suffix.push_str(crate::authoring::prompt::PLAN_STEPS_RULE);
     }
+    let clone_lock_note = doc
+        .as_ref()
+        .is_some_and(|d| !d.meta.inherited_locks.is_empty())
+        .then_some("This document is a copy containing parts locked by its original author (`data-papyrus-locked`). Those locked parts cannot be edited, deleted, replaced, or unlocked, while all other parts remain editable.");
     if !local_opening {
         prompt_suffix.push_str(&source_prompt);
+        if let Some(note) = clone_lock_note {
+            prompt_suffix.push_str("\n\n");
+            prompt_suffix.push_str(note);
+        }
     }
     // Forced skill (REQ-PAP-042): a `/name` invocation loads the full skill now.
     let forced_skill = req
@@ -3015,6 +3348,15 @@ async fn chat_with_tools(
             req.message
         ),
         None => req.message.clone(),
+    };
+    let user_content = if local_opening {
+        if let Some(note) = clone_lock_note {
+            format!("{note}\n\n{user_content}")
+        } else {
+            user_content
+        }
+    } else {
+        user_content
     };
     if !delivery_eligible {
         specs.retain(|spec| spec.name != authoring::delivery_plan::TOOL);
@@ -3101,6 +3443,7 @@ async fn chat_with_tools(
     // arrives while it starts still finds it.
     let turn_stop = ctx.turn_stops.register(&document_id);
     let shield_available = state.models.privacy_shield_dir().is_some();
+    let acknowledge_shield_downgrade = req.acknowledge_shield_downgrade;
     let stream = async_stream::stream! {
         // First local, so it is dropped last: after every provider request
         // guard the turn holds, which is what a confirmed Stop waits for.
@@ -3120,6 +3463,37 @@ async fn chat_with_tools(
                     llm = crate::shield::ShieldClient::wrap(llm, session);
                 }
                 Ok(crate::shield::TurnShield::Off) => {}
+                Err(message) => {
+                    let visible = match recorder.fail(&message) {
+                        Ok(()) => message,
+                        Err(store_error) => store_error.to_string(),
+                    };
+                    yield Ok(ndjson_line(json!({"type": "error", "message": visible})));
+                    return;
+                }
+            }
+        } else {
+            match crate::shield::store::check_downgrade(
+                &routing_ctx.profile_dir,
+                &routing_document_id,
+                &provider,
+                false,
+                acknowledge_shield_downgrade,
+            ) {
+                Ok(None) => {}
+                Ok(Some(block)) => {
+                    let visible = match recorder.fail(&block.message) {
+                        Ok(()) => block.message,
+                        Err(store_error) => store_error.to_string(),
+                    };
+                    yield Ok(ndjson_line(json!({
+                        "type": "error",
+                        "code": "privacy_shield_downgrade_required",
+                        "choice": block.choice,
+                        "message": visible,
+                    })));
+                    return;
+                }
                 Err(message) => {
                     let visible = match recorder.fail(&message) {
                         Ok(()) => message,
@@ -3551,6 +3925,7 @@ async fn chat_with_tools(
                 body,
                 reply: format!("Step {} of {total} could not finish: {error} The finished steps are in the document.", step + 1),
                 write_attempted: false,
+                locked_refused: false,
                 watchdog_stopped: false,
                 changes,
                 usage: spent,
@@ -3613,7 +3988,7 @@ async fn chat_with_tools(
         };
         let Some(step) = next else {
             // A plan whose steps are all done already (nothing to carry out).
-            return Ok(authoring::ToolLoopResult { body, reply: String::new(), write_attempted: false, watchdog_stopped: false, changes: Default::default(), usage: spent, usage_calls: spent_calls, design: chosen_design, title: chosen_title, state_operations: chosen_states, interrupted: false, failed: None, failed_cause: None, failed_retryable: false });
+            return Ok(authoring::ToolLoopResult { body, reply: String::new(), write_attempted: false, locked_refused: false, watchdog_stopped: false, changes: Default::default(), usage: spent, usage_calls: spent_calls, design: chosen_design, title: chosen_title, state_operations: chosen_states, interrupted: false, failed: None, failed_cause: None, failed_retryable: false });
         };
         // DET-PAP-427 rule 5: a finished step that changed the document is
         // saved as its own version before the next step starts.
@@ -3634,6 +4009,15 @@ async fn chat_with_tools(
                         Ok(Ok(saved)) => {
                             let token = VersionToken::derive(&saved.meta, &saved.body_html);
                             ctx.document_search.schedule_upsert(document_id.clone());
+                            emit_document_event(
+                                &state.identities,
+                                &ctx,
+                                &document_id,
+                                "local",
+                                crate::document_events::DocumentEventKind::DocumentChanged,
+                                Some(&saved.body_html),
+                                Some(saved.meta.modified.clone()),
+                            );
                             body = saved.body_html.clone();
                             *step_saved.lock().expect("step save") = Some((saved.clone(), token.clone()));
                             saved_doc = Some(saved);
@@ -3883,9 +4267,14 @@ async fn chat_with_tools(
         // the model's reply.
         // Watchdog replies are already honest changed/unchanged verdicts; keep
         // their explanation instead of replacing it with the generic no-op text.
-        let honesty_fired = !changed && outcome.write_attempted && !outcome.watchdog_stopped;
+        let honesty_fired = !changed
+            && outcome.write_attempted
+            && !outcome.watchdog_stopped
+            && !outcome.locked_refused;
         let reply = if honesty_fired {
             authoring::UNAPPLIED_REPLY.to_string()
+        } else if !changed && outcome.locked_refused && outcome.reply.trim().is_empty() {
+            crate::reader_access::CLONE_LOCKED_REASON.to_string()
         } else {
             outcome.reply.clone()
         };
@@ -3945,6 +4334,8 @@ async fn chat_with_tools(
         // COUNTEREXAMPLE: the browser guesses durable usage from a provider
         // name and renders both the persisted and transient note.
         let usage_persisted = recorder.usage_persisted();
+        let presented_library_items = adapter.as_ref().and_then(|a| a.presented_library_items());
+        recorder.set_library_items(presented_library_items.clone());
         if !changed {
             // REQ-PAP-109: store the code beside the English text when the
             // condition is Papyrus's own, so the reload that follows this turn
@@ -3961,6 +4352,7 @@ async fn chat_with_tools(
             let mut done = json!({ "type": "done", "changed": false, "reply": reply, "notice": notice, "usage": usage, "usage_persisted": usage_persisted });
             // REQ-PAP-422: steps saved earlier in the turn changed the document.
             if delivery_saved { done["changed"] = json!(true); }
+            if let Some(items) = &presented_library_items { done["library_items"] = json!(items); }
             yield Ok(ndjson_line(done));
             return;
         }
@@ -3978,6 +4370,15 @@ async fn chat_with_tools(
                 let etag=VersionToken::derive(&saved.meta,&saved.body_html).encode();
                 ctx.document_search.schedule_upsert(document_id.clone());state.helpers.sync_body(&document_id,&saved.body_html);
                 crate::provider_runtime::document_changed(state.provider_host(),ctx.clone(),&document_id,&saved.body_html);
+                emit_document_event(
+                    &state.identities,
+                    &ctx,
+                    &document_id,
+                    "local",
+                    crate::document_events::DocumentEventKind::DocumentChanged,
+                    Some(&saved.body_html),
+                    Some(saved.meta.modified.clone()),
+                );
                 Ok(ConversationCommit::Committed(json!({"meta":meta,"etag":etag})))
             })
         } else if (outcome.title.is_some() || !outcome.state_operations.is_empty()) && outcome.body == original_body && outcome.design.is_none() {
@@ -4006,6 +4407,17 @@ async fn chat_with_tools(
                 match (renamed, commit) {
                     (Ok((meta, etag)), ConversationCommit::Committed(mut result)) => {
                         ctx.document_search.schedule_upsert(document_id.clone());
+                        if let Ok(saved) = ctx.store.read(&document_id) {
+                            emit_document_event(
+                                &state.identities,
+                                &ctx,
+                                &document_id,
+                                "local",
+                                crate::document_events::DocumentEventKind::DocumentChanged,
+                                Some(&saved.body_html),
+                                Some(meta.modified.clone()),
+                            );
+                        }
                         result["meta"] = json!(meta);
                         if result.get("etag").is_some() { result["etag"] = json!(etag); }
                         Ok(ConversationCommit::Committed(result))
@@ -4038,6 +4450,15 @@ async fn chat_with_tools(
                     Ok((meta, etag, body)) => {
                         ctx.document_search.schedule_upsert(document_id.clone());
                         crate::provider_runtime::document_changed(state.provider_host(), ctx.clone(), &document_id, &body);
+                        emit_document_event(
+                            &state.identities,
+                            &ctx,
+                            &document_id,
+                            "local",
+                            crate::document_events::DocumentEventKind::StateChanged,
+                            Some(&body),
+                            Some(meta.modified.clone()),
+                        );
                         result["meta"] = json!(meta);
                         if result.get("etag").is_some() { result["etag"] = json!(etag); }
                     }
@@ -4084,6 +4505,7 @@ async fn chat_with_tools(
                         "state_refused": state_refused,
                     });
                 if let Some(fields) = content_result.as_object() { for (key, value) in fields { event[key] = value.clone(); } }
+                if let Some(items) = &presented_library_items { event["library_items"] = json!(items); }
                 yield Ok(ndjson_line(event));
             }
             Ok(ConversationCommit::Conflict(proposal)) => {
@@ -4111,14 +4533,300 @@ async fn chat_with_tools(
         }
     };
 
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        axum::body::Body::from_stream(stream),
-    )
-        .into_response())
+    Ok(Box::pin(stream))
+}
+
+struct AppCompanionAuthoringHost {
+    state: AppState,
+}
+
+#[async_trait::async_trait]
+impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringHost {
+    async fn send(
+        &self,
+        request: papyrus_companion::ConversationSendRequest,
+    ) -> Result<papyrus_companion::Response, papyrus_companion::Error> {
+        let doc_ref = papyrus_companion::DocumentRef {
+            identity: request.identity.clone(),
+            source: request.source.clone(),
+            document_id: request.document_id.clone(),
+        };
+        let refuse = |reason: &str, detail: &str| {
+            papyrus_companion::Response::ConversationSent {
+                document: doc_ref.clone(),
+                accepted: false,
+                turn_id: None,
+                client_message_id: request.client_message_id.clone(),
+                reason: Some(reason.to_string()),
+                detail: Some(detail.to_string()),
+            }
+        };
+        if let Some(turn_id) = self
+            .state
+            .identities
+            .live_conversations
+            .lookup_recent_admission(
+                &request.identity,
+                &request.document_id,
+                &request.client_message_id,
+            )
+        {
+            return Ok(papyrus_companion::Response::ConversationSent {
+                document: doc_ref,
+                accepted: true,
+                turn_id: Some(turn_id),
+                client_message_id: request.client_message_id,
+                reason: None,
+                detail: None,
+            });
+        }
+        match request.source {
+            papyrus_companion::Source::Inbox => {
+                return Ok(refuse(
+                    "received-document",
+                    "Received documents in your Inbox cannot be changed by a conversation.",
+                ));
+            }
+            papyrus_companion::Source::Publication => {
+                return Ok(refuse(
+                    "not-writable",
+                    "Signed versions are read-only and cannot continue conversations.",
+                ));
+            }
+            papyrus_companion::Source::Local => {}
+        }
+        let owner = match self
+            .state
+            .identities
+            .companion_document_owner(&request.identity, &request.document_id)
+            .await
+        {
+            Ok(Some(owner)) => owner,
+            Ok(None) => {
+                return Ok(refuse(
+                    "not-writable",
+                    "Retired identities cannot continue conversations.",
+                ));
+            }
+            Err(_) => {
+                return Ok(refuse(
+                    "not-found",
+                    "This document is no longer in your library.",
+                ));
+            }
+        };
+        let doc = match owner.runtime.store.read(&request.document_id) {
+            Ok(doc) => doc,
+            Err(_) => {
+                return Ok(refuse(
+                    "not-found",
+                    "This document is no longer in your library.",
+                ));
+            }
+        };
+        if doc.meta.immutable {
+            return Ok(refuse(
+                "received-document",
+                "Signed received documents cannot be changed by a conversation.",
+            ));
+        }
+        if owner.runtime.turn_stops.is_live(&request.document_id)
+            || self.state.helpers.has_active(&request.document_id)
+            || self
+                .state
+                .identities
+                .live_conversations
+                .is_active(&request.identity, &request.document_id)
+        {
+            return Ok(refuse(
+                "chat-busy",
+                "Another turn is already running for this document.",
+            ));
+        }
+        let mut bound_state = self.state.clone();
+        bound_state.document_owner = Some(owner.clone());
+        bound_state.designs = owner
+            .runtime
+            .style_workspaces
+            .published_catalogue_snapshot(&self.state.designs)
+            .map_err(|_| papyrus_companion::Error("Cannot load document designs"))?;
+
+        // Check REQ-PAP-285 model readiness before admitting or appending history.
+        let choice = match document_writing_choice(&bound_state, &request.document_id) {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                return Ok(refuse(
+                    "no-model",
+                    "No model is chosen on the computer; choose a model there first.",
+                ));
+            }
+            Err(_) => {
+                return Ok(refuse(
+                    "no-model",
+                    "Could not read the document's model selection on the computer.",
+                ));
+            }
+        };
+        bound_state
+            .models
+            .ensure_catalogue(Some(&choice.model.to_string()))
+            .await;
+        if let Err(refusal) = crate::model_selection::resolve::prepare_choice(
+            &bound_state.models,
+            crate::model_selection::Function::Writing,
+            &choice,
+        ) {
+            return Ok(refuse("no-model", &refusal.reason));
+        }
+
+        let chat_req = ChatDialogRequest {
+            message: request.text.clone(),
+            comment_target: None,
+            review_action: None,
+            parallel_replacement: None,
+            model_choice: None,
+            skill: None,
+            native_website_browser: None,
+            native_document_screenshot: None,
+            replaces_failure: None,
+            continue_plan: false,
+            several_helpers: None,
+            acknowledge_shield_downgrade: false,
+        };
+        match chat_document_stream(
+            bound_state,
+            request.document_id.clone(),
+            HeaderMap::new(),
+            chat_req,
+            request.origin,
+            Some(request.client_message_id.clone()),
+        )
+        .await
+        {
+            Ok((turn_id, mut stream)) => {
+                tokio::spawn(async move {
+                    use futures::StreamExt;
+                    while stream.next().await.is_some() {}
+                });
+                Ok(papyrus_companion::Response::ConversationSent {
+                    document: doc_ref,
+                    accepted: true,
+                    turn_id: Some(turn_id),
+                    client_message_id: request.client_message_id,
+                    reason: None,
+                    detail: None,
+                })
+            }
+            Err(ApiError::ModelUnavailable { reason, .. }) => Ok(refuse("no-model", &reason)),
+            Err(ApiError::Store(StoreError::Immutable(_))) => Ok(refuse(
+                "received-document",
+                "Signed received documents cannot be changed by a conversation.",
+            )),
+            Err(ApiError::Llm(err)) => Ok(refuse("not-sent", &err.to_string())),
+            Err(ApiError::BadRequest(msg)) => Ok(refuse("not-sent", &msg)),
+            Err(ApiError::Store(err)) => Ok(refuse("not-sent", &err.to_string())),
+            Err(_) => Ok(refuse("not-sent", "Could not start the conversation turn.")),
+        }
+    }
+
+    async fn stop(
+        &self,
+        request: papyrus_companion::ConversationStopRequest,
+    ) -> Result<papyrus_companion::Response, papyrus_companion::Error> {
+        let doc_ref = papyrus_companion::DocumentRef {
+            identity: request.identity.clone(),
+            source: request.source.clone(),
+            document_id: request.document_id.clone(),
+        };
+        let owner = match self
+            .state
+            .identities
+            .companion_document_owner(&request.identity, &request.document_id)
+            .await
+        {
+            Ok(Some(owner)) => owner,
+            _ => {
+                return Ok(papyrus_companion::Response::ConversationStopped {
+                    document: doc_ref,
+                    stopped: false,
+                });
+            }
+        };
+        if let Ok(doc) = owner.runtime.store.read(&request.document_id) {
+            self.state
+                .helpers
+                .stop_active(&request.document_id, &doc.body_html);
+        }
+        let stopped = match owner.runtime.turn_stops.stop(&request.document_id) {
+            Some(finished) => {
+                finished.await;
+                true
+            }
+            None => false,
+        };
+        Ok(papyrus_companion::Response::ConversationStopped {
+            document: doc_ref,
+            stopped,
+        })
+    }
+
+    async fn model_status(
+        &self,
+        identity: &str,
+        document_id: &str,
+    ) -> (bool, Option<String>, Option<String>) {
+        let Ok(Some(owner)) = self
+            .state
+            .identities
+            .companion_document_owner(identity, document_id)
+            .await
+        else {
+            return (
+                false,
+                None,
+                Some("Document or identity is unavailable.".to_string()),
+            );
+        };
+        let mut bound_state = self.state.clone();
+        bound_state.document_owner = Some(owner);
+        let choice = match document_writing_choice(&bound_state, document_id) {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                return (
+                    false,
+                    None,
+                    Some("No model is chosen on the computer; choose a model there first.".into()),
+                );
+            }
+            Err(_) => {
+                return (
+                    false,
+                    None,
+                    Some("Could not read the document's model selection.".into()),
+                );
+            }
+        };
+        bound_state
+            .models
+            .ensure_catalogue(Some(&choice.model.to_string()))
+            .await;
+        match crate::model_selection::resolve::prepare_choice(
+            &bound_state.models,
+            crate::model_selection::Function::Writing,
+            &choice,
+        ) {
+            Ok(prepared) => (true, Some(prepared.entry.label), None),
+            Err(refusal) => (false, None, Some(refusal.reason)),
+        }
+    }
+}
+
+pub fn register_companion_authoring_host(state: &AppState) {
+    state.identities.set_companion_authoring(Arc::new(
+        AppCompanionAuthoringHost {
+            state: state.clone(),
+        },
+    ));
 }
 
 fn preflight_usage_json(usage: &crate::llm::TokenUsage) -> serde_json::Value {

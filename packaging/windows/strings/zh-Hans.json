@@ -1,6 +1,7 @@
 {
   "menu.file": "文件(&F)",
   "menu.print": "打印(&P)…",
+  "menu.checkForUpdates": "检查更新(&U)…",
   "menu.exit": "退出(&X)",
   "menu.edit": "编辑(&E)",
   "menu.cut": "剪切(&T)",
@@ -16,5 +17,10 @@
   "recovery.appDataUnavailable": "本地应用程序数据文件夹不可用。",
   "recovery.webView2InitFailed": "无法启动 WebView2。",
   "recovery.webView2ControllerFailed": "无法准备 Papyrus 窗口。",
-  "recovery.serverNotStarted": "无法启动 PapyrusServer.exe。"
+  "recovery.serverNotStarted": "无法启动 PapyrusServer.exe。",
+  "recovery.checkForUpdates": "检查更新",
+  "update.title": "有可用更新",
+  "update.body": "Papyrus 有新版本可用。打开应用安装程序以安装已签名的更新。",
+  "update.install": "安装更新",
+  "update.later": "稍后"
 }

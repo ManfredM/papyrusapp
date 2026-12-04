@@ -3389,6 +3389,10 @@ fn excluded_entry(relative: &Path) -> bool {
     if name.starts_with(".papyrus") || name.ends_with(".tmp") || name == ".runtime-session.json" {
         return true;
     }
+    let normalized = parts.join("/");
+    if crate::platform::vault_excluded_setting(&normalized) {
+        return true;
+    }
     matches!(relative.components().next(), Some(Component::Normal(value)) if matches!(value.to_str(), Some("cache" | "models" | "logs" | "tmp")))
 }
 
@@ -7240,5 +7244,46 @@ else: shutil.copyfile(source,destination)
         }
 
         std::env::remove_var("PAPYRUS_PROTECTED_LIBRARY_PACKAGE");
+    }
+
+    #[test]
+    fn ut_pap_1147_vault_exclusion_and_shield_preservation() {
+        // CONFORMANCE: REQ-PAP-445 / UT-PAP-1147
+        // COUNTEREXAMPLE: excluded_entry allows device-local model/source/speech
+        // settings into a Vault snapshot or excludes desktop Privacy Shield
+        // metadata from Vault sync.
+        for excluded_rel in [
+            "selection.json",
+            ".local-model-selection.json",
+            "sources.json",
+            "source-access.json",
+            "source-symlink-consents.json",
+            "speech-downloads.json",
+            "identities/profiles/fp-1/selection.json",
+            "identities/profiles/fp-1/sources.json",
+            "identities/profiles/fp-1/speech-downloads/en-us.bin",
+            "models/local.gguf",
+        ] {
+            assert!(
+                excluded_entry(Path::new(excluded_rel)),
+                "device-local path must be excluded from Vault: {excluded_rel}"
+            );
+        }
+
+        for included_rel in [
+            "documents/doc-1/meta.json",
+            "documents/doc-1/content.html",
+            "privacy-shield/choices.json",
+            "privacy-shield/tables/default.json",
+            "identities/profiles/fp-1/privacy-shield/choices.json",
+            "tools.json",
+            "ui-preferences.json",
+            "profile.json",
+        ] {
+            assert!(
+                !excluded_entry(Path::new(included_rel)),
+                "portable and Privacy Shield metadata must stay included in Vault: {included_rel}"
+            );
+        }
     }
 }

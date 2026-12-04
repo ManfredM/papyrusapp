@@ -16,10 +16,13 @@ pub(crate) mod prompt;
 mod script_bridge;
 mod tool_loop;
 pub(crate) mod turn;
+#[cfg(test)]
+use model_tools::run_cut_and_paste;
 use model_tools::{
     arg_str, await_symlink_consent, file_read_range, normalize_handle, outline_part,
-    run_apply_design, run_cut_and_paste, run_generate_illustration, run_insert_image,
-    run_insert_image_from_url, run_rename_document, run_set_document_state, search_request,
+    run_apply_design, run_cut_and_paste_guarded, run_generate_illustration_guarded,
+    run_insert_image, run_insert_image_from_url_guarded, run_rename_document,
+    run_set_document_state, search_request,
 };
 pub use model_tools::{
     compose_tool_specs, cut_and_paste_tool_spec, generate_illustration_tool_spec,

@@ -1,6 +1,7 @@
 {
   "menu.file": "ファイル(&F)",
   "menu.print": "印刷(&P)…",
+  "menu.checkForUpdates": "アップデートを確認(&U)…",
   "menu.exit": "終了(&X)",
   "menu.edit": "編集(&E)",
   "menu.cut": "切り取り(&T)",
@@ -16,5 +17,10 @@
   "recovery.appDataUnavailable": "ローカルのアプリケーション データ フォルダーを利用できません。",
   "recovery.webView2InitFailed": "WebView2 を起動できませんでした。",
   "recovery.webView2ControllerFailed": "Papyrus のウィンドウを準備できませんでした。",
-  "recovery.serverNotStarted": "PapyrusServer.exe を起動できませんでした。"
+  "recovery.serverNotStarted": "PapyrusServer.exe を起動できませんでした。",
+  "recovery.checkForUpdates": "アップデートを確認",
+  "update.title": "アップデートがあります",
+  "update.body": "Papyrus の新しいバージョンがあります。アプリ インストーラーを開いて署名済みのアップデートをインストールしてください。",
+  "update.install": "アップデートをインストール",
+  "update.later": "後で"
 }

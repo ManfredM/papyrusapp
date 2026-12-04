@@ -4,6 +4,7 @@
   <MainPackage Name="ManfredM.Papyrus" Publisher="@PUBLISHER@" Version="@VERSION@"
     ProcessorArchitecture="x64" Uri="@MSIX_URI@" />
   <UpdateSettings>
-    <OnLaunch HoursBetweenUpdateChecks="12" ShowPrompt="true" UpdateBlocksActivation="false" />
+    <OnLaunch HoursBetweenUpdateChecks="1" ShowPrompt="true" UpdateBlocksActivation="false" />
+    <AutomaticBackgroundTask />
   </UpdateSettings>
 </AppInstaller>

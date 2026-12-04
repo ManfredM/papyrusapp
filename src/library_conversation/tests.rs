@@ -2119,15 +2119,15 @@ async fn ut_pap_976_open_and_read_reach_the_whole_library() {
     );
     drop(session);
     let open = |key: &str, id: &str, handoff: Value| json!({"operation_key":key,"identity_ref":runtime.fingerprint,"document_id":id,"expected_revision":revision(id),"handoff":handoff});
-    // X cannot be a hand-over source; an archived target, an unknown target
-    // and a foreign identity refuse before the author is asked.
+    // An archived source, an archived target, an unknown target and a foreign
+    // identity refuse before the author is asked.
     for (key, args) in [
         (
-            "x-source",
+            "archived-source",
             open(
-                "x-source",
+                "archived-source",
                 &a.id,
-                json!({"request":"x","source_document_ids":[x.id],"source_folder_ids":[]}),
+                json!({"request":"x","source_document_ids":[old.id],"source_folder_ids":[]}),
             ),
         ),
         (
@@ -2155,6 +2155,31 @@ async fn ut_pap_976_open_and_read_reach_the_whole_library() {
     }
     assert!(source_paths(&runtime, &a.id).is_empty());
     assert!(source_paths(&runtime, &old.id).is_empty());
+    // A cross-folder non-archived document X in the bound identity IS admitted
+    // as a hand-over source for A.
+    let session = begin();
+    let (cross_source, asked) = decided_open(
+        &store,
+        &view,
+        &session,
+        open(
+            "x-source-to-a",
+            &a.id,
+            json!({"request":"Use X","source_document_ids":[x.id],"source_folder_ids":[]}),
+        ),
+        true,
+    )
+    .await;
+    assert!(asked);
+    assert_eq!(cross_source["status"], "applied", "{cross_source}");
+    assert_eq!(
+        source_paths(&runtime, &a.id),
+        vec![(
+            "document".to_string(),
+            format!("document://library/{}", x.id)
+        )]
+    );
+    drop(session);
     let session = begin();
     let (archived, _) = decided_open(
         &store,
@@ -2219,4 +2244,624 @@ async fn ut_pap_976_open_and_read_reach_the_whole_library() {
             format!("document://library/{}", a.id)
         )]
     );
+}
+
+#[tokio::test]
+async fn ut_pap_1133_present_library_items_resolves_validates_emits_and_persists() {
+    // CONFORMANCE: REQ-PAP-356 / UT-PAP-1133
+    // COUNTEREXAMPLE: an unknown or foreign ID emits a library_items event, a
+    // read-only helper presents items, a duplicate entry is emitted twice, or
+    // raw IDs are permitted in guidance.
+    let (_dir, state) = environment().await;
+    let runtime = state.identities.current();
+    let store = runtime.library_conversation.clone();
+    let respiratory = runtime.folders.create(None, "Respiratory").unwrap();
+    let copd_a = runtime
+        .folders
+        .create(Some(&respiratory.id), "Exacerbated COPD")
+        .unwrap();
+    let prevention = runtime.folders.create(None, "Prevention").unwrap();
+    let copd_b = runtime
+        .folders
+        .create(Some(&prevention.id), "Exacerbated COPD")
+        .unwrap();
+
+    let doc_a = runtime.store.create("63/m with COPD", "plain", "").unwrap();
+    runtime.folders.assign(&doc_a.id, Some(&copd_a.id)).unwrap();
+    let doc_b = runtime
+        .store
+        .create("72/m with COPD and lactic acidosis", "plain", "")
+        .unwrap();
+    runtime.folders.assign(&doc_b.id, Some(&copd_b.id)).unwrap();
+    let archived_doc = runtime
+        .store
+        .create("Archived COPD note", "plain", "")
+        .unwrap();
+    runtime
+        .store
+        .set_archived(&archived_doc.id, true, None)
+        .unwrap();
+
+    let mut view = store.open().unwrap();
+    view = store
+        .bind(
+            &view.id,
+            view.binding_generation,
+            Some(respiratory.id.clone()),
+            String::new(),
+            vec![],
+            &runtime,
+        )
+        .unwrap();
+    let session = store
+        .begin(state.clone(), &view.id, view.binding_generation)
+        .unwrap();
+
+    // present_library_items is read-only and exposed only to writable sessions.
+    assert!(!session.domain().is_write("present_library_items"));
+    assert!(session.domain().handles("present_library_items"));
+    assert!(session
+        .tools()
+        .iter()
+        .any(|tool| tool.name == "present_library_items"));
+    let helper = session.helper_snapshot();
+    assert!(!helper
+        .tools()
+        .iter()
+        .any(|tool| tool.name == "present_library_items"));
+    let (helper_text, helper_failed) = helper
+        .domain()
+        .dispatch(&ToolCall {
+            id: "call".into(),
+            name: "present_library_items".into(),
+            arguments: json!({"items":[{"kind":"document","id":doc_a.id}]}),
+            meta: None,
+        })
+        .await
+        .unwrap();
+    assert!(helper_failed);
+    let helper_refused: Value = serde_json::from_str(&helper_text).unwrap();
+    assert_eq!(
+        helper_refused["error"],
+        "invalid document state: Helpers cannot present library items"
+    );
+
+    // Valid call across folders + duplicate collapsing + authoritative metadata resolution.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    session.attach_events(tx);
+    let presented = call(
+        &session,
+        "present_library_items",
+        json!({
+            "heading": "  COPD   matches\nin library  ",
+            "show_in_library": true,
+            "items": [
+                {"kind": "document", "id": doc_a.id, "note": "  Primary \n case  "},
+                {"kind": "document", "id": doc_b.id},
+                {"kind": "document", "id": doc_a.id, "note": "duplicate ignored"},
+                {"kind": "folder", "id": copd_a.id},
+                {"kind": "folder", "id": copd_b.id},
+                {"kind": "folder", "id": prevention.id},
+                {"kind": "document", "id": archived_doc.id}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(presented["status"], "presented", "{presented}");
+    assert_eq!(presented["count"], 6);
+    assert_eq!(presented["heading"], "COPD matches in library");
+    assert_eq!(presented["show_in_library"], true);
+    assert_eq!(
+        presented["items"][0],
+        json!({
+            "kind": "document",
+            "id": doc_a.id,
+            "title": "63/m with COPD",
+            "path": "Respiratory / Exacerbated COPD",
+            "note": "Primary case",
+            "archived": false,
+            "immutable": false
+        })
+    );
+    assert_eq!(
+        presented["items"][1],
+        json!({
+            "kind": "document",
+            "id": doc_b.id,
+            "title": "72/m with COPD and lactic acidosis",
+            "path": "Prevention / Exacerbated COPD",
+            "archived": false,
+            "immutable": false
+        })
+    );
+    assert_eq!(
+        presented["items"][2],
+        json!({
+            "kind": "folder",
+            "id": copd_a.id,
+            "title": "Exacerbated COPD",
+            "path": "Respiratory",
+            "archived": false,
+            "immutable": false
+        })
+    );
+    assert_eq!(
+        presented["items"][3],
+        json!({
+            "kind": "folder",
+            "id": copd_b.id,
+            "title": "Exacerbated COPD",
+            "path": "Prevention",
+            "archived": false,
+            "immutable": false
+        })
+    );
+    assert_eq!(
+        presented["items"][4],
+        json!({
+            "kind": "folder",
+            "id": prevention.id,
+            "title": "Prevention",
+            "archived": false,
+            "immutable": false
+        })
+    );
+    assert_eq!(presented["items"][5]["archived"], true);
+
+    let event = rx.recv().await.unwrap();
+    assert_eq!(event["type"], "library_items");
+    assert_eq!(event["workspace_id"], view.id);
+    assert_eq!(event["binding_generation"], view.binding_generation);
+    assert_eq!(event["presentation"]["items"].as_array().unwrap().len(), 6);
+    assert_eq!(session.presented_library_items().unwrap().items.len(), 6);
+
+    // Invalid inputs refuse cleanly without emitting events or overwriting state.
+    let invalid_cases = vec![
+        json!({"items": []}),
+        json!({"items": [{"kind": "document", "id": "nope-missing"}]}),
+        json!({"items": [{"kind": "folder", "id": "fld-missing"}]}),
+        json!({"items": [{"kind": "document", "id": doc_a.id}], "extra": 1}),
+        json!({"items": [{"kind": "document", "id": doc_a.id, "title": "Spoofed"}]}),
+        json!({"items": [{"kind": "document", "id": doc_a.id}], "heading": "   "}),
+        json!({"items": [{"kind": "document", "id": doc_a.id}], "heading": "h".repeat(161)}),
+        json!({"items": [{"kind": "document", "id": doc_a.id, "note": "n".repeat(241)}]}),
+        json!({"items": (0..51).map(|_| json!({"kind": "document", "id": doc_a.id})).collect::<Vec<_>>()}),
+    ];
+    for args in invalid_cases {
+        let refused = call(&session, "present_library_items", args.clone()).await;
+        assert!(
+            refused.get("error").is_some(),
+            "expected refusal for {args}: {refused}"
+        );
+        assert!(rx.try_recv().is_err(), "refusal must emit no event");
+    }
+    // Prior valid presentation remains intact after refusals.
+    assert_eq!(session.presented_library_items().unwrap().items.len(), 6);
+
+    // Second valid call replaces the stored presentation.
+    let updated = call(
+        &session,
+        "present_library_items",
+        json!({"show_in_library": false, "items": [{"kind": "folder", "id": copd_a.id}]}),
+    )
+    .await;
+    assert_eq!(updated["count"], 1);
+    assert_eq!(updated["show_in_library"], false);
+    assert_eq!(session.presented_library_items().unwrap().items.len(), 1);
+    let _ = rx.recv().await.unwrap();
+
+    // Refused after an admitted Open in the same turn.
+    let rev_a = runtime.store.version_token(&doc_a.id).unwrap().encode();
+    let (opened, asked) = decided_open(
+        &store,
+        &view,
+        &session,
+        json!({"operation_key":"open-before-present","identity_ref":runtime.fingerprint,"document_id":doc_a.id,"expected_revision":rev_a}),
+        true,
+    )
+    .await;
+    assert!(asked && opened["status"] == "applied");
+    let after_open = call(
+        &session,
+        "present_library_items",
+        json!({"items": [{"kind": "document", "id": doc_b.id}]}),
+    )
+    .await;
+    assert_eq!(
+        after_open["error"],
+        "invalid document state: The library turn already opened a document"
+    );
+
+    // Prompt & tool copy hygiene.
+    let instructions = session.instructions();
+    assert!(instructions.contains("present_library_items"));
+    assert!(instructions.contains("never print raw internal document IDs"));
+    let search_specs = crate::authoring::model_tools::library::LibraryTurn::new(
+        state.identities.clone(),
+        runtime.clone(),
+    )
+    .specs();
+    for spec in search_specs {
+        assert!(
+            spec.description
+                .contains("never raw internal IDs or identity hashes"),
+            "{}: {}",
+            spec.name,
+            spec.description
+        );
+    }
+}
+
+#[tokio::test]
+async fn ut_pap_1149_handoff_sources_reach_all_folders_of_bound_identity() {
+    // CONFORMANCE: REQ-PAP-356 / UT-PAP-1149
+    // COUNTEREXAMPLE: a cross-folder source document X in the active identity is
+    // refused as "Document is outside the captured library scope", attaches with
+    // in_context: false, or a self/archived/malformed/foreign-identity source
+    // asks for navigation or attaches to the target.
+    let (_dir, state) = environment().await;
+    let first_fp = state.identities.current().fingerprint.clone();
+    let foreign_fp = state
+        .identities
+        .create("Foreign")
+        .await
+        .unwrap()
+        .fingerprint;
+    state.identities.select(&foreign_fp).await.unwrap();
+    let foreign_doc = state
+        .identities
+        .current()
+        .store
+        .create("Foreign COPD", "plain", "")
+        .unwrap();
+    state.identities.select(&first_fp).await.unwrap();
+
+    let runtime = state.identities.current();
+    let folder_f = runtime.folders.create(None, "Inbox").unwrap();
+    let folder_g = runtime.folders.create(None, "Pulmonology").unwrap();
+
+    let target = runtime.store.create("COPD Summary", "plain", "").unwrap();
+    runtime
+        .folders
+        .assign(&target.id, Some(&folder_f.id))
+        .unwrap();
+    let source_x = runtime
+        .store
+        .create("COPD Case X", "plain", "<p>Body X</p>")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&source_x.id, Some(&folder_g.id))
+        .unwrap();
+    let archived_y = runtime
+        .store
+        .create("Archived COPD Y", "plain", "")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&archived_y.id, Some(&folder_g.id))
+        .unwrap();
+    runtime
+        .store
+        .set_archived(&archived_y.id, true, None)
+        .unwrap();
+
+    let store = runtime.library_conversation.clone();
+    let mut view = store.open().unwrap();
+    view = store
+        .bind(
+            &view.id,
+            view.binding_generation,
+            Some(folder_f.id.clone()),
+            String::new(),
+            vec![],
+            &runtime,
+        )
+        .unwrap();
+
+    let revision = |id: &str| runtime.store.version_token(id).unwrap().encode();
+    let open_args = |key: &str, docs: Value, folders: Value| {
+        json!({
+            "operation_key": key,
+            "identity_ref": runtime.fingerprint,
+            "document_id": target.id,
+            "expected_revision": revision(&target.id),
+            "handoff": {
+                "request": "Summarize COPD case",
+                "source_document_ids": docs,
+                "source_folder_ids": folders,
+            }
+        })
+    };
+
+    // Self, archived cross-folder, malformed/unknown, and foreign-identity sources
+    // all refuse BEFORE asking the author to navigate, attaching nothing.
+    for (key, docs) in [
+        ("self", json!([target.id])),
+        ("archived-cross-folder", json!([archived_y.id])),
+        ("unknown", json!(["nope-123"])),
+        ("malformed", json!(["../bad"])),
+        ("foreign-identity", json!([foreign_doc.id])),
+    ] {
+        let session = store
+            .begin(state.clone(), &view.id, view.binding_generation)
+            .unwrap();
+        let (refused, asked) = decided_open(
+            &store,
+            &view,
+            &session,
+            open_args(key, docs, json!([])),
+            true,
+        )
+        .await;
+        assert_eq!(refused["status"], "refused", "{key}: {refused}");
+        assert!(!asked, "{key}: author was asked before refusal");
+        assert!(source_paths(&runtime, &target.id).is_empty(), "{key}");
+        drop(session);
+    }
+
+    // Cross-folder non-archived document X + folder G in the active identity are
+    // admitted and attached as active context sources (`in_context: true`).
+    let session = store
+        .begin(state.clone(), &view.id, view.binding_generation)
+        .unwrap();
+    let (opened, asked) = decided_open(
+        &store,
+        &view,
+        &session,
+        open_args(
+            "cross-folder-source",
+            json!([source_x.id]),
+            json!([folder_g.id]),
+        ),
+        true,
+    )
+    .await;
+    assert!(asked);
+    assert_eq!(opened["status"], "applied", "{opened}");
+    assert_eq!(
+        opened["destination"]["handoff"]["request"],
+        json!("Summarize COPD case")
+    );
+    let list = runtime.sources.list(&target.id).unwrap();
+    let doc_source = list
+        .sources
+        .iter()
+        .find(|s| s.path == format!("document://library/{}", source_x.id))
+        .expect("cross-folder document source attached");
+    assert!(doc_source.in_context);
+    let folder_source = list
+        .sources
+        .iter()
+        .find(|s| s.path == format!("folder://library/{}", folder_g.id))
+        .expect("cross-folder folder source attached");
+    assert!(folder_source.in_context);
+
+    let instructions = session.instructions();
+    assert!(instructions.contains("handoff.source_document_ids/source_folder_ids"));
+    assert!(instructions.contains("in any folder of this library"));
+    assert!(instructions.contains("cannot be opened or attached"));
+    assert!(instructions.contains("papyrus:doc/<document_id>"));
+    assert!(instructions.contains("papyrus:folder/<folder_id>"));
+    let open_spec = session
+        .tools()
+        .into_iter()
+        .find(|t| t.name == "open_library_document")
+        .expect("open_library_document tool");
+    let handoff_desc = open_spec.parameters["properties"]["handoff"]["description"]
+        .as_str()
+        .unwrap_or("");
+    assert!(handoff_desc.contains("non-archived library documents (in any folder of this library)"));
+}
+
+#[tokio::test]
+async fn ut_pap_1151_cross_folder_selected_working_set_binds_inspects_and_mutates() {
+    // CONFORMANCE: REQ-PAP-356 / UT-PAP-1151
+    // COUNTEREXAMPLE: bind refuses a valid document from another folder of the
+    // same identity, inspect_library returns unselected documents in the bound
+    // folder when selected_ids is non-empty, an unselected document in the
+    // bound folder mutates, or a cross-folder selected document cannot be moved.
+    let (_dir, state) = environment().await;
+    let first_fp = state.identities.current().fingerprint.clone();
+    let foreign_fp = state
+        .identities
+        .create("Foreign")
+        .await
+        .unwrap()
+        .fingerprint;
+    state.identities.select(&foreign_fp).await.unwrap();
+    let foreign_doc = state
+        .identities
+        .current()
+        .store
+        .create("Foreign Note", "plain", "")
+        .unwrap();
+    state.identities.select(&first_fp).await.unwrap();
+
+    let runtime = state.identities.current();
+    let folder_f = runtime.folders.create(None, "Inbox").unwrap();
+    let folder_g1 = runtime.folders.create(None, "Respiratory").unwrap();
+    let folder_g2 = runtime.folders.create(None, "Prevention").unwrap();
+    let folder_dest = runtime.folders.create(None, "Archive Box").unwrap();
+
+    let unselected_in_f = runtime
+        .store
+        .create("Unselected Inbox Note", "plain", "")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&unselected_in_f.id, Some(&folder_f.id))
+        .unwrap();
+    let doc_g1 = runtime
+        .store
+        .create("COPD Case 1", "plain", "<p>Case 1</p>")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&doc_g1.id, Some(&folder_g1.id))
+        .unwrap();
+    let doc_g2 = runtime
+        .store
+        .create("COPD Case 2", "plain", "<p>Case 2</p>")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&doc_g2.id, Some(&folder_g2.id))
+        .unwrap();
+
+    let store = runtime.library_conversation.clone();
+    let initial = store.open().unwrap();
+
+    // Unknown, malformed, and foreign-identity selected_ids still refuse cleanly.
+    for bad in ["nope-123", "../bad", foreign_doc.id.as_str()] {
+        assert!(
+            store
+                .bind(
+                    &initial.id,
+                    initial.binding_generation,
+                    Some(folder_f.id.clone()),
+                    String::new(),
+                    vec![bad.to_string()],
+                    &runtime,
+                )
+                .is_err(),
+            "expected bind refusal for {bad}"
+        );
+    }
+
+    // Binding cross-folder documents deduplicates & sorts selected_ids.
+    let view = store
+        .bind(
+            &initial.id,
+            initial.binding_generation,
+            Some(folder_f.id.clone()),
+            String::new(),
+            vec![doc_g2.id.clone(), doc_g1.id.clone(), doc_g1.id.clone()],
+            &runtime,
+        )
+        .unwrap();
+    let mut expected_selected = vec![doc_g1.id.clone(), doc_g2.id.clone()];
+    expected_selected.sort();
+    assert_eq!(view.selected_ids, expected_selected);
+    assert_eq!(view.folder_id.as_deref(), Some(folder_f.id.as_str()));
+
+    let session = store
+        .begin(state.clone(), &view.id, view.binding_generation)
+        .unwrap();
+    assert!(session
+        .instructions()
+        .contains("library_binding.selected_ids"));
+
+    // inspect_library returns ONLY the cross-folder selected working set with actual folder_ids.
+    let inspect = call(&session, "inspect_library", json!({})).await;
+    let inspected_docs = inspect["documents"].as_array().unwrap();
+    assert_eq!(inspected_docs.len(), 2, "{inspect}");
+    let by_id: std::collections::BTreeMap<String, String> = inspected_docs
+        .iter()
+        .map(|d| {
+            (
+                d["meta"]["id"].as_str().unwrap().to_string(),
+                d["folder_id"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(by_id.get(&doc_g1.id), Some(&folder_g1.id));
+    assert_eq!(by_id.get(&doc_g2.id), Some(&folder_g2.id));
+    assert!(!by_id.contains_key(&unselected_in_f.id));
+
+    let revision = |id: &str| runtime.store.version_token(id).unwrap().encode();
+
+    // Unselected document inside the focused folder F refuses lifecycle mutations.
+    for (op, extra) in [
+        (
+            "move_library_document",
+            json!({"folder_id": folder_dest.id}),
+        ),
+        ("archive_library_document", json!({"archived": true})),
+        ("rename_library_document", json!({"title": "Changed"})),
+    ] {
+        let mut args = json!({
+            "operation_key": format!("unsel-{}", op.trim_end_matches("_library_document")),
+            "identity_ref": runtime.fingerprint,
+            "document_id": unselected_in_f.id,
+            "expected_revision": revision(&unselected_in_f.id),
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        let refused = call(&session, op, args).await;
+        assert_eq!(refused["status"], "refused", "{op}: {refused}");
+        assert_eq!(
+            refused["reason"], "Document is outside the captured library scope",
+            "{op}"
+        );
+    }
+
+    // Both cross-folder selected documents move into Dest, and doc_g1 can then be renamed in the same turn.
+    for (idx, doc_id) in [&doc_g1.id, &doc_g2.id].into_iter().enumerate() {
+        let moved = call(
+            &session,
+            "move_library_document",
+            json!({
+                "operation_key": format!("move-{idx}"),
+                "identity_ref": runtime.fingerprint,
+                "document_id": doc_id,
+                "expected_revision": revision(doc_id),
+                "folder_id": folder_dest.id,
+            }),
+        )
+        .await;
+        assert_eq!(moved["status"], "applied", "{moved}");
+        assert_eq!(moved["folder_id"], json!(folder_dest.id));
+        assert_eq!(
+            runtime.folders.folder_for(doc_id).unwrap().as_deref(),
+            Some(folder_dest.id.as_str())
+        );
+    }
+    let renamed = call(
+        &session,
+        "rename_library_document",
+        json!({
+            "operation_key": "rename-moved-g1",
+            "identity_ref": runtime.fingerprint,
+            "document_id": doc_g1.id,
+            "expected_revision": revision(&doc_g1.id),
+            "title": "COPD Case 1 Renamed",
+        }),
+    )
+    .await;
+    assert_eq!(renamed["status"], "applied", "{renamed}");
+    assert_eq!(
+        runtime.store.read_meta(&doc_g1.id).unwrap().title,
+        "COPD Case 1 Renamed"
+    );
+
+    // Helper snapshot sees the selected working set for reads, refuses unselected_in_f, and has zero write tools.
+    let helper = session.helper_snapshot();
+    assert!(!helper
+        .tools()
+        .iter()
+        .any(|t| session.domain().is_write(&t.name)));
+    let (read_selected, failed_selected) = helper
+        .domain()
+        .dispatch(&ToolCall {
+            id: "h-read".into(),
+            name: "read_library_document".into(),
+            arguments: json!({"identity_ref": runtime.fingerprint, "document_id": doc_g1.id}),
+            meta: None,
+        })
+        .await
+        .unwrap();
+    assert!(!failed_selected, "{read_selected}");
+    let (read_unsel, failed_unsel) = helper
+        .domain()
+        .dispatch(&ToolCall {
+            id: "h-unsel".into(),
+            name: "read_library_document".into(),
+            arguments: json!({"identity_ref": runtime.fingerprint, "document_id": unselected_in_f.id}),
+            meta: None,
+        })
+        .await
+        .unwrap();
+    assert!(failed_unsel, "{read_unsel}");
 }

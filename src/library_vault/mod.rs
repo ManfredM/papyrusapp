@@ -7,10 +7,13 @@ pub mod backup;
 pub mod chunks;
 pub mod keys;
 pub mod manifest;
+pub mod pairing;
+pub mod record_sync;
 pub mod restore;
 pub mod service;
 pub mod snapshot;
 pub mod state;
+pub mod sync;
 
 #[cfg(test)]
 pub(crate) mod fake_store;

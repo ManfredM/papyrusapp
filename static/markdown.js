@@ -85,9 +85,11 @@
     'aspect-ratio',
   ]);
 
+  const PAPYRUS_REF_RE = /^papyrus:(doc|folder)\/([a-z0-9][a-z0-9-]{0,63})$/;
   let mdScope = 0;
   let htmlReconstructed = false;
   let htmlAllowed = true;
+  let internalLinkResolver = null;
 
   // Issue #898: one pass over numeric and named references, so a decoded
   // `&` never starts another reference (`&#38;lt;` and `&amp;lt;` both read
@@ -767,11 +769,21 @@
     if (m.index > 0) out.push(plainText(doc, text.slice(0, m.index)));
     if (p.tag === 'a') {
       const url = m[2];
+      const refMatch = internalLinkResolver ? PAPYRUS_REF_RE.exec(url) : null;
       if (/^(https?:|mailto:)/i.test(url)) {         // block javascript:/data:/etc. URLs
         const a = doc.createElement('a');
         a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
         a.append(...mdInline(doc, m[1]));
         out.push(a);
+      } else if (refMatch) {
+        const resolved = internalLinkResolver({
+          kind: refMatch[1] === 'folder' ? 'folder' : 'document',
+          id: refMatch[2],
+          label: decodeEntities(m[1]),
+          url,
+        });
+        if (resolved && resolved.nodeType === 1) out.push(resolved);
+        else out.push(...mdInline(doc, m[1]));
       } else {
         out.push(...mdInline(doc, m[1]));            // unsafe URL: keep the label, drop the link
       }
@@ -1021,20 +1033,30 @@
     return frag;
   }
 
-  function renderMarkdown(doc, text) {
+  function renderMarkdown(doc, text, options = null) {
     htmlReconstructed = false;
-    const prepared = prepareChatMarkup(String(text).replace(/\r\n?/g, '\n'));
-    const frag = renderMarkdownBody(doc, prepared.visible);
-    if (!prepared.css.length && !htmlReconstructed) return frag;
-    return wrapScoped(doc, frag, prepared.css.join('\n'));
+    const previousResolver = internalLinkResolver;
+    internalLinkResolver = options && typeof options.resolveInternalLink === 'function'
+      ? options.resolveInternalLink
+      : null;
+    try {
+      const prepared = prepareChatMarkup(String(text).replace(/\r\n?/g, '\n'));
+      const frag = renderMarkdownBody(doc, prepared.visible);
+      if (!prepared.css.length && !htmlReconstructed) return frag;
+      return wrapScoped(doc, frag, prepared.css.join('\n'));
+    } finally {
+      internalLinkResolver = previousResolver;
+    }
   }
 
   // REQ-PAP-358 / UT-PAP-656: hints have Markdown formatting, never authored HTML/CSS authority.
   function renderSummary(doc, text) {
     const previous = htmlAllowed;
+    const previousResolver = internalLinkResolver;
     htmlAllowed = false;
+    internalLinkResolver = null;
     try { return renderMarkdownBody(doc, String(text).replace(/\r\n?/g, '\n')); }
-    finally { htmlAllowed = previous; }
+    finally { htmlAllowed = previous; internalLinkResolver = previousResolver; }
   }
   function summaryNodeText(node) {
     if (node.nodeType === 3) return node.textContent ?? node.data ?? '';

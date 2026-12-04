@@ -96,6 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::rename(&html, dest.join("document.html"))?;
         let meta = DocumentMeta {
             handovers: Vec::new(),
+            inherited_locks: Vec::new(),
             id: id.clone(),
             node: node.clone(),
             title: old.title,

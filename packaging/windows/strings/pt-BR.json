@@ -1,6 +1,7 @@
 {
   "menu.file": "&Arquivo",
   "menu.print": "&Imprimir…",
+  "menu.checkForUpdates": "&Buscar atualizações…",
   "menu.exit": "Sai&r",
   "menu.edit": "&Editar",
   "menu.cut": "Recor&tar",
@@ -16,5 +17,10 @@
   "recovery.appDataUnavailable": "A pasta local de dados de aplicativos não está disponível.",
   "recovery.webView2InitFailed": "Não foi possível iniciar o WebView2.",
   "recovery.webView2ControllerFailed": "Não foi possível preparar a janela do Papyrus.",
-  "recovery.serverNotStarted": "Não foi possível iniciar o PapyrusServer.exe."
+  "recovery.serverNotStarted": "Não foi possível iniciar o PapyrusServer.exe.",
+  "recovery.checkForUpdates": "Buscar atualizações",
+  "update.title": "Atualização disponível",
+  "update.body": "Há uma versão mais recente do Papyrus disponível. Abra o Instalador de Aplicativo para instalar a atualização assinada.",
+  "update.install": "Instalar atualização",
+  "update.later": "Mais tarde"
 }

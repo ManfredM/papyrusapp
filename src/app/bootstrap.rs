@@ -565,6 +565,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             client,
             env!("CARGO_PKG_VERSION"),
         ));
+        vault.attach_runtime(state.identities.clone(), state.designs.clone());
         papyrus::library_vault::service::install(vault.clone());
         vault.spawn_schedule();
     }

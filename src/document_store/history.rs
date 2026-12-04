@@ -726,6 +726,56 @@ impl DocumentStore {
         Ok(next_meta)
     }
 
+    /// DET-PAP-445 (issue #1739): commit a state-element-only change from the
+    /// companion entry write without altering any byte outside the state
+    /// element in either `body_html` or the `<head>` wrapper.
+    pub(crate) fn commit_state_change_locked(
+        &self,
+        current: &Document,
+        standalone_before: &str,
+        final_body: &str,
+    ) -> Result<DocumentMeta, StoreError> {
+        self.recover_history_locked(&current.meta.id)?;
+        let start = standalone_before
+            .find(crate::store::BODY_OPEN)
+            .ok_or_else(|| StoreError::Corrupt("missing papyrus body marker".into()))?
+            + crate::store::BODY_OPEN.len();
+        let end = standalone_before
+            .rfind(crate::store::BODY_CLOSE)
+            .ok_or_else(|| StoreError::Corrupt("missing closing body tag".into()))?;
+        if end < start {
+            return Err(StoreError::Corrupt("malformed body markers".into()));
+        }
+        let mut document_html =
+            String::with_capacity(standalone_before.len() - (end - start) + final_body.len());
+        document_html.push_str(&standalone_before[..start]);
+        document_html.push_str(final_body);
+        document_html.push_str(&standalone_before[end..]);
+
+        let mut next_meta = current.meta.clone();
+        next_meta.modified = now_rfc3339();
+        let mut history = self.read_history_locked(&current.meta.id)?;
+        history.append(
+            DocumentState::new(current.body_html.clone(), current.meta.design.clone()),
+            DocumentState::new(final_body.to_string(), next_meta.design.clone()),
+            HistoryKind::State,
+        );
+        let before = self.side_from_disk(
+            &current.meta.id,
+            self.read_history_locked(&current.meta.id)?,
+        )?;
+        let meta_json = serde_json::to_string_pretty(&next_meta).map_err(|error| {
+            StoreError::Corrupt(format!("metadata serialization failed: {error}"))
+        })?;
+        let after = TransactionSide {
+            document_html,
+            meta_json,
+            history,
+        };
+        self.persist_history_transaction_locked(&current.meta.id, before, after)?;
+        Ok(next_meta)
+    }
+
     fn persist_history_transaction_locked(
         &self,
         id: &str,
@@ -816,6 +866,9 @@ impl DocumentStore {
             matches!(direction, HistoryDirection::Redo),
         )?;
         let mut next_meta = current.meta.clone();
+        if !current.meta.inherited_locks.is_empty() {
+            next_meta.inherited_locks = Self::verify_clone_locks(&current, &snapshot.body_html)?;
+        }
         next_meta.design = snapshot.design.clone();
         next_meta.modified = now_rfc3339();
         let css = resolve_design_css(&next_meta.design)?;
@@ -829,6 +882,14 @@ impl DocumentStore {
             history: next_history,
         };
         self.persist_history_transaction_locked(id, before, after)?;
+        if crate::tools::state_json(&current.body_html)
+            != crate::tools::state_json(&snapshot.body_html)
+        {
+            let dir = self.entry_times_dir();
+            let mut times = crate::document_state::entered::load_file(&dir, id);
+            times.raise_floor(crate::document_state::entered::now_ms());
+            crate::document_state::entered::save_file(&dir, id, &times)?;
+        }
         let document = self.read(id)?;
         let history = self.read_history_locked(id)?;
         Ok(HistoryEnvelope {

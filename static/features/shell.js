@@ -849,8 +849,8 @@
   }
   browserI18n.listen(() => renderChat());
 
-  const canvasEl = el('canvas'),
-        noticeEl = el('notice'),
+  let canvasEl = el('canvas');
+  const noticeEl = el('notice'),
         developmentBannerEl = el('development-banner');
   let current = null;
   let currentFolderId = null;
@@ -880,6 +880,13 @@
   // The selected-document globals are projections of this registry, retained
   // for the existing canvas and header modules.
   const documentTurns = new Map();
+  const entryFollowIdleWaiters = new Set();
+  function notifyEntryFollowIdle() {
+    for (const resolve of entryFollowIdleWaiters) {
+      entryFollowIdleWaiters.delete(resolve);
+      resolve();
+    }
+  }
   const documentTurnKey = (identityId, documentId) => DocumentWorkspace.turnKey(identityId, documentId);
   const documentTurn = (documentId, identityId = activeFingerprint) => documentTurns.get(documentTurnKey(identityId, documentId));
   const workspaceMetadata = new Map();
@@ -1174,7 +1181,10 @@
 
   const { StaleDocumentError } = window.PapyrusApiClient;
   const browserApi = window.PapyrusApiClient.create({
-    fetchImpl: (...args) => window.fetch(...args),
+    fetchImpl: (...args) =>
+      typeof window !== 'undefined' && typeof window.__PAPYRUS_WEB_FETCH__ === 'function'
+        ? window.__PAPYRUS_WEB_FETCH__(...args)
+        : window.fetch(...args),
     getToken: () => token,
     translate: t,
     versionTokens,

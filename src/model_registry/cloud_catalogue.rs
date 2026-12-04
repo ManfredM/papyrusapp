@@ -98,6 +98,29 @@ fn model_card_url(name: &str) -> Option<String> {
 }
 
 impl ModelRegistry {
+    pub(crate) fn ollama_cloud_configured(&self) -> bool {
+        let has_client = self
+            .entries
+            .read()
+            .expect("model registry lock")
+            .iter()
+            .any(|entry| entry.provider == "ollama-cloud" && entry.client.is_some());
+        if has_client {
+            return true;
+        }
+        self.configs
+            .iter()
+            .flatten()
+            .filter(|c| c.provider == "ollama-cloud")
+            .any(|c| {
+                c.api_key.is_some()
+                    || c.api_key_env
+                        .as_deref()
+                        .and_then(crate::secrets::get)
+                        .is_some()
+            })
+    }
+
     pub(crate) fn cloud_model_card(&self, model: &ModelEntry) -> Option<String> {
         if model.provider != "ollama-cloud" {
             return None;

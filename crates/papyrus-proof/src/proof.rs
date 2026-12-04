@@ -161,15 +161,25 @@ pub fn strip(artifact: &str) -> Result<Option<(String, String)>, ProofError> {
     };
     let close = after_open + rel_close;
     let json_slice = &artifact[after_open..close];
+    if json_slice.len() > MAX_PROOF_JSON_BYTES {
+        return Err(ProofError::Json("proof block exceeds limit".into()));
+    }
     if json_slice.contains(['<', '>']) {
         return Err(ProofError::Json(
             "proof block contains raw angle brackets".into(),
         ));
     }
+    let before = &artifact[..start];
+    let after = &artifact[close + PROOF_CLOSE.len()..];
+    if !is_canonical_placement(before, after) {
+        return Err(ProofError::Json(
+            "proof block is not in canonical placement".into(),
+        ));
+    }
     let json = json_slice.to_string();
     let mut canonical = String::with_capacity(artifact.len());
-    canonical.push_str(&artifact[..start]);
-    canonical.push_str(&artifact[close + PROOF_CLOSE.len()..]);
+    canonical.push_str(before);
+    canonical.push_str(after);
     Ok(Some((canonical, json)))
 }
 
@@ -262,18 +272,34 @@ fn short_key(hex: &str) -> String {
     }
 }
 
+fn is_canonical_placement(before: &str, after: &str) -> bool {
+    if after.is_empty() {
+        !before.contains(BODY_CLOSE)
+    } else {
+        after.starts_with(BODY_CLOSE) && !after[BODY_CLOSE.len()..].contains(BODY_CLOSE)
+    }
+}
+
 /// The text of the first `<title>` of a presented document (issue #1697: the
-/// Store names an offer by it), with the five predefined entities
-/// decoded and surrounding white space removed, or "".
+/// Store names an offer by it), scanned strictly from canonical bytes outside
+/// the proof block (issue #1992), with the five predefined entities decoded
+/// and surrounding white space removed, or "".
 pub fn title_of(artifact: &str) -> String {
-    let Some(start) = artifact.find("<title>") else {
-        return String::new();
-    };
-    let rest = &artifact[start + "<title>".len()..];
-    let Some(end) = rest.find("</title>") else {
-        return String::new();
-    };
-    decode_title(rest[..end].as_bytes())
+    let mut scanner = TitleScanner::new();
+    if let Some(start) = artifact.find(PROOF_OPEN) {
+        scanner.feed(&artifact.as_bytes()[..start]);
+        let after_open = &artifact[start + PROOF_OPEN.len()..];
+        if let Some(rel_close) = after_open.find(PROOF_CLOSE) {
+            if rel_close <= MAX_PROOF_JSON_BYTES {
+                let after = &after_open[rel_close + PROOF_CLOSE.len()..];
+                let end = after.find(PROOF_OPEN).unwrap_or(after.len());
+                scanner.feed(&after.as_bytes()[..end]);
+            }
+        }
+    } else {
+        scanner.feed(artifact.as_bytes());
+    }
+    scanner.finish()
 }
 
 fn decode_title(raw: &[u8]) -> String {
@@ -307,6 +333,118 @@ enum TitleScanState {
     Done,
 }
 
+struct TitleScanner {
+    state: TitleScanState,
+    pending: Vec<u8>,
+    buf: Vec<u8>,
+}
+
+impl TitleScanner {
+    fn new() -> Self {
+        Self {
+            state: TitleScanState::SearchingOpen,
+            pending: Vec::with_capacity(TITLE_CLOSE.len()),
+            buf: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        if self.state == TitleScanState::Done || bytes.is_empty() {
+            return;
+        }
+        self.pending.extend_from_slice(bytes);
+        loop {
+            match self.state {
+                TitleScanState::SearchingOpen => {
+                    if let Some(pos) = find_bytes(&self.pending, TITLE_OPEN) {
+                        self.pending.drain(..pos + TITLE_OPEN.len());
+                        self.state = TitleScanState::CollectingClose;
+                    } else {
+                        let keep = prefix_overlap(&self.pending, TITLE_OPEN);
+                        let drop_len = self.pending.len() - keep;
+                        self.pending.drain(..drop_len);
+                        break;
+                    }
+                }
+                TitleScanState::CollectingClose => {
+                    if let Some(pos) = find_bytes(&self.pending, TITLE_CLOSE) {
+                        let space = MAX_TITLE_BYTES.saturating_sub(self.buf.len());
+                        let take = pos.min(space);
+                        self.buf.extend_from_slice(&self.pending[..take]);
+                        self.pending.clear();
+                        self.state = TitleScanState::Done;
+                        break;
+                    } else {
+                        let keep = prefix_overlap(&self.pending, TITLE_CLOSE);
+                        let flush_len = self.pending.len() - keep;
+                        if flush_len > 0 {
+                            let space = MAX_TITLE_BYTES.saturating_sub(self.buf.len());
+                            let take = flush_len.min(space);
+                            self.buf.extend_from_slice(&self.pending[..take]);
+                            self.pending.drain(..flush_len);
+                        }
+                        break;
+                    }
+                }
+                TitleScanState::Done => break,
+            }
+        }
+    }
+
+    fn finish(self) -> String {
+        if self.state == TitleScanState::Done {
+            decode_title(&self.buf)
+        } else {
+            String::new()
+        }
+    }
+}
+
+struct BodyCloseTracker {
+    saw: bool,
+    tail: [u8; 6],
+    tail_len: usize,
+}
+
+impl BodyCloseTracker {
+    fn new() -> Self {
+        Self {
+            saw: false,
+            tail: [0; 6],
+            tail_len: 0,
+        }
+    }
+
+    fn observe(&mut self, bytes: &[u8]) {
+        if self.saw || bytes.is_empty() {
+            return;
+        }
+        let needle = BODY_CLOSE.as_bytes();
+        // Check across the boundary from prior chunk's tail into `bytes`.
+        let mut window = Vec::with_capacity(self.tail_len + bytes.len().min(needle.len() - 1));
+        window.extend_from_slice(&self.tail[..self.tail_len]);
+        window.extend_from_slice(&bytes[..bytes.len().min(needle.len() - 1)]);
+        if find_bytes(&window, needle).is_some() || find_bytes(bytes, needle).is_some() {
+            self.saw = true;
+            self.tail_len = 0;
+            return;
+        }
+        let combined_tail_take = bytes.len().min(self.tail.len());
+        let tail_cap = self.tail.len();
+        if bytes.len() >= tail_cap {
+            self.tail.copy_from_slice(&bytes[bytes.len() - tail_cap..]);
+            self.tail_len = tail_cap;
+        } else {
+            let keep_prev = (self.tail_len + bytes.len()).saturating_sub(tail_cap);
+            let prev_start = keep_prev;
+            let prev_len = self.tail_len - prev_start;
+            self.tail.copy_within(prev_start..self.tail_len, 0);
+            self.tail[prev_len..prev_len + combined_tail_take].copy_from_slice(bytes);
+            self.tail_len = prev_len + combined_tail_take;
+        }
+    }
+}
+
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -325,8 +463,9 @@ fn prefix_overlap(haystack: &[u8], needle: &[u8]) -> usize {
 /// (issue #1880, REQ-PAP-376, DET-PAP-421).
 ///
 /// Validates UTF-8 incrementally, scans the proof block across arbitrary chunk
-/// boundaries, hashes the canonical bytes (everything outside the single proof
-/// block) incrementally with SHA-256, and extracts the first `<title>`.
+/// boundaries, enforces canonical placement, hashes the canonical bytes
+/// (everything outside the single proof block) incrementally with SHA-256, and
+/// extracts the first `<title>` from canonical bytes only.
 pub struct StreamingVerifier {
     utf8_tail: [u8; 4],
     utf8_tail_len: usize,
@@ -337,9 +476,10 @@ pub struct StreamingVerifier {
     proof_overflow: bool,
     duplicate: bool,
     hasher: sha2::Sha256,
-    title_state: TitleScanState,
-    title_pending: Vec<u8>,
-    title_buf: Vec<u8>,
+    title: TitleScanner,
+    before_body: BodyCloseTracker,
+    after_prefix: Vec<u8>,
+    after_rest_body: BodyCloseTracker,
 }
 
 impl Default for StreamingVerifier {
@@ -361,9 +501,10 @@ impl StreamingVerifier {
             proof_overflow: false,
             duplicate: false,
             hasher: sha2::Sha256::new(),
-            title_state: TitleScanState::SearchingOpen,
-            title_pending: Vec::with_capacity(TITLE_CLOSE.len()),
-            title_buf: Vec::new(),
+            title: TitleScanner::new(),
+            before_body: BodyCloseTracker::new(),
+            after_prefix: Vec::with_capacity(BODY_CLOSE.len()),
+            after_rest_body: BodyCloseTracker::new(),
         }
     }
 
@@ -382,7 +523,7 @@ impl StreamingVerifier {
                         let tail = self.utf8_tail;
                         let tail_len = self.utf8_tail_len;
                         self.utf8_tail_len = 0;
-                        self.process_valid_utf8(&tail[..tail_len]);
+                        self.feed_proof(&tail[..tail_len]);
                         break;
                     }
                     Err(e) if e.error_len().is_some() => {
@@ -398,11 +539,11 @@ impl StreamingVerifier {
         }
         let rest = &chunk[offset..];
         match std::str::from_utf8(rest) {
-            Ok(s) => self.process_valid_utf8(s.as_bytes()),
+            Ok(s) => self.feed_proof(s.as_bytes()),
             Err(e) => {
                 let valid = e.valid_up_to();
                 if valid > 0 {
-                    self.process_valid_utf8(&rest[..valid]);
+                    self.feed_proof(&rest[..valid]);
                 }
                 if e.error_len().is_some() {
                     self.utf8_failed = true;
@@ -415,58 +556,34 @@ impl StreamingVerifier {
         }
     }
 
-    fn process_valid_utf8(&mut self, bytes: &[u8]) {
-        self.feed_title(bytes);
-        self.feed_proof(bytes);
-    }
-
-    fn feed_title(&mut self, bytes: &[u8]) {
-        if self.title_state == TitleScanState::Done {
+    fn emit_canonical_before(&mut self, slice: &[u8]) {
+        use sha2::Digest;
+        if slice.is_empty() {
             return;
         }
-        self.title_pending.extend_from_slice(bytes);
-        loop {
-            match self.title_state {
-                TitleScanState::SearchingOpen => {
-                    if let Some(pos) = find_bytes(&self.title_pending, TITLE_OPEN) {
-                        self.title_pending.drain(..pos + TITLE_OPEN.len());
-                        self.title_state = TitleScanState::CollectingClose;
-                    } else {
-                        let keep = prefix_overlap(&self.title_pending, TITLE_OPEN);
-                        let drop_len = self.title_pending.len() - keep;
-                        self.title_pending.drain(..drop_len);
-                        break;
-                    }
-                }
-                TitleScanState::CollectingClose => {
-                    if let Some(pos) = find_bytes(&self.title_pending, TITLE_CLOSE) {
-                        let space = MAX_TITLE_BYTES.saturating_sub(self.title_buf.len());
-                        let take = pos.min(space);
-                        self.title_buf
-                            .extend_from_slice(&self.title_pending[..take]);
-                        self.title_pending.clear();
-                        self.title_state = TitleScanState::Done;
-                        break;
-                    } else {
-                        let keep = prefix_overlap(&self.title_pending, TITLE_CLOSE);
-                        let flush_len = self.title_pending.len() - keep;
-                        if flush_len > 0 {
-                            let space = MAX_TITLE_BYTES.saturating_sub(self.title_buf.len());
-                            let take = flush_len.min(space);
-                            self.title_buf
-                                .extend_from_slice(&self.title_pending[..take]);
-                            self.title_pending.drain(..flush_len);
-                        }
-                        break;
-                    }
-                }
-                TitleScanState::Done => break,
-            }
+        self.hasher.update(slice);
+        self.title.feed(slice);
+        self.before_body.observe(slice);
+    }
+
+    fn emit_canonical_after(&mut self, slice: &[u8]) {
+        use sha2::Digest;
+        if slice.is_empty() {
+            return;
+        }
+        self.hasher.update(slice);
+        self.title.feed(slice);
+        let need = BODY_CLOSE.len().saturating_sub(self.after_prefix.len());
+        let take = slice.len().min(need);
+        if take > 0 {
+            self.after_prefix.extend_from_slice(&slice[..take]);
+        }
+        if slice.len() > take {
+            self.after_rest_body.observe(&slice[take..]);
         }
     }
 
     fn feed_proof(&mut self, bytes: &[u8]) {
-        use sha2::Digest;
         if self.duplicate || self.proof_overflow {
             return;
         }
@@ -477,15 +594,16 @@ impl StreamingVerifier {
             match self.state {
                 ProofScanState::BeforeOpen => {
                     if let Some(pos) = find_bytes(&self.pending, open) {
-                        self.hasher.update(&self.pending[..pos]);
-                        self.pending.drain(..pos + open.len());
+                        let before: Vec<u8> = self.pending.drain(..pos).collect();
+                        self.emit_canonical_before(&before);
+                        self.pending.drain(..open.len());
                         self.state = ProofScanState::InProof;
                     } else {
                         let keep = prefix_overlap(&self.pending, open);
                         let flush_len = self.pending.len() - keep;
                         if flush_len > 0 {
-                            self.hasher.update(&self.pending[..flush_len]);
-                            self.pending.drain(..flush_len);
+                            let before: Vec<u8> = self.pending.drain(..flush_len).collect();
+                            self.emit_canonical_before(&before);
                         }
                         break;
                     }
@@ -517,7 +635,9 @@ impl StreamingVerifier {
                     }
                 }
                 ProofScanState::AfterClose => {
-                    if find_bytes(&self.pending, open).is_some() {
+                    if let Some(pos) = find_bytes(&self.pending, open) {
+                        let prefix: Vec<u8> = self.pending.drain(..pos).collect();
+                        self.title.feed(&prefix);
                         self.duplicate = true;
                         self.pending.clear();
                         break;
@@ -525,8 +645,8 @@ impl StreamingVerifier {
                     let keep = prefix_overlap(&self.pending, open);
                     let flush_len = self.pending.len() - keep;
                     if flush_len > 0 {
-                        self.hasher.update(&self.pending[..flush_len]);
-                        self.pending.drain(..flush_len);
+                        let after: Vec<u8> = self.pending.drain(..flush_len).collect();
+                        self.emit_canonical_after(&after);
                     }
                     break;
                 }
@@ -546,11 +666,20 @@ impl StreamingVerifier {
                 String::new(),
             );
         }
-        let title = if self.title_state == TitleScanState::Done {
-            decode_title(&self.title_buf)
-        } else {
-            String::new()
-        };
+        if !self.duplicate && !self.proof_overflow {
+            match self.state {
+                ProofScanState::BeforeOpen => {
+                    let tail = std::mem::take(&mut self.pending);
+                    self.emit_canonical_before(&tail);
+                }
+                ProofScanState::InProof => {}
+                ProofScanState::AfterClose => {
+                    let tail = std::mem::take(&mut self.pending);
+                    self.emit_canonical_after(&tail);
+                }
+            }
+        }
+        let title = self.title.finish();
         if self.duplicate {
             return (
                 Presented {
@@ -562,18 +691,14 @@ impl StreamingVerifier {
             );
         }
         match self.state {
-            ProofScanState::BeforeOpen => {
-                self.hasher.update(&self.pending);
-                (
-                    Presented {
-                        verdict: Verdict::Unsigned,
-                        entry: None,
-                        detail: "this document carries no signed record; it was never published"
-                            .into(),
-                    },
-                    title,
-                )
-            }
+            ProofScanState::BeforeOpen => (
+                Presented {
+                    verdict: Verdict::Unsigned,
+                    entry: None,
+                    detail: "this document carries no signed record; it was never published".into(),
+                },
+                title,
+            ),
             ProofScanState::InProof => (
                 Presented {
                     verdict: Verdict::Malformed,
@@ -587,7 +712,6 @@ impl StreamingVerifier {
                 title,
             ),
             ProofScanState::AfterClose => {
-                self.hasher.update(&self.pending);
                 let json = match std::str::from_utf8(&self.proof_json) {
                     Ok(s) => s,
                     Err(_) => {
@@ -608,6 +732,25 @@ impl StreamingVerifier {
                             entry: None,
                             detail: ProofError::Json(
                                 "proof block contains raw angle brackets".into(),
+                            )
+                            .to_string(),
+                        },
+                        title,
+                    );
+                }
+                let placement_ok = if self.after_prefix.is_empty() {
+                    !self.before_body.saw
+                } else {
+                    self.after_prefix.as_slice() == BODY_CLOSE.as_bytes()
+                        && !self.after_rest_body.saw
+                };
+                if !placement_ok {
+                    return (
+                        Presented {
+                            verdict: Verdict::Malformed,
+                            entry: None,
+                            detail: ProofError::Json(
+                                "proof block is not in canonical placement".into(),
                             )
                             .to_string(),
                         },

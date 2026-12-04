@@ -63,6 +63,9 @@
   body.design-workspace-open #reference-workspace { display: none; }
   /* DET-PAP-352: arrange public Signal slots; no local control anatomy. */
   #library-workspace { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; gap: var(--space-library-region-inset); padding: var(--space-library-region-inset); }
+  @media (max-width: 600px) {
+    #library-workspace { padding: 0; background: var(--surface-chrome); }
+  }
   #library-workspace-stage { flex: 1 1 auto; min-height: 0; position: relative; }
   #library-workspace-stage > .library-space { height: 100%; }
   body.library-workspace-open .document-viewport { display: none; }
@@ -399,7 +402,9 @@
            safe. Never granted to any frame: same-origin, top navigation, forms. -->
       <!-- REQ-PAP-388 / DET-PAP-385: asks before a document's web fonts load. -->
       <div id="web-font-consent" class="document-viewport__banner" hidden></div>
-      <iframe id="canvas" class="document-viewport__canvas" sandbox="allow-scripts allow-popups allow-downloads allow-pointer-lock"></iframe>
+      <div id="canvas-stage" class="document-viewport__stage">
+        <iframe id="canvas" class="document-viewport__canvas" sandbox="allow-scripts allow-popups allow-downloads allow-pointer-lock"></iframe>
+      </div>
     </section>
     <section id="design-workspace" class="design-workspace" hidden></section>
     <!-- REQ-PAP-368 / DET-PAP-363: the Settings workspace host. -->
@@ -480,6 +485,7 @@
 <script src="/model-turn.js"></script>
 <script src="/turn-recovery.js"></script>
 <script src="/delivery-plan.js"></script>
+<script src="/library-chat-items.js"></script>
 <script src="/openai-routing.js"></script>
 <script src="/reasoning-summary.js"></script>
 <script src="/invitation-handoff.js"></script>
@@ -560,6 +566,7 @@
 <script src="/companion-settings.js"></script>
 <script src="/ambient-workspace.js"></script>
 <script src="/startup-recovery.js"></script>
+<script src="/entry-follow.js"></script>
 <script src="/app-runtime.js"></script>
 <script src="/app.js"></script>
 </body>

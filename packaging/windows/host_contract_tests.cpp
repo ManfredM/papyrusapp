@@ -243,6 +243,82 @@ int main() {
     check(screenshot_error_json("") == "{\"error\":\"canvas_unavailable\"}", "empty screenshot error defaulted");
   }
 
+  // UT-PAP-1163 (DET-PAP-242, issue #1957): Windows auto-update feed allowlist and forward-only version check.
+  // CONFORMANCE: REQ-PAP-258 / UT-PAP-1163
+  // COUNTEREXAMPLE: an untrusted installed feed URI redirects the host to an attacker domain,
+  // or a downgrade/equal feed version prompts an update.
+  {
+    check(resolve_update_feed_uri(L"") == kPreviewUpdateFeedUri, "empty feed defaults to preview feed");
+    check(resolve_update_feed_uri(L"  " + std::wstring(kPreviewUpdateFeedUri) + L" \n") == kPreviewUpdateFeedUri,
+          "exact preview feed accepted");
+    check(resolve_update_feed_uri(kStableUpdateFeedUri) == kStableUpdateFeedUri, "exact stable feed accepted");
+    check(resolve_update_feed_uri(L"HTTPS://PUB-C7B0A68A46AC4BE39B748B40344BA408.R2.DEV/Papyrus.appinstaller") ==
+              kStableUpdateFeedUri,
+          "scheme and host normalization keeps exact stable feed");
+    check(resolve_update_feed_uri(L"http://pub-c7b0a68a46ac4be39b748b40344ba408.r2.dev/Papyrus.appinstaller") ==
+              kPreviewUpdateFeedUri,
+          "insecure http feed rejected to allowlisted fallback");
+    check(resolve_update_feed_uri(L"https://evil.example/Papyrus.appinstaller") == kPreviewUpdateFeedUri,
+          "foreign host rejected to allowlisted fallback");
+    check(resolve_update_feed_uri(L"https://pub-c7b0a68a46ac4be39b748b40344ba408.r2.dev/Papyrus.appinstaller?x=1") ==
+              kPreviewUpdateFeedUri,
+          "query smuggling rejected");
+    check(resolve_update_feed_uri(L"https://pub-c7b0a68a46ac4be39b748b40344ba408.r2.dev/papyrus.appinstaller") ==
+              kPreviewUpdateFeedUri,
+          "wrong path case rejected");
+
+    check(app_installer_launch_uri(kStableUpdateFeedUri) ==
+              L"ms-appinstaller:?source=" + std::wstring(kStableUpdateFeedUri),
+          "launch URI wraps allowlisted stable feed");
+    check(app_installer_launch_uri(L"https://evil.example/evil.appinstaller") ==
+              L"ms-appinstaller:?source=" + std::wstring(kPreviewUpdateFeedUri),
+          "launch URI ignores attacker feed");
+    check(!external_uri(app_installer_launch_uri(kStableUpdateFeedUri)),
+          "web content still cannot navigate to ms-appinstaller protocol");
+
+    const std::string valid_xml =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<AppInstaller xmlns=\"http://schemas.microsoft.com/appx/appinstaller/2017/2\" Version=\"0.22.2.0\" "
+        "Uri=\"https://pub-c7b0a68a46ac4be39b748b40344ba408.r2.dev/Papyrus-Preview.appinstaller\">\n"
+        "</AppInstaller>\n";
+    const auto parsed = parse_app_installer_version(valid_xml);
+    check(parsed && *parsed == FourPartVersion{0, 22, 2, 0}, "four-part AppInstaller version parsed");
+
+    const FourPartVersion current{0, 22, 1, 0};
+    check(is_newer_version(FourPartVersion{1, 0, 0, 0}, current), "newer major");
+    check(is_newer_version(FourPartVersion{0, 23, 0, 0}, current), "newer minor");
+    check(is_newer_version(FourPartVersion{0, 22, 2, 0}, current), "newer patch");
+    check(is_newer_version(FourPartVersion{0, 22, 1, 1}, current), "newer revision");
+    check(!is_newer_version(current, current), "equal version is not newer");
+    check(!is_newer_version(FourPartVersion{0, 22, 0, 9}, current), "older version is not newer");
+
+    const auto available = parse_app_installer_update_available(valid_xml, current);
+    check(available && *available == FourPartVersion{0, 22, 2, 0}, "update detected when newer");
+    check(!parse_app_installer_update_available(valid_xml, FourPartVersion{0, 22, 2, 0}),
+          "equal feed suppresses update prompt");
+    check(!parse_app_installer_update_available(valid_xml, FourPartVersion{0, 22, 3, 0}),
+          "older feed suppresses update prompt");
+
+    const std::string downgrade_xml =
+        "<AppInstaller Version=\"9.9.9.0\"><UpdateSettings>"
+        "<ForceUpdateFromAnyVersion>true</ForceUpdateFromAnyVersion>"
+        "</UpdateSettings></AppInstaller>";
+    check(!parse_app_installer_version(downgrade_xml), "downgrade override feed rejected");
+    check(!parse_app_installer_version("<AppInstaller Version=\"0.22.2\"></AppInstaller>"),
+          "three-part version rejected");
+    check(!parse_app_installer_version("<AppInstaller Version=\"0.22.2.0.1\"></AppInstaller>"),
+          "five-part version rejected");
+    check(!parse_app_installer_version("<AppInstaller Version=\"0.70000.2.0\"></AppInstaller>"),
+          "uint16 overflow rejected");
+    check(!parse_app_installer_version("<AppInstallerOther Version=\"0.22.2.0\"></AppInstallerOther>"),
+          "wrong root element rejected");
+
+    check(menu_label("en", Text::menu_check_for_updates) == "Check for &Updates\xE2\x80\xA6",
+          "English check-for-updates menu label");
+    check(menu_label("de", Text::menu_check_for_updates) == "Nach &Updates suchen\xE2\x80\xA6",
+          "German check-for-updates menu label");
+  }
+
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

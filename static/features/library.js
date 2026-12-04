@@ -46,6 +46,7 @@
   let copyIdentitySource = null;
   let copyIdentityTarget = null;
   let copyIdentityOperation = null;
+  let copyIdentityVersion = null;
   let copyIdentityBusy = false;
   let copyIdentityFeedback = null;
   let copyIdentityResult = null;
@@ -119,7 +120,7 @@
           try {
             const response = await api('/documents/' + encodeURIComponent(copyIdentitySource.id) + '/copy-to-identity', {
               method: 'POST',
-              ifMatch: true,
+              ...(copyIdentityVersion != null ? { ifMatchToken: copyIdentityVersion } : { ifMatch: true }),
               body: JSON.stringify({
                 target_fingerprint: copyIdentityTarget,
                 operation_id: copyIdentityOperation,
@@ -134,6 +135,9 @@
               documentId: copied.id,
             };
           } catch (error) {
+            if (error?.name === 'StaleDocumentError' && copyIdentitySource?.id) {
+              copyIdentityVersion = versionTokens.get(copyIdentitySource.id) || null;
+            }
             copyIdentityFeedback = { text: t('copyIdentity.failed', { message: error.message }), kind: 'error' };
           } finally {
             copyIdentityBusy = false;
@@ -180,11 +184,16 @@
     };
     copyIdentityTarget = null;
     copyIdentityOperation = crypto.randomUUID();
+    copyIdentityVersion = null;
     copyIdentityBusy = false;
     copyIdentityFeedback = null;
     copyIdentityResult = null;
     try {
       await refreshIdentities();
+      if (!versionTokens.has(hit.item.id)) {
+        await api('/documents/' + encodeURIComponent(hit.item.id));
+      }
+      copyIdentityVersion = versionTokens.get(hit.item.id) || null;
       const [shares, verification] = await Promise.all([
         api('/documents/' + encodeURIComponent(hit.item.id) + '/shares'),
         hit.item.immutable
@@ -670,7 +679,9 @@
     delete documentProfiles[doc.id];
     persistWorkspace(); renderDocumentTabs();
     if (current && current.id === doc.id) {
-      current = null; currentBody = ''; hideReviewPane(); renderCanvas(false); refreshSelfStyled();
+      current = null; currentBody = ''; hideReviewPane();
+      if (typeof resetEntryFollow === 'function') resetEntryFollow();
+      renderCanvas(false); refreshSelfStyled();
       currentPublication = null; showDocumentVersion();
       clearExportState();
       updateHeader({ title: '' }); chatlog.innerHTML = ''; lastMsgDay = null; lastMsgHour = null; setDocEnabled(false);
@@ -952,6 +963,7 @@
       resetConversationProjection();
       activeReceivedReview = null;
       current = doc;
+      if (typeof resetEntryFollow === 'function') resetEntryFollow(doc.id);
       chatlog.replaceChildren();chatSources=[];renderSources();
       reconcileTurnComposer();
       restoreConversationView();
@@ -968,8 +980,12 @@
         if (!ownsPresentation()) return;
         renderReceivedCanvas(doc.source_html);
         currentPublication = null;
-        const version = doc.pedigree && doc.pedigree.root.version;
-        showDocumentVersionState({kind: 'received', version, actionable: false});
+        if (typeof refreshReceivedVersionBadge === 'function') refreshReceivedVersionBadge();
+        else {
+          const version = doc.pedigree && doc.pedigree.root.version;
+          const view = typeof readerEntryViews !== 'undefined' ? readerEntryViews.get(doc.id) : null;
+          showDocumentVersionState({ kind: 'received', version, entries: Boolean(view && view.entries), actionable: false });
+        }
         setDocEnabled(false);
         setChatEnabled(false);
         await showLocalReviewPane(doc);
@@ -1013,6 +1029,8 @@
       prepareOpenAiInsight().catch(() => {});
       // REQ-PAP-363 (issue #1092): an unfinished conversation is offered again.
       if (!doc.immutable && typeof offerRecoveredAmbient === 'function') offerRecoveredAmbient(doc.id).catch(() => {});
+      if (typeof pollEntryFollow === 'function') pollEntryFollow(doc.id).catch(() => {});
+      if (typeof startDocumentEventStream === 'function') startDocumentEventStream(doc.id);
     } catch (error) {
       if (ownsPresentation() && current && !current.immutable) {
         await restoreHelperJobs();
@@ -1100,6 +1118,10 @@
           false,
           t.timestamp,
         );
+        if (contentOwner && t.role !== 'user' && t.library_items && typeof renderLibraryChatItems === 'function') {
+          const itemsEntry = renderLibraryChatItems(t.library_items);
+          if (itemsEntry) chatlog.appendChild(itemsEntry);
+        }
         if (t === turns[turns.length - 1]) latestMessage = message;
         if (!contentOwner && t.role !== 'user' && t.changed === false) noChangeMsg();
         if (t.role !== 'user' && t.usage) usageMsg(t.usage);
@@ -1152,16 +1174,28 @@
     if (!ownsView()) return false;
     const doc = await api('/documents/' + id);
     if (!ownsView()) return false;
-    console.log('[papyrus] restoreCanvasOnly', id, doc);
+    const prevDesign = current ? current.design : null;
+    const bodyChanged = doc.body_html !== currentBody || doc.design !== prevDesign;
+    if (doc.design && doc.design !== prevDesign && typeof fetchDesignCss === 'function') {
+      const css = await fetchDesignCss(doc.design).catch(() => null);
+      if (!ownsView()) return false;
+      if (typeof css === 'string') document.getElementById('design-style').textContent = css;
+    }
+    if (current) {
+      current = doc && doc.id ? doc : { ...current, ...doc };
+    }
     currentBody = doc.body_html;
-    renderCanvas(false);
-    refreshSelfStyled();
+    if (bodyChanged) {
+      console.log('[papyrus] restoreCanvasOnly', id, doc);
+      renderCanvas(false);
+      refreshSelfStyled();
+    }
     updateHeader({ title: doc.title });
     updateWorkspaceEntry(id, { title: doc.title });
     updateHeader({ designSelect: { value: doc.design } });
     await refreshDocumentVersion();
     if (!ownsView()) return false;
-    await refreshDocumentHistory();
+    await refreshDocumentHistory({ preserveCanvas: true });
     return !!ownsView();
   }
 

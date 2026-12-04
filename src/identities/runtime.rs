@@ -173,6 +173,7 @@ impl IdentityRegistry {
             None,
         )
         .await?;
+        let bus = crate::document_events::DocumentEventBus::shared();
         let registry = Self {
             tool_settings: crate::tool_controls::ToolSettingsStore::open(data_dir),
             ui_preferences: crate::ui_preferences::UiPreferenceStore::open(data_dir),
@@ -198,6 +199,18 @@ impl IdentityRegistry {
                 runtime.clone(),
             )])),
             document_activity: Mutex::new(HashMap::new()),
+            companion_write_targets: Mutex::new(HashMap::new()),
+            entry_token_nonce: random_token()?,
+            entry_tokens: Mutex::new(HashMap::new()),
+            document_changed_hook: RwLock::new(None),
+            document_events: bus.clone(),
+            live_conversations: Arc::new(
+                crate::conversation_live::LiveConversationTracker::with_events(
+                    random_token()?,
+                    bus,
+                ),
+            ),
+            companion_authoring: RwLock::new(None),
         };
         if let Some(p2p) = runtime.p2p.clone() {
             registry

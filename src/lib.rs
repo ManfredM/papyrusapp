@@ -10,9 +10,11 @@ pub mod companion;
 pub mod config;
 pub mod connection_state;
 pub mod consent;
+pub mod conversation_live;
 pub mod deliveries;
 pub mod designs;
 pub mod doc_images;
+pub mod document_events;
 pub mod document_insights;
 pub mod document_screenshot;
 pub(crate) mod document_state;
@@ -97,3 +99,6 @@ pub(crate) mod ui_preferences;
 pub mod web_fonts;
 
 pub mod portable_references;
+
+#[cfg(test)]
+mod core_parity_tests;

@@ -432,6 +432,118 @@ fn ut_pap_054_immutable_received_and_universal_pedigree_clone() {
     assert!(store.read_chat(&first.id).unwrap().is_empty());
     assert!(store.read_chat(&sibling.id).unwrap().is_empty());
 
+    // CONFORMANCE: REQ-PAP-077 / UT-PAP-054
+    // COUNTEREXAMPLE: a clone of a locked template or received document can
+    // alter, delete, or unlock an inherited locked element, or a clone-of-clone
+    // drops the inherited locks.
+    let locked_html = concat!(
+        r#"<!doctype html><html><head><title>Template</title></head><body data-papyrus-body>"#,
+        r#"<section id="rules" data-papyrus-locked><p>Fixed rule</p><p data-papyrus-open>Notes</p></section>"#,
+        r#"<p id="free">Editable line</p>"#,
+        r#"<script id="calc" data-papyrus-locked>window.rate=8.1;</script>"#,
+        r#"</body></html>"#,
+    );
+    let tmpl = store.create("Template", "plain", CSS_A).expect("template");
+    let tmpl_body = crate::document_store::render::received_body(locked_html);
+    store
+        .update(&tmpl.id, None, Some(&tmpl_body), CSS_A, None)
+        .expect("author saves locked template");
+    // Original author can freely edit or unlock their own locked part.
+    let author_stored = store.read(&tmpl.id).expect("read template");
+    assert!(author_stored.meta.inherited_locks.is_empty());
+    store
+        .update(
+            &tmpl.id,
+            None,
+            Some(
+                &author_stored
+                    .body_html
+                    .replace("Fixed rule", "Author updated rule"),
+            ),
+            CSS_A,
+            None,
+        )
+        .expect("original author edits locked part freely");
+
+    let tmpl_clone = store
+        .clone_document(&tmpl.id, CSS_A)
+        .expect("clone local template");
+    assert_eq!(tmpl_clone.inherited_locks.len(), 2);
+    let clone_doc = store.read(&tmpl_clone.id).expect("read clone");
+    let token = crate::store::VersionToken::derive(&clone_doc.meta, &clone_doc.body_html);
+    assert!(matches!(
+        store.update(
+            &tmpl_clone.id,
+            None,
+            Some(
+                &clone_doc
+                    .body_html
+                    .replace("Author updated rule", "Tampered")
+            ),
+            CSS_A,
+            Some(&token),
+        ),
+        Err(StoreError::LockedContent(_))
+    ));
+    assert!(matches!(
+        store.update_from_turn(
+            &tmpl_clone.id,
+            &clone_doc.body_html,
+            &clone_doc
+                .body_html
+                .replace("window.rate=8.1;", "window.rate=0;"),
+            None,
+            &token,
+            |_| Ok(CSS_A.to_string()),
+        ),
+        Err(StoreError::LockedContent(_))
+    ));
+    assert!(matches!(
+        store.update(
+            &tmpl_clone.id,
+            None,
+            Some(&clone_doc.body_html.replace(" data-papyrus-locked", "")),
+            CSS_A,
+            Some(&token),
+        ),
+        Err(StoreError::LockedContent(_))
+    ));
+    // Permitted edits to unprotected parts and open slots succeed.
+    store
+        .update(
+            &tmpl_clone.id,
+            None,
+            Some(
+                &clone_doc
+                    .body_html
+                    .replace("Editable line", "Clone adapted line")
+                    .replace(">Notes<", ">Clone notes<"),
+            ),
+            CSS_A,
+            Some(&token),
+        )
+        .expect("unprotected and open parts stay editable in clone");
+    // Descendant clone inherits and enforces the exact same locks.
+    let desc_clone = store
+        .clone_document(&tmpl_clone.id, CSS_A)
+        .expect("clone of clone");
+    assert_eq!(desc_clone.inherited_locks, tmpl_clone.inherited_locks);
+    let desc_doc = store.read(&desc_clone.id).expect("read descendant");
+    assert!(matches!(
+        store.update(
+            &desc_clone.id,
+            None,
+            Some(
+                &desc_doc
+                    .body_html
+                    .replace("Author updated rule", "Tampered")
+            ),
+            CSS_A,
+            None,
+        ),
+        Err(StoreError::LockedContent(_))
+    ));
+
     let local = store.create("Local", "plain", CSS_A).expect("local source");
     let local_clone = store
         .clone_document(&local.id, CSS_A)
@@ -809,6 +921,7 @@ fn ut_pap_016_chat_history_persistence() {
             changed: None,
             retryable: None,
             plan: None,
+            library_items: None,
         },
         ChatTurn {
             role: "assistant".into(),
@@ -820,6 +933,7 @@ fn ut_pap_016_chat_history_persistence() {
             changed: None,
             retryable: Some(true),
             plan: None,
+            library_items: None,
         },
     ];
     store.append_chat(slug, &turns).expect("append");
@@ -2020,4 +2134,50 @@ fn ut_pap_862_no_write_grows_a_document_past_the_maximum() {
         .expect("write an over-size body directly");
     save(&padded(MAX + 1024)).expect("a shrinking write is admitted");
     assert_eq!(store.read(&id).unwrap().body_html.len(), MAX + 1024);
+}
+
+#[test]
+fn ut_pap_1133_chat_turn_library_items_round_trip_and_legacy_compat() {
+    // CONFORMANCE: REQ-PAP-356 / UT-PAP-1133
+    // COUNTEREXAMPLE: legacy ChatTurn JSON without library_items fails to
+    // deserialize, or library_items drops fields on round-trip.
+    let legacy_json = serde_json::json!({
+        "role": "assistant",
+        "text": "Earlier reply",
+        "timestamp": "2026-10-01T12:00:00Z"
+    });
+    let legacy: ChatTurn = serde_json::from_value(legacy_json).expect("legacy turn");
+    assert!(legacy.library_items.is_none());
+    let reserialized = serde_json::to_value(&legacy).unwrap();
+    assert!(reserialized.get("library_items").is_none());
+
+    let mut rich = ChatTurn::now("assistant", "Found two COPD cases.");
+    rich.library_items = Some(crate::store::LibraryPresentation {
+        identity_ref: "abc123".into(),
+        heading: Some("COPD matches".into()),
+        show_in_library: true,
+        items: vec![
+            crate::store::PresentedLibraryItem {
+                kind: crate::store::PresentedItemKind::Document,
+                id: "doc-1".into(),
+                title: "63/m with COPD".into(),
+                path: Some("Respiratory / Exacerbated COPD".into()),
+                note: Some("Primary case".into()),
+                archived: false,
+                immutable: false,
+            },
+            crate::store::PresentedLibraryItem {
+                kind: crate::store::PresentedItemKind::Folder,
+                id: "fld-1".into(),
+                title: "Exacerbated COPD".into(),
+                path: Some("Prevention".into()),
+                note: None,
+                archived: false,
+                immutable: false,
+            },
+        ],
+    });
+    let encoded = serde_json::to_string(&rich).unwrap();
+    let decoded: ChatTurn = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, rich);
 }

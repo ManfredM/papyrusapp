@@ -1,6 +1,7 @@
 {
   "menu.file": "&Datei",
   "menu.print": "&Drucken…",
+  "menu.checkForUpdates": "Nach &Updates suchen…",
   "menu.exit": "&Beenden",
   "menu.edit": "&Bearbeiten",
   "menu.cut": "&Ausschneiden",
@@ -16,5 +17,10 @@
   "recovery.appDataUnavailable": "Der lokale Ordner für Anwendungsdaten ist nicht verfügbar.",
   "recovery.webView2InitFailed": "WebView2 konnte nicht gestartet werden.",
   "recovery.webView2ControllerFailed": "Das Papyrus-Fenster konnte nicht vorbereitet werden.",
-  "recovery.serverNotStarted": "PapyrusServer.exe konnte nicht gestartet werden."
+  "recovery.serverNotStarted": "PapyrusServer.exe konnte nicht gestartet werden.",
+  "recovery.checkForUpdates": "Nach Updates suchen",
+  "update.title": "Update verfügbar",
+  "update.body": "Eine neuere Version von Papyrus ist verfügbar. Öffnen Sie App-Installer, um das signierte Update zu installieren.",
+  "update.install": "Update installieren",
+  "update.later": "Später"
 }

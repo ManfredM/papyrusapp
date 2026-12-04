@@ -16,6 +16,10 @@ pub(crate) fn vault_routes() -> Router<AppState> {
         .route("/vault/writer", post(vault_claim_writer))
         .route("/vault/inspect", post(vault_inspect))
         .route("/vault/restore", post(vault_restore))
+        .route("/vault/pair/approve", post(vault_approve_pair))
+        .route("/vault/pair/open-browser", post(vault_open_browser))
+        .route("/vault/pair/qr", post(vault_pair_qr))
+        .route("/vault/devices/revoke", post(vault_revoke_device))
 }
 
 fn vault_service() -> Result<Arc<crate::library_vault::service::VaultService>, Box<Response>> {
@@ -159,4 +163,98 @@ async fn vault_restore(State(state): State<AppState>) -> Response {
         service.restore_ended();
     }
     relaunch_response(&handle, result)
+}
+
+#[derive(serde::Deserialize)]
+struct VaultApprovePairBody {
+    code: String,
+    #[serde(default)]
+    sync_keys: Option<bool>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct VaultHandoffBody {
+    #[serde(default)]
+    sync_keys: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct VaultRevokeDeviceBody {
+    id: String,
+}
+
+async fn vault_approve_pair(
+    State(state): State<AppState>,
+    Json(body): Json<VaultApprovePairBody>,
+) -> Response {
+    let service = match vault_service() { Ok(s) => s, Err(r) => return *r };
+    let include_keys = body.sync_keys.unwrap_or(true);
+    match service.approve_browser_pairing(&body.code, include_keys).await {
+        Ok(label) => Json(serde_json::json!({
+            "approved_label": label,
+            "page": service.page_as(&current_fingerprint(&state)),
+        })).into_response(),
+        Err(refusal) => vault_refusal(refusal),
+    }
+}
+
+async fn vault_open_browser(
+    State(state): State<AppState>,
+    body: Option<Json<VaultHandoffBody>>,
+) -> Response {
+    let service = match vault_service() { Ok(s) => s, Err(r) => return *r };
+    let include_keys = body.and_then(|b| b.0.sync_keys).unwrap_or(true);
+    let (url, expires_ms) = match service.create_browser_handoff(include_keys).await {
+        Ok(pair) => pair,
+        Err(refusal) => return vault_refusal(refusal),
+    };
+    if let Err(err) = crate::library_vault::pairing::open_browser_url(&url).await {
+        return vault_refusal(crate::library_vault::service::Refusal {
+            error: "failed".into(),
+            message: err,
+        });
+    }
+    Json(serde_json::json!({
+        "opened": true,
+        "expires_ms": expires_ms,
+        "page": service.page_as(&current_fingerprint(&state)),
+    })).into_response()
+}
+
+async fn vault_pair_qr(
+    State(_state): State<AppState>,
+    body: Option<Json<VaultHandoffBody>>,
+) -> Response {
+    let service = match vault_service() { Ok(s) => s, Err(r) => return *r };
+    let include_keys = body.and_then(|b| b.0.sync_keys).unwrap_or(true);
+    let (url, expires_ms) = match service.create_browser_handoff(include_keys).await {
+        Ok(pair) => pair,
+        Err(refusal) => return vault_refusal(refusal),
+    };
+    let qr = match qrcode::QrCode::new(url.as_bytes()) {
+        Ok(code) => code,
+        Err(_) => return vault_refusal(crate::library_vault::service::Refusal {
+            error: "failed".into(),
+            message: "Cannot render Vault pairing QR code.".into(),
+        }),
+    };
+    let svg = qr
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(240, 240)
+        .build();
+    Json(serde_json::json!({
+        "svg": svg,
+        "expires_ms": expires_ms,
+    })).into_response()
+}
+
+async fn vault_revoke_device(
+    State(state): State<AppState>,
+    Json(body): Json<VaultRevokeDeviceBody>,
+) -> Response {
+    let service = match vault_service() { Ok(s) => s, Err(r) => return *r };
+    match service.revoke_device(&body.id).await {
+        Ok(()) => Json(service.page_as(&current_fingerprint(&state))).into_response(),
+        Err(refusal) => vault_refusal(refusal),
+    }
 }

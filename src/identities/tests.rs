@@ -357,6 +357,50 @@ async fn ut_pap_517_cross_identity_copy_projection_is_exact() {
         crate::ledger::content_hash(local_document.body_html.as_bytes())
     );
 
+    let locked_local = source_runtime
+        .store
+        .create("Locked template", "plain", css)
+        .unwrap();
+    source_runtime
+        .store
+        .update(
+            &locked_local.id,
+            None,
+            Some(r#"<p data-papyrus-locked>Fixed clause</p><p>Editable</p>"#),
+            css,
+            None,
+        )
+        .unwrap();
+    let locked_copy = registry
+        .copy_document(
+            &locked_local.id,
+            &target.fingerprint,
+            "123e4567-e89b-42d3-a456-426614174099",
+            &source_runtime
+                .store
+                .version_token(&locked_local.id)
+                .unwrap(),
+            css,
+        )
+        .await
+        .unwrap();
+    assert_eq!(locked_copy.document.inherited_locks.len(), 1);
+    let copied_locked_doc = target_store.read(&locked_copy.document.id).unwrap();
+    assert!(matches!(
+        target_store.update(
+            &locked_copy.document.id,
+            None,
+            Some(
+                &copied_locked_doc
+                    .body_html
+                    .replace("Fixed clause", "Tampered")
+            ),
+            css,
+            None,
+        ),
+        Err(crate::store::StoreError::LockedContent(_))
+    ));
+
     let author_dir = TempDir::new().unwrap();
     let author = NodeIdentity::load_or_generate(&author_dir.path().join("node.key")).unwrap();
     let canonical = "<!doctype html><html><head><title>Received exact</title></head><body data-papyrus-body><main>Signed bytes</main></body></html>";

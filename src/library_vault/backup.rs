@@ -17,6 +17,8 @@ use crate::store_client::{StoreClient, StoreError, VaultSession};
 
 pub const QUIET_WALK_INTERVAL: Duration = Duration::from_secs(120);
 pub const MINIMUM_SPACING_MS: u64 = 30 * 60 * 1000;
+/// Quiet debounce interval for continuous save-on-change working sync (REQ-PAP-445).
+pub const WORKING_SYNC_DEBOUNCE_MS: u64 = 10_000;
 const UPLOAD_CONCURRENCY: usize = 4;
 const RENEW_BEFORE_MS: u64 = 5 * 60 * 1000;
 
@@ -314,6 +316,15 @@ impl Backup<'_> {
     }
 }
 
+/// Explicit writer-handover resolution when opening a Vault currently held
+/// by another device (`vault_kept_elsewhere`, REQ-PAP-445, DET-PAP-465).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriterHandoverAction {
+    TakeOver,
+    StayReadOnly,
+}
+
 /// The schedule (DET-PAP-371): a backup starts when the library differs from
 /// the last committed generation, the last two metadata walks are equal (two
 /// quiet minutes), and the last attempt began at least 30 minutes ago.
@@ -336,6 +347,28 @@ impl Schedule {
         let spaced =
             last_attempt_ms.is_none_or(|last| now_ms >= last.saturating_add(MINIMUM_SPACING_MS));
         quiet && changed && spaced
+    }
+
+    /// Continuous save-on-change working sync (REQ-PAP-445, DET-PAP-465):
+    /// fires once `WORKING_SYNC_DEBOUNCE_MS` has elapsed since `last_change_ms`
+    /// with a changed walk, without waiting for the 30-minute snapshot spacing.
+    pub fn due_working(
+        &mut self,
+        now_ms: u64,
+        walk: &str,
+        committed: Option<&str>,
+        last_change_ms: Option<u64>,
+    ) -> bool {
+        let settled = last_change_ms.is_some_and(|changed_at| {
+            now_ms >= changed_at.saturating_add(WORKING_SYNC_DEBOUNCE_MS)
+        });
+        let changed = committed != Some(walk);
+        if settled && changed {
+            self.previous_walk = Some(walk.to_string());
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -779,5 +812,46 @@ pub(crate) mod tests {
         assert!(running.is_running());
         drop(guard);
         assert!(running.try_start().is_some());
+    }
+
+    #[test]
+    fn ut_pap_1147_working_sync_debounce_and_handover() {
+        // CONFORMANCE: REQ-PAP-445 / UT-PAP-1147
+        // COUNTEREXAMPLE: working sync commits mid-burst before the debounce
+        // window elapses, blocks behind the 30-minute snapshot spacing, or
+        // commits unchanged state.
+        let mut schedule = Schedule::default();
+        let t0 = 5_000_000;
+        assert!(
+            !schedule.due_working(
+                t0 + WORKING_SYNC_DEBOUNCE_MS - 1,
+                "walk-1",
+                Some("walk-0"),
+                Some(t0)
+            ),
+            "must coalesce rapid edits inside debounce window"
+        );
+        assert!(
+            schedule.due_working(
+                t0 + WORKING_SYNC_DEBOUNCE_MS,
+                "walk-1",
+                Some("walk-0"),
+                Some(t0)
+            ),
+            "must trigger working sync once debounce elapses without waiting 30 minutes"
+        );
+        assert!(
+            !schedule.due_working(
+                t0 + WORKING_SYNC_DEBOUNCE_MS + 1_000,
+                "walk-1",
+                Some("walk-1"),
+                Some(t0)
+            ),
+            "must skip duplicate commit when walk matches committed generation"
+        );
+        assert_ne!(
+            WriterHandoverAction::TakeOver,
+            WriterHandoverAction::StayReadOnly
+        );
     }
 }

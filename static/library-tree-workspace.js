@@ -69,7 +69,7 @@
     let focusId = currentWork && initial.focusId===currentWorkId ? currentWorkId : nodes.has(initial.focusId) && initial.focusId !== containerId && (siblingRoots || rootFor(initial.focusId)===libraryRoot) ? initial.focusId : libraryRoot.scope.id;
     let expanded = new Set((initial.expandedFolderIds || [libraryRoot.scope.id]).filter(id => nodes.has(id)));
     if (initial.treeWidth != null && (!Number.isFinite(initial.treeWidth) || initial.treeWidth <= 0)) throw new TypeError('Invalid tree width');
-    let query = '', matches = [], destroyed = false, treeWidth = initial.treeWidth || 264, preferredTreeWidth = treeWidth, resizing = null;
+    let query = '', matches = [], curatedView = null, destroyed = false, treeWidth = initial.treeWidth || 264, preferredTreeWidth = treeWidth, resizing = null;
     // REQ-PAP-359 / DET-PAP-352: resolve capabilities before adopting retained
     // controls. A factory sees detached selected metadata, never the live scope.
     const actionSource = options.folderActions ?? {};
@@ -102,7 +102,7 @@
     const pane = S.card({document, framed:false, className:'library-tree-workspace__content', content:n('div',{className:'library-tree-workspace__body',content:[header,scroll]})});
     const searchArchive = n('div',{className:'library-tree-workspace__search-archive'});
     const handle = S.paneSeparator({document, label:labels.resize || 'Resize folder tree', side:'end', valueMin:180, valueNow:treeWidth, attributes:{'data-tree-resize':'true'}});
-    const element = n('div',{className:'library-tree-workspace', content:[navigation,handle,pane], attributes:{'data-search-active':'false'}});
+    const element = n('div',{className:'library-tree-workspace', content:[navigation,handle,pane], attributes:{'data-search-active':'false','data-chat-view-active':'false'}});
     let folderOverlay = null, folderTitle = null, folderSummary = null;
     // REQ-PAP-359 / DET-PAP-352 (issue #1755): New folder shows a provisional
     // folder with its name field open; nothing exists until a name is confirmed.
@@ -167,6 +167,7 @@
       if (destroyed || !nodes.has(id) || id === containerId) return false;
       if(element.querySelector('.inline-name-edit')){element.querySelector('.inline-name-edit input')?.focus({preventScroll:true});return false;}
       let ancestor=id;while(parents.get(ancestor)&&parents.get(ancestor)!==containerId)ancestor=parents.get(ancestor);if(!siblingRoots&&ancestor!==libraryRoot.scope.id)return false;
+      curatedView=null;
       const folder=nodes.get(id);
       const actions=query?null:resolveActions(folder);
       // DET-PAP-360: arriving from My current work selects an open folder without folding it.
@@ -178,6 +179,7 @@
     function chooseCurrentWork(event) {
       if (destroyed || !currentWork || query) return false;
       if(element.querySelector('.inline-name-edit')){element.querySelector('.inline-name-edit input')?.focus({preventScroll:true});return false;}
+      curatedView=null;
       focusId=currentWorkId;renderTree();renderContent(null);
       if(event?.detail===0)workNav.querySelector('[data-current-work-select]')?.focus({preventScroll:true});
       options.onChange?.(snapshot());return true;
@@ -233,11 +235,12 @@
     }
     function renderContent(resolvedActions) {
       if(destroyed)return;
-      const actions=query||workSelected()||draft&&focusId===draft.id?null:(resolvedActions || resolveActions(nodes.get(focusId)));
+      const chatActive=!query&&Boolean(curatedView);
+      const actions=query||workSelected()||chatActive||draft&&focusId===draft.id?null:(resolvedActions || resolveActions(nodes.get(focusId)));
       const top=scroll.scrollTop;clearPreviews();folderOverlay?.controller.destroy();folderOverlay?.remove();folderOverlay=null;folderControls=[];folderGroup=null;
-      navigation.hidden=Boolean(query);handle.hidden=Boolean(query);element.dataset.searchActive=String(Boolean(query));
+      navigation.hidden=Boolean(query);handle.hidden=Boolean(query);element.dataset.searchActive=String(Boolean(query));element.dataset.chatViewActive=String(chatActive);
       if(options.archiveControl){if(query){if(options.archiveControl.parentNode!==searchArchive)searchArchive.prepend(options.archiveControl);}else if(options.archiveControl.parentNode!==navigation)navigation.insertBefore(options.archiveControl,tree);}
-      header.replaceChildren();grid.replaceChildren();grid.dataset.searchResults=String(Boolean(query));grid.dataset.currentWork=String(!query&&workSelected());
+      header.replaceChildren();grid.replaceChildren();grid.dataset.searchResults=String(Boolean(query));grid.dataset.currentWork=String(!query&&!chatActive&&workSelected());grid.dataset.chatResults=String(chatActive);
       if(query) {
         header.append(searchArchive);
         const groups=new Map();
@@ -245,6 +248,14 @@
         for(const {owner,ids} of groups.values())grid.append(S.card({document,framed:false,surface:'panel',title:owner.scope.title,
           content:n('div',{className:'library-tree-workspace__identity-cards',content:ids.map(id=>preview(id,true))}),
           attributes:{'data-search-identity':owner.scope.id.split('/folder/')[0]}}));
+      } else if(curatedView) {
+        pane.dataset.scopeId='chat-selection';delete pane.dataset.selectedFolder;delete pane.dataset.newFolder;
+        const clear=S.button({document,text:labels.clearChatSelection||'Clear',variant:'quiet',leadingSymbol:'close',
+          onClick:()=>{if(destroyed||!curatedView)return;const onClear=curatedView.onClear;curatedView=null;renderContent();options.onChange?.(snapshot());onClear?.();},
+          attributes:{'data-library-chat-clear':'true'}});
+        header.replaceChildren(S.card({document,framed:false,title:curatedView.heading,supporting:documentCountLabel(curatedView.ids.length),actions:clear,attributes:{'data-library-chat-view':'true'}}));
+        grid.append(...curatedView.ids.map(id=>preview(id,true)));
+        if(!curatedView.ids.length)grid.append(S.listEmpty({document,title:labels.empty||'No documents yet'}));
       } else if(workSelected()) {
         pane.dataset.scopeId=currentWorkId;delete pane.dataset.selectedFolder;
         header.replaceChildren(S.card({document,framed:false,title:currentWork.title,supporting:currentWork.supporting||'',...(currentWork.controls?{actions:currentWork.controls}:{})}));
@@ -276,8 +287,9 @@
     }
     function snapshot() {
       return {focusId:draft&&focusId===draft.id?draft.parentId:focusId,expandedFolderIds:[...expanded],treeWidth:preferredTreeWidth,query,matches:[...matches],
+        ...(curatedView?{curatedView:{heading:curatedView.heading,ids:[...curatedView.ids]}} :{}),
         scopes:[...nodes.values()].filter(node=>node!==draft?.node).map(node=>({id:node.scope.id,title:node.scope.title,count:node.scope.count,directCount:node.scope.directCount,summary:node.scope.summary?{...node.scope.summary}:null})),
-        documents:[...documentOwners].map(([id,ownerId])=>({id,ownerId,visible:query?matches.includes(id):ownerId===focusId}))};
+        documents:[...documentOwners].map(([id,ownerId])=>({id,ownerId,visible:query?matches.includes(id):curatedView?curatedView.ids.includes(id):ownerId===focusId}))};
     }
     function resize() {
       if(destroyed)return;
@@ -320,6 +332,7 @@
       nameNewFolder(parentId,settings={}) {
         if(destroyed||query||draft||actionsDisabled||!nodes.has(parentId)||parentId===containerId||element.querySelector('.inline-name-edit'))return null;
         if(typeof settings.title!=='string'||!settings.title.trim()||typeof settings.onCreate!=='function')throw new TypeError('Invalid new folder');
+        curatedView=null;
         const parent=nodes.get(parentId),id=parentId+'/new-folder';
         if(nodes.has(id))return null;
         const node={scope:{id,title:settings.title,count:0,directCount:0},documents:[],children:[]};
@@ -343,11 +356,21 @@
         if(folderOverlay){const box=pane.getBoundingClientRect();folderOverlay.controller.fit({width:box.width,height:box.height});}
         return true;
       },
+      setCuratedView(value) {
+        if(destroyed)return false;
+        if(value==null){if(!curatedView)return true;curatedView=null;renderContent();options.onChange?.(snapshot());return true;}
+        if(typeof value!=='object'||typeof value.heading!=='string'||!value.heading.trim()||!Array.isArray(value.ids)||value.ids.some(id=>!documentOwners.has(id))||(value.onClear!=null&&typeof value.onClear!=='function'))throw new TypeError('Invalid library curated view');
+        if(removeDraft()!=null)renderTree();
+        query='';matches=[];curatedView={heading:value.heading.trim(),ids:[...new Set(value.ids)],onClear:value.onClear||null};
+        renderContent();options.onChange?.(snapshot());return true;
+      },
       setMatches(ids,settings={}) {
         if(destroyed)return false;
         if(!Array.isArray(ids)||ids.some(id=>!documentOwners.has(id))||settings.query!=null && typeof settings.query!=='string')throw new TypeError('Invalid library search matches');
         if(removeDraft()!=null)renderTree();
-        const nextQuery=(settings.query||'').trim(),actions=nextQuery||workSelected()?null:resolveActions(nodes.get(focusId));
+        const nextQuery=(settings.query||'').trim();
+        if(nextQuery)curatedView=null;
+        const actions=nextQuery||workSelected()||curatedView?null:resolveActions(nodes.get(focusId));
         query=nextQuery;matches=[...new Set(ids)];renderContent(actions);return true;
       },
       setSummary(id,summary) {
@@ -356,7 +379,7 @@
         if(!validSummary(summary))throw new TypeError('Invalid library summary');
         if(node.scope.summary?.state===summary.state&&node.scope.summary?.label===summary.label&&node.scope.summary?.text===summary.text)return true;
         node.scope.summary={...summary};renderTree();
-        if(!query && id===focusId && !workSelected())folderSummary?.replaceChildren(summaryText(summary));
+        if(!query && !curatedView && id===focusId && !workSelected())folderSummary?.replaceChildren(summaryText(summary));
         return true;
       },
       revealDocument(id,settings={}) {
@@ -364,7 +387,7 @@
         const owner=documentOwners.get(id);if(!owner)return false;
         removeDraft();
         const actions=resolveActions(nodes.get(owner));
-        query='';matches=[];focusId=owner;let ancestor=owner;while(ancestor){expanded.add(ancestor);ancestor=parents.get(ancestor);}
+        curatedView=null;query='';matches=[];focusId=owner;let ancestor=owner;while(ancestor){expanded.add(ancestor);ancestor=parents.get(ancestor);}
         renderTree();renderContent(actions);const value=[...previews].find(node=>node.dataset.libraryDocument===id);
         value?.scrollIntoView({block:'nearest'});value?.controller?.captionTitle?.focus({preventScroll:true});
         if(value?.controller?.cardFrame)S.contextLane.markArrival(value.controller.cardFrame);

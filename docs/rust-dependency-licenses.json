@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "3ac3cf6d7410938d57750f61102b7c2c3c5fb6e5ee25d6a744028867826b5483",
+  "cargo_lock_sha256": "7c900a0355ec64a375248a652f8b257d2fe0fcf33f8d46a333f50c1bdfc24a69",
   "package_count": 921,
   "packages": [
     {
@@ -3060,7 +3060,7 @@
       "license": "Apache-2.0 OR MIT",
       "name": "pin-project-lite",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "0.2.18"
+      "version": "0.2.19"
     },
     {
       "license": "Apache-2.0 OR MIT",

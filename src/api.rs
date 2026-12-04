@@ -13,6 +13,13 @@ include!("http/whats_new.rs");
 include!("http/authoring.rs");
 /// Full router: Host, Origin, then `/api` session-token checks.
 pub fn router(state: AppState) -> Router {
+    let provider_host = state.provider_host();
+    state
+        .identities
+        .set_document_changed_hook(Arc::new(move |ctx, id, body| {
+            crate::provider_runtime::document_changed(provider_host.clone(), ctx, id, body);
+        }));
+    register_companion_authoring_host(&state);
     let api = Router::new()
         .merge(companion_routes())
         .route("/dictation", get(dictation_status))
@@ -38,6 +45,15 @@ pub fn router(state: AppState) -> Router {
             "/documents/{id}/state",
             post(write_document_state).delete(clear_document_state),
         )
+        .route(
+            "/documents/{id}/entry-token",
+            get(read_document_entry_token),
+        )
+        .route(
+            "/documents/{id}/conversation-live",
+            get(read_document_conversation_live),
+        )
+        .route("/documents/{id}/events", get(read_document_events))
         .route(
             "/documents/{id}/reader-entries",
             get(read_reader_entries)
@@ -113,6 +129,7 @@ pub fn router(state: AppState) -> Router {
         .route("/documents/{id}/verify", get(verify_document_route))
         .route("/verify", post(verify_presented_route))
         .route("/authors/remember", post(remember_author))
+        .route("/capabilities", get(capabilities_info))
         .route("/node", get(node_info))
         .merge(storage_routes())
         .merge(vault_routes())

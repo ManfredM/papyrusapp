@@ -79,6 +79,14 @@ pub(crate) async fn finish(
     runtime.document_search.schedule_upsert(id.clone());
     state.helpers.sync_body(&id, &body);
     crate::provider_runtime::document_changed(state.provider_host(), runtime.clone(), &id, &body);
+    state.identities.publish_document_event(
+        &runtime.fingerprint,
+        "local",
+        &id,
+        crate::document_events::DocumentEventKind::DocumentChanged,
+        Some(crate::document_events::sha256_hex(body.as_bytes())),
+        runtime.store.read(&id).ok().map(|d| d.meta.modified),
+    );
     live.update(|core| core.settle_finish(true, back), Clone::clone)
         .map_err(ApiError::BadRequest)?;
     let token = runtime.store.version_token(&id)?;

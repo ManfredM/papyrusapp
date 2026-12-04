@@ -615,6 +615,9 @@ pub(crate) async fn run_conversation_tool_loop(
     // Work on an annotated copy for the whole turn so element ids stay stable
     // across edits (DET-PAP-020); strip ids for canvas events and the result.
     let mut working = tools::annotate(&initial_body);
+    let inherited_locks = sources
+        .map(|(store, id, _)| store.inherited_locks(id))
+        .unwrap_or_default();
     // DD-127: the model's own streamed text — interim remarks and the final
     // reply — goes onto the turn's event stream as the same `delta` events
     // the whole-document path emits, which the client already renders.
@@ -651,6 +654,7 @@ pub(crate) async fn run_conversation_tool_loop(
     let mut response = first.response;
     let mut iterations = 0usize;
     let mut write_attempted = false;
+    let mut locked_refused = false;
     let mut monitor = ToolLoopMonitor::new(loop_config);
     let advertised_generation = sources
         .map(|(store, id, _)| {
@@ -743,6 +747,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             error.to_string()
                         },
                         write_attempted,
+                        locked_refused,
                         watchdog_stopped: false,
                         usage,
                         usage_calls,
@@ -826,6 +831,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                     "I kept the edits, but Papyrus still found incompatible document-state JavaScript after two automatic correction attempts: {finding}. Switch models and ask the next model to repair the document-state code."
                                 ),
                                 write_attempted,
+                                locked_refused,
                                 watchdog_stopped: true,
                                 usage,
                                 usage_calls,
@@ -844,6 +850,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             body,
                             reply: text,
                             write_attempted,
+                            locked_refused,
                             watchdog_stopped: false,
                             usage,
                             usage_calls,
@@ -867,6 +874,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         body,
                         reply,
                         write_attempted,
+                        locked_refused,
                         watchdog_stopped: false,
                         usage,
                         usage_calls,
@@ -933,6 +941,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 body: tools::strip(&working),
                                 reply: String::new(),
                                 write_attempted,
+                                locked_refused,
                                 watchdog_stopped: false,
                                 usage,
                                 usage_calls,
@@ -1865,20 +1874,34 @@ pub(crate) async fn run_conversation_tool_loop(
                             .await
                         } else if call.name == "insert_image_from_url" {
                             write_attempted = true;
-                            run_insert_image_from_url(call, &mut working, strict, events).await
+                            run_insert_image_from_url_guarded(
+                                call,
+                                &mut working,
+                                strict,
+                                &inherited_locks,
+                                events,
+                            )
+                            .await
                         } else if call.name == "generate_illustration" {
                             write_attempted = true;
-                            run_generate_illustration(
+                            run_generate_illustration_guarded(
                                 call,
                                 illustrations.as_ref(),
                                 &mut working,
                                 strict,
+                                &inherited_locks,
                                 events,
                             )
                             .await
                         } else if call.name == "cut_and_paste" {
                             write_attempted = true;
-                            run_cut_and_paste(call, &mut working, strict, events)
+                            run_cut_and_paste_guarded(
+                                call,
+                                &mut working,
+                                strict,
+                                &inherited_locks,
+                                events,
+                            )
                         } else if call.name == crate::llm::openai::TASK_INTENT_TOOL {
                             // REQ-PAP-247 / DET-PAP-231: this synthetic tool is
                             // advertised only by the OpenAI authoring boundary.
@@ -2020,7 +2043,12 @@ pub(crate) async fn run_conversation_tool_loop(
                                     );
                                 }
                             }
-                            super::call_path::commit(outcome, &mut working, events)
+                            super::call_path::commit(
+                                outcome,
+                                &mut working,
+                                &inherited_locks,
+                                events,
+                            )
                         };
                     if let Some((joined, helper_usage, live_body)) = crate::helpers::join_assigned(
                         sources.map(|(_, id, _)| id),
@@ -2029,13 +2057,28 @@ pub(crate) async fn run_conversation_tool_loop(
                     )
                     .await?
                     {
-                        result_text = joined;
                         usage.merge(helper_usage);
                         if let Some(body) = live_body {
-                            working = tools::annotate(&body);
+                            match super::call_path::check_inherited_locks(
+                                &working,
+                                &body,
+                                &inherited_locks,
+                            ) {
+                                Ok(()) => {
+                                    result_text = joined;
+                                    working = tools::annotate(&body);
+                                }
+                                Err(err_text) => {
+                                    result_text = err_text;
+                                }
+                            }
+                        } else {
+                            result_text = joined;
                         }
                     }
                     last_batch_unknown_id |= result_text.starts_with("error: no element has id");
+                    locked_refused |=
+                        result_text.contains(crate::reader_access::CLONE_LOCKED_REASON);
 
                     if crate::debug_enabled() {
                         eprintln!(
@@ -2058,6 +2101,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             body: tools::strip(&working),
                             reply: String::new(),
                             write_attempted,
+                            locked_refused,
                             watchdog_stopped: false,
                             usage,
                             usage_calls,
@@ -2199,6 +2243,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             body,
                             reply: error.to_string(),
                             write_attempted,
+                            locked_refused,
                             watchdog_stopped: false,
                             usage,
                             usage_calls,
@@ -2228,6 +2273,7 @@ pub(crate) async fn run_conversation_tool_loop(
                     body,
                     reply: INTERRUPTED_REPLY.to_string(),
                     write_attempted,
+                    locked_refused,
                     watchdog_stopped: false,
                     usage,
                     usage_calls,

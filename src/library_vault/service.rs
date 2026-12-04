@@ -11,12 +11,14 @@ use serde::Serialize;
 
 use super::backup::{Backup, Outcome, ProgressView, Running, Schedule};
 use super::keys::{self, RecoverySecret, VaultKey};
+use super::pairing;
+use super::record_sync;
 use super::restore::{self, Inspected, Summary};
 use super::snapshot;
 use super::state::{self, Failure, LastBackup, VaultState};
 use crate::ledger::identity::NodeIdentity;
 use crate::secrets;
-use crate::store_client::StoreClient;
+use crate::store_client::{StoreClient, VaultDevice};
 
 const INSPECTED_FOR: Duration = Duration::from_secs(30 * 60);
 /// How long the page waits for the Store when it asks for the space used,
@@ -60,6 +62,10 @@ pub struct PageState {
     /// The current identity's public fingerprint, which a person not yet on
     /// the early-access list sends to whoever invited them (issue #1510).
     pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_pairing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<VaultDevice>>,
 }
 
 pub struct VaultService {
@@ -78,12 +84,18 @@ pub struct VaultService {
     schedule: Mutex<Schedule>,
     usage: Mutex<Option<Usage>>,
     usage_asked: Mutex<Option<Instant>>,
+    devices: Mutex<Option<Vec<VaultDevice>>>,
     not_open: Mutex<std::collections::HashSet<String>>,
     inspected: Mutex<Option<(Inspected, Instant)>>,
     pending_restore: Mutex<Option<Inspected>>,
     restore_committed: std::sync::atomic::AtomicBool,
     state_lock: Mutex<()>,
     lock: tokio::sync::Mutex<()>,
+    sync_lock: tokio::sync::Mutex<()>,
+    runtime: OnceLock<(
+        Arc<crate::identities::IdentityRegistry>,
+        Arc<crate::designs::DesignCatalog>,
+    )>,
 }
 
 fn now_ms() -> u64 {
@@ -135,13 +147,24 @@ impl VaultService {
             schedule: Mutex::new(Schedule::default()),
             usage: Mutex::new(None),
             usage_asked: Mutex::new(None),
+            devices: Mutex::new(None),
             not_open: Mutex::new(std::collections::HashSet::new()),
             inspected: Mutex::new(None),
             pending_restore: Mutex::new(None),
             restore_committed: std::sync::atomic::AtomicBool::new(false),
             state_lock: Mutex::new(()),
             lock: tokio::sync::Mutex::new(()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            runtime: OnceLock::new(),
         }
+    }
+
+    pub fn attach_runtime(
+        &self,
+        identities: Arc<crate::identities::IdentityRegistry>,
+        designs: Arc<crate::designs::DesignCatalog>,
+    ) {
+        let _ = self.runtime.set((identities, designs));
     }
 
     pub fn support(&self) -> &Path {
@@ -229,6 +252,10 @@ impl VaultService {
             connected: current
                 .is_some_and(|fp| matches!(self.client.device_token(fp), Ok(Some(_)))),
             fingerprint: current.map(str::to_string),
+            web_pairing: state == "on",
+            devices: (state == "on")
+                .then(|| self.devices.lock().unwrap().clone())
+                .flatten(),
         }
     }
 
@@ -242,23 +269,37 @@ impl VaultService {
     /// waiting for the next backup (DET-PAP-373).
     pub async fn page_with_usage(&self, current: &str) -> PageState {
         let page = self.page_as(current);
-        if page.state != "on" || page.usage.is_some() {
+        if page.state != "on" {
             return page;
         }
         let Some(fingerprint) = self.state().fingerprint else {
             return page;
         };
-        {
-            let mut asked = self.usage_asked.lock().unwrap();
-            if asked.is_some_and(|at| at.elapsed() < USAGE_ASK_INTERVAL) {
-                return page;
+        if page.usage.is_none() {
+            let should_ask = {
+                let mut asked = self.usage_asked.lock().unwrap();
+                if asked.is_some_and(|at| at.elapsed() < USAGE_ASK_INTERVAL) {
+                    false
+                } else {
+                    *asked = Some(Instant::now());
+                    true
+                }
+            };
+            if should_ask {
+                if let Ok(Some(usage)) =
+                    tokio::time::timeout(USAGE_ASK_LIMIT, self.fetch_usage(&fingerprint)).await
+                {
+                    self.usage.lock().unwrap().get_or_insert(usage);
+                }
             }
-            *asked = Some(Instant::now());
         }
-        if let Ok(Some(usage)) =
-            tokio::time::timeout(USAGE_ASK_LIMIT, self.fetch_usage(&fingerprint)).await
+        if let Ok(Ok(list)) = tokio::time::timeout(
+            USAGE_ASK_LIMIT,
+            self.client.list_vault_devices(&fingerprint),
+        )
+        .await
         {
-            self.usage.lock().unwrap().get_or_insert(usage);
+            *self.devices.lock().unwrap() = Some(list);
         }
         self.page_as(current)
     }
@@ -692,12 +733,75 @@ impl VaultService {
         // or a starting indicator for a backup that has ended.
         drop(running);
         self.progress.clear();
+        if matches!(&outcome, Outcome::Committed { .. }) {
+            if let Err(err) = self.sync_records_now().await {
+                eprintln!("[papyrus] Vault record sync failed: {}", err.message);
+            }
+        }
         Some(outcome)
     }
 
+    pub async fn sync_records_now(&self) -> Result<record_sync::SyncSummary, Refusal> {
+        let Some((identities, designs)) = self.runtime.get() else {
+            return Ok(record_sync::SyncSummary::default());
+        };
+        let (fingerprint, _account_id, vault_key) = self.active_vault()?;
+        let runtime = identities
+            .runtime_for(&fingerprint)
+            .unwrap_or_else(|| identities.current());
+        if runtime.fingerprint != fingerprint {
+            return Ok(record_sync::SyncSummary::default());
+        }
+        let _guard = self.sync_lock.lock().await;
+        let session = self
+            .client
+            .open_session(&fingerprint)
+            .await
+            .map_err(from_store)?;
+        let summary = record_sync::sync_profile_records(
+            &self.support,
+            &self.client,
+            &session,
+            &vault_key,
+            &runtime,
+            designs,
+        )
+        .await
+        .map_err(|m| Refusal::new("failed", m))?;
+        if summary.pushed > 0 || summary.deleted > 0 {
+            if let Ok(status) = self.client.status(&session).await {
+                *self.usage.lock().unwrap() = Some(Usage {
+                    used_bytes: status.stored_bytes,
+                    quota_bytes: status.quota_bytes,
+                });
+            }
+        }
+        Ok(summary)
+    }
+
     /// Every two minutes while the Vault is on: a metadata walk decides
-    /// whether a backup is due (DET-PAP-371).
+    /// whether a backup is due (DET-PAP-371). Also runs periodic bidirectional
+    /// `/records/*` sync every 15 seconds when runtime is attached.
     pub fn spawn_schedule(self: &Arc<Self>) {
+        let record_service = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                ticker.tick().await;
+                let value = record_service.state();
+                if value.account_id.is_none()
+                    || !value.enabled
+                    || !value.writer
+                    || value.awaiting_recovery_confirmation
+                    || value.removing
+                {
+                    continue;
+                }
+                if let Err(err) = record_service.sync_records_now().await {
+                    eprintln!("[papyrus] Vault record sync failed: {}", err.message);
+                }
+            }
+        });
         let service = Arc::clone(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(super::backup::QUIET_WALK_INTERVAL);
@@ -799,6 +903,127 @@ impl VaultService {
         let _ = self.pending_restore.lock().unwrap().take();
         self.restoring.clear();
     }
+
+    // ---- Web & multi-device pairing (issue #1964) -------------------------
+
+    fn active_vault(&self) -> Result<(String, String, VaultKey), Refusal> {
+        let value = self.state();
+        let account_id = value.account_id.ok_or_else(|| {
+            Refusal::new(
+                "vault_missing",
+                "Turn on the Vault before connecting browsers.",
+            )
+        })?;
+        if value.removing || !value.enabled || !value.writer {
+            return Err(Refusal::new(
+                "vault_kept_elsewhere",
+                "Keep backing up from this computer before connecting browsers.",
+            ));
+        }
+        let fingerprint = value.fingerprint.ok_or_else(|| {
+            Refusal::new(
+                "not_connected",
+                "This identity is not connected to the Papyrus Store.",
+            )
+        })?;
+        let vault_key = self.vault_key(&account_id)?;
+        Ok((fingerprint, account_id, vault_key))
+    }
+
+    pub async fn refresh_devices(&self, fingerprint: &str) {
+        if let Ok(Ok(list)) =
+            tokio::time::timeout(USAGE_ASK_LIMIT, self.client.list_vault_devices(fingerprint)).await
+        {
+            *self.devices.lock().unwrap() = Some(list);
+        }
+    }
+
+    pub async fn approve_browser_pairing(
+        &self,
+        raw_code: &str,
+        include_keys: bool,
+    ) -> Result<String, Refusal> {
+        let _guard = self.lock.lock().await;
+        let short_code =
+            pairing::normalize_short_code(raw_code).map_err(|m| Refusal::new("bad_request", m))?;
+        let (fingerprint, _account_id, vault_key) = self.active_vault()?;
+        let _ = self.sync_records_now().await;
+        let lookup = self
+            .client
+            .lookup_pairing_by_code(&fingerprint, &short_code)
+            .await
+            .map_err(from_store)?;
+        let bundle = pairing::build_secret_bundle(&vault_key, include_keys)
+            .map_err(|m| Refusal::new("failed", m))?;
+        let (approver_pub, sealed) = pairing::seal_ecdh_pairing(
+            &lookup.pair_id,
+            &lookup.short_code,
+            &lookup.requester_public_key,
+            &bundle,
+        )
+        .map_err(|m| Refusal::new("bad_request", m))?;
+        self.client
+            .approve_pairing(
+                &fingerprint,
+                &lookup.pair_id,
+                &lookup.short_code,
+                &approver_pub,
+                &sealed,
+            )
+            .await
+            .map_err(from_store)?;
+        self.refresh_devices(&fingerprint).await;
+        Ok(lookup.requester_label)
+    }
+
+    pub async fn create_browser_handoff(
+        &self,
+        include_keys: bool,
+    ) -> Result<(String, u64), Refusal> {
+        let _guard = self.lock.lock().await;
+        let (fingerprint, _account_id, vault_key) = self.active_vault()?;
+        let _ = self.sync_records_now().await;
+        let bundle = pairing::build_secret_bundle(&vault_key, include_keys)
+            .map_err(|m| Refusal::new("failed", m))?;
+        let (key_b64u, sealed) =
+            pairing::seal_handoff_payload(&bundle).map_err(|m| Refusal::new("failed", m))?;
+        let created = self
+            .client
+            .create_pairing_handoff(&fingerprint, "Browser Web", &sealed)
+            .await
+            .map_err(from_store)?;
+        self.refresh_devices(&fingerprint).await;
+        let mut url = format!(
+            "{}#connect={}.{}.{}",
+            pairing::web_app_base(),
+            created.pair_id,
+            created.claim_secret,
+            key_b64u
+        );
+        if let Ok(test_key) = std::env::var(crate::store_client::STORE_TEST_KEY_ENV) {
+            let trimmed = test_key.trim();
+            if !trimmed.is_empty() {
+                url.push_str("&preview_key=");
+                url.push_str(trimmed);
+            }
+        }
+        Ok((url, created.expires_ms))
+    }
+
+    pub async fn revoke_device(&self, raw_device_id: &str) -> Result<(), Refusal> {
+        let _guard = self.lock.lock().await;
+        let device_id = raw_device_id.trim().to_ascii_lowercase();
+        if device_id.len() != 16 || !device_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Refusal::new("bad_request", "Unknown connected device."));
+        }
+        let (fingerprint, _account_id, _vault_key) = self.active_vault()?;
+        self.client
+            .revoke_vault_device(&fingerprint, &device_id)
+            .await
+            .map_err(from_store)?;
+        self.refresh_devices(&fingerprint).await;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -877,6 +1102,83 @@ mod tests {
             "not asked again within a minute"
         );
         setup.fake.state.lock().unwrap().fail_next = 0;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn ut_pap_1168_record_sync_refreshes_cached_usage() {
+        // CONFORMANCE: REQ-PAP-375 / UT-PAP-1168
+        // COUNTEREXAMPLE: sync_records_now pushes remote encrypted records without refreshing VaultService.usage, leaving GET /api/vault used_bytes stale relative to Store stored_bytes.
+        let fake = FakeStore::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let support = dir.path().join("support");
+        let registry = Arc::new(
+            crate::identities::IdentityRegistry::start(
+                &data_dir,
+                crate::identities::Transport::Disabled,
+            )
+            .await
+            .unwrap(),
+        );
+        let designs = Arc::new(crate::designs::DesignCatalog::load(Path::new("designs")).unwrap());
+        let runtime = registry.current();
+        fake.allow(&runtime.fingerprint, 1 << 30);
+
+        let service = Arc::new(VaultService::new(
+            &data_dir,
+            &support,
+            StoreClient::with_origin(&fake.origin),
+            "test",
+        ));
+        service.attach_runtime(Arc::clone(&registry), Arc::clone(&designs));
+        service.enable(&runtime.identity).await.unwrap();
+        service.confirm_recovery_code().await.unwrap();
+        while service.backup_running() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let _ = service.sync_records_now().await.unwrap();
+        let st = service.state();
+        assert_eq!(
+            st.fingerprint.as_deref(),
+            Some(runtime.fingerprint.as_str())
+        );
+        assert!(
+            st.last_backup.is_some(),
+            "expected committed backup, state={st:?}"
+        );
+        let account_id = st.account_id.expect("vault account id");
+        let before_page = service.page_with_usage(&runtime.fingerprint).await;
+        assert!(before_page.usage.is_some());
+
+        let plain_css = designs.css("plain").unwrap();
+        let doc = runtime
+            .store
+            .create("Synced Note", "plain", plain_css)
+            .unwrap();
+        runtime
+            .store
+            .update(
+                &doc.id,
+                None,
+                Some("<p>Fresh synced body.</p>"),
+                plain_css,
+                None,
+            )
+            .unwrap();
+        assert_eq!(runtime.store.list().unwrap().len(), 1);
+        let summary = service.sync_records_now().await.unwrap();
+        assert!(summary.pushed > 0, "expected record push, got {summary:?}");
+
+        let store_stored = crate::library_vault::fake_store::FakeState::stored_bytes(
+            &fake.state.lock().unwrap().vaults[&account_id],
+        );
+        let after_page = service.page_with_usage(&runtime.fingerprint).await;
+        assert_eq!(
+            after_page.usage.map(|u| u.used_bytes),
+            Some(store_stored),
+            "GET /api/vault used_bytes must refresh after sync_records_now pushes remote records"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1082,5 +1384,147 @@ mod tests {
         assert!(code.starts_with("PV1-"), "a recovery code is shown");
         assert_eq!(service.page().state, "recovery_code");
         assert_eq!(fake.state.lock().unwrap().vaults.len(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn ut_pap_1154_desktop_approves_ecdh_pairing_handoff_and_revokes_devices() {
+        // CONFORMANCE: REQ-PAP-446 / UT-PAP-1154
+        // COUNTEREXAMPLE: Desktop cannot approve browser short codes, handoff fails to issue a claimable fragment, or revoking a connected device leaves it active.
+        use aes_gcm::{
+            aead::{Aead, Payload},
+            Aes256Gcm, KeyInit, Nonce,
+        };
+        use hkdf::Hkdf;
+        use ring::{
+            agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256},
+            rand::SystemRandom,
+        };
+        use sha2::Sha256;
+
+        let fake = FakeStore::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let identity = NodeIdentity::load_or_generate(&dir.path().join("node.key")).unwrap();
+        fake.allow(&identity.fingerprint(), 1 << 30);
+        let root = dir.path().join("data");
+        let support = dir.path().join("support");
+        std::fs::create_dir_all(&root).unwrap();
+        let service = Arc::new(VaultService::new(
+            &root,
+            &support,
+            StoreClient::with_origin(&fake.origin),
+            "test",
+        ));
+        service.enable(&identity).await.unwrap();
+        service.confirm_recovery_code().await.unwrap();
+        while service.backup_running() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        // 1. Secondary browser starts ECDH pairing -> Desktop approves short code
+        let rng = SystemRandom::new();
+        let req_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+        let req_pub = URL_SAFE_NO_PAD.encode(req_priv.compute_public_key().unwrap().as_ref());
+        // CONFORMANCE: REQ-PAP-080 / UT-PAP-1166
+        // COUNTEREXAMPLE: bypassing src/http_client.rs with a direct client constructor in src/ fails scripts/validate-security-policy.py.
+        let http = crate::http_client::client();
+        let start_json: serde_json::Value = http
+            .post(format!("{}/v1/vaults/pair/start", fake.origin))
+            .json(&serde_json::json!({ "requester_public_key": req_pub, "label": "Firefox Web" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let short_code = start_json["short_code"].as_str().unwrap();
+        let pair_id = start_json["pair_id"].as_str().unwrap();
+        let claim_secret = start_json["claim_secret"].as_str().unwrap();
+
+        let approved_label = service
+            .approve_browser_pairing(short_code, false)
+            .await
+            .unwrap();
+        assert_eq!(approved_label, "Firefox Web");
+
+        let claim_res: serde_json::Value = http
+            .get(format!("{}/v1/vaults/pair/{pair_id}", fake.origin))
+            .header("x-papyrus-pair-claim", claim_secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(claim_res["status"], "approved");
+        let approver_pub = URL_SAFE_NO_PAD
+            .decode(claim_res["approver_public_key"].as_str().unwrap())
+            .unwrap();
+        let aes_bytes = agreement::agree_ephemeral(
+            req_priv,
+            &UnparsedPublicKey::new(&ECDH_P256, &approver_pub),
+            |shared| {
+                let salt = format!("papyrus-device-pair-v1\0{pair_id}");
+                let mut okm = [0u8; 32];
+                Hkdf::<Sha256>::new(Some(salt.as_bytes()), shared)
+                    .expand(b"pairing-aes-gcm-256", &mut okm)
+                    .unwrap();
+                okm
+            },
+        )
+        .unwrap();
+        let env: serde_json::Value =
+            serde_json::from_str(claim_res["encrypted_payload"].as_str().unwrap()).unwrap();
+        let iv: [u8; 12] = URL_SAFE_NO_PAD
+            .decode(env["iv"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let ct = URL_SAFE_NO_PAD.decode(env["ct"].as_str().unwrap()).unwrap();
+        let aad = format!("papyrus-pair-payload-v1\0{pair_id}\0{short_code}");
+        let plain = Aes256Gcm::new_from_slice(&aes_bytes)
+            .unwrap()
+            .decrypt(
+                &Nonce::from(iv),
+                Payload {
+                    msg: &ct,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .unwrap();
+        let bundle: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert!(bundle["vaultMasterKeyB64"].as_str().is_some());
+
+        // 2. Desktop creates 1-click browser handoff URL -> single-use claim succeeds
+        let (url, _exp) = service.create_browser_handoff(false).await.unwrap();
+        let frag = url.split("#connect=").nth(1).unwrap();
+        let parts: Vec<&str> = frag.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let handoff_claim: serde_json::Value = http
+            .get(format!("{}/v1/vaults/pair/{}", fake.origin, parts[0]))
+            .header("x-papyrus-pair-claim", parts[1])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(handoff_claim["status"], "approved");
+
+        // 3. Connected devices lists Desktop + Firefox + Handoff; Desktop revokes Firefox cleanly
+        let page = service.page_with_usage(&identity.fingerprint()).await;
+        assert!(page.web_pairing);
+        let devs = page.devices.expect("connected devices populated");
+        assert_eq!(devs.len(), 3);
+        let firefox = devs.iter().find(|d| d.label == "Firefox Web").unwrap();
+        assert!(!firefox.current);
+        service.revoke_device(&firefox.id).await.unwrap();
+        let page_after = service.page_with_usage(&identity.fingerprint()).await;
+        let devs_after = page_after.devices.unwrap();
+        assert_eq!(devs_after.len(), 2);
+        assert!(!devs_after.iter().any(|d| d.id == firefox.id));
+        if let Some(id) = state::load(&support).account_id {
+            let _ = secrets::delete_item(secrets::VAULT_SERVICE, &id);
+        }
     }
 }

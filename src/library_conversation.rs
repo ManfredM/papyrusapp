@@ -150,10 +150,13 @@ impl LibraryConversationStore {
         }
         validate_folder(runtime, folder.as_deref())?;
         for document in &selected {
-            runtime.store.read_meta(document)?;
-            if !within(runtime, folder.as_deref(), document)? {
-                return Err(invalid("Selected document is outside the folder"));
+            if !crate::store::valid_id(document) {
+                return Err(invalid("Document is not in this library"));
             }
+            runtime
+                .store
+                .read_meta(document)
+                .map_err(|_| invalid("Document is not in this library"))?;
         }
         let mut selected = selected;
         selected.sort();

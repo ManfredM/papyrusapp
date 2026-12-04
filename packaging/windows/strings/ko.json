@@ -1,6 +1,7 @@
 {
   "menu.file": "파일(&F)",
   "menu.print": "인쇄(&P)…",
+  "menu.checkForUpdates": "업데이트 확인(&U)…",
   "menu.exit": "끝내기(&X)",
   "menu.edit": "편집(&E)",
   "menu.cut": "잘라내기(&T)",
@@ -16,5 +17,10 @@
   "recovery.appDataUnavailable": "로컬 응용 프로그램 데이터 폴더를 사용할 수 없습니다.",
   "recovery.webView2InitFailed": "WebView2를 시작할 수 없습니다.",
   "recovery.webView2ControllerFailed": "Papyrus 창을 준비할 수 없습니다.",
-  "recovery.serverNotStarted": "PapyrusServer.exe를 시작할 수 없습니다."
+  "recovery.serverNotStarted": "PapyrusServer.exe를 시작할 수 없습니다.",
+  "recovery.checkForUpdates": "업데이트 확인",
+  "update.title": "업데이트 사용 가능",
+  "update.body": "새 버전의 Papyrus를 사용할 수 있습니다. 앱 설치 관리자를 열어 서명된 업데이트를 설치하세요.",
+  "update.install": "업데이트 설치",
+  "update.later": "나중에"
 }

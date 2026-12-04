@@ -31,7 +31,13 @@
       const devices = value.devices.map(d => {
         if (!d || typeof d.fingerprint !== 'string' || !d.fingerprint || typeof d.name !== 'string' || !d.name || !Number.isSafeInteger(d.paired_at) || !Number.isSafeInteger(d.last_used) || d.paired_at < 0 || d.last_used < 0) throw new Error(say('invalidStatus', 'Invalid companion status'));
         // Explicit public projection: never copy unrecognized/secret fields.
-        return { fingerprint: d.fingerprint, name: d.name, paired_at: d.paired_at, last_used: d.last_used };
+        return {
+          fingerprint: d.fingerprint,
+          name: d.name,
+          paired_at: d.paired_at,
+          last_used: d.last_used,
+          ...(typeof d.access_key === 'string' && d.access_key ? { access_key: d.access_key } : {}),
+        };
       });
       if (new Set(devices.map(d => d.fingerprint)).size !== devices.length) throw new Error(say('invalidStatus', 'Invalid companion status'));
       state.started = value.started; state.devices = devices;
@@ -157,7 +163,12 @@
       if (!value || typeof value.svg !== 'string' || value.svg.length > 1024 * 1024 ||
           !/^\s*(?:<\?xml\s[^?]*\?>\s*)?<svg(?=[\s/>])/.test(value.svg) ||
           !Number.isSafeInteger(value.expires_at) || value.expires_at * 1000 <= now()) throw new Error(say('invalidQr', 'Invalid pairing QR response'));
-      state.started = true; state.pairing = { svg: value.svg, expires_at: value.expires_at };
+      state.started = true;
+      state.pairing = {
+        svg: value.svg,
+        expires_at: value.expires_at,
+        ...(typeof value.access_key === 'string' && value.access_key ? { access_key: value.access_key } : {}),
+      };
     });
     const cancelPairing = () => mutate(() => api('/companion/pair', { method: 'DELETE' }), () => {
       state.pairing = null; state.feedback = { kind: 'info', text: say('cancelled', 'Pairing cancelled.') };

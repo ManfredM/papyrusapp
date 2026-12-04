@@ -41,12 +41,18 @@
       return { versionBadge: null, createVersion: { visible: false } };
     }
     const version = state.version;
+    const hasEntries = Boolean(state.entries);
     const badges = {
       initial: { text: translate('version.initial'), variant: 'outline' },
       published: { text: translate('verify.version', { version }), variant: 'success' },
       modified: { text: translate('verify.modifiedFrom', { version }), variant: 'caution' },
       invalid: { text: translate('verify.versionIssue', { version }), variant: 'error' },
-      received: { text: version == null ? translate('docactions.immutableReceived') : translate('docactions.immutableReceivedVersion', { version }), variant: 'info' },
+      received: {
+        text: hasEntries
+          ? (version == null ? translate('docactions.receivedWithEntries') : translate('docactions.receivedVersionWithEntries', { version }))
+          : (version == null ? translate('docactions.immutableReceived') : translate('docactions.immutableReceivedVersion', { version })),
+        variant: 'info',
+      },
     };
     const versionBadge = badges[state.kind] || null;
     const createVersion = state.actionable

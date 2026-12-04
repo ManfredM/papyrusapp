@@ -651,13 +651,28 @@ var state=papyrus.state.get();document.querySelector('#long').onclick=function()
             "XMLHttpRequest",
             "localStorage",
             "sessionStorage",
-            "postMessage",
+            "window.postMessage",
+            "parent.postMessage",
         ] {
             assert!(
                 !exported[runtime_at..authored_at].contains(external_io),
                 "plain-browser runtime performs no external I/O: {external_io}"
             );
         }
+        // CONFORMANCE: REQ-PAP-433 / UT-PAP-206
+        // COUNTEREXAMPLE: exported standalone runtime calls window.postMessage, parent.postMessage, or any postMessage outside the optional webkit.messageHandlers.{papyrusState,papyrusChat} bridge.
+        let runtime = &exported[runtime_at..authored_at];
+        assert!(runtime.contains("window.webkit.messageHandlers.papyrusState"));
+        assert!(runtime.contains("window.webkit.messageHandlers.papyrusChat"));
+        let webkit_bridge_posts = runtime.matches("papyrusState.postMessage").count()
+            + runtime.matches("papyrusChat.postMessage").count()
+            + runtime.matches("bridge.postMessage(").count()
+            + runtime.matches("chatBridge.postMessage(").count();
+        assert_eq!(
+            runtime.matches("postMessage").count(),
+            webkit_bridge_posts,
+            "exported runtime may reference postMessage only through the optional WebKit messageHandlers bridge"
+        );
         assert_eq!(
             authored_html(&exported),
             source,

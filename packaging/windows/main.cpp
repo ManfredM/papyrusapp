@@ -8,10 +8,17 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <objbase.h>
+#include <roapi.h>
 #include <shellapi.h>
+#include <winhttp.h>
+#include <winstring.h>
 #include <wrl.h>
 #include <WebView2.h>
+#include <windows.applicationmodel.h>
+#include <windows.foundation.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
@@ -34,9 +41,18 @@ constexpr wchar_t kWindowClass[] = L"ManfredM.Papyrus.Window";
 constexpr wchar_t kMutex[] = L"Local\\ManfredM.Papyrus.Host";
 constexpr wchar_t kReactivate[] = L"ManfredM.Papyrus.Reactivate";
 constexpr wchar_t kShutdownEvent[] = L"Local\\ManfredM.Papyrus.ServerShutdown";
+constexpr wchar_t kPackageRuntimeClass[] = L"Windows.ApplicationModel.Package";
 constexpr UINT kRuntimeReady = WM_APP + 1;
+constexpr UINT kUpdateAvailable = WM_APP + 2;
+constexpr UINT_PTR kUpdateTimerId = 1;
+constexpr UINT kUpdateCheckIntervalMs = 60U * 60U * 1000U;
 constexpr DWORD kShutdownWaitMs = 8000;
 constexpr ULONGLONG kReadinessTimeoutMs = 15000;
+constexpr DWORD kUpdateHttpTimeoutMs = 10000;
+constexpr std::size_t kMaxAppInstallerBytes = 65536;
+constexpr int kRecoveryCheckForUpdates = 100;
+constexpr int kUpdateInstallButton = 101;
+constexpr int kUpdateLaterButton = 102;
 
 UINT reactivate_message = 0;
 ComPtr<ICoreWebView2Controller> controller;
@@ -52,9 +68,11 @@ EventRegistrationToken permission_token{};
 EventRegistrationToken accelerator_token{};
 papyrus::DocumentScreenshotHost document_screenshot;
 std::string_view locale = "en";
+std::atomic<bool> update_check_in_flight{false};
+std::optional<papyrus::FourPartVersion> last_prompted_version;
 
 // DET-PAP-426: menu command ids.
-enum Command : UINT { kPrint = 1001, kExit, kCut, kCopy, kPaste, kSelectAll };
+enum Command : UINT { kPrint = 1001, kCheckForUpdates, kExit, kCut, kCopy, kPaste, kSelectAll };
 
 std::wstring widen(std::string_view utf8) {
   if (utf8.empty()) return {};
@@ -92,6 +110,8 @@ HMENU build_menu() {
   };
   HMENU file = CreatePopupMenu();
   item(file, kPrint, Text::menu_print);
+  AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
+  item(file, kCheckForUpdates, Text::menu_check_for_updates);
   AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
   item(file, kExit, Text::menu_exit);
   HMENU edit = CreatePopupMenu();
@@ -131,11 +151,161 @@ void send_chord(WORD key) {
   SendInput(4, inputs, sizeof(INPUT));
 }
 
+struct InstalledPackageInfo {
+  std::optional<papyrus::FourPartVersion> version;
+  std::wstring app_installer_uri;
+};
+
+struct WinRtScope {
+  bool uninitialize = false;
+  explicit WinRtScope(RO_INIT_TYPE mode) {
+    const HRESULT hr = RoInitialize(mode);
+    uninitialize = (hr == S_OK || hr == S_FALSE);
+  }
+  ~WinRtScope() {
+    if (uninitialize) RoUninitialize();
+  }
+};
+
+struct WinHttpHandle {
+  HINTERNET handle = nullptr;
+  ~WinHttpHandle() {
+    if (handle) WinHttpCloseHandle(handle);
+  }
+};
+
+InstalledPackageInfo installed_package_info(RO_INIT_TYPE mode = RO_INIT_SINGLETHREADED) {
+  InstalledPackageInfo info{};
+  WinRtScope winrt(mode);
+  HSTRING_HEADER class_header{};
+  HSTRING class_name = nullptr;
+  if (FAILED(WindowsCreateStringReference(kPackageRuntimeClass,
+                                          static_cast<UINT32>(std::size(kPackageRuntimeClass) - 1),
+                                          &class_header, &class_name))) {
+    return info;
+  }
+  ComPtr<ABI::Windows::ApplicationModel::IPackageStatics> statics;
+  if (FAILED(RoGetActivationFactory(class_name, IID_PPV_ARGS(&statics))) || !statics) return info;
+  ComPtr<ABI::Windows::ApplicationModel::IPackage> package;
+  if (FAILED(statics->get_Current(&package)) || !package) return info;
+  ComPtr<ABI::Windows::ApplicationModel::IPackageId> package_id;
+  if (SUCCEEDED(package->get_Id(&package_id)) && package_id) {
+    ABI::Windows::ApplicationModel::PackageVersion ver{};
+    if (SUCCEEDED(package_id->get_Version(&ver))) {
+      info.version = papyrus::FourPartVersion{ver.Major, ver.Minor, ver.Build, ver.Revision};
+    }
+  }
+  ComPtr<ABI::Windows::ApplicationModel::IPackage6> package6;
+  if (SUCCEEDED(package.As(&package6)) && package6) {
+    ComPtr<ABI::Windows::ApplicationModel::IAppInstallerInfo> installer_info;
+    if (SUCCEEDED(package6->GetAppInstallerInfo(&installer_info)) && installer_info) {
+      ComPtr<ABI::Windows::Foundation::IUriRuntimeClass> uri;
+      if (SUCCEEDED(installer_info->get_Uri(&uri)) && uri) {
+        HSTRING raw_uri = nullptr;
+        if (SUCCEEDED(uri->get_RawUri(&raw_uri)) && raw_uri) {
+          UINT32 length = 0;
+          const wchar_t* text_ptr = WindowsGetStringRawBuffer(raw_uri, &length);
+          if (text_ptr && length > 0) info.app_installer_uri.assign(text_ptr, length);
+          WindowsDeleteString(raw_uri);
+        }
+      }
+    }
+  }
+  return info;
+}
+
+void open_update_check() {
+  const auto info = installed_package_info();
+  const std::wstring launch_uri = papyrus::app_installer_launch_uri(info.app_installer_uri);
+  const auto opened = reinterpret_cast<INT_PTR>(
+      ShellExecuteW(nullptr, L"open", launch_uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  if (opened <= 32) {
+    const std::wstring feed_uri(papyrus::resolve_update_feed_uri(info.app_installer_uri));
+    ShellExecuteW(nullptr, L"open", feed_uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  }
+}
+
+std::string fetch_feed_xml(std::wstring_view feed_uri) {
+  URL_COMPONENTS uc{};
+  uc.dwStructSize = sizeof(uc);
+  wchar_t host[256]{};
+  wchar_t path[512]{};
+  uc.lpszHostName = host;
+  uc.dwHostNameLength = static_cast<DWORD>(std::size(host));
+  uc.lpszUrlPath = path;
+  uc.dwUrlPathLength = static_cast<DWORD>(std::size(path));
+  if (!WinHttpCrackUrl(feed_uri.data(), static_cast<DWORD>(feed_uri.size()), 0, &uc)) return {};
+  if (uc.nScheme != INTERNET_SCHEME_HTTPS || uc.dwHostNameLength == 0 || uc.dwUrlPathLength == 0) return {};
+
+  WinHttpHandle session{WinHttpOpen(L"Papyrus/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+  if (!session.handle) return {};
+  WinHttpSetTimeouts(session.handle, kUpdateHttpTimeoutMs, kUpdateHttpTimeoutMs,
+                     kUpdateHttpTimeoutMs, kUpdateHttpTimeoutMs);
+  WinHttpHandle connection{WinHttpConnect(session.handle, host, uc.nPort, 0)};
+  if (!connection.handle) return {};
+  WinHttpHandle request{WinHttpOpenRequest(connection.handle, L"GET", path, nullptr,
+                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)};
+  if (!request.handle) return {};
+  if (!WinHttpSendRequest(request.handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+    return {};
+  }
+  if (!WinHttpReceiveResponse(request.handle, nullptr)) return {};
+
+  DWORD status_code = 0;
+  DWORD status_size = sizeof(status_code);
+  if (!WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                           WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size, WINHTTP_NO_HEADER_INDEX) ||
+      status_code != 200) {
+    return {};
+  }
+
+  std::string body;
+  for (;;) {
+    DWORD available = 0;
+    if (!WinHttpQueryDataAvailable(request.handle, &available)) return {};
+    if (available == 0) break;
+    const std::size_t remaining = kMaxAppInstallerBytes - body.size();
+    if (remaining == 0) return {};
+    const DWORD chunk_size = static_cast<DWORD>(std::min<std::size_t>(available, remaining));
+    std::string chunk(chunk_size, '\0');
+    DWORD read = 0;
+    if (!WinHttpReadData(request.handle, chunk.data(), chunk_size, &read)) return {};
+    if (read == 0) break;
+    body.append(chunk.data(), read);
+  }
+  return body;
+}
+
+void check_for_updates_async(HWND window) {
+  if (update_check_in_flight.exchange(true)) return;
+  std::thread([window] {
+    struct ResetFlight {
+      std::atomic<bool>& flag;
+      ~ResetFlight() { flag.store(false); }
+    } reset{update_check_in_flight};
+    const auto info = installed_package_info(RO_INIT_MULTITHREADED);
+    if (!info.version) return;
+    const auto feed_uri = papyrus::resolve_update_feed_uri(info.app_installer_uri);
+    const std::string xml = fetch_feed_xml(feed_uri);
+    if (xml.empty()) return;
+    const auto candidate = papyrus::parse_app_installer_update_available(xml, *info.version);
+    if (candidate && IsWindow(window)) {
+      PostMessageW(window, kUpdateAvailable, 0,
+                   reinterpret_cast<LPARAM>(new papyrus::FourPartVersion(*candidate)));
+    }
+  }).detach();
+}
+
 // A fact for the recovery message: a localized one of the host's own, or the
 // reason the server recorded for this launch (issue #1159), as the server wrote it.
 void recovery(HWND owner, std::wstring_view fact) {
   const auto message = papyrus::sanitize_recovery_fact(fact, text(papyrus::Text::recovery_fallback));
   const auto title = text(papyrus::Text::recovery_title);
+  const auto check_label = text(papyrus::Text::recovery_check_for_updates);
+  const TASKDIALOG_BUTTON buttons[] = {
+      {kRecoveryCheckForUpdates, check_label.c_str()},
+  };
   TASKDIALOGCONFIG config{};
   config.cbSize = sizeof(config);
   config.hwndParent = owner;
@@ -144,7 +314,13 @@ void recovery(HWND owner, std::wstring_view fact) {
   config.pszMainInstruction = title.c_str();
   config.pszContent = message.c_str();
   config.dwCommonButtons = TDCBF_CLOSE_BUTTON;
-  TaskDialogIndirect(&config, nullptr, nullptr, nullptr);
+  config.pButtons = buttons;
+  config.cButtons = 1;
+  config.nDefaultButton = IDCLOSE;
+  int pressed = 0;
+  if (SUCCEEDED(TaskDialogIndirect(&config, &pressed, nullptr, nullptr)) && pressed == kRecoveryCheckForUpdates) {
+    open_update_check();
+  }
 }
 
 void recovery(HWND owner, papyrus::Text id) { recovery(owner, text(id)); }
@@ -363,9 +539,45 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
       webview->Navigate(url->c_str());
       return 0;
     }
+    case kUpdateAvailable: {
+      std::unique_ptr<papyrus::FourPartVersion> candidate(reinterpret_cast<papyrus::FourPartVersion*>(lparam));
+      if (!candidate) return 0;
+      if (last_prompted_version && !papyrus::is_newer_version(*candidate, *last_prompted_version)) return 0;
+      last_prompted_version = *candidate;
+      const auto title = text(papyrus::Text::update_title);
+      const auto body = text(papyrus::Text::update_body);
+      const auto install_label = text(papyrus::Text::update_install);
+      const auto later_label = text(papyrus::Text::update_later);
+      const TASKDIALOG_BUTTON buttons[] = {
+          {kUpdateInstallButton, install_label.c_str()},
+          {kUpdateLaterButton, later_label.c_str()},
+      };
+      TASKDIALOGCONFIG config{};
+      config.cbSize = sizeof(config);
+      config.hwndParent = window;
+      config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+      config.pszWindowTitle = L"Papyrus";
+      config.pszMainInstruction = title.c_str();
+      config.pszContent = body.c_str();
+      config.pButtons = buttons;
+      config.cButtons = 2;
+      config.nDefaultButton = kUpdateInstallButton;
+      int pressed = 0;
+      if (SUCCEEDED(TaskDialogIndirect(&config, &pressed, nullptr, nullptr)) && pressed == kUpdateInstallButton) {
+        open_update_check();
+      }
+      return 0;
+    }
+    case WM_TIMER:
+      if (wparam == kUpdateTimerId) {
+        check_for_updates_async(window);
+        return 0;
+      }
+      return DefWindowProcW(window, message, wparam, lparam);
     case WM_COMMAND:
       switch (LOWORD(wparam)) {
         case kPrint: print_document(); return 0;
+        case kCheckForUpdates: open_update_check(); return 0;
         case kExit: PostMessageW(window, WM_CLOSE, 0, 0); return 0;
         case kCut: send_chord('X'); return 0;
         case kCopy: send_chord('C'); return 0;
@@ -381,6 +593,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
       }
       return 0;
     case WM_CLOSE:
+      KillTimer(window, kUpdateTimerId);
       if (server_process) {
         // The event asks the server to drain peers and exit; closing the Job
         // is the bounded backstop.
@@ -489,6 +702,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     recovery(window, papyrus::Text::recovery_server_not_started);
     DestroyWindow(window);
   } else {
+    SetTimer(window, kUpdateTimerId, kUpdateCheckIntervalMs, nullptr);
     create_webview(window);
   }
 

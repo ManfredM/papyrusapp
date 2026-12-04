@@ -242,8 +242,12 @@ fn staged_authored_copy(
 ) -> Result<DocumentMeta, StoreError> {
     let (parent, root) = parent_and_root(source);
     let now = crate::store::now_rfc3339();
+    let body = crate::tools::anchor(&crate::share::authored_html(&source.body_html));
+    let inherited_locks =
+        crate::reader_access::extract_inherited_locks(&body, &source.meta.inherited_locks);
     let meta = DocumentMeta {
         handovers: Vec::new(),
+        inherited_locks,
         id: id.to_string(),
         node: store.node_fingerprint().to_string(),
         title: format!("Copy of {}", source.meta.title),
@@ -260,19 +264,22 @@ fn staged_authored_copy(
             recorded_at: now,
         }),
     };
-    let body = crate::share::authored_html(&source.body_html);
     store.write_document(&meta, &body, design_css)?;
     Ok(meta)
 }
 
 fn matching_authored_copy(document: &Document, source: &Document, target: &str) -> bool {
     let (parent, root) = parent_and_root(source);
+    let expected_body = crate::tools::anchor(&crate::share::authored_html(&source.body_html));
+    let expected_locks =
+        crate::reader_access::extract_inherited_locks(&expected_body, &source.meta.inherited_locks);
     document.meta.node == target
         && document.meta.title == format!("Copy of {}", source.meta.title)
         && document.meta.design == source.meta.design
         && !document.meta.archived
         && !document.meta.immutable
-        && document.body_html == crate::share::authored_html(&source.body_html)
+        && document.body_html == expected_body
+        && document.meta.inherited_locks == expected_locks
         && document.meta.pedigree.as_ref().is_some_and(|pedigree| {
             pedigree.schema == 1
                 && pedigree.relation == "clone"

@@ -494,6 +494,175 @@ fn valid_account(name: &str) -> bool {
         && bytes.all(|byte| matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
+/// REQ-PAP-441 / DET-PAP-458 (issue #1936): pluggable secret-store backend
+/// decoupling validation and environment guards from platform storage.
+pub trait SecretBackend: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn get_provider(&self, account: &str) -> Option<String>;
+    fn set_provider(&self, account: &str, value: &str) -> Result<(), String>;
+    fn delete_provider(&self, account: &str) -> Result<(), String>;
+    fn get_item(&self, service: &str, account: &str) -> Result<Option<String>, String>;
+    fn set_item(&self, service: &str, account: &str, value: &str) -> Result<(), String>;
+    fn delete_item(&self, service: &str, account: &str) -> Result<(), String>;
+}
+
+/// Default secret backend backed by the host OS store (macOS Keychain or
+/// Windows Credential Manager), or unavailable on other native targets.
+pub struct PlatformSecretBackend;
+
+impl SecretBackend for PlatformSecretBackend {
+    fn name(&self) -> &'static str {
+        if cfg!(target_os = "windows") {
+            "windows-credential-manager"
+        } else if cfg!(target_os = "macos") {
+            "keychain"
+        } else {
+            "unavailable"
+        }
+    }
+
+    fn get_provider(&self, account: &str) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let keychain = crate::macos_keychain::get_generic_password(KEYCHAIN_SERVICE, account)
+                .ok()
+                .flatten();
+            resolve_secret(keychain)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let stored = crate::windows_credentials::read("provider", account)
+                .ok()
+                .flatten()
+                .and_then(|value| String::from_utf8(value.to_vec()).ok());
+            resolve_secret(stored)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = account;
+            resolve_secret(None)
+        }
+    }
+
+    fn set_provider(&self, account: &str, value: &str) -> Result<(), String> {
+        set_named(account, value)
+    }
+
+    fn delete_provider(&self, account: &str) -> Result<(), String> {
+        delete_named(account)
+    }
+
+    fn get_item(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        get_item(service, account)
+    }
+
+    fn set_item(&self, service: &str, account: &str, value: &str) -> Result<(), String> {
+        set_item(service, account, value)
+    }
+
+    fn delete_item(&self, service: &str, account: &str) -> Result<(), String> {
+        delete_item(service, account)
+    }
+}
+
+/// Validated secret operations over any [`SecretBackend`].
+pub struct SecretManager {
+    backend: std::sync::Arc<dyn SecretBackend>,
+}
+
+impl SecretManager {
+    pub fn new(backend: std::sync::Arc<dyn SecretBackend>) -> Self {
+        Self { backend }
+    }
+
+    pub fn platform() -> Self {
+        Self::new(std::sync::Arc::new(PlatformSecretBackend))
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        self.backend.name()
+    }
+
+    pub fn get_provider(&self, account: &str) -> Option<String> {
+        if let Some(value) = automation_environment_secret(account) {
+            return value;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(value) = system_test_secret(account) {
+            return Some(value);
+        }
+        #[cfg(debug_assertions)]
+        if let Some(value) = development_environment_secret(account) {
+            return value;
+        }
+        resolve_secret(self.backend.get_provider(account))
+    }
+
+    pub fn set_provider(&self, account: &str, value: &str) -> Result<(), String> {
+        require_mutable_credentials()?;
+        if !valid_account(account) {
+            return Err("invalid MCP secret variable name".into());
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            return Err("API key must not be empty".into());
+        }
+        self.backend.set_provider(account, value)
+    }
+
+    pub fn delete_provider(&self, account: &str) -> Result<(), String> {
+        require_mutable_credentials()?;
+        if !valid_account(account) {
+            return Err("invalid MCP secret variable name".into());
+        }
+        self.backend.delete_provider(account)
+    }
+
+    pub fn get_item(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        let service = item_service(service)?;
+        if account.is_empty() {
+            return Err("a secret-store item needs an account".into());
+        }
+        self.backend.get_item(service, account)
+    }
+
+    pub fn set_item(&self, service: &str, account: &str, value: &str) -> Result<(), String> {
+        let service = item_service(service)?;
+        let value = value.trim();
+        if account.is_empty() || value.is_empty() {
+            return Err("a secret-store item needs an account and a value".into());
+        }
+        self.backend.set_item(service, account, value)
+    }
+
+    pub fn delete_item(&self, service: &str, account: &str) -> Result<(), String> {
+        let service = item_service(service)?;
+        if account.is_empty() {
+            return Err("a secret-store item needs an account".into());
+        }
+        self.backend.delete_item(service, account)
+    }
+
+    pub fn credential_metadata(&self, account: &str) -> (&'static str, bool, bool) {
+        if let Some(value) = automation_environment_secret(account) {
+            return if value.is_some() {
+                ("environment", true, false)
+            } else {
+                ("missing", false, false)
+            };
+        }
+        #[cfg(debug_assertions)]
+        if development_environment_secret(account).is_some() {
+            return ("missing", false, false);
+        }
+        if self.backend.get_provider(account).is_some() {
+            (self.backend.name(), true, true)
+        } else {
+            ("missing", false, false)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +803,178 @@ mod tests {
         assert!(!valid_anthropic_workspace_id(
             "wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ-"
         ));
+    }
+
+    /// CONFORMANCE: REQ-PAP-441 / UT-PAP-1136
+    /// COUNTEREXAMPLE: `SecretManager` admits an invalid account name, an
+    /// unknown service name, or a blank secret value, reports `"missing"` for
+    /// a stored secret, or leaks a secret stored under one service into another.
+    #[test]
+    fn ut_pap_1136_secret_backend_abstraction_and_refusals() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        struct MemoryBackend {
+            providers: Mutex<BTreeMap<String, String>>,
+            items: Mutex<BTreeMap<(String, String), String>>,
+        }
+
+        impl MemoryBackend {
+            fn new() -> Self {
+                Self {
+                    providers: Mutex::new(BTreeMap::new()),
+                    items: Mutex::new(BTreeMap::new()),
+                }
+            }
+        }
+
+        impl SecretBackend for MemoryBackend {
+            fn name(&self) -> &'static str {
+                "browser-subtle-crypto"
+            }
+
+            fn get_provider(&self, account: &str) -> Option<String> {
+                self.providers.lock().unwrap().get(account).cloned()
+            }
+
+            fn set_provider(&self, account: &str, value: &str) -> Result<(), String> {
+                self.providers
+                    .lock()
+                    .unwrap()
+                    .insert(account.to_string(), value.to_string());
+                Ok(())
+            }
+
+            fn delete_provider(&self, account: &str) -> Result<(), String> {
+                self.providers.lock().unwrap().remove(account);
+                Ok(())
+            }
+
+            fn get_item(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+                Ok(self
+                    .items
+                    .lock()
+                    .unwrap()
+                    .get(&(service.to_string(), account.to_string()))
+                    .cloned())
+            }
+
+            fn set_item(&self, service: &str, account: &str, value: &str) -> Result<(), String> {
+                self.items.lock().unwrap().insert(
+                    (service.to_string(), account.to_string()),
+                    value.to_string(),
+                );
+                Ok(())
+            }
+
+            fn delete_item(&self, service: &str, account: &str) -> Result<(), String> {
+                self.items
+                    .lock()
+                    .unwrap()
+                    .remove(&(service.to_string(), account.to_string()));
+                Ok(())
+            }
+        }
+
+        struct UnavailableBackend;
+
+        impl SecretBackend for UnavailableBackend {
+            fn name(&self) -> &'static str {
+                "unavailable"
+            }
+
+            fn get_provider(&self, _: &str) -> Option<String> {
+                None
+            }
+
+            fn set_provider(&self, _: &str, _: &str) -> Result<(), String> {
+                Err("secret store unavailable".into())
+            }
+
+            fn delete_provider(&self, _: &str) -> Result<(), String> {
+                Err("secret store unavailable".into())
+            }
+
+            fn get_item(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+                Err("secret store unavailable".into())
+            }
+
+            fn set_item(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+                Err("secret store unavailable".into())
+            }
+
+            fn delete_item(&self, _: &str, _: &str) -> Result<(), String> {
+                Err("secret store unavailable".into())
+            }
+        }
+
+        let manager = SecretManager::new(Arc::new(MemoryBackend::new()));
+        assert_eq!(manager.backend_name(), "browser-subtle-crypto");
+        assert_eq!(
+            manager.credential_metadata("PAPYRUS_GEMINI_API_KEY"),
+            ("missing", false, false)
+        );
+        manager
+            .set_provider("PAPYRUS_GEMINI_API_KEY", "  sk-test-123  ")
+            .unwrap();
+        assert_eq!(
+            manager.get_provider("PAPYRUS_GEMINI_API_KEY").as_deref(),
+            Some("sk-test-123")
+        );
+        assert_eq!(
+            manager.credential_metadata("PAPYRUS_GEMINI_API_KEY"),
+            ("browser-subtle-crypto", true, true)
+        );
+        manager.delete_provider("PAPYRUS_GEMINI_API_KEY").unwrap();
+        assert_eq!(manager.get_provider("PAPYRUS_GEMINI_API_KEY"), None);
+
+        // Validation refusals
+        assert!(manager.set_provider("1INVALID", "val").is_err());
+        assert!(manager
+            .set_provider("PAPYRUS_GEMINI_API_KEY", "   ")
+            .is_err());
+        assert!(manager.delete_provider("bad-name").is_err());
+        assert!(manager.set_item("Unknown Service", "acct", "val").is_err());
+        assert!(manager.set_item(STORE_SERVICE, "", "val").is_err());
+        assert!(manager.set_item(STORE_SERVICE, "acct", "  ").is_err());
+
+        // Service isolation between Store and Vault
+        manager
+            .set_item(STORE_SERVICE, "device-1", "store-token")
+            .unwrap();
+        manager
+            .set_item(VAULT_SERVICE, "device-1", "vault-key")
+            .unwrap();
+        assert_eq!(
+            manager
+                .get_item(STORE_SERVICE, "device-1")
+                .unwrap()
+                .as_deref(),
+            Some("store-token")
+        );
+        assert_eq!(
+            manager
+                .get_item(VAULT_SERVICE, "device-1")
+                .unwrap()
+                .as_deref(),
+            Some("vault-key")
+        );
+        manager.delete_item(STORE_SERVICE, "device-1").unwrap();
+        assert_eq!(manager.get_item(STORE_SERVICE, "device-1").unwrap(), None);
+        assert_eq!(
+            manager
+                .get_item(VAULT_SERVICE, "device-1")
+                .unwrap()
+                .as_deref(),
+            Some("vault-key")
+        );
+
+        let unavailable = SecretManager::new(Arc::new(UnavailableBackend));
+        assert_eq!(unavailable.backend_name(), "unavailable");
+        assert_eq!(unavailable.get_provider("PAPYRUS_GEMINI_API_KEY"), None);
+        assert!(unavailable
+            .set_provider("PAPYRUS_GEMINI_API_KEY", "val")
+            .is_err());
+        assert!(unavailable.get_item(STORE_SERVICE, "device-1").is_err());
     }
 }

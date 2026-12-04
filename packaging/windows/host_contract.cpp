@@ -770,4 +770,102 @@ std::string screenshot_error_json(std::string_view error) {
   return "{\"error\":" + json_quoted(error.empty() ? std::string_view("canvas_unavailable") : error) + "}";
 }
 
+namespace {
+std::wstring_view trim_ascii_whitespace(std::wstring_view value) {
+  while (!value.empty() && (value.front() == L' ' || value.front() == L'\t' || value.front() == L'\r' || value.front() == L'\n')) {
+    value.remove_prefix(1);
+  }
+  while (!value.empty() && (value.back() == L' ' || value.back() == L'\t' || value.back() == L'\r' || value.back() == L'\n')) {
+    value.remove_suffix(1);
+  }
+  return value;
+}
+
+bool is_ascii_space(char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+std::optional<FourPartVersion> parse_four_part_digits(std::string_view text) {
+  if (text.empty()) return std::nullopt;
+  std::uint16_t parts[4]{};
+  std::size_t pos = 0;
+  for (int i = 0; i < 4; ++i) {
+    const std::size_t dot = text.find('.', pos);
+    if (i < 3 && dot == std::string_view::npos) return std::nullopt;
+    if (i == 3 && dot != std::string_view::npos) return std::nullopt;
+    const std::size_t end = (dot == std::string_view::npos) ? text.size() : dot;
+    if (end == pos) return std::nullopt;
+    for (std::size_t k = pos; k < end; ++k) {
+      if (text[k] < '0' || text[k] > '9') return std::nullopt;
+    }
+    std::uint16_t component = 0;
+    const auto parsed = std::from_chars(text.data() + pos, text.data() + end, component, 10);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + end) return std::nullopt;
+    parts[i] = component;
+    pos = end + 1;
+  }
+  return FourPartVersion{parts[0], parts[1], parts[2], parts[3]};
+}
+}  // namespace
+
+std::wstring_view resolve_update_feed_uri(std::wstring_view installed_feed_uri) {
+  const auto trimmed = trim_ascii_whitespace(installed_feed_uri);
+  constexpr std::wstring_view kOrigin = L"https://pub-c7b0a68a46ac4be39b748b40344ba408.r2.dev/";
+  if (starts_with_ci(trimmed, kOrigin)) {
+    const auto suffix = trimmed.substr(kOrigin.size());
+    if (suffix == L"Papyrus.appinstaller") return kStableUpdateFeedUri;
+    if (suffix == L"Papyrus-Preview.appinstaller") return kPreviewUpdateFeedUri;
+  }
+  return kPreviewUpdateFeedUri;
+}
+
+std::wstring app_installer_launch_uri(std::wstring_view installed_feed_uri) {
+  return L"ms-appinstaller:?source=" + std::wstring(resolve_update_feed_uri(installed_feed_uri));
+}
+
+std::optional<FourPartVersion> parse_app_installer_version(std::string_view xml) {
+  if (xml.find("ForceUpdateFromAnyVersion") != std::string_view::npos) return std::nullopt;
+  std::size_t pos = 0;
+  std::size_t tag_start = std::string_view::npos;
+  while ((pos = xml.find("<AppInstaller", pos)) != std::string_view::npos) {
+    const std::size_t after = pos + 13;
+    if (after < xml.size() && (is_ascii_space(xml[after]) || xml[after] == '>')) {
+      tag_start = pos;
+      break;
+    }
+    pos = after;
+  }
+  if (tag_start == std::string_view::npos) return std::nullopt;
+  const std::size_t tag_end = xml.find('>', tag_start);
+  if (tag_end == std::string_view::npos) return std::nullopt;
+  const std::string_view tag = xml.substr(tag_start, tag_end - tag_start);
+
+  constexpr std::string_view kAttr = "Version=\"";
+  std::size_t attr_pos = 0;
+  while ((attr_pos = tag.find(kAttr, attr_pos)) != std::string_view::npos) {
+    if (attr_pos > 0 && is_ascii_space(tag[attr_pos - 1])) {
+      const std::size_t value_begin = attr_pos + kAttr.size();
+      const std::size_t value_end = tag.find('"', value_begin);
+      if (value_end == std::string_view::npos) return std::nullopt;
+      return parse_four_part_digits(tag.substr(value_begin, value_end - value_begin));
+    }
+    attr_pos += kAttr.size();
+  }
+  return std::nullopt;
+}
+
+bool is_newer_version(FourPartVersion candidate, FourPartVersion installed) {
+  if (candidate.major != installed.major) return candidate.major > installed.major;
+  if (candidate.minor != installed.minor) return candidate.minor > installed.minor;
+  if (candidate.patch != installed.patch) return candidate.patch > installed.patch;
+  return candidate.revision > installed.revision;
+}
+
+std::optional<FourPartVersion> parse_app_installer_update_available(std::string_view xml, FourPartVersion installed) {
+  if (const auto candidate = parse_app_installer_version(xml)) {
+    if (is_newer_version(*candidate, installed)) return *candidate;
+  }
+  return std::nullopt;
+}
+
 }  // namespace papyrus

@@ -14,7 +14,10 @@
       return;
     }
     const node = await api('/node');
-    ambientListeningAdmitted = node.ambient_listening === true;
+    hostCapabilities = node.capabilities || null;
+    ambientListeningAdmitted = hostCapabilities?.ambient_listening
+      ? hostCapabilities.ambient_listening.available === true
+      : node.ambient_listening === true;
     // DET-PAP-009 3l: the key the open-document memory is filed under. Read
     // before anything opens a document, so the first open of the load records
     // under the identity that is actually active.
@@ -124,6 +127,11 @@
       if (peopleVisible) refreshPeers().catch(() => {});
     }, 5000);
     workspaceStartupReady = true;
+    const pendingSettingsPage = window.__PAPYRUS_PENDING_SETTINGS_PAGE__;
+    if (pendingSettingsPage && typeof headerHooks?.settingsPage === 'function') {
+      window.__PAPYRUS_PENDING_SETTINGS_PAGE__ = null;
+      void headerHooks.settingsPage(pendingSettingsPage);
+    }
     if (typeof syncDialogModelPicker === 'function') syncDialogModelPicker();
     updateHeader({designs:{enabled:true}});
     if (startupOpensLibrary) void guideStarting.then(() => { if (!current) return showLibraryWorkspace(); }).catch(error => status(error.message, true));

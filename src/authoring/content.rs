@@ -18,4 +18,9 @@ pub(crate) trait ConversationContentAdapter: Send + Sync {
     fn helper_snapshot(&self) -> Arc<dyn ConversationContentAdapter>;
     /// Publish the complete candidate and its single turn-history entry.
     fn commit(&self) -> Result<serde_json::Value, StoreError>;
+    /// REQ-PAP-356 / DET-PAP-349 (issue #1933): structured library items
+    /// presented during this turn, persisted additively on `ChatTurn`.
+    fn presented_library_items(&self) -> Option<crate::store::LibraryPresentation> {
+        None
+    }
 }

@@ -9,6 +9,10 @@ pub struct ToolLoopResult {
     /// not it succeeded). Lets the caller tell an honest "I updated it" from a
     /// misleading claim on an unchanged document.
     pub write_attempted: bool,
+    /// True when at least one editing tool was refused due to inherited
+    /// author locks (`CLONE_LOCKED_REASON`), so the reply explaining the lock
+    /// survives the generic unapplied-edit override.
+    pub locked_refused: bool,
     /// True when the state-aware watchdog ended the loop. Its reply is already
     /// an honest changed/unchanged verdict and must survive the generic guard.
     pub watchdog_stopped: bool,
@@ -342,6 +346,7 @@ pub(crate) async fn monitored_exit(
         body,
         reply: message,
         write_attempted,
+        locked_refused: false,
         watchdog_stopped: true,
         usage,
         usage_calls,

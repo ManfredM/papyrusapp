@@ -2841,7 +2841,7 @@ mod tests {
             for i in 0..count {
                 fs::write(cache.join(format!("unrelated-{i}")), vec![i as u8; 65536]).unwrap();
             }
-            fs::write(cache.join("sources.json"), b"context").unwrap();
+            fs::write(cache.join("preferences.json"), b"context").unwrap();
             let library = ProtectedLibrary::prepare_declared(
                 &cache,
                 &support,
@@ -2851,7 +2851,7 @@ mod tests {
             .unwrap()
             .unwrap();
             let before = library.status().generation;
-            crate::library_fs::write(cache.join("sources.json"), b"parking").unwrap();
+            crate::library_fs::write(cache.join("preferences.json"), b"parking").unwrap();
             WORK.with(|cell| cell.set(WorkCount::default()));
             library.commit().unwrap();
             let work = WORK.with(|cell| cell.get());
@@ -2864,7 +2864,7 @@ mod tests {
             assert_ne!(library.status().generation, before);
             let head = fs::read(package.join("HEAD")).unwrap();
             let authority = fs::read(support.join(AUTHORITY_FILE)).unwrap();
-            crate::library_fs::write(cache.join("sources.json"), b"parking").unwrap();
+            crate::library_fs::write(cache.join("preferences.json"), b"parking").unwrap();
             library.commit().unwrap();
             assert_eq!(fs::read(package.join("HEAD")).unwrap(), head);
             assert_eq!(fs::read(support.join(AUTHORITY_FILE)).unwrap(), authority);
@@ -2892,12 +2892,12 @@ mod tests {
             );
             assert_eq!(fs::read(support.join(AUTHORITY_FILE)).unwrap(), authority);
             assert_eq!(
-                crate::library_fs::read(cache.join("sources.json")).unwrap(),
+                crate::library_fs::read(cache.join("preferences.json")).unwrap(),
                 b"parking"
             );
-            fs::write(cache.join("sources.json"), b"outside-change").unwrap();
+            fs::write(cache.join("preferences.json"), b"outside-change").unwrap();
             assert_eq!(
-                crate::library_fs::read(cache.join("sources.json")).unwrap(),
+                crate::library_fs::read(cache.join("preferences.json")).unwrap(),
                 b"parking"
             );
             assert_eq!(fs::read(package.join("HEAD")).unwrap(), head);

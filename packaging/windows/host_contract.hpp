@@ -45,6 +45,27 @@ std::string_view host_text(std::string_view locale, Text id);
 // titles have no shortcut.
 std::string menu_label(std::string_view locale, Text id);
 
+// REQ-PAP-258 / DET-PAP-242 / UT-PAP-1163: allowlisted App Installer feeds and
+// strict forward-only four-part version comparison for the Windows host.
+inline constexpr std::wstring_view kStableUpdateFeedUri =
+    L"https://pub-c7b0a68a46ac4be39b748b40344ba408.r2.dev/Papyrus.appinstaller";
+inline constexpr std::wstring_view kPreviewUpdateFeedUri =
+    L"https://pub-c7b0a68a46ac4be39b748b40344ba408.r2.dev/Papyrus-Preview.appinstaller";
+
+struct FourPartVersion {
+  std::uint16_t major = 0;
+  std::uint16_t minor = 0;
+  std::uint16_t patch = 0;
+  std::uint16_t revision = 0;
+  bool operator==(const FourPartVersion&) const = default;
+};
+
+std::wstring_view resolve_update_feed_uri(std::wstring_view installed_feed_uri);
+std::wstring app_installer_launch_uri(std::wstring_view installed_feed_uri);
+std::optional<FourPartVersion> parse_app_installer_version(std::string_view xml);
+bool is_newer_version(FourPartVersion candidate, FourPartVersion installed);
+std::optional<FourPartVersion> parse_app_installer_update_available(std::string_view xml, FourPartVersion installed);
+
 // REQ-PAP-438 / DET-PAP-453: portable Windows live canvas screenshot protocol
 // parsing, Retina/DPI pixel crop clamping (<= 1600 px on both edges), and
 // JSON payload builders tested under UT-PAP-1122.

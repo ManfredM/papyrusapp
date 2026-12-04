@@ -3,6 +3,7 @@ pub mod ffi;
 pub mod protocol;
 pub mod registry;
 pub mod transport;
+pub mod vault_pairing;
 
 pub use protocol::*;
 pub use registry::{Device, Registry};

@@ -152,7 +152,32 @@ pub struct IdentityRegistry {
     move_progress: Mutex<HashMap<String, move_documents::MoveProgress>>,
     document_runtimes: tokio::sync::Mutex<HashMap<String, Arc<IdentityRuntime>>>,
     document_activity: Mutex<HashMap<String, std::sync::Weak<()>>>,
+    /// Issue #1739 / DET-PAP-445: one write store and reader-entries handle
+    /// per non-selected live profile root, so concurrent companion writes share
+    /// the same per-document guard.
+    companion_write_targets: Mutex<HashMap<PathBuf, CompanionWriteTargetHandles>>,
+    entry_token_nonce: String,
+    entry_tokens: Mutex<HashMap<(String, String), u64>>,
+    document_changed_hook: RwLock<Option<DocumentChangedHook>>,
+    /// Issue #1959: central push notification bus for desktop + companion subscribers.
+    pub document_events: Arc<crate::document_events::DocumentEventBus>,
+    /// Issue #1740 / DET-PAP-472: server-owned live conversation tracker and host hook.
+    pub live_conversations: Arc<crate::conversation_live::LiveConversationTracker>,
+    companion_authoring: RwLock<Option<Arc<dyn crate::conversation_live::CompanionAuthoringHost>>>,
 }
+
+pub(crate) type CompanionWriteTargetHandles = (
+    Arc<crate::store::DocumentStore>,
+    Arc<crate::reader_entries::ReaderEntries>,
+);
+
+pub(crate) type CompanionWriteTarget = (
+    PathBuf,
+    Arc<crate::store::DocumentStore>,
+    Arc<crate::reader_entries::ReaderEntries>,
+);
+
+pub(crate) type DocumentChangedHook = Arc<dyn Fn(Arc<IdentityRuntime>, &str, &str) + Send + Sync>;
 
 impl IdentityRegistry {
     /// Bind one non-active profile's inbound endpoint from its own key and
@@ -443,6 +468,10 @@ impl IdentityRegistry {
             return Err(error);
         }
         let runtime = self.preserve_document_services(runtime).await;
+        self.companion_write_targets
+            .lock()
+            .expect("companion write targets lock poisoned")
+            .remove(&profile_dir(&self.data_dir, &fingerprint));
         *self.index.lock().expect("index lock poisoned") = next_index.clone();
         let previous = {
             let mut current = self.current.write().expect("registry lock poisoned");
@@ -684,6 +713,10 @@ impl IdentityRegistry {
             .expect("bind-failure lock poisoned")
             .remove(&fingerprint);
         self.document_runtimes.lock().await.remove(&fingerprint);
+        self.companion_write_targets
+            .lock()
+            .expect("companion write targets lock poisoned")
+            .remove(&profile_dir(&self.data_dir, &fingerprint));
         self.remove_derived_later(&fingerprint);
         Ok(())
     }
@@ -767,6 +800,10 @@ impl IdentityRegistry {
             .expect("bind-failure lock poisoned")
             .remove(&fingerprint);
         self.document_runtimes.lock().await.remove(&fingerprint);
+        self.companion_write_targets
+            .lock()
+            .expect("companion write targets lock poisoned")
+            .remove(&profile_dir(&self.data_dir, &fingerprint));
         self.remove_derived_later(&fingerprint);
         Ok(())
     }

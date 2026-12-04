@@ -1,6 +1,7 @@
 {
   "menu.file": "&Файл",
   "menu.print": "&Печать…",
+  "menu.checkForUpdates": "Проверить &обновления…",
   "menu.exit": "В&ыход",
   "menu.edit": "&Правка",
   "menu.cut": "Выре&зать",
@@ -16,5 +17,10 @@
   "recovery.appDataUnavailable": "Локальная папка данных приложений недоступна.",
   "recovery.webView2InitFailed": "Не удалось запустить WebView2.",
   "recovery.webView2ControllerFailed": "Не удалось подготовить окно Papyrus.",
-  "recovery.serverNotStarted": "Не удалось запустить PapyrusServer.exe."
+  "recovery.serverNotStarted": "Не удалось запустить PapyrusServer.exe.",
+  "recovery.checkForUpdates": "Проверить обновления",
+  "update.title": "Доступно обновление",
+  "update.body": "Доступна более новая версия Papyrus. Откройте Установщик приложений, чтобы установить подписанное обновление.",
+  "update.install": "Установить обновление",
+  "update.later": "Позже"
 }

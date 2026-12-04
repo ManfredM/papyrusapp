@@ -129,6 +129,41 @@ pub fn set_document_choice(
     write_atomically(&choices_path(profile_dir), &raw)
 }
 
+/// REQ-PAP-441 / DET-PAP-458 (issue #1936): a conversation that opted into
+/// Privacy Shield on another host cannot silently transmit unshielded text to
+/// a hosted model when Privacy Shield is unavailable on the current host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DowngradeBlock {
+    pub choice: Choice,
+    pub message: String,
+}
+
+pub fn check_downgrade(
+    profile_dir: &Path,
+    document: &str,
+    provider: &str,
+    shield_available: bool,
+    acknowledged: bool,
+) -> Result<Option<DowngradeBlock>, String> {
+    if shield_available || acknowledged || !hosted(provider) {
+        return Ok(None);
+    }
+    let Some(choice) = document_choice(profile_dir, document)? else {
+        return Ok(None);
+    };
+    match choice {
+        Choice::ReplaceAll | Choice::KeepNames => Ok(Some(DowngradeBlock {
+            choice,
+            message: "Privacy Shield was enabled for this conversation on another device, \
+                      but Privacy Shield is not available on this host. Confirm before \
+                      sending unshielded text to a hosted model, or switch this conversation \
+                      to send as written."
+                .into(),
+        })),
+        Choice::AsWritten => Ok(None),
+    }
+}
+
 /// The conversation's own choice; without one it sends as written.
 pub fn effective(profile_dir: &Path, document: &str) -> Result<Choice, String> {
     Ok(document_choice(profile_dir, document)?.unwrap_or(Choice::AsWritten))
@@ -410,5 +445,61 @@ mod tests {
             crate::private_fs::windows_verbatim_path(r"relative\path"),
             r"relative\path"
         );
+    }
+
+    /// CONFORMANCE: REQ-PAP-441 / UT-PAP-1137
+    /// COUNTEREXAMPLE: A `ReplaceAll` or `KeepNames` conversation permits a
+    /// hosted provider without acknowledgement when `shield_available == false`,
+    /// or corrupt `choices.json` silently allows the turn.
+    #[test]
+    fn ut_pap_1137_privacy_shield_downgrade_guard_matrix() {
+        let dir = tempfile::tempdir().unwrap();
+        // No choice recorded: allowed even when shield is unavailable.
+        assert_eq!(
+            check_downgrade(dir.path(), "doc-none", "gemini", false, false).unwrap(),
+            None
+        );
+
+        set_document_choice(dir.path(), "doc-replace", Some(Choice::ReplaceAll)).unwrap();
+        set_document_choice(dir.path(), "doc-names", Some(Choice::KeepNames)).unwrap();
+        set_document_choice(dir.path(), "doc-written", Some(Choice::AsWritten)).unwrap();
+
+        // ReplaceAll & KeepNames block hosted providers when shield is unavailable & unacknowledged.
+        for (doc, expected) in [
+            ("doc-replace", Choice::ReplaceAll),
+            ("doc-names", Choice::KeepNames),
+        ] {
+            for provider in ["gemini", "openai", "anthropic"] {
+                let block = check_downgrade(dir.path(), doc, provider, false, false)
+                    .unwrap()
+                    .expect("hosted model must block without acknowledgement");
+                assert_eq!(block.choice, expected);
+                assert!(!block.message.is_empty());
+            }
+            // Acknowledged, shield available, or local provider: allowed.
+            assert_eq!(
+                check_downgrade(dir.path(), doc, "gemini", false, true).unwrap(),
+                None
+            );
+            assert_eq!(
+                check_downgrade(dir.path(), doc, "gemini", true, false).unwrap(),
+                None
+            );
+            assert_eq!(
+                check_downgrade(dir.path(), doc, "mistralrs", false, false).unwrap(),
+                None
+            );
+        }
+
+        // AsWritten never blocks.
+        assert_eq!(
+            check_downgrade(dir.path(), "doc-written", "gemini", false, false).unwrap(),
+            None
+        );
+
+        // Corrupt choices.json fails closed when shield is unavailable & unacknowledged.
+        let choices_file = dir.path().join("privacy-shield/choices.json");
+        std::fs::write(&choices_file, b"{not valid json").unwrap();
+        assert!(check_downgrade(dir.path(), "doc-replace", "gemini", false, false).is_err());
     }
 }

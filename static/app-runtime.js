@@ -852,8 +852,8 @@ window.PapyrusApp = {
   }
   browserI18n.listen(() => renderChat());
 
-  const canvasEl = el('canvas'),
-        noticeEl = el('notice'),
+  let canvasEl = el('canvas');
+  const noticeEl = el('notice'),
         developmentBannerEl = el('development-banner');
   let current = null;
   let currentFolderId = null;
@@ -883,6 +883,13 @@ window.PapyrusApp = {
   // The selected-document globals are projections of this registry, retained
   // for the existing canvas and header modules.
   const documentTurns = new Map();
+  const entryFollowIdleWaiters = new Set();
+  function notifyEntryFollowIdle() {
+    for (const resolve of entryFollowIdleWaiters) {
+      entryFollowIdleWaiters.delete(resolve);
+      resolve();
+    }
+  }
   const documentTurnKey = (identityId, documentId) => DocumentWorkspace.turnKey(identityId, documentId);
   const documentTurn = (documentId, identityId = activeFingerprint) => documentTurns.get(documentTurnKey(identityId, documentId));
   const workspaceMetadata = new Map();
@@ -1177,7 +1184,10 @@ window.PapyrusApp = {
 
   const { StaleDocumentError } = window.PapyrusApiClient;
   const browserApi = window.PapyrusApiClient.create({
-    fetchImpl: (...args) => window.fetch(...args),
+    fetchImpl: (...args) =>
+      typeof window !== 'undefined' && typeof window.__PAPYRUS_WEB_FETCH__ === 'function'
+        ? window.__PAPYRUS_WEB_FETCH__(...args)
+        : window.fetch(...args),
     getToken: () => token,
     translate: t,
     versionTokens,
@@ -3636,6 +3646,14 @@ window.PapyrusApp = {
       // The existing poll cadence is exactly the "appears without a reload"
       // interval of REQ-PAP-168.
       pollResource('/dictation'),
+      current && current.id && typeof pollEntryFollow === 'function'
+          && (typeof documentEventStreamConnected !== 'function' || !documentEventStreamConnected(current.id))
+        ? pollEntryFollow(current.id).catch(() => null)
+        : Promise.resolve(null),
+      current && current.id && typeof pollConversationFollow === 'function'
+          && (typeof documentEventStreamConnected !== 'function' || !documentEventStreamConnected(current.id))
+        ? pollConversationFollow(current.id).catch(() => null)
+        : Promise.resolve(null),
     ]);
     if (dictation) renderDictationStatus(dictation);
     if (arrivals && typeof arrivals.token === 'string') {
@@ -5101,6 +5119,12 @@ window.PapyrusApp = {
     }
     return readerEntryViews.get(documentId);
   }
+  function refreshReceivedVersionBadge() {
+    if (!current || !current.immutable || activeReceivedReview) return;
+    const version = current.pedigree && current.pedigree.root.version;
+    const view = readerEntryViews.get(current.id);
+    showDocumentVersionState({ kind: 'received', version, entries: Boolean(view && view.entries), actionable: false });
+  }
   async function clearReaderEntries() {
     const documentId = current.id;
     await flushStateWrite(documentId).catch(() => {});
@@ -5113,6 +5137,7 @@ window.PapyrusApp = {
       const cleared = await api('/documents/' + documentId + '/reader-entries', { method: 'DELETE' });
       readerEntryViews.set(documentId, { state: cleared && cleared.state, text: {}, entries: false });
       refreshClearValuesAction();
+      refreshReceivedVersionBadge();
       if (current && current.id === documentId && current.immutable) renderReceivedCanvas(current.source_html);
     } catch (err) {
       status(err && err.message ? err.message : t('readerEntries.clearFailed'));
@@ -5536,7 +5561,7 @@ window.PapyrusApp = {
     // The editor page forwards Enter here when focus is in the chrome, not the
     // frame — accepted only from our own parent window.
     "function hex(bytes){return [].map.call(new Uint8Array(bytes),function(b){return b.toString(16).padStart(2,'0');}).join('');}" +
-    "var reviewDecorations=[],reviewStyled=[];" +
+    "var reviewDecorations=[],reviewStyled=[],reviewOverlayGeneration=0;" +
     "function clearReviewDecorations(){reviewDecorations.forEach(function(item){item.pin.remove();});reviewDecorations=[];reviewStyled.forEach(function(item){restoreStyle(item.node,item.style);});reviewStyled=[];}" +
     "function setComposerEnabled(enabled){composerEnabled=!!enabled;if(!composerEnabled){unhighlight();if(box.style.display==='none'){if(chosen)restoreStyle(chosen,chosenStyle);chosen=null;chosenStyle=null;chosenHtml='';}}}" +
     "function openBoxFor(commentId,text,attempt){if(boxFor===commentId&&box.style.display!=='none')return;var item=reviewDecorations.find(function(entry){return entry.commentId===commentId;});if(!item||!item.node){if((attempt||0)<10)setTimeout(function(){openBoxFor(commentId,text,(attempt||0)+1);},120);return;}hover=item.node;hoverStyle=item.node.getAttribute('style');var wasComposer=composerEnabled;composerEnabled=true;openBox();composerEnabled=wasComposer;boxFor=commentId;var area=box.querySelector('textarea');if(area&&typeof text==='string'){area.value=text;area.focus();area.select();}}" +
@@ -5552,10 +5577,10 @@ window.PapyrusApp = {
     // than resolved to a guess.
     "async function inspectReview(c,index){var nodes=[];try{nodes=[].slice.call(document.querySelectorAll('[data-papyrus-anchor=\"'+CSS.escape(String((c.target&&c.target.anchor)||''))+'\"]'));}catch(_){}" +
     "if(nodes.length!==1)return {comment:c,index:index,node:null,state:'removed',target_html:null};" +
-    "var node=nodes[0],state='anchored';" +
+    "var node=nodes[0],state='anchored',targetHtml=node.outerHTML;" +
     "if(window.crypto&&crypto.subtle){try{var digest=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(normText(node))));state=(digest===c.target.content_digest)?'unchanged':'revised';}catch(_){}}" +
-    "return {comment:c,index:index,node:node,state:state,target_html:node.outerHTML};}" +
-    "async function renderReviewOverlay(comments){clearReviewDecorations();var results=await Promise.all((comments||[]).map(inspectReview));results.forEach(function(result){var c=result.comment,state=result.state;if(result.node){var number=c.number||result.index+1;reviewStyled.push({node:result.node,style:result.node.getAttribute('style')});result.node.style.outline='2px solid __INFO__';result.node.style.outlineOffset='3px';result.node.style.backgroundColor='__INFO_SOFT__';var pin=document.createElement('span');pin.textContent=String(number);pin.setAttribute('role','note');pin.setAttribute('aria-label','__COMMENT_NUMBER_LABEL__'.replace('__N__',number));pin.style.cssText='position:absolute;z-index:2147483645;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:__INFO__;color:__INFO_INK__;border:2px solid __INFO_INK__;font:700 12px -apple-system,sans-serif;line-height:1;box-sizing:border-box;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.22);transition:transform .18s ease,box-shadow .18s ease';document.body.appendChild(pin);reviewDecorations.push({pin:pin,node:result.node,commentId:c.comment_id});}parent.postMessage({type:'papyrus-review-resolution',comment_id:c.comment_id,state:state,target_html:result.target_html},'*');});positionReviewPins();}" +
+    "return {comment:c,index:index,node:node,state:state,target_html:targetHtml};}" +
+    "async function renderReviewOverlay(comments){var gen=++reviewOverlayGeneration;clearReviewDecorations();var results=await Promise.all((comments||[]).map(inspectReview));if(gen!==reviewOverlayGeneration)return;clearReviewDecorations();results.forEach(function(result){var c=result.comment,state=result.state;if(result.node){var number=c.number||result.index+1;reviewStyled.push({node:result.node,style:result.node.getAttribute('style')});result.node.style.outline='2px solid __INFO__';result.node.style.outlineOffset='3px';result.node.style.backgroundColor='__INFO_SOFT__';var pin=document.createElement('span');pin.textContent=String(number);pin.setAttribute('role','note');pin.setAttribute('aria-label','__COMMENT_NUMBER_LABEL__'.replace('__N__',number));pin.style.cssText='position:absolute;z-index:2147483645;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:__INFO__;color:__INFO_INK__;border:2px solid __INFO_INK__;font:700 12px -apple-system,sans-serif;line-height:1;box-sizing:border-box;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.22);transition:transform .18s ease,box-shadow .18s ease';document.body.appendChild(pin);reviewDecorations.push({pin:pin,node:result.node,commentId:c.comment_id});}parent.postMessage({type:'papyrus-review-resolution',comment_id:c.comment_id,state:state,target_html:result.target_html},'*');});positionReviewPins();}" +
     "function focusReview(commentId){var item=reviewDecorations.find(function(entry){return entry.commentId===commentId;});if(!item)return;item.node.scrollIntoView({behavior:'smooth',block:'center'});item.pin.style.transform='scale(1.35)';item.pin.style.boxShadow='0 0 0 5px __INFO_SOFT__,0 2px 8px rgba(0,0,0,.3)';setTimeout(function(){item.pin.style.transform='';item.pin.style.boxShadow='0 1px 4px rgba(0,0,0,.22)';},900);}" +
     // DET-PAP-061: committed-edit reveal. Targets are document-order element
     // indices (data-pid is stripped before the body reaches this frame, so ids
@@ -5584,7 +5609,7 @@ window.PapyrusApp = {
     "nodes[0].scrollIntoView({block:'nearest',inline:'nearest',behavior:behavior});" +
     "nodes.forEach(function(n){revealMarked.push({node:n,style:n.getAttribute('style')});" +
     "n.style.outline='__FRAME_STROKE__ solid __ACCENT__';n.style.outlineOffset='__FRAME_OFFSET__';n.style.borderRadius='__FRAME_RADIUS__';" +
-    "var pin=document.createElement('span');pin.setAttribute('aria-hidden','true');pin.__node=n;" +
+    "var pin=document.createElement('span');pin.setAttribute('aria-hidden','true');pin.setAttribute('data-papyrus-reveal-pin','');pin.__node=n;" +
     "pin.style.cssText='position:absolute;z-index:2147483644;width:4px;border-radius:2px;background:__ACCENT__;pointer-events:none;box-shadow:0 0 0 1px rgba(0,0,0,.12)';" +
     "document.body.appendChild(pin);revealPins.push(pin);});" +
     "positionRevealPins();" +
@@ -5592,58 +5617,6 @@ window.PapyrusApp = {
     // erase a newer reveal.
     "setTimeout(function(){if(revealGeneration===gen)clearReveal();},2500);" +
     "return nodes.length;}" +
-    // DET-PAP-072: rendered-document inspection. The frame is the only
-    // participant that knows how the document laid out, so it measures with
-    // getBoundingClientRect / getComputedStyle and returns structured facts.
-    // Nothing here rasterizes, writes, focuses, or changes selection.
-    "function inspectChrome(n){return n===pill||n===box||pill.contains(n)||box.contains(n)||n.tagName==='SCRIPT'||n.tagName==='STYLE'||revealPins.indexOf(n)>=0;}" +
-    "function docRect(n){var r=n.getBoundingClientRect();return {x:r.left+window.scrollX,y:r.top+window.scrollY,width:r.width,height:r.height};}" +
-    "function visibleBlocks(){var out=[];var vh=window.innerHeight,vw=window.innerWidth;" +
-    "var all=document.body.querySelectorAll('*');" +
-    "for(var k=0;k<all.length;k++){var n=all[k];" +
-    "if(inspectChrome(n))continue;" +
-    "var r=n.getBoundingClientRect();" +
-    "if(r.width<=0||r.height<=0)continue;" +
-    "if(r.bottom<0||r.top>vh||r.right<0||r.left>vw)continue;" +
-    "var cs=getComputedStyle(n);" +
-    "if(cs.display==='inline')continue;" +
-    "out.push({node:n,rect:docRect(n),cs:cs,index:k});}" +
-    "return out;}" +
-    "function measure(clamped,moved){var blocks=visibleBlocks();" +
-    "var items=blocks.map(function(b,i){" +
-    "var clip=b.node.scrollWidth>b.node.clientWidth+1||b.node.scrollHeight>b.node.clientHeight+1;" +
-    "var overlaps=[];" +
-    "blocks.forEach(function(o,j){if(i===j)return;" +
-    "var a=b.rect,c=o.rect;" +
-    "var dx=Math.min(a.x+a.width,c.x+c.width)-Math.max(a.x,c.x);" +
-    "var dy=Math.min(a.y+a.height,c.y+c.height)-Math.max(a.y,c.y);" +
-    // Nesting is not overlap: an ancestor always contains its descendants.
-    "if(dx>1&&dy>1&&!b.node.contains(o.node)&&!o.node.contains(b.node))overlaps.push(o.index);});" +
-    "return {index:b.index,tag:b.node.tagName.toLowerCase(),rect:b.rect," +
-    "clipped:clip,overlap_indexes:overlaps," +
-    "font:{size:b.cs.fontSize,weight:b.cs.fontWeight,color:b.cs.color}};});" +
-    "return {viewport:{x:window.scrollX,y:window.scrollY,width:window.innerWidth,height:window.innerHeight}," +
-    "document_height:document.documentElement.scrollHeight,elements:items,total:items.length,truncated:false,clamped:!!clamped,moved:!!moved};}" +
-    "function runInspect(data){" +
-    // Measuring mid-repaint would report a transient state as if it were the
-    // committed one.
-    "if(!document.body||!document.body.querySelector('*'))return {error:'canvas_painting'};" +
-    "try{" +
-    "var clamped=false;var before=window.scrollY;" +
-    "if(data.action==='scroll_to_index'){" +
-    "var everything=document.body.querySelectorAll('*');" +
-    "var target=(typeof data.index==='number'&&data.index>=0&&data.index<everything.length)?everything[data.index]:null;" +
-    "if(!target||inspectChrome(target))return {error:'unknown_id:'+data.id};" +
-    "target.scrollIntoView({block:'start',inline:'nearest',behavior:'auto'});}" +
-    "else if(data.action==='scroll_to_position'){" +
-    "var max=Math.max(0,document.documentElement.scrollHeight-window.innerHeight);" +
-    "var want=data.position==='start'?0:(data.position==='end'?max:parseFloat(data.position)*max);" +
-    "if(!isFinite(want))want=0;" +
-    "var actual=Math.min(max,Math.max(0,want));" +
-    "clamped=Math.abs(actual-want)>0.5;" +
-    "window.scrollTo({top:actual,behavior:'auto'});}" +
-    "var moved=data.action!=='inspect'&&Math.abs(window.scrollY-before)>1;" +
-    "return measure(clamped,moved);}catch(_){return {error:'canvas_unavailable'};}}" +
     "window.addEventListener('resize',function(){positionReviewPins();positionRevealPins();});window.addEventListener('scroll',function(){positionReviewPins();positionRevealPins();},{passive:true});" +
     // The reveal is independent of comment mode, so it is handled before the
     // commentsEnabled guard.
@@ -5666,7 +5639,7 @@ window.PapyrusApp = {
     "parent.postMessage({type:'papyrus-reveal-done',generation:data.generation,revealed:n},'*');}" +
     "parent.postMessage({type:'papyrus-box-request'},'*');" +
     "function renderHelperOccupancy(jobs){document.querySelectorAll('[data-helper-occupancy]').forEach(function(n){n.remove();});(jobs||[]).forEach(function(job){(job.anchors||[]).forEach(function(a){var host=document.querySelector('[data-papyrus-anchor=\"'+String(a).replace(/\"/g,'')+'\"]');if(!host)return;var note=document.createElement('span');note.setAttribute('data-helper-occupancy','');note.setAttribute('role','note');note.textContent=job.name||'Helper';note.style.cssText='display:inline-block;margin-left:0.4em;padding:0.05em 0.4em;border-radius:999px;font:600 11px -apple-system,sans-serif;background:var(--signal-info-soft,#dbeafe);color:var(--signal-info-ink,#1e3a8a);vertical-align:middle;pointer-events:none;';host.appendChild(note);});});}" +
-    "window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data)return;if(e.data.type==='papyrus-inspect'){var out=runInspect(e.data);parent.postMessage({type:'papyrus-inspect-result',request_id:e.data.request_id,result:out},'*');return;}if(e.data.type==='papyrus-reveal-changes'){revealWhenLaidOut(e.data,10);return;}if(e.data.type==='papyrus-comments-enabled'){setCommentsEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-composer-enabled'){setComposerEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-helper-occupancy'){renderHelperOccupancy(e.data.jobs||[]);return;}if(!commentsEnabled)return;if(e.data.type==='papyrus-open-comment'){if(e.data.comment_id)openBoxFor(String(e.data.comment_id),e.data.text);else openBox();}if(e.data.type==='papyrus-review-overlay')renderReviewOverlay(e.data.comments||[]);if(e.data.type==='papyrus-review-focus')focusReview(e.data.comment_id);});" +
+    "window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data)return;if(e.data.type==='papyrus-reveal-changes'){revealWhenLaidOut(e.data,10);return;}if(e.data.type==='papyrus-comments-enabled'){setCommentsEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-composer-enabled'){setComposerEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-helper-occupancy'){renderHelperOccupancy(e.data.jobs||[]);return;}if(!commentsEnabled)return;if(e.data.type==='papyrus-open-comment'){if(e.data.comment_id)openBoxFor(String(e.data.comment_id),e.data.text);else openBox();}if(e.data.type==='papyrus-review-overlay')renderReviewOverlay(e.data.comments||[]);if(e.data.type==='papyrus-review-focus')focusReview(e.data.comment_id);});" +
     "box.addEventListener('click',function(e){" +
     "var actor=e.target&&e.target.closest?e.target.closest('[data-act]'):null,act=actor&&actor.getAttribute('data-act');" +
     "if(!act)return;" +
@@ -5886,18 +5859,29 @@ window.PapyrusApp = {
   // single post is silently dropped and the model waits out the whole server
   // timeout. Retry until the frame answers, then stop.
   const openInspections = new Map();
+  let canvasInspectGeneration = 0;
 
   function replyInspection(documentId, requestId, payload) {
     if (!openInspections.has(requestId)) return;
     openInspections.delete(requestId);
-    api('/documents/' + documentId + '/canvas-inspections/' + requestId, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }).catch(err => console.warn('[papyrus] inspection reply failed', err));
+    const send = (retried) => {
+      api('/documents/' + documentId + '/canvas-inspections/' + requestId, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }).catch(err => {
+        if (!retried && !(err && (err.status === 400 || err.status === 404))) {
+          setTimeout(() => send(true), 250);
+          return;
+        }
+        console.warn('[papyrus] inspection reply failed', err);
+      });
+    };
+    send(false);
   }
 
   function requestInspection(ev) {
-    openInspections.set(ev.request_id, ev.document_id);
+    const targetGeneration = Number(canvasEl?.dataset?.inspectGeneration) || canvasRenderGeneration || 0;
+    openInspections.set(ev.request_id, { documentId: ev.document_id, minGeneration: targetGeneration });
     let tries = 0;
     const attempt = () => {
       if (!openInspections.has(ev.request_id)) return;
@@ -5908,8 +5892,8 @@ window.PapyrusApp = {
       }
       // Bounded so a wedged frame reports honestly instead of hanging until the
       // server's own timeout.
-      if (tries >= 12) {
-        replyInspection(ev.document_id, ev.request_id, { error: 'canvas_unavailable' });
+      if (tries >= 48) {
+        replyInspection(ev.document_id, ev.request_id, { error: 'timed_out' });
         return;
       }
       tries += 1;
@@ -5917,6 +5901,7 @@ window.PapyrusApp = {
         canvasEl.contentWindow.postMessage({
           type: 'papyrus-inspect',
           request_id: ev.request_id,
+          min_generation: targetGeneration,
           action: ev.action,
           id: ev.id,
           index: ev.index,
@@ -5959,7 +5944,8 @@ window.PapyrusApp = {
   }
 
   function requestScreenshot(ev) {
-    openScreenshots.set(ev.request_id, { documentId: ev.document_id, action: ev.action });
+    const targetGeneration = Number(canvasEl?.dataset?.inspectGeneration) || canvasRenderGeneration || 0;
+    openScreenshots.set(ev.request_id, { documentId: ev.document_id, action: ev.action, minGeneration: targetGeneration });
     let tries = 0;
     const frameAction = ev.action === 'capture' ? 'inspect' : ev.action;
     const attempt = () => {
@@ -5968,7 +5954,7 @@ window.PapyrusApp = {
         replyScreenshotError(ev.document_id, ev.request_id, 'canvas_unavailable');
         return;
       }
-      if (tries >= 12) {
+      if (tries >= 48) {
         replyScreenshotError(ev.document_id, ev.request_id, 'canvas_unavailable');
         return;
       }
@@ -5977,6 +5963,7 @@ window.PapyrusApp = {
         canvasEl.contentWindow.postMessage({
           type: 'papyrus-inspect',
           request_id: ev.request_id,
+          min_generation: targetGeneration,
           action: frameAction,
           id: ev.id,
           index: ev.index,
@@ -6042,10 +6029,11 @@ window.PapyrusApp = {
     "var documentId=__DOCUMENT_ID__,armed=false,queued=false,initialInteraction=false;" +
     "function pathFor(node){if(!node||node===document.body||node===document.documentElement)return null;if(node.id){var id=String(node.id);return id.length<=256?{id:id}:null;}var parts=[];while(node&&node!==document.body&&parts.length<12){var tag=String(node.localName||'').toLowerCase();if(!tag||tag.length>64)return null;var n=1,s=node;while((s=s.previousElementSibling))if(String(s.localName||'').toLowerCase()===tag)n++;parts.unshift(tag+':nth-of-type('+n+')');node=node.parentElement;}var path=parts.join('>');return path&&path.length<=1024?{path:path}:null;}" +
     "function position(){var root=document.documentElement,body=document.body;var height=Math.max(root?root.scrollHeight:0,body?body.scrollHeight:0);var range=Math.max(0,height-window.innerHeight);return range?Math.max(0,Math.min(1,window.scrollY/range)):0;}" +
-    "function publish(){if(!armed)return;queued=false;parent.postMessage({type:'papyrus-canvas-view',document_id:documentId,position:position(),focus:pathFor(document.activeElement)},'*');}" +
+    "function topVisibleAnchor(){if(typeof document.querySelectorAll!=='function')return null;var els=document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,section,article,div[id],tr,pre,blockquote,figure,table');for(var i=0;i<els.length;i++){var n=els[i],r=n.getBoundingClientRect();if(r.bottom>4&&r.height>0){var p=pathFor(n);if(p)return {path:p,offset:r.top};}}return null;}" +
+    "function publish(){if(!armed)return;queued=false;var payload={type:'papyrus-canvas-view',document_id:documentId,position:position(),focus:pathFor(document.activeElement)};if(typeof document.querySelectorAll==='function'){payload.y=window.scrollY;var a=topVisibleAnchor();if(a)payload.anchor=a;}parent.postMessage(payload,'*');}" +
     "function queue(){if(!armed){initialInteraction=true;return;}if(queued)return;queued=true;requestAnimationFrame(publish);}" +
     "function findFocus(value){if(!value||typeof value!=='object')return null;if(typeof value.id==='string')return document.getElementById(value.id);if(typeof value.path==='string')try{return document.querySelector(value.path);}catch(e){return null;}return null;}" +
-    "function restore(data){var value=Number(data&&data.position);if(!Number.isFinite(value))value=0;value=Math.max(0,Math.min(1,value));requestAnimationFrame(function(){requestAnimationFrame(function(){if(!armed&&initialInteraction){armed=true;publish();return;}var root=document.documentElement,body=document.body;var height=Math.max(root?root.scrollHeight:0,body?body.scrollHeight:0);var y=value*Math.max(0,height-window.innerHeight);window.scrollTo(0,y);var target=findFocus(data&&data.focus);if(target&&typeof target.focus==='function')try{target.focus({preventScroll:true});}catch(e){target.focus();}window.scrollTo(0,y);armed=true;publish();});});}" +
+    "function restore(data){var value=Number(data&&data.position);if(!Number.isFinite(value))value=0;value=Math.max(0,Math.min(1,value));var rawY=(data&&typeof data.y==='number')?data.y:NaN;var anchor=data&&data.anchor;var staged=Boolean(data&&data.staged);requestAnimationFrame(function(){requestAnimationFrame(function(){if(!armed&&initialInteraction){armed=true;publish();if(staged)parent.postMessage({type:'papyrus-canvas-restored',document_id:documentId},'*');return;}var root=document.documentElement,body=document.body;var height=Math.max(root?root.scrollHeight:0,body?body.scrollHeight:0);var maxScroll=Math.max(0,height-window.innerHeight);var y=Number.isFinite(rawY)?Math.max(0,Math.min(rawY,maxScroll)):value*maxScroll;if(anchor&&anchor.path){var anchorEl=findFocus(anchor.path);if(anchorEl){var anchorTop=anchorEl.getBoundingClientRect().top+window.scrollY;var anchorOffset=Number(anchor.offset);if(!Number.isFinite(anchorOffset))anchorOffset=0;y=Math.max(0,Math.min(anchorTop-anchorOffset,maxScroll));}}window.scrollTo(0,y);var target=findFocus(data&&data.focus);if(target&&typeof target.focus==='function')try{target.focus({preventScroll:true});}catch(e){target.focus();}window.scrollTo(0,y);armed=true;publish();if(staged)requestAnimationFrame(function(){parent.postMessage({type:'papyrus-canvas-restored',document_id:documentId},'*');});});});}" +
     "window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data||e.data.type!=='papyrus-canvas-restore')return;restore(e.data);});" +
     "window.addEventListener('scroll',queue,{passive:true});window.addEventListener('focusin',function(){if(!armed){initialInteraction=true;return;}publish();});" +
     "window.addEventListener('load',function(){parent.postMessage({type:'papyrus-canvas-ready',document_id:documentId},'*');});" +
@@ -6055,24 +6043,114 @@ window.PapyrusApp = {
     return CANVAS_VIEW_HELPER.replace('__DOCUMENT_ID__', () => JSON.stringify(String(documentId || '')));
   }
 
+  // DET-PAP-072 (issue #1962): rendered-document inspection runs in its own
+  // lightweight <head> helper ahead of currentBody, independent of
+  // COMMENT_HELPER, Signal chrome construction, and external body scripts.
+  const INSPECT_HELPER =
+    "(function(){" +
+    "var renderGeneration=__RENDER_GENERATION__,maxElements=40,queued=[];" +
+    "function inspectChrome(n){" +
+    "if(!n||n.nodeType!==1||n.tagName==='SCRIPT'||n.tagName==='STYLE')return true;" +
+    "return !!(n.closest&&n.closest('[data-papyrus-comment-ui],[data-papyrus-reveal-pin],[data-papyrus-inline-editor],[data-papyrus-reader-view],[data-papyrus-image-drop-marker],[data-helper-occupancy],#papyrus-tooltip,#papyrus-refusal'));" +
+    "}" +
+    "function docRect(n){var r=n.getBoundingClientRect();return {x:r.left+window.scrollX,y:r.top+window.scrollY,width:r.width,height:r.height};}" +
+    "function visibleBlocks(){var out=[];if(!document.body)return out;var vh=window.innerHeight,vw=window.innerWidth;" +
+    "var all=document.body.querySelectorAll('*');" +
+    "for(var k=0;k<all.length;k++){var n=all[k];" +
+    "if(inspectChrome(n))continue;" +
+    "var r=n.getBoundingClientRect();" +
+    "if(r.width<=0||r.height<=0)continue;" +
+    "if(r.bottom<0||r.top>vh||r.right<0||r.left>vw)continue;" +
+    "var cs=getComputedStyle(n);" +
+    "if(cs.display==='inline')continue;" +
+    "out.push({node:n,rect:docRect(n),cs:cs,index:k});}" +
+    "return out;}" +
+    "function measure(clamped,moved){var blocks=visibleBlocks(),total=blocks.length,truncated=total>maxElements;" +
+    "var reported=truncated?blocks.slice(0,maxElements):blocks;" +
+    "var items=reported.map(function(b,i){" +
+    "var clip=b.node.scrollWidth>b.node.clientWidth+1||b.node.scrollHeight>b.node.clientHeight+1;" +
+    "var overlaps=[];" +
+    "reported.forEach(function(o,j){if(i===j)return;" +
+    "var a=b.rect,c=o.rect;" +
+    "var dx=Math.min(a.x+a.width,c.x+c.width)-Math.max(a.x,c.x);" +
+    "var dy=Math.min(a.y+a.height,c.y+c.height)-Math.max(a.y,c.y);" +
+    // Nesting is not overlap: an ancestor always contains its descendants.
+    "if(dx>1&&dy>1&&!b.node.contains(o.node)&&!o.node.contains(b.node))overlaps.push(o.index);});" +
+    "return {index:b.index,tag:b.node.tagName.toLowerCase(),rect:b.rect," +
+    "clipped:clip,overlap_indexes:overlaps," +
+    "font:{size:b.cs.fontSize,weight:b.cs.fontWeight,color:b.cs.color}};});" +
+    "return {viewport:{x:window.scrollX,y:window.scrollY,width:window.innerWidth,height:window.innerHeight}," +
+    "document_height:document.documentElement.scrollHeight,elements:items,total:total,truncated:truncated,clamped:!!clamped,moved:!!moved};}" +
+    "function runInspect(data){" +
+    // Measuring mid-repaint would report a transient state as if it were the
+    // committed one.
+    "if(!document.body||!document.body.querySelector('*'))return {error:'canvas_painting'};" +
+    "try{" +
+    "var clamped=false;var before=window.scrollY;" +
+    "if(data.action==='scroll_to_index'){" +
+    "var everything=document.body.querySelectorAll('*');" +
+    "var target=(typeof data.index==='number'&&data.index>=0&&data.index<everything.length)?everything[data.index]:null;" +
+    "if(!target||inspectChrome(target))return {error:'unknown_id:'+data.id};" +
+    "target.scrollIntoView({block:'start',inline:'nearest',behavior:'auto'});}" +
+    "else if(data.action==='scroll_to_position'){" +
+    "var max=Math.max(0,document.documentElement.scrollHeight-window.innerHeight);" +
+    "var want=data.position==='start'?0:(data.position==='end'?max:parseFloat(data.position)*max);" +
+    "if(!isFinite(want))want=0;" +
+    "var actual=Math.min(max,Math.max(0,want));" +
+    "clamped=Math.abs(actual-want)>0.5;" +
+    "window.scrollTo({top:actual,behavior:'auto'});}" +
+    "var moved=data.action!=='inspect'&&Math.abs(window.scrollY-before)>1;" +
+    "return measure(clamped,moved);}catch(_){return {error:'canvas_unavailable'};}}" +
+    "function answer(data){" +
+    "var out=runInspect(data);" +
+    "parent.postMessage({type:'papyrus-inspect-result',request_id:data.request_id,render_generation:renderGeneration,result:out},'*');" +
+    "}" +
+    "function booting(){var root=document.documentElement;return document.readyState==='loading'||!!(root&&root.hasAttribute('data-papyrus-state-booting'));}" +
+    "function flush(){if(booting()||!queued.length)return;var items=queued.splice(0,queued.length);for(var i=0;i<items.length;i++)answer(items[i]);}" +
+    "document.addEventListener('DOMContentLoaded',function(){flush();setTimeout(flush,0);},{once:true});" +
+    "window.addEventListener('message',function(e){" +
+    "if(e.source!==window.parent||!e.data||e.data.type!=='papyrus-inspect')return;" +
+    "if(typeof e.data.min_generation==='number'&&renderGeneration<e.data.min_generation)return;" +
+    "if(booting()){" +
+    "for(var i=0;i<queued.length;i++)if(queued[i].request_id===e.data.request_id)return;" +
+    "queued.push(e.data);if(document.readyState!=='loading')setTimeout(flush,50);return;" +
+    "}" +
+    "answer(e.data);" +
+    "});" +
+    "})();";
+
+  function themedInspectHelper(renderGeneration) {
+    const value = Number.isFinite(renderGeneration) ? Math.trunc(renderGeneration) : 0;
+    return INSPECT_HELPER.replace('__RENDER_GENERATION__', String(value));
+  }
+
+  function safeFocusPath(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (typeof raw.id === 'string' && raw.id.length <= 256) return { id: raw.id };
+    if (typeof raw.path === 'string' && raw.path.length <= 1024) return { path: raw.path };
+    return null;
+  }
+
   function acceptCanvasView(data) {
     if (!current || data.document_id !== current.id || !Number.isFinite(data.position)) return false;
     const position = Math.max(0, Math.min(1, data.position));
-    const focus = data.focus && typeof data.focus === 'object'
-      && ((typeof data.focus.id === 'string' && data.focus.id.length <= 256)
-        || (typeof data.focus.path === 'string' && data.focus.path.length <= 1024))
-      ? { ...(typeof data.focus.id === 'string' && data.focus.id.length <= 256 ? { id: data.focus.id } : {}),
-          ...(typeof data.focus.path === 'string' && data.focus.path.length <= 1024 ? { path: data.focus.path } : {}) }
-      : null;
-    canvasViews.set(current.id, { position, focus });
+    const y = Number.isFinite(data.y) && data.y >= 0 ? data.y : null;
+    const focus = safeFocusPath(data.focus);
+    const anchorPath = data.anchor && safeFocusPath(data.anchor.path);
+    const anchor = anchorPath ? { path: anchorPath, offset: Number.isFinite(data.anchor.offset) ? data.anchor.offset : 0 } : null;
+    canvasViews.set(current.id, { position, y, anchor, focus });
     return true;
   }
 
-  function postCanvasRestore(documentId) {
-    const target = canvasEl.contentWindow;
+  function postCanvasRestore(documentId, targetWindow = null) {
+    const target = targetWindow || canvasEl.contentWindow;
     if (!target || !current || current.id !== documentId) return;
-    const view = canvasViews.get(documentId) || { position: 0, focus: null };
-    target.postMessage({ type: 'papyrus-canvas-restore', position: view.position, focus: view.focus }, '*');
+    const view = canvasViews.get(documentId) || { position: 0, y: null, anchor: null, focus: null };
+    const payload = { type: 'papyrus-canvas-restore', position: view.position, focus: view.focus };
+    if (view.y !== null && view.y !== undefined) payload.y = view.y;
+    if (view.anchor) payload.anchor = view.anchor;
+    if (targetWindow) payload.staged = true;
+    target.postMessage(payload, '*');
   }
 
   /** The raw JSON text a body carries, or '' when it carries no state element. */
@@ -6195,7 +6273,7 @@ window.PapyrusApp = {
       // bad state, and an unparseable value must not break the helper either.
       try {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) literal = JSON.stringify(parsed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) literal = JSON.stringify(parsed).replace(/</g, '\\u003c');
       } catch (err) {
         console.warn('[papyrus] document state is not valid JSON; starting empty', err);
       }
@@ -6256,15 +6334,23 @@ window.PapyrusApp = {
       }
     }
     // Issue #1083: the version this page's own write starts from.
-    const ownBase = typeof versionTokens === 'undefined' ? null : versionTokens.get(documentId);
+    let ownBase = typeof versionTokens === 'undefined' ? null : versionTokens.get(documentId);
     const request = (async () => {
       let result;
       try {
-        const response = await api('/documents/' + documentId + '/state', {
-          method: 'POST',
-          ifMatch: true,
-          body: JSON.stringify({ operations: entry.operations }),
-        });
+        let sendAttempts = 0;
+        const postState = () => {
+          sendAttempts += 1;
+          ownBase = typeof versionTokens === 'undefined' ? null : versionTokens.get(documentId);
+          return api('/documents/' + documentId + '/state', {
+            method: 'POST',
+            ifMatch: true,
+            body: JSON.stringify({ operations: entry.operations }),
+          });
+        };
+        const response = await (typeof entryFollow !== 'undefined' && entryFollow
+          ? entryFollow.writeWithRetry(documentId, postState)
+          : postState());
         if (!response || !response.meta || !response.state || typeof response.state !== 'object'
             || Array.isArray(response.state)) {
           throw new Error('the state write returned no authoritative document state');
@@ -6279,9 +6365,11 @@ window.PapyrusApp = {
         // reader may still be typing into the frame this state came from.
         if (current && current.id === documentId) {
           currentBody = withDocumentState(currentBody, JSON.stringify(response.state));
+          lastRenderedCanvasKey = null;
           current = { ...current, ...response.meta };
           markDocumentModified(currentBody);
           if (typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
+          if (sendAttempts > 1) renderCanvas(false);
           await Promise.all([
             refreshDocumentHistory({ preserveCanvas: true }).catch(() => {}),
             refreshList().catch(() => {}),
@@ -6321,7 +6409,9 @@ window.PapyrusApp = {
           const held = readerEntryViews.get(documentId);
           const state = response.state && typeof response.state === 'object' ? response.state : held && held.state;
           readerEntryViews.set(documentId, { state, text: responseText, entries: Object.keys(responseText).length > 0 || !!(held && held.entries) });
+          lastRenderedCanvasKey = null;
           if (current && current.id === documentId && typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
+          if (current && current.id === documentId && typeof refreshReceivedVersionBadge === 'function') refreshReceivedVersionBadge();
         } else if (current && current.id === documentId) {
           status((response && typeof response.reason === 'string' && response.reason) || t('recipientText.failed'), true);
         }
@@ -6344,7 +6434,9 @@ window.PapyrusApp = {
       if (response && response.saved === true && response.state && typeof response.state === 'object') {
         const held = readerEntryViews.get(documentId);
         readerEntryViews.set(documentId, { state: response.state, text: (response.text && typeof response.text === 'object') ? response.text : (held && held.text) || {}, entries: true });
+        lastRenderedCanvasKey = null;
         if (current && current.id === documentId && typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
+        if (current && current.id === documentId && typeof refreshReceivedVersionBadge === 'function') refreshReceivedVersionBadge();
         result = { saved: true };
       } else {
         result = { saved: false, reason: (response && typeof response.reason === 'string' && response.reason) || 'not saved' };
@@ -6368,6 +6460,64 @@ window.PapyrusApp = {
     }
   }
 
+  // REQ-PAP-432 / DET-PAP-445 (issue #1739): keep the open editor aligned with
+  // companion entries saved elsewhere without losing pending local work.
+  const entryFollow = typeof PapyrusEntryFollow === 'undefined' ? null : PapyrusEntryFollow.create({
+    fetchToken: documentId => api('/documents/' + documentId + '/entry-token'),
+    async flushLocalWrites(documentId) {
+      while (pendingStateWrites.has(documentId) || activeStateWrites.has(documentId)) {
+        if (pendingStateWrites.has(documentId)) await flushStateWrite(documentId).catch(() => {});
+        else await activeStateWrites.get(documentId)?.catch(() => {});
+      }
+    },
+    isBusy(documentId) {
+      if (selectedTurnActive() || (typeof helpersWorking !== 'undefined' && helpersWorking)) return true;
+      return !!(inlineSession && inlineSession.documentId === documentId && (inlineSession.dirty || inlineSession.pending));
+    },
+    async waitUntilIdle(documentId) {
+      const beforeGen = canvasRenderGeneration;
+      if (inlineSession && inlineSession.documentId === documentId && (inlineSession.dirty || inlineSession.pending) && typeof settleInlineEdits === 'function') {
+        await settleInlineEdits().catch(() => {});
+      }
+      while (current && current.id === documentId && (selectedTurnActive() || (typeof helpersWorking !== 'undefined' && helpersWorking) || (inlineSession && inlineSession.documentId === documentId && (inlineSession.dirty || inlineSession.pending)))) {
+        await new Promise(resolve => { entryFollowIdleWaiters.add(resolve); });
+      }
+      return { rerendered: canvasRenderGeneration !== beforeGen };
+    },
+    currentDocument: () => current,
+    async reloadMutable(documentId) {
+      const doc = await api('/documents/' + documentId);
+      if (!current || current.id !== documentId) return;
+      current = doc;
+      currentBody = doc.body_html;
+      markDocumentModified(currentBody);
+      updateHeader({ title: doc.title, designSelect: { value: doc.design } });
+      await Promise.all([
+        refreshDocumentHistory({ preserveCanvas: true }).catch(() => {}),
+        refreshDocumentVersion().catch(() => {}),
+        refreshList().catch(() => {}),
+      ]);
+    },
+    async reloadReceived(documentId) {
+      await loadReaderEntries(documentId);
+      if (current && current.id === documentId && typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
+      if (current && current.id === documentId && typeof refreshReceivedVersionBadge === 'function') refreshReceivedVersionBadge();
+    },
+    renderPreservingView() {
+      if (!current) return;
+      if (current.immutable && !activeReceivedReview) renderReceivedCanvas(current.source_html);
+      else { renderCanvas(false); refreshSelfStyled(); }
+    },
+    isStaleError: err => Boolean(err && err.name === 'StaleDocumentError'),
+  });
+  function pollEntryFollow(documentId = current && current.id) {
+    if (!entryFollow || !documentId || !current || current.id !== documentId) return Promise.resolve(null);
+    return entryFollow.poll(documentId);
+  }
+  function resetEntryFollow(documentId) {
+    entryFollow?.reset(documentId);
+  }
+
   /**
    * Write the sandbox for the render about to happen.
    *
@@ -6378,8 +6528,60 @@ window.PapyrusApp = {
    * is the fail-open case, and it is why this is one function rather than a
    * line repeated at three call sites.
    */
-  function applyCanvasSandbox(received) {
-    canvasEl.setAttribute('sandbox', canvasSandbox(received));
+  function applyCanvasSandbox(received, targetFrame = canvasEl) {
+    targetFrame.setAttribute('sandbox', canvasSandbox(received));
+  }
+
+  let stagingCanvasState = null;
+  let lastRenderedCanvasKey = null;
+  function discardStagingCanvas() {
+    if (!stagingCanvasState) return;
+    clearTimeout(stagingCanvasState.timer);
+    stagingCanvasState.frame.onload = null;
+    stagingCanvasState.frame.remove();
+    stagingCanvasState = null;
+  }
+  function commitStagingCanvas(documentId = null) {
+    const staging = stagingCanvasState;
+    if (!staging) return;
+    if (documentId && staging.documentId !== documentId) return;
+    if (!current || current.id !== staging.documentId) {
+      discardStagingCanvas();
+      return;
+    }
+    clearTimeout(staging.timer);
+    stagingCanvasState = null;
+    const nextFrame = staging.frame;
+    const oldFrame = canvasEl;
+    oldFrame.onload = null;
+    oldFrame.removeAttribute('id');
+    nextFrame.id = 'canvas';
+    nextFrame.className = 'document-viewport__canvas';
+    nextFrame.removeAttribute('aria-hidden');
+    nextFrame.hidden = false;
+    canvasEl = nextFrame;
+    noticeEl.hidden = true;
+    stampCanvas();
+    oldFrame.remove();
+    staging.onPromoted?.();
+  }
+  function prepareStageSwap(renderKey, allowStage) {
+    const stageContainer = el('canvas-stage');
+    const docId = current ? current.id : '';
+    if (renderKey && lastRenderedCanvasKey === renderKey && !stagingCanvasState && canvasEl.dataset.documentId === docId && !canvasEl.hidden) {
+      return { skip: true, stage: null };
+    }
+    const canStage = Boolean(
+      allowStage && stageContainer && docId && !canvasEl.hidden && canvasEl.dataset.documentId === docId && canvasEl.srcdoc
+    );
+    discardStagingCanvas();
+    lastRenderedCanvasKey = renderKey;
+    if (!canStage) return { skip: false, stage: null };
+    const nextFrame = document.createElement('iframe');
+    nextFrame.className = 'document-viewport__canvas document-viewport__canvas--staging';
+    nextFrame.setAttribute('aria-hidden', 'true');
+    stageContainer.appendChild(nextFrame);
+    return { skip: false, stage: { container: stageContainer, frame: nextFrame, docId } };
   }
 
   /** Whether what the canvas is showing came from someone else. */
@@ -6442,6 +6644,10 @@ window.PapyrusApp = {
   }
   if (typeof MutationObserver === 'function') new MutationObserver(postInlineChrome).observe(document.documentElement, { attributes: true, attributeFilter: ['data-mode', 'data-library-palette', 'data-theme'] });
   if (typeof matchMedia === 'function') matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', postInlineChrome);
+  function currentInheritedLockAnchors() {
+    if (!current || current.immutable || !Array.isArray(current.inherited_locks)) return [];
+    return current.inherited_locks.map(lock => lock && lock.anchor).filter(Boolean);
+  }
   function prepareInlineEditor(streamingFlag) {
     for (const resolve of inlineFlushes.values()) resolve(false);
     inlineFlushes.clear();
@@ -6451,7 +6657,7 @@ window.PapyrusApp = {
     inlineSession = { documentId: current.id, renderId, version: versionTokens.get(current.id), ready: false, dirty: false, pending: false, lastSeq: 0 };
     const labels = {};
     for (const key of ['toolbar','bold','strike','addParagraph','deleteParagraph','addBullet','deleteBullet','addRow','deleteRow','addCheck','deleteCheck','undo','redo','save','retry','saving','saved','unsaved','error','newParagraph','newBullet','newCheck','newItem','selectText','hiddenText','openLink','expandSection','collapseSection','cancel']) labels[key] = t('inlineEditor.' + key);
-    return PapyrusInlineAssets.inject(PapyrusInlineAssets.assets, { documentId: current.id, renderId, labels, chrome: inlineChrome() });
+    return PapyrusInlineAssets.inject(PapyrusInlineAssets.assets, { documentId: current.id, renderId, labels, chrome: inlineChrome(), inheritedLocks: currentInheritedLockAnchors() });
   }
   function inlineOwnerBound(data) {
     return inlineSession && current && !current.immutable && !activeReceivedReview
@@ -6511,6 +6717,7 @@ window.PapyrusApp = {
       markDocumentModified(currentBody);
       session.pending = false;
       reply(true);
+      if (typeof notifyEntryFollowIdle === 'function') notifyEntryFollowIdle();
       // A replacement leaves the live caret and newer typing intact. Structure
       // receives fresh durable anchors from the authoritative stored document.
       if (data.operation !== 'replace') {
@@ -6518,6 +6725,7 @@ window.PapyrusApp = {
         inlineFlushes.clear();
         renderCanvas(false);
       } else {
+        lastRenderedCanvasKey = null;
         const source = document.createElement('template'); source.innerHTML = currentBody;
         target?.postMessage({ type: 'papyrus-inline-addresses', entries: PapyrusInlineAssets.imageAddresses(Array.from(source.content.querySelectorAll('*'))) }, '*');
         // REQ-PAP-362 / DET-PAP-355: saving the source has already succeeded.
@@ -6616,48 +6824,79 @@ window.PapyrusApp = {
     const designCss = document.getElementById('design-style').textContent;
     // REQ-PAP-388: the design's linked web fonts, as held data: addresses.
     const css = webFonts.css(designCss);
+    const bodyHtml = webFonts.html(currentBody);
+    const stateHelper = themedStateHelper();
     const helper = themedCommentHelper();
-    const inline = prepareInlineEditor(streamingFlag);
-    // DD-126: the popup escape follows the document's provenance, written
-    // before the `srcdoc` below starts the navigation that reads it.
-    applyCanvasSandbox(isReceivedDocument());
-    // #510: overlays (and a pending Address reopen) re-arm from the load
-    // handshake — posted before load they land in the outgoing frame window.
-    canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
-    // The scope resolver is pulled in as a parser-blocking external script BEFORE
-    // the inline helper, so PapyrusCommentScope.pickCommentTarget is defined when
-    // the helper runs (DET-PAP-031). The frame's base URL is the loopback server,
-    // so "/comment-scope.js" resolves there; a classic <script src> load is
-    // permitted from the opaque-origin sandbox.
-    // DET-PAP-160: the state interface goes in the HEAD, before the body, because
-    // a document's own script calls it while the document loads. The comment
-    // helper stays after the body, where it belongs — it decorates a rendered
-    // document rather than being called by one.
-    stampCanvas();
-    canvasEl.srcdoc = '<!doctype html><html><head><meta charset="utf-8">' +
-      // REQ-PAP-172 / DET-PAP-157: Papyrus helpers precede both the design
-      // and body. A self-styled body's later unlayered CSS must win instead of
-      // being silently overridden by helper links appended after its content.
-      (inline ? inline.head : '<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/components.css">') +
-      designStyleTag(css) +
-      // Only JavaScript sets the attribute, so disabled-script fallback stays
-      // readable. While set, alternatives cannot participate in first layout.
-      '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
-      '<scr' + 'ipt>' + themedStateHelper() + '</scr' + 'ipt>' +
-      '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
-      '</head><body data-papyrus-body' + (streamingFlag ? ' data-papyrus-streaming' : '') + '>' +
-      webFonts.html(currentBody) +
-      (inline ? inline.body : '') +
-      (streamingFlag || current?.immutable ? '' : '<scr' + 'ipt data-papyrus-editor-helper src="/image-drop.js"></scr' + 'ipt>' +
-        '<scr' + 'ipt data-papyrus-editor-helper>' + themedImageDropHelper() + '</scr' + 'ipt>' +
-        '<scr' + 'ipt data-papyrus-editor-helper>' + HISTORY_SHORTCUT_HELPER + '</scr' + 'ipt>') +
-      (inline ? '' : '<scr' + 'ipt src="/signal-components.js"></scr' + 'ipt>') +
-      // DET-PAP-382: Recipient view lives in the author's own document only.
-      (current && !current.immutable ? '<scr' + 'ipt data-papyrus-editor-helper src="/reader-view.js"></scr' + 'ipt>' +
-        '<scr' + 'ipt data-papyrus-editor-helper>PapyrusReaderView.install(document);</scr' + 'ipt>' : '') +
-      '<scr' + 'ipt src="/action-tooltip.js"></scr' + 'ipt>' +
-      '<scr' + 'ipt src="/comment-scope.js"></scr' + 'ipt>' +
-      '<scr' + 'ipt>' + helper + '</scr' + 'ipt></body></html>';
+    const inlineDirty = Boolean(inlineSession && inlineSession.documentId === (current && current.id) && inlineSession.dirty);
+    const inlineDesired = Boolean(!streamingFlag && current && !isReceivedDocument() && typeof PapyrusInlineAssets !== 'undefined');
+    const modeValue = typeof effectiveMode === 'function' ? effectiveMode() : '';
+    const inheritedLocks = currentInheritedLockAnchors();
+    const renderKey = streamingFlag ? null : JSON.stringify([
+      current ? current.id : '',
+      current ? Boolean(current.immutable) : false,
+      css,
+      bodyHtml,
+      stateHelper,
+      inlineDesired,
+      modeValue,
+      inheritedLocks,
+      currentReviewOverlays.map(c => c.comment_id || c.id || ''),
+    ]);
+    const prep = prepareStageSwap(renderKey, !streamingFlag && !inlineDirty);
+    if (!prep.skip) {
+      const inline = prepareInlineEditor(streamingFlag);
+      const onLoaded = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
+      const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
+      if (stageEntry) stagingCanvasState = stageEntry;
+      const prevCanvas = canvasEl;
+      if (prep.stage) canvasEl = prep.stage.frame;
+      try {
+        // DD-126: the popup escape follows the document's provenance, written
+        // before the `srcdoc` below starts the navigation that reads it.
+        applyCanvasSandbox(isReceivedDocument());
+        const inspectGeneration = ++canvasInspectGeneration;
+        canvasEl.dataset.inspectGeneration = String(inspectGeneration);
+        if (stageEntry) {
+          stageEntry.frame.onload = () => {
+            if (stagingCanvasState !== stageEntry) return;
+            clearTimeout(stageEntry.timer);
+            stageEntry.timer = setTimeout(() => { if (stagingCanvasState === stageEntry) commitStagingCanvas(stageEntry.documentId); }, 350);
+          };
+        } else {
+          canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
+          stampCanvas();
+        }
+        canvasEl.srcdoc = '<!doctype html><html><head><meta charset="utf-8">' +
+          // REQ-PAP-172 / DET-PAP-157: Papyrus helpers precede both the design
+          // and body. A self-styled body's later unlayered CSS must win instead of
+          // being silently overridden by helper links appended after its content.
+          (inline ? inline.head : '<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/components.css">') +
+          designStyleTag(css) +
+          // Only JavaScript sets the attribute, so disabled-script fallback stays
+          // readable. While set, alternatives cannot participate in first layout.
+          '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
+          '<scr' + 'ipt>' + stateHelper + '</scr' + 'ipt>' +
+          '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
+          '<scr' + 'ipt>' + themedInspectHelper(inspectGeneration) + '</scr' + 'ipt>' +
+          '</head><body data-papyrus-body' + (streamingFlag ? ' data-papyrus-streaming' : '') + '>' +
+          bodyHtml +
+          (inline ? inline.body : '') +
+          (streamingFlag || current?.immutable ? '' : '<scr' + 'ipt data-papyrus-editor-helper src="/image-drop.js"></scr' + 'ipt>' +
+            '<scr' + 'ipt data-papyrus-editor-helper>' + themedImageDropHelper() + '</scr' + 'ipt>' +
+            '<scr' + 'ipt data-papyrus-editor-helper>' + HISTORY_SHORTCUT_HELPER + '</scr' + 'ipt>') +
+          (inline ? '' : '<scr' + 'ipt src="/signal-components.js"></scr' + 'ipt>') +
+          // DET-PAP-382: Recipient view lives in the author's own document only.
+          (current && !current.immutable ? '<scr' + 'ipt data-papyrus-editor-helper src="/reader-view.js"></scr' + 'ipt>' +
+            '<scr' + 'ipt data-papyrus-editor-helper>PapyrusReaderView.install(document,' +
+            JSON.stringify({ inheritedLocks }).replace(/</g, '\\u003c') +
+            ');</scr' + 'ipt>' : '') +
+          '<scr' + 'ipt src="/action-tooltip.js"></scr' + 'ipt>' +
+          '<scr' + 'ipt src="/comment-scope.js"></scr' + 'ipt>' +
+          '<scr' + 'ipt>' + helper + '</scr' + 'ipt></body></html>';
+      } finally {
+        canvasEl = prevCanvas;
+      }
+    }
     // REQ-PAP-388 / DET-PAP-385: ask about, or fetch, the fonts it links to.
     webFonts.after(currentBody, designCss, () => renderCanvas(streamingFlag));
   }
@@ -6750,7 +6989,6 @@ window.PapyrusApp = {
   function renderReceivedCanvas(sourceHtml, overlayComments = []) {
     // Someone else's bytes by definition, whatever the app's mode flags say
     // (DD-126): no context outside the sandbox.
-    applyCanvasSandbox(true);
     const received = sourceHtml;
     // REQ-PAP-388: the person viewing decides about web fonts, never the sender.
     sourceHtml = webFonts.html(withoutAttributionBanner(sourceHtml));
@@ -6776,7 +7014,8 @@ window.PapyrusApp = {
       '<scr' + 'ipt src="/action-tooltip.js"></scr' + 'ipt>' +
       '<scr' + 'ipt src="/comment-scope.js"></scr' + 'ipt>' +
       '<scr' + 'ipt>' + helper + '</scr' + 'ipt>' + recipientText;
-    let headStart = helperStyles;
+    let headStart = helperStyles +
+      '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>';
     if (view && view.state) {
       headStart += '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
         '<scr' + 'ipt>' + themedStateHelper(view.state) + '</scr' + 'ipt>';
@@ -6787,11 +7026,42 @@ window.PapyrusApp = {
       : headStart + sourceHtml;
     const lower = sourceHtml.toLowerCase();
     const closing = lower.lastIndexOf('</body>');
-    stampCanvas();
-    canvasEl.srcdoc = closing >= 0
-      ? sourceHtml.slice(0, closing) + addition + sourceHtml.slice(closing)
-      : sourceHtml + addition;
-    canvasEl.onload = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
+    const modeValue = typeof effectiveMode === 'function' ? effectiveMode() : '';
+    const renderKey = JSON.stringify([
+      current ? current.id : '',
+      true,
+      sourceHtml,
+      view ? view.state : null,
+      view ? view.text : null,
+      modeValue,
+      overlayComments.map(c => c.comment_id || c.id || ''),
+    ]);
+    const prep = prepareStageSwap(renderKey, true);
+    if (!prep.skip) {
+      const onLoaded = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
+      const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
+      if (stageEntry) stagingCanvasState = stageEntry;
+      const prevCanvas = canvasEl;
+      if (prep.stage) canvasEl = prep.stage.frame;
+      try {
+        applyCanvasSandbox(true);
+        if (stageEntry) {
+          stageEntry.frame.onload = () => {
+            if (stagingCanvasState !== stageEntry) return;
+            clearTimeout(stageEntry.timer);
+            stageEntry.timer = setTimeout(() => { if (stagingCanvasState === stageEntry) commitStagingCanvas(stageEntry.documentId); }, 350);
+          };
+        } else {
+          canvasEl.onload = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
+          stampCanvas();
+        }
+        canvasEl.srcdoc = closing >= 0
+          ? sourceHtml.slice(0, closing) + addition + sourceHtml.slice(closing)
+          : sourceHtml + addition;
+      } finally {
+        canvasEl = prevCanvas;
+      }
+    }
     canvasEl.hidden = false;
     noticeEl.hidden = true;
     webFonts.after(received, '', () => renderReceivedCanvas(received, overlayComments));
@@ -6881,6 +7151,7 @@ window.PapyrusApp = {
   function readerViewLabels() {
     return {
       label: t('readerView.label'), locked: t('readerView.locked'),
+      lockedByOriginal: t('readerView.lockedByOriginal'),
       open: t('readerView.open'), lock: t('readerView.lock'),
       nothing: t('readerView.nothing'), askField: t('readerView.askField'),
     };
@@ -6889,7 +7160,7 @@ window.PapyrusApp = {
     const enabled = updateReaderViewControl();
     const target = canvasEl.contentWindow;
     if (!target) return;
-    target.postMessage({ type: 'papyrus-reader-view', enabled, labels: readerViewLabels() }, '*');
+    target.postMessage({ type: 'papyrus-reader-view', enabled, labels: readerViewLabels(), inheritedLocks: currentInheritedLockAnchors() }, '*');
     target.postMessage({ type: 'papyrus-comments-enabled', enabled: !enabled && commentsEnabledFor(current && current.id) }, '*');
     postInlineEnabled(!selectedTurnActive());
   }
@@ -6965,13 +7236,28 @@ window.PapyrusApp = {
     status(enabled ? t('inlineEditor.editingOn') : t('inlineEditor.editingOff'));
   };
 
-  // Comments arrive from the frame; accept them only from OUR canvas window.
+  // Comments arrive from the frame; accept them only from OUR canvas window
+  // (or from the hidden staging frame exclusively for its scroll-restore swap).
   window.addEventListener('message', e => {
+    if (typeof stagingCanvasState !== 'undefined' && stagingCanvasState && e.source && e.source === stagingCanvasState.frame.contentWindow) {
+      const sd = e.data;
+      if (!sd) return;
+      if (sd.type === 'papyrus-canvas-ready' && current && sd.document_id === current.id) {
+        postCanvasRestore(sd.document_id, stagingCanvasState.frame.contentWindow);
+      } else if (sd.type === 'papyrus-canvas-restored') {
+        commitStagingCanvas(sd.document_id);
+      }
+      return;
+    }
     if (!e.source || e.source !== canvasEl.contentWindow) return;
     const d = e.data;
     if (!d) return;
     if (d.type === 'papyrus-inline-ready' && inlineOwnerBound(d)) { inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); return; }
-    if (d.type === 'papyrus-inline-dirty' && inlineOwnerBound(d)) { inlineSession.dirty = !!d.dirty; return; }
+    if (d.type === 'papyrus-inline-dirty' && inlineOwnerBound(d)) {
+      inlineSession.dirty = !!d.dirty;
+      if (!inlineSession.dirty && !inlineSession.pending && typeof notifyEntryFollowIdle === 'function') notifyEntryFollowIdle();
+      return;
+    }
     // REQ-PAP-361 / DET-PAP-354: settlement can unblock busy navigation or
     // terminal cleanup; it grants no inline write authority while streaming.
     if (d.type === 'papyrus-inline-flushed' && inlineOwnerBound(d)) {
@@ -7022,6 +7308,7 @@ window.PapyrusApp = {
     if (d.type === 'papyrus-inspect-result') {
       const pendingScreenshot = openScreenshots.get(d.request_id);
       if (pendingScreenshot) {
+        if (typeof d.render_generation === 'number' && typeof pendingScreenshot.minGeneration === 'number' && d.render_generation < pendingScreenshot.minGeneration) return;
         const result = d.result || {};
         if (result.error) {
           replyScreenshotError(pendingScreenshot.documentId, d.request_id, result.error);
@@ -7068,8 +7355,10 @@ window.PapyrusApp = {
       // call, against the document the request was made for — `current` may have
       // moved on. A failure to report is itself reported, so the model is never
       // left waiting on a reply that will not come.
-      const documentId = openInspections.get(d.request_id);
-      if (!documentId) return;
+      const entry = openInspections.get(d.request_id);
+      if (!entry) return;
+      if (typeof d.render_generation === 'number' && typeof entry.minGeneration === 'number' && d.render_generation < entry.minGeneration) return;
+      const documentId = typeof entry === 'string' ? entry : entry.documentId;
       const result = d.result || {};
       replyInspection(documentId, d.request_id,
         result.error ? { error: result.error } : { report: result });
@@ -7816,7 +8105,9 @@ window.PapyrusApp = {
     if (!current || current.id !== id || activeFingerprint !== fingerprint || activeReceivedReview) return;
     localReviewComments = comments;
     if (reviewModel.message === t('review.sendingDirect')
-        && !comments.some(comment => comment.state === 'sending')) reviewModel.message = null;
+        && !comments.some(comment => comment.state === 'sending')) {
+      reviewModel.message = null;
+    }
     currentReviewOverlays = localReviewComments.slice();
     renderLocalReviews();
     postReviewOverlays();
@@ -7837,7 +8128,8 @@ window.PapyrusApp = {
       : root
         ? t('docactions.immutableReceived') + ' · ' + t('verify.version', { version: root.version })
         : t('review.immutableReceivedDoc');
-    reviewModel.message = null;
+    reviewModel.message = t('readerEntries.localNote');
+    reviewModel.messageKind = 'info';
     showReviewPane();
     await refreshLocalReviews();
   }
@@ -8075,6 +8367,7 @@ window.PapyrusApp = {
   let copyIdentitySource = null;
   let copyIdentityTarget = null;
   let copyIdentityOperation = null;
+  let copyIdentityVersion = null;
   let copyIdentityBusy = false;
   let copyIdentityFeedback = null;
   let copyIdentityResult = null;
@@ -8148,7 +8441,7 @@ window.PapyrusApp = {
           try {
             const response = await api('/documents/' + encodeURIComponent(copyIdentitySource.id) + '/copy-to-identity', {
               method: 'POST',
-              ifMatch: true,
+              ...(copyIdentityVersion != null ? { ifMatchToken: copyIdentityVersion } : { ifMatch: true }),
               body: JSON.stringify({
                 target_fingerprint: copyIdentityTarget,
                 operation_id: copyIdentityOperation,
@@ -8163,6 +8456,9 @@ window.PapyrusApp = {
               documentId: copied.id,
             };
           } catch (error) {
+            if (error?.name === 'StaleDocumentError' && copyIdentitySource?.id) {
+              copyIdentityVersion = versionTokens.get(copyIdentitySource.id) || null;
+            }
             copyIdentityFeedback = { text: t('copyIdentity.failed', { message: error.message }), kind: 'error' };
           } finally {
             copyIdentityBusy = false;
@@ -8209,11 +8505,16 @@ window.PapyrusApp = {
     };
     copyIdentityTarget = null;
     copyIdentityOperation = crypto.randomUUID();
+    copyIdentityVersion = null;
     copyIdentityBusy = false;
     copyIdentityFeedback = null;
     copyIdentityResult = null;
     try {
       await refreshIdentities();
+      if (!versionTokens.has(hit.item.id)) {
+        await api('/documents/' + encodeURIComponent(hit.item.id));
+      }
+      copyIdentityVersion = versionTokens.get(hit.item.id) || null;
       const [shares, verification] = await Promise.all([
         api('/documents/' + encodeURIComponent(hit.item.id) + '/shares'),
         hit.item.immutable
@@ -8699,7 +9000,9 @@ window.PapyrusApp = {
     delete documentProfiles[doc.id];
     persistWorkspace(); renderDocumentTabs();
     if (current && current.id === doc.id) {
-      current = null; currentBody = ''; hideReviewPane(); renderCanvas(false); refreshSelfStyled();
+      current = null; currentBody = ''; hideReviewPane();
+      if (typeof resetEntryFollow === 'function') resetEntryFollow();
+      renderCanvas(false); refreshSelfStyled();
       currentPublication = null; showDocumentVersion();
       clearExportState();
       updateHeader({ title: '' }); chatlog.innerHTML = ''; lastMsgDay = null; lastMsgHour = null; setDocEnabled(false);
@@ -8981,6 +9284,7 @@ window.PapyrusApp = {
       resetConversationProjection();
       activeReceivedReview = null;
       current = doc;
+      if (typeof resetEntryFollow === 'function') resetEntryFollow(doc.id);
       chatlog.replaceChildren();chatSources=[];renderSources();
       reconcileTurnComposer();
       restoreConversationView();
@@ -8997,8 +9301,12 @@ window.PapyrusApp = {
         if (!ownsPresentation()) return;
         renderReceivedCanvas(doc.source_html);
         currentPublication = null;
-        const version = doc.pedigree && doc.pedigree.root.version;
-        showDocumentVersionState({kind: 'received', version, actionable: false});
+        if (typeof refreshReceivedVersionBadge === 'function') refreshReceivedVersionBadge();
+        else {
+          const version = doc.pedigree && doc.pedigree.root.version;
+          const view = typeof readerEntryViews !== 'undefined' ? readerEntryViews.get(doc.id) : null;
+          showDocumentVersionState({ kind: 'received', version, entries: Boolean(view && view.entries), actionable: false });
+        }
         setDocEnabled(false);
         setChatEnabled(false);
         await showLocalReviewPane(doc);
@@ -9042,6 +9350,8 @@ window.PapyrusApp = {
       prepareOpenAiInsight().catch(() => {});
       // REQ-PAP-363 (issue #1092): an unfinished conversation is offered again.
       if (!doc.immutable && typeof offerRecoveredAmbient === 'function') offerRecoveredAmbient(doc.id).catch(() => {});
+      if (typeof pollEntryFollow === 'function') pollEntryFollow(doc.id).catch(() => {});
+      if (typeof startDocumentEventStream === 'function') startDocumentEventStream(doc.id);
     } catch (error) {
       if (ownsPresentation() && current && !current.immutable) {
         await restoreHelperJobs();
@@ -9129,6 +9439,10 @@ window.PapyrusApp = {
           false,
           t.timestamp,
         );
+        if (contentOwner && t.role !== 'user' && t.library_items && typeof renderLibraryChatItems === 'function') {
+          const itemsEntry = renderLibraryChatItems(t.library_items);
+          if (itemsEntry) chatlog.appendChild(itemsEntry);
+        }
         if (t === turns[turns.length - 1]) latestMessage = message;
         if (!contentOwner && t.role !== 'user' && t.changed === false) noChangeMsg();
         if (t.role !== 'user' && t.usage) usageMsg(t.usage);
@@ -9181,16 +9495,28 @@ window.PapyrusApp = {
     if (!ownsView()) return false;
     const doc = await api('/documents/' + id);
     if (!ownsView()) return false;
-    console.log('[papyrus] restoreCanvasOnly', id, doc);
+    const prevDesign = current ? current.design : null;
+    const bodyChanged = doc.body_html !== currentBody || doc.design !== prevDesign;
+    if (doc.design && doc.design !== prevDesign && typeof fetchDesignCss === 'function') {
+      const css = await fetchDesignCss(doc.design).catch(() => null);
+      if (!ownsView()) return false;
+      if (typeof css === 'string') document.getElementById('design-style').textContent = css;
+    }
+    if (current) {
+      current = doc && doc.id ? doc : { ...current, ...doc };
+    }
     currentBody = doc.body_html;
-    renderCanvas(false);
-    refreshSelfStyled();
+    if (bodyChanged) {
+      console.log('[papyrus] restoreCanvasOnly', id, doc);
+      renderCanvas(false);
+      refreshSelfStyled();
+    }
     updateHeader({ title: doc.title });
     updateWorkspaceEntry(id, { title: doc.title });
     updateHeader({ designSelect: { value: doc.design } });
     await refreshDocumentVersion();
     if (!ownsView()) return false;
-    await refreshDocumentHistory();
+    await refreshDocumentHistory({ preserveCanvas: true });
     return !!ownsView();
   }
 
@@ -9619,12 +9945,20 @@ window.PapyrusApp = {
   let librarySpace = null, libraryInsight = null, libraryProjection = null;
   let librarySpaceRequest = 0, librarySpaceSearch = 0, librarySpaceSearchTimer = null;
   let librarySpaceQuery = '', librarySpaceAll = rememberedSearchScope(), librarySpaceArchived = false;
-  let librarySpaceFeedback = null, librarySpaceStage = null, librarySummaryTimer = null, libraryTreeArchiveControl = null;
+  let librarySpaceFeedback = null, librarySpaceSelection = null, librarySpaceStage = null, librarySummaryTimer = null, libraryTreeArchiveControl = null;
+  let librarySelectedIds = new Set(), librarySelectedIdentity = null;
+  function currentLibrarySelectedIds(){
+    const ids=[...librarySelectedIds];
+    const valid=libraryProjection?ids.filter(id=>{const r=libraryProjection.routes.get(activeFingerprint+'/document/'+id);return r?.kind==='document'&&r.identityRef===activeFingerprint;}):ids;
+    return valid.sort();
+  }
   // REQ-PAP-359 / DET-PAP-352 (issue #1729): the kind being created, or null,
   // and the Progress indicator that names the step while it is.
   let libraryCreating = null, librarySpaceProgressNode = null;
   let librarySpaceSources = new Map();
   const librarySpaceCameras = new Map();
+  const renderedLibraryChatPresentations = new WeakMap();
+  const renderedLibraryChatMessages = new WeakMap();
   const workspaceData = window.PapyrusLibraryWorkspace;
   let librarySummaryLanguageAcknowledged=null;
   async function synchronizeLibrarySummaryLanguage(language=localeStore.get()) {
@@ -9694,7 +10028,7 @@ window.PapyrusApp = {
     if(contentTurnSession?.contentOwner?.ownsView()){status(t('library.conversationActive'),true);return false;}
     captureConversationView();rememberLibraryDraft(chatinput.value);void persistLibraryDraft();
     conversationGeneration++;helperEventsController?.abort();resetConversationProjection();
-    rememberLibrarySpaceCamera();libraryWorkspaceVisible=false;libraryWorkspaceTools=null;++librarySpaceRequest;++librarySpaceSearch;
+    rememberLibrarySpaceCamera();libraryWorkspaceVisible=false;libraryWorkspaceTools=null;librarySpaceSelection=null;++librarySpaceRequest;++librarySpaceSearch;
     clearTimeout(librarySpaceSearchTimer);disposeLibrarySpace();
     el('library-workspace').hidden=true;document.body.classList.remove('library-workspace-open');
     document.querySelector('.document-viewport').hidden=false;
@@ -9764,8 +10098,10 @@ window.PapyrusApp = {
       onChange:async value=>{rememberLibrarySpaceCamera();librarySpaceArchived=writeLibraryArchivePreference(value);updateSidebar({showArchived:value});await refreshLibraryWorkspace();}});
     libraryWorkspaceTools=[Signal.fieldGroup({control:search}),all];
     librarySpaceFeedback=Signal.node('div',{document,attributes:{id:'library-workspace-feedback','aria-live':'polite'}});
+    librarySpaceSelection=Signal.node('div',{document,attributes:{id:'library-workspace-selection',hidden:true}});
     librarySpaceStage=Signal.node('div',{document,attributes:{id:'library-workspace-stage'}});
-    mount.replaceChildren(librarySpaceFeedback,librarySpaceStage);renderHeader();
+    if(librarySelectedIdentity!==identity){librarySelectedIdentity=identity;librarySelectedIds=new Set(Array.isArray(view.selected_ids)?view.selected_ids:[]);}
+    mount.replaceChildren(librarySpaceFeedback,librarySpaceSelection,librarySpaceStage);renderHeader();
     // Issue #1729: a creation that outlives a Library visit keeps its indicator.
     if(libraryCreating)librarySpaceProgress(libraryCreatingLabel());
     await startLibraryConversation();
@@ -9826,7 +10162,8 @@ window.PapyrusApp = {
         if(!this.ownsView())return false;
         const focus=librarySpace?.controller.snapshot().focusId,route=libraryProjection?.routes.get(focus);
         if(route&&!route.active){status(t('library.conversationActive'),true);return false;}
-        const view=await api(this.apiBase+'/binding',{method:'PATCH',body:JSON.stringify({binding_generation:libraryConversationView.binding_generation,folder_id:route?.folderId||null,query:librarySpaceQuery,selected_ids:[]})});
+        const selectedIds=typeof currentLibrarySelectedIds==='function'?currentLibrarySelectedIds():[];
+        const view=await api(this.apiBase+'/binding',{method:'PATCH',body:JSON.stringify({binding_generation:libraryConversationView.binding_generation,folder_id:route?.folderId||null,query:librarySpaceQuery,selected_ids:selectedIds})});
         if(!this.ownsView())return false;
         libraryConversationView={...view,composer_draft:libraryConversationView.composer_draft};
         return this.ownsView();
@@ -9835,6 +10172,11 @@ window.PapyrusApp = {
       async refresh(){if(this.ownsView()){await refreshLibraryWorkspace();await loadHistory(id,this);}},
       async refreshContent(){if(this.ownsView())await refreshLibraryWorkspace();},
       changedMessage:()=>t('chat.updated'),unchangedMessage:()=>t('chat.noReply'),
+      onLibraryItems(event){
+        if(!this.ownsView()||event?.workspace_id!==id||event?.binding_generation!==libraryConversationView.binding_generation||!event.presentation)return;
+        if(event.presentation.show_in_library!==false)showLibraryChatPresentation(event.presentation);
+      },
+      renderLibraryItems(presentation){return renderLibraryChatItems(presentation);},
       onContentResult(value){if(value?.id===id&&value.binding_generation===libraryConversationView.binding_generation)destination=value.destination;},
       destination:()=>destination,
       async navigationRequest(event){
@@ -9915,6 +10257,7 @@ window.PapyrusApp = {
       rememberLibrarySpaceCamera();
       let selection=librarySpaceCameras.get(librarySpaceCameraKey());
       if(!selection)try{selection=JSON.parse(localStorage.getItem('papyrus-library-tree-selection:'+librarySpaceCameraKey())||'null');}catch{}
+      const priorCurated=!librarySpaceQuery.trim()?librarySpace?.controller.snapshot().curatedView:null;
       disposeLibrarySpace();libraryProjection=projection;
       // REQ-PAP-366: the Library returns to where the author was; with nothing
       // remembered and documents open, it starts on My current work.
@@ -9922,7 +10265,7 @@ window.PapyrusApp = {
       libraryFocus=initial.focusId||null;
       librarySpace=Signal.libraryTreeWorkspace({document,tree:projection.tree,activeRootId:activeFingerprint+'/folder/root',initial,archiveControl:libraryTreeArchiveControl,actionsDisabled:Boolean(libraryCreating),
         currentWork:currentWorkModel(ticket,libraryFocus==='current-work'&&!currentWorkCaptured),
-        labels:{library:t('library.treeRoot'),folders:t('folders.root'),resize:t('library.resize'),summaryPending:t('library.summaryPending'),folderDocuments:count=>t('library.folderDocuments',{count}) /* REQ-PAP-359, issue #1611 */,addDocument:t('list.newDocument'),addFolder:t('list.newFolder'),empty:t('library.noDocuments'),move:t('library.move'),moveToIdentity:t('library.moveToIdentity'),rename:t('library.rename'),delete:t('action.delete'),renameHint:t('inlineName.editableHint'),renameCommit:{label:t('folders.namePrompt'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('folders.renaming') /* REQ-PAP-346: folder copy names renaming */,emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')},createCommit:{label:t('folders.namePrompt'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('library.creatingFolder'),emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')}},
+        labels:{library:t('library.treeRoot'),folders:t('folders.root'),resize:t('library.resize'),summaryPending:t('library.summaryPending'),folderDocuments:count=>t('library.folderDocuments',{count}) /* REQ-PAP-359, issue #1611 */,addDocument:t('list.newDocument'),addFolder:t('list.newFolder'),empty:t('library.noDocuments'),move:t('library.move'),moveToIdentity:t('library.moveToIdentity'),rename:t('library.rename'),delete:t('action.delete'),clearChatSelection:t('library.chatItems.clearView'),renameHint:t('inlineName.editableHint'),renameCommit:{label:t('folders.namePrompt'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('folders.renaming') /* REQ-PAP-346: folder copy names renaming */,emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')},createCommit:{label:t('folders.namePrompt'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('library.creatingFolder'),emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')}},
         createPreview:({id,path})=>librarySpacePreview(id,ticket,path),
         folderActions:scope=>({onAddDocument:item=>createLibrarySpaceItem(item.id,'document'),onAddFolder:item=>createLibrarySpaceItem(item.id,'folder'),
           onRename:(item,name)=>renameLibraryTreeEntry(item.id,name),...(workspaceData.moveDestinations(projection,scope.id).length?{onMove:item=>moveLibraryTreeEntry(item.id)}:{}),
@@ -9932,6 +10275,12 @@ window.PapyrusApp = {
       const query=librarySpaceQuery.trim();if(Array.from(query).length>=2)librarySpace.controller.setMatches([],{query});
       librarySpaceStage.replaceChildren(librarySpace);
       await searchLibrarySpace();
+      if(priorCurated&&!librarySpaceQuery.trim()){
+        const validIds=priorCurated.ids.filter(id=>projection.routes.has(id));
+        if(validIds.length)librarySpace.controller.setCuratedView({heading:priorCurated.heading,ids:validIds});
+      }
+      pruneLibrarySelection();
+      syncLibrarySelectionUi();
       scheduleLibraryFolderSummaries(ticket);
     }catch(error){if(alive())librarySpaceMessage(t('library.workspaceUnavailable')+': '+error.message,'error',refreshLibraryWorkspace);}
   }
@@ -10032,6 +10381,161 @@ window.PapyrusApp = {
     const path=libraryProjection?walk(libraryProjection.tree,[]):null;
     return path?path.join(' / '):null;
   }
+  function libraryChatLiveLookups(){
+    if(!libraryProjection)return {liveDocuments:null,liveFolders:null,includeArchived:librarySpaceArchived,activeIdentity:activeFingerprint};
+    const liveDocuments=new Map(),liveFolders=new Map();
+    const walk=(node,trail)=>{
+      const isWrapper=node.scope.id==='identities';
+      const isActiveRoot=node.scope.id===activeFingerprint+'/folder/root';
+      const route=libraryProjection.routes.get(node.scope.id);
+      if(!isWrapper&&!isActiveRoot&&(!route||route.identityRef!==activeFingerprint))return;
+      if(route?.kind==='folder'&&route.folderId){
+        liveFolders.set(route.folderId,{title:node.scope.title,path:trail.length?trail.join(' / '):null});
+      }
+      const here=isWrapper||isActiveRoot?trail:[...trail,node.scope.title];
+      for(const doc of node.documents){
+        const docRoute=libraryProjection.routes.get(doc.id);
+        if(docRoute?.kind==='document'&&docRoute.identityRef===activeFingerprint){
+          liveDocuments.set(docRoute.documentId,{title:docRoute.meta.title,path:here.length?here.join(' / '):null,archived:Boolean(docRoute.meta.archived),immutable:Boolean(docRoute.meta.immutable)});
+        }
+      }
+      for(const child of node.children)walk(child,here);
+    };
+    walk(libraryProjection.tree,[]);
+    return {liveDocuments,liveFolders,includeArchived:librarySpaceArchived,activeIdentity:activeFingerprint,selectedIds:librarySelectedIds};
+  }
+  function libraryChatCallbacks(presentation){
+    return {
+      document,Signal,t,
+      onOpenDocument:id=>{if(documentSwitchAllowed(id))void openDoc(id).catch(error=>status(error.message,true));},
+      onRevealDocument:id=>{if(librarySpace?.controller.revealDocument(activeFingerprint+'/document/'+id))setDrawers(false,false);},
+      onRevealFolder:id=>{if(librarySpace?.controller.selectFolder(activeFingerprint+'/folder/'+id))setDrawers(false,false);},
+      onShowInLibrary:()=>showLibraryChatPresentation(presentation,{fromUserClick:true}),
+      onToggleSelect:id=>toggleLibrarySelection(id),
+      onSelectAll:(ids,select)=>setLibrarySelectionBatch(ids,select),
+    };
+  }
+  function pruneLibrarySelection(){
+    if(!libraryProjection)return;
+    for(const id of [...librarySelectedIds]){
+      const r=libraryProjection.routes.get(activeFingerprint+'/document/'+id);
+      if(!r||r.kind!=='document'||r.identityRef!==activeFingerprint)librarySelectedIds.delete(id);
+    }
+  }
+  function renderLibrarySelectionBar(){
+    if(!librarySpaceSelection||typeof PapyrusLibraryChatItems==='undefined'||typeof PapyrusLibraryChatItems.renderSelectionBar!=='function')return;
+    const ids=currentLibrarySelectedIds();
+    const lookups=libraryChatLiveLookups();
+    const items=ids.map(id=>{
+      const route=libraryProjection?.routes.get(activeFingerprint+'/document/'+id);
+      const live=lookups.liveDocuments?.get(id);
+      const title=live?.title||route?.meta?.title||'';
+      if(!title)return null;
+      return {id,title,path:live?.path||libraryPathFor(activeFingerprint+'/document/'+id)||null};
+    }).filter(Boolean);
+    const bar=PapyrusLibraryChatItems.renderSelectionBar({items,canShowInLibrary:Boolean(librarySpace&&libraryProjection&&items.length)},{
+      document,Signal,t,
+      onRemove:id=>toggleLibrarySelection(id),
+      onClear:()=>clearLibrarySelection(),
+      onShowSelected:()=>{
+        if(!libraryWorkspaceVisible||!librarySpace||!libraryProjection)return;
+        const routeIds=currentLibrarySelectedIds().map(id=>activeFingerprint+'/document/'+id).filter(id=>libraryProjection.routes.has(id));
+        if(!routeIds.length)return;
+        librarySpaceQuery='';++librarySpaceSearch;clearTimeout(librarySpaceSearchTimer);
+        const searchInput=el('library-workspace-search');if(searchInput)searchInput.value='';
+        librarySpaceMessage('');
+        librarySpace.controller.setCuratedView({heading:t('library.selection.selected'),ids:routeIds});
+      },
+    });
+    if(bar){librarySpaceSelection.replaceChildren(bar);librarySpaceSelection.hidden=false;}
+    else{librarySpaceSelection.replaceChildren();librarySpaceSelection.hidden=true;}
+  }
+  function syncLibrarySelectionUi(){
+    renderLibrarySelectionBar();
+    refreshRenderedLibraryChatItems();
+    if(librarySpace){
+      const prefix=activeFingerprint+'/document/';
+      for(const card of librarySpace.querySelectorAll('[data-library-document]')){
+        const routeId=card.getAttribute('data-library-document')||'';
+        if(!routeId.startsWith(prefix))continue;
+        card.controller?.setSelected?.(librarySelectedIds.has(routeId.slice(prefix.length)));
+      }
+    }
+  }
+  function toggleLibrarySelection(id){
+    if(!id)return false;
+    if(librarySelectedIds.has(id))librarySelectedIds.delete(id);
+    else librarySelectedIds.add(id);
+    syncLibrarySelectionUi();
+    return true;
+  }
+  function setLibrarySelectionBatch(ids,select){
+    if(!Array.isArray(ids))return false;
+    for(const id of ids){
+      if(!id)continue;
+      if(select)librarySelectedIds.add(id);
+      else librarySelectedIds.delete(id);
+    }
+    syncLibrarySelectionUi();
+    return true;
+  }
+  function clearLibrarySelection(){
+    if(!librarySelectedIds.size)return false;
+    librarySelectedIds.clear();
+    syncLibrarySelectionUi();
+    return true;
+  }
+  function showLibraryChatPresentation(presentation,{fromUserClick=false}={}){
+    if(!libraryWorkspaceVisible||!librarySpace||!libraryProjection||!presentation||presentation.identity_ref!==activeFingerprint)return false;
+    const model=PapyrusLibraryChatItems.project(presentation,{t,...libraryChatLiveLookups()});
+    const docRouteIds=model.documentIds.map(id=>activeFingerprint+'/document/'+id).filter(id=>libraryProjection.routes.has(id));
+    const folderRouteIds=model.folderIds.map(id=>activeFingerprint+'/folder/'+id).filter(id=>libraryProjection.routes.has(id));
+    let shown=false;
+    if(docRouteIds.length){
+      librarySpaceQuery='';++librarySpaceSearch;clearTimeout(librarySpaceSearchTimer);
+      const searchInput=el('library-workspace-search');if(searchInput)searchInput.value='';
+      librarySpaceMessage('');
+      shown=librarySpace.controller.setCuratedView({heading:model.heading,ids:docRouteIds});
+    }else if(folderRouteIds.length===1){
+      librarySpaceQuery='';++librarySpaceSearch;clearTimeout(librarySpaceSearchTimer);
+      const searchInput=el('library-workspace-search');if(searchInput)searchInput.value='';
+      librarySpaceMessage('');
+      shown=librarySpace.controller.selectFolder(folderRouteIds[0]);
+    }
+    if(shown&&fromUserClick)setDrawers(false,false);
+    return shown;
+  }
+  function libraryMarkdownOptions(div, text){
+    if(!libraryWorkspaceVisible||typeof PapyrusLibraryChatItems==='undefined'||typeof PapyrusLibraryChatItems.createLinkResolver!=='function')return undefined;
+    if(div&&typeof text==='string')renderedLibraryChatMessages.set(div,text);
+    return {resolveInternalLink:PapyrusLibraryChatItems.createLinkResolver({...libraryChatLiveLookups(),...libraryChatCallbacks(null)})};
+  }
+  function renderLibraryChatItems(presentation){
+    if(!presentation||typeof PapyrusLibraryChatItems==='undefined')return null;
+    const model=PapyrusLibraryChatItems.project(presentation,{t,...libraryChatLiveLookups()});
+    const node=PapyrusLibraryChatItems.render(model,libraryChatCallbacks(presentation));
+    renderedLibraryChatPresentations.set(node,presentation);
+    return node;
+  }
+  function refreshRenderedLibraryChatItems(){
+    if(typeof chatlog==='undefined'||!chatlog||typeof PapyrusLibraryChatItems==='undefined')return;
+    const lookups=libraryChatLiveLookups();
+    for(const node of chatlog.querySelectorAll('[data-library-chat-items]')){
+      const presentation=renderedLibraryChatPresentations.get(node);
+      if(!presentation)continue;
+      const model=PapyrusLibraryChatItems.project(presentation,{t,...lookups});
+      PapyrusLibraryChatItems.update(node,model,libraryChatCallbacks(presentation));
+    }
+    if(typeof setMsgText==='function'){
+      for(const msg of chatlog.querySelectorAll('.msg.assistant.md')){
+        const raw=renderedLibraryChatMessages.get(msg);
+        if(!raw||!raw.includes('papyrus:'))continue;
+        const turnActions=[...msg.querySelectorAll(':scope > [data-turn-action]')];
+        setMsgText(msg,'assistant',raw);
+        for(const action of turnActions)msg.appendChild(action);
+      }
+    }
+  }
   function currentWorkPreview(documentId,ticket){
     const routeId=activeFingerprint+'/document/'+documentId,libraryRoute=libraryProjection?.routes.get(routeId);
     const entry=workspaceState.entries.find(item=>item.documentId===documentId),metadata=workspaceMetadata.get(documentId)||{};
@@ -10073,13 +10577,14 @@ window.PapyrusApp = {
     const versionLine=document.createElement('span');versionLine.dataset.cardVersion='';
     versionLine.textContent=referenceVersionBadge(meta)?.text||(route.active&&typeof workspaceVersions!=='undefined'&&workspaceVersions.get(route.documentId)?.text)||'';
     const preview=Signal.referencePreview({document,id,kind:'document',layout:'flow',title:meta.title||t('docactions.untitled'),titleNode,supporting:versionLine,path:path?path+' / '+meta.title:null,size:174,
-      actionPlacement:'center',actionPresentation:'overlay',summaryPresentation:'overlay',archived:meta.archived,readOnly:!route.active,
+      actionPlacement:'center',actionPresentation:'overlay',summaryPresentation:'overlay',archived:meta.archived,readOnly:!route.active,selected:route.active&&typeof librarySelectedIds!=='undefined'&&librarySelectedIds.has(route.documentId),
       preview:{state:'pending'},summary:{state:'pending',label:t('library.summaryPending'),text:null},
       labels:{loadingPreview:t('library.loadingPreview'),unavailablePreview:t('library.previewUnavailable'),retry:t('library.workspaceRetry'),
+        select:t('library.selection.select'),deselect:t('library.selection.deselect'),selected:t('library.selection.selected'),
         move:t('library.move'),moveToIdentity:t('library.moveToIdentity'),transfer:t('library.cardCopy'),graph:t('library.cardGraph'),archive:t('library.cardArchive'),unarchive:t('library.cardUnarchive'),delete:t('action.delete'),archived:t('search.archived'),open:()=>t('action.open')},
       onRetry:route.active?async()=>{await api('/documents/'+encodeURIComponent(route.documentId)+'/thumbnail/retry',{method:'POST'});const entry=librarySpaceSources.get(id);if(entry)await hydrateLibraryCard(entry);}:null,
       onOpen:()=>sidebarHooks.searchOpen({identityRef:route.identityRef,documentId:route.documentId}),
-      actions:{onMove:workspaceData.moveDestinations(libraryProjection,id).length?()=>moveLibraryTreeEntry(id):undefined,
+      actions:{...(route.active&&typeof toggleLibrarySelection==='function'?{onSelect:()=>toggleLibrarySelection(route.documentId)}:{}),onMove:workspaceData.moveDestinations(libraryProjection,id).length?()=>moveLibraryTreeEntry(id):undefined,
         onMoveToIdentity:route.active&&typeof libraryMoveTargetsExist==='function'&&libraryMoveTargetsExist()?()=>moveLibraryEntryToIdentity(id):undefined,
         onGraph:route.active?async()=>{if(await openDoc(route.documentId)!==false)await showReferenceWorkspace();}:undefined,
         onArchive:route.active?()=>librarySpaceMutation(id,r=>applyArchiveState(r.meta,true)):undefined,
@@ -10159,18 +10664,30 @@ window.PapyrusApp = {
           if(entry.url)URL.revokeObjectURL(entry.url);entry.url=candidateURL;candidateURL=null;entry.key=image.render_key;
         }
         publish({preview:{state:'ready',imageUrl:entry.url},summary:value.summary,versionState:value.versionState});
-      }else{
+      }else if(typeof window!=='undefined'&&typeof window.__PAPYRUS_WEB_FETCH__==='function'){
         if(entry.url)URL.revokeObjectURL(entry.url);entry.url=null;entry.key=null;
+        if(!entry.html||entry.value?.preview?.state!=='ready'){
+          const html=workspaceData.previewHTML(await api('/documents/'+encodeURIComponent(entry.route.documentId)+'/library-preview',{signal:abort.signal}),entry.route);
+          if(!alive())return;
+          entry.html=html;
+          publish({preview:{state:'ready',html},summary:value.summary,versionState:value.versionState});
+        }else if(JSON.stringify(value.summary)!==JSON.stringify(entry.value?.summary)||JSON.stringify(value.versionState)!==JSON.stringify(entry.value?.versionState)){
+          publish({preview:entry.value.preview,summary:value.summary,versionState:value.versionState});
+        }
+      }else{
+        if(entry.url)URL.revokeObjectURL(entry.url);entry.url=null;entry.key=null;entry.html=null;
         // Issue #1307: the author sees a plain sentence, never the renderer's internal error.
         publish({preview:{state:image.state==='failed'?'unavailable':'pending',...(image.state==='failed'?{reason:t('library.previewFailed')}:{})},summary:value.summary,versionState:value.versionState});
       }
     }catch(error){if(alive()){
-      if(entry.url)URL.revokeObjectURL(entry.url);entry.url=null;entry.key=null;
+      if(entry.url)URL.revokeObjectURL(entry.url);entry.url=null;entry.key=null;entry.html=null;
       publish({preview:{state:'unavailable',reason:t('library.previewFailed')},summary:metadataSummary||{state:'unavailable',label:t('library.summaryPending'),text:null},versionState:metadataVersion});
     }}
     finally{
       if(candidateURL)URL.revokeObjectURL(candidateURL);
-      if(entry.abort===abort){if(alive())entry.timer=setTimeout(()=>hydrateLibraryCard(entry),2000);entry.busy=false;entry.abort=null;}
+      const isWeb=typeof window!=='undefined'&&typeof window.__PAPYRUS_WEB_FETCH__==='function';
+      const webNeedsPoll=!isWeb||entry.value?.preview?.state!=='ready'||['pending','stale'].includes(metadataSummary?.state);
+      if(entry.abort===abort){if(alive()&&webNeedsPoll)entry.timer=setTimeout(()=>hydrateLibraryCard(entry),2000);entry.busy=false;entry.abort=null;}
     }
   }
   async function librarySpaceMutation(id,action,refresh=true) {
@@ -12223,6 +12740,8 @@ window.PapyrusApp = {
   designWorkspaceHost = document.getElementById('design-workspace');
   // REQ-PAP-363 (issue #1092): set from /api/node at startup.
   let ambientListeningAdmitted = false;
+  // REQ-PAP-441 (issue #1936): runtime host capabilities from /api/node.
+  let hostCapabilities = null;
   // REQ-PAP-368 / DET-PAP-363 (issue #1191): Settings is a workspace. `var`, so
   // the shell's rail can read it before this fragment has run.
   var settingsVisible = false;
@@ -12318,8 +12837,11 @@ window.PapyrusApp = {
   // REQ-PAP-375 / DET-PAP-373 (issue #1461): Settings › Vault. The recovery
   // code lives only in this page's memory between Turn on and the
   // confirmation; no route returns it again.
-  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, error: null, poll: null, restoring: false };
-  const vaultRender = () => { if (settingsPages.isOpen('vault')) settingsPages.rerender('vault'); };
+  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, approveInput: '', webRecoveryInput: '', desktopApproveInput: '', desktopApproveStatus: '', desktopPairQr: null, error: null, poll: null, restoring: false };
+  const vaultRender = () => {
+    if (settingsPages.isOpen('vault')) settingsPages.rerender('vault');
+    else if (settingsPages.isOpen('connectivity')) settingsPages.rerender('connectivity');
+  };
   function vaultRefusal(error) {
     const problem = error?.problem || {};
     return { error: problem.error || error?.code || 'failed', message: problem.message || error?.message || '' };
@@ -12358,8 +12880,114 @@ window.PapyrusApp = {
     }
   }
   settingsPages.owners.vault = {
-    model: () => ({ vault: { ...(vaultPage.view || {}), recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
+    model: () => ({ vault: { ...(vaultPage.view || {}), approveInput: vaultPage.approveInput || '', webRecoveryInput: vaultPage.webRecoveryInput || '', desktopApproveInput: vaultPage.desktopApproveInput || '', desktopApproveStatus: vaultPage.desktopApproveStatus || '', desktopPairQr: vaultPage.desktopPairQr, recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
     actions: {
+      'vault-web-approve-input'({ value }) { vaultPage.approveInput = String(value || ''); },
+      async 'vault-web-approve-code'() {
+        const code = String(document.getElementById('settings-vault-approve-input')?.value ?? vaultPage.approveInput ?? '').trim();
+        await vaultCall('/vault/web/approve-code', { code });
+        if (!vaultPage.error) vaultPage.approveInput = '';
+        vaultRender();
+      },
+      'vault-web-recovery-input'({ value }) { vaultPage.webRecoveryInput = String(value || ''); },
+      async 'vault-web-recovery-unlock'() {
+        const code = String(document.getElementById('settings-vault-web-recovery-input')?.value ?? vaultPage.webRecoveryInput ?? '').trim();
+        await vaultCall('/vault/web/unlock-recovery', { code });
+        if (!vaultPage.error) {
+          vaultPage.webRecoveryInput = '';
+          if (typeof refreshList === 'function') await refreshList().catch(() => {});
+          else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+        }
+        vaultRender();
+      },
+      async 'vault-web-scan-qr'() {
+        if (typeof window.BarcodeDetector !== 'function' || !navigator.mediaDevices?.getUserMedia) {
+          vaultPage.error = { error: 'unsupported', message: 'Camera QR scanning is not available in this browser.' };
+          vaultRender();
+          return;
+        }
+        let stream = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          const video = document.createElement('video');
+          video.srcObject = stream;
+          video.muted = true;
+          await video.play();
+          const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+          const deadline = Date.now() + 20000;
+          let found = null;
+          while (!found && Date.now() < deadline) {
+            const codes = await detector.detect(video).catch(() => []);
+            const hit = codes.find((entry) => entry?.rawValue);
+            if (hit) found = String(hit.rawValue).trim();
+            else await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+          if (!found) {
+            vaultPage.error = { error: 'timeout', message: 'No QR code detected. Try again or enter the pairing code manually.' };
+          } else {
+            vaultPage.approveInput = found;
+            await vaultCall('/vault/web/approve-code', { code: found });
+            if (!vaultPage.error) vaultPage.approveInput = '';
+          }
+        } catch (err) {
+          vaultPage.error = { error: 'camera_failed', message: String(err?.message || 'Camera QR scan cancelled.') };
+        } finally {
+          if (stream) for (const track of stream.getTracks()) track.stop();
+          vaultRender();
+        }
+      },
+      async 'vault-open-browser'() { await vaultCall('/vault/pair/open-browser', {}); },
+      async 'vault-desktop-show-qr'() {
+        const res = await vaultCall('/vault/pair/qr', {});
+        if (res && res.svg) vaultPage.desktopPairQr = res;
+        vaultRender();
+      },
+      'vault-desktop-hide-qr'() {
+        vaultPage.desktopPairQr = null;
+        vaultRender();
+      },
+      'vault-desktop-approve-input'({ value }) { vaultPage.desktopApproveInput = String(value || ''); },
+      async 'vault-desktop-approve'() {
+        const code = String(document.getElementById('settings-vault-desktop-approve-input')?.value ?? vaultPage.desktopApproveInput ?? '').trim();
+        vaultPage.desktopApproveStatus = '';
+        const res = await vaultCall('/vault/pair/approve', { code });
+        if (res && !vaultPage.error) {
+          vaultPage.desktopApproveInput = '';
+          vaultPage.desktopApproveStatus = 'Approved ' + (res.approved_label || 'device') + '.';
+        }
+        vaultRender();
+      },
+      async 'vault-desktop-revoke-device'({ dataset }) {
+        const deviceId = dataset?.deviceId || '';
+        if (!deviceId) return;
+        await vaultCall('/vault/devices/revoke', { id: deviceId });
+      },
+      async 'vault-web-start-pair'() { await vaultCall('/vault/web/start-pair'); },
+      async 'vault-web-sync'() {
+        await vaultCall('/vault/web/sync');
+        if (typeof refreshList === 'function') await refreshList().catch(() => {});
+        else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      },
+      async 'vault-web-pk-sync'({ checked }) { await vaultCall('/vault/web/pk-sync', { enabled: Boolean(checked) }); },
+      async 'vault-web-merge-keep'() {
+        await vaultCall('/vault/web/merge-local');
+        if (typeof refreshList === 'function') await refreshList().catch(() => {});
+        else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      },
+      async 'vault-web-merge-discard'() {
+        await vaultCall('/vault/web/discard-local');
+        if (typeof refreshList === 'function') await refreshList().catch(() => {});
+        else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      },
+      async 'vault-web-revoke-device'({ dataset }) {
+        const deviceId = dataset?.deviceId || '';
+        if (!deviceId) return;
+        await vaultCall('/vault/web/revoke-device', { id: deviceId });
+      },
+      async 'vault-web-mode-persistent'() { await vaultCall('/vault/web/storage-mode', { mode: 'persistent' }); },
+      async 'vault-web-mode-temporary'() { await vaultCall('/vault/web/storage-mode', { mode: 'temporary' }); },
+      async 'vault-web-wipe'() { await vaultCall('/vault/web/wipe'); },
+      async 'vault-web-dev-create'() { await vaultCall('/vault/web/dev-bootstrap'); },
       async 'vault-enable'() {
         const result = await vaultCall('/vault/enable');
         if (result?.recovery_code) { vaultPage.recoveryCode = result.recovery_code; vaultRender(); }
@@ -12433,6 +13061,16 @@ window.PapyrusApp = {
       vaultSchedulePoll();
     },
     close() { clearTimeout(vaultPage.poll); vaultPage.inspect = { code: '', summary: null, busy: false }; },
+  };
+  settingsPages.owners.connectivity = {
+    model: () => settingsPages.owners.vault.model(),
+    actions: settingsPages.owners.vault.actions,
+    async open() {
+      if (hostCapabilities?.web_host) return settingsPages.owners.vault.open();
+      vaultPage.error = null;
+      try { vaultPage.view = await api('/vault'); } catch (_error) { vaultPage.view = null; }
+    },
+    close() { return settingsPages.owners.vault.close(); },
   };
   // REQ-PAP-415 / DET-PAP-422 (issue #1697): Settings › Store for the current identity.
   const storePageState = { view: null, busy: false };
@@ -12587,6 +13225,9 @@ window.PapyrusApp = {
       qrAlt: t('settings.qrAlt'),
       pairTitle: t('settings.pairTitle'),
       pairHelp: t('settings.pairHelp'),
+      access: t('settings.access'),
+      pairAccess: t('settings.pairAccess'),
+      deviceAccess: t('settings.deviceAccess'),
       expires: t('settings.expires'),
       cancelPairing: t('settings.cancelPairing'),
       showQr: t('settings.showQr'),
@@ -12941,8 +13582,9 @@ window.PapyrusApp = {
         providers: state.page === 'providers' ? providersWithWebSearch(modelProvidersSnapshot()) : [],
         cloudModels: state.page === 'providers' ? cloudModelsSnapshot() : [],
         localModels: state.page === 'providers' ? localModelsSnapshot() : [],
-        catalogueError: modelCatalogue.find(model => model.catalogue_error)?.catalogue_error || null,
+        catalogueError: modelCatalogue.find(model => model.provider === 'ollama-cloud' && model.catalogue_error)?.catalogue_error || null,
         ambientAdmitted: ambientListeningAdmitted,
+        capabilities: hostCapabilities,
         whatsNewAvailable: whatsNewReleases.length > 0,
         writingListing: state.page === 'models' ? (modelListings.writing || { function: 'writing', catalogue_loading: false, providers: [] }) : null,
         defaultChoice: newDocumentDefault,
@@ -12982,9 +13624,11 @@ window.PapyrusApp = {
         languages: window.PapyrusI18n.REGISTRY.map(({ tag, name }) => ({ tag, name,
           flagSrc: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(window.PapyrusFlags.markup(tag).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')),
         })),
+        pairAccessLabel: state.pairing && state.pairing.access_key ? t(state.pairing.access_key) : copy.pairAccess,
         expiresLabel: state.pairing ? fmtDateTime(new Date(state.pairing.expires_at * 1000)) : null,
         devices: state.devices.map(device => ({
           ...device,
+          accessLabel: device.access_key ? t(device.access_key) : copy.deviceAccess,
           pairedLabel: fmtDateTime(new Date(device.paired_at * 1000)),
           lastUsedLabel: fmtDateTime(new Date(device.last_used * 1000)),
         })),
@@ -13064,6 +13708,33 @@ window.PapyrusApp = {
     // Issue #1092: the ambient workspace links straight to its own page.
     headerHooks.settingsPage = (page, options) => open(page, options);
     headerHooks.leaveSettings = () => close();
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('papyrus-open-settings', (event) => {
+        window.__PAPYRUS_PENDING_SETTINGS_PAGE__ = null;
+        const targetPage = event?.detail?.page || 'vault';
+        open(targetPage);
+      });
+      window.addEventListener('papyrus-web-vault-changed', async () => {
+        if (settingsVisible && (controller.snapshot().page === 'vault' || controller.snapshot().page === 'connectivity')) {
+          try { vaultPage.view = await api('/vault'); } catch (_) {}
+          vaultRender();
+        }
+      });
+      window.addEventListener('papyrus-web-sync-pulled', async (event) => {
+        if (!hostCapabilities?.web_host && !window.PapyrusWebShell) return;
+        const plan = event?.detail?.plan || {};
+        const applied = event?.detail?.applied || {};
+        const changedCount = (plan.immediatePull?.length || 0)
+          + (plan.lazyAvailable?.length || 0)
+          + (plan.localDeletes?.length || 0)
+          + (applied.appliedCount || 0)
+          + (applied.foldersUpdated ? 1 : 0)
+          + (applied.deletedCount || 0);
+        if (changedCount === 0) return;
+        if (typeof refreshList === 'function') await refreshList().catch(() => {});
+        else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      });
+    }
     return { open, close, controller, getDialog: () => dialog };
   }
   // REQ-PAP-363..365 / DET-PAP-357..359 (issue #1092): the ambient listening
@@ -14990,7 +15661,8 @@ window.PapyrusApp = {
   function setMsgText(div, role, text) {
     if (role === 'assistant') {
       div.classList.add('md');
-      div.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text));
+      const options = typeof libraryMarkdownOptions === 'function' ? libraryMarkdownOptions(div, text) : undefined;
+      div.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text, options));
     } else {
       div.textContent = text;
     }
@@ -16118,6 +16790,8 @@ window.PapyrusApp = {
     let planState = null;
     let planLive = false;
     let planEntry = null;
+    let libraryItemsState = null;
+    let libraryItemsEntry = null;
     const planActivity = () => {
       if (!planState || !planLive) return null;
       const progress = PapyrusDeliveryPlan.project(planState, { live: true, t }).progress;
@@ -16237,6 +16911,17 @@ window.PapyrusApp = {
       // Stop and navigation remain authoritative before the captured POST.
       controller.signal.throwIfAborted();
       if (contentOwner && !ownsTurnView()) { admissionRefused = true; break turnExecution; }
+      if (!contentOwner && turnDocumentId) {
+        viewState.suppressNextStoppedHistory = false;
+        if (typeof conversationFollowState !== 'undefined') {
+          const followEntry = conversationFollowState.get(turnDocumentId);
+          conversationFollowState.set(turnDocumentId, {
+            token: followEntry?.token || null,
+            active: Boolean(followEntry?.active),
+            wasLocal: true,
+          });
+        }
+      }
       chatMsg('user', message);
       pending = chatMsg('assistant', t('chat.preparing'), true);
       turnSession.liveTurn = { controller, pending, silentModelChange: false, contentOwner };
@@ -16356,7 +17041,7 @@ window.PapyrusApp = {
               await api(turnApiBase + '/model-upload-consents/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision }) });
               setTurnMessage(decision === 'deny' ? t('consent.uploadDeclinedPending') : t('chatflow.uploadingApprovedPending'));
             } else if (ev.type === 'website_consent_required') {
-              const approved = await appConfirm(t('website.consentDetail', { model: ev.model_label || ev.provider }), t('website.allowChat'), t('consent.deny'), 'primary', false, t('website.consentTitle'));
+              const approved = await askWebsiteBrowserConsent(t('website.consentDetail', { model: ev.model_label || ev.provider }));
               await api(turnApiBase + '/website-browser-consents/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'chat' : 'deny' }) });
               setTurnMessage(approved ? t('consent.continuing') : t('website.declined'));
             } else if (ev.type === 'illustration_cloud_consent_required') {
@@ -16370,7 +17055,7 @@ window.PapyrusApp = {
               if (!postNativeWebsiteBrowser({ type: 'request', request: ev.request })) throw new Error(t('website.nativeUnavailable'));
             } else if (ev.type === 'loop_limit_reached') {
               const setting = 'tool_loop.' + ev.setting + ': ' + ev.limit;
-              const approved = await appConfirm(t('chatflow.watchdogDetail', { setting, limit: ev.proposed_limit }), t('chatflow.continueHigherLimit'), t('chatflow.stopHere'), 'danger-primary', false, t('chatflow.watchdogTitle'));
+              const approved = await askLoopLimitApproval(t('chatflow.watchdogDetail', { setting, limit: ev.proposed_limit }));
               await api(turnApiBase + '/tool-loop-continuations/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'increase' : 'stop' }) });
               setTurnMessage(approved ? t('consent.continuing') : t('chatflow.stoppingLoop'));
             } else if (ev.type === 'canvas_inspect_required') {
@@ -16633,6 +17318,25 @@ window.PapyrusApp = {
             currentBody = ev.body_html;
             renderCanvas(true);
             refreshSelfStyled();
+          } else if (ev.type === 'library_items') {
+            if (contentOwner && ownsEventView() && ev.presentation) {
+              libraryItemsState = ev.presentation;
+              contentOwner.onLibraryItems?.(ev);
+              if (typeof contentOwner.renderLibraryItems === 'function') {
+                const rendered = contentOwner.renderLibraryItems(ev.presentation);
+                if (rendered) {
+                  if (libraryItemsEntry && libraryItemsEntry.isConnected) {
+                    libraryItemsEntry.replaceWith(rendered);
+                  } else if (pending && pending.parentNode === chatlog) {
+                    chatlog.insertBefore(rendered, pending);
+                  } else {
+                    chatlog.appendChild(rendered);
+                  }
+                  libraryItemsEntry = rendered;
+                  chatFollow.stick();
+                }
+              }
+            }
           } else if (ev.type === 'review_anchor_conflict') {
             if (pending && pending.isConnected) pending.remove();
             terminalOutcome = { changed: false, conflict: ev };
@@ -16663,6 +17367,23 @@ window.PapyrusApp = {
             // Issue #1533 / DET-PAP-409: the document's saved values could not be updated.
             if (!contentOwner && ev.state_refused) chatMsg('assistant', t('chat.stateRefused'));
             if (contentOwner) {
+              const finalItems = ev.library_items || libraryItemsState;
+              if (finalItems && typeof contentOwner.renderLibraryItems === 'function') {
+                if (ev.library_items && !libraryItemsState && ev.library_items.show_in_library !== false) {
+                  contentOwner.onLibraryItems?.({
+                    workspace_id: contentOwner.id,
+                    binding_generation: contentOwner.requestFields?.().binding_generation,
+                    presentation: ev.library_items,
+                  });
+                }
+                const finalized = contentOwner.renderLibraryItems(finalItems);
+                if (libraryItemsEntry && libraryItemsEntry.isConnected) libraryItemsEntry.remove();
+                if (finalized) {
+                  replyMessage.after(finalized);
+                  libraryItemsEntry = finalized;
+                }
+                chatFollow.stick();
+              }
               terminalOutcome = { changed: Boolean(ev.changed) };
               contentOwner.onContentResult?.(ev.workspace);
               status(ev.changed ? contentOwner.changedMessage() : contentOwner.unchangedMessage());
@@ -16777,6 +17498,7 @@ window.PapyrusApp = {
           if (!contentOwner && current) await restoreCanvasOnly(turnDocumentId).catch(() => {});
         }
       }
+      if (kind === 'model-change' && !contentOwner) viewState.suppressNextStoppedHistory = true;
       updateTurnEntry({ activity: kind === 'stop' || kind === 'model-change' ? 'idle' : 'attention' });
     } finally {
       stopModelActivity();
@@ -16829,6 +17551,7 @@ window.PapyrusApp = {
         documentTurns.delete(turnRegistryKey);
       }
       finishTurnSession();
+      if (typeof notifyEntryFollowIdle === 'function') notifyEntryFollowIdle();
       renderDocumentTabs();
       // Exact pre-turn header first, before anything here can throw;
       // setDocEnabled/loadModels below then recompute their own controls for
@@ -16950,6 +17673,325 @@ window.PapyrusApp = {
     }
   }
   chatHooks.submit = submitComposer;
+
+  // REQ-PAP-448 / DET-PAP-472 (issue #1740): keep an open desktop document aligned
+  // with a companion-started turn without interrupting local composer edits.
+  const conversationFollowState = new Map();
+  const handledCompanionApprovals = new Set();
+  const companionLiveUi = {
+    documentId: null,
+    turnId: null,
+    userEl: null,
+    planEl: null,
+    assistantEl: null,
+    lastPlanKey: '',
+    lastStreamText: '',
+    lastReasoning: '',
+    lastStepLabel: '',
+  };
+  let conversationFollowTimer = null;
+  let conversationFollowInFlight = false;
+
+  function clearCompanionLiveUi() {
+    if (chatlog) {
+      for (const node of chatlog.querySelectorAll('[data-companion-live]')) node.remove();
+    }
+    companionLiveUi.documentId = null;
+    companionLiveUi.turnId = null;
+    companionLiveUi.userEl = null;
+    companionLiveUi.planEl = null;
+    companionLiveUi.assistantEl = null;
+    companionLiveUi.lastPlanKey = '';
+    companionLiveUi.lastStreamText = '';
+    companionLiveUi.lastReasoning = '';
+    companionLiveUi.lastStepLabel = '';
+  }
+
+  function renderCompanionLiveUi(documentId, live) {
+    if (!chatlog || !live || !current || current.id !== documentId) return;
+    if (activeConversationBinding().kind !== 'document') return;
+    if (companionLiveUi.documentId !== documentId || companionLiveUi.turnId !== live.turn_id) {
+      clearCompanionLiveUi();
+      companionLiveUi.documentId = documentId;
+      companionLiveUi.turnId = live.turn_id || null;
+    }
+    if (live.user_message && (!companionLiveUi.userEl || !companionLiveUi.userEl.isConnected)) {
+      const existingUsers = chatlog.querySelectorAll('.msg.user:not([data-companion-live])');
+      const tailUser = existingUsers.length ? existingUsers[existingUsers.length - 1] : null;
+      if (!tailUser || tailUser.textContent !== live.user_message) {
+        const userEl = chatMsg('user', live.user_message, false);
+        userEl.dataset.companionLive = 'user';
+        companionLiveUi.userEl = userEl;
+      }
+    }
+    if (live.plan && typeof PapyrusDeliveryPlan === 'object' && PapyrusDeliveryPlan) {
+      const planKey = JSON.stringify(live.plan);
+      if (planKey !== companionLiveUi.lastPlanKey || !companionLiveUi.planEl || !companionLiveUi.planEl.isConnected) {
+        const nextPlan = PapyrusDeliveryPlan.render(
+          PapyrusDeliveryPlan.project(live.plan, { live: true, t }),
+          { document, Signal, t },
+        );
+        nextPlan.dataset.companionLive = 'plan';
+        if (companionLiveUi.planEl && companionLiveUi.planEl.isConnected) {
+          companionLiveUi.planEl.replaceWith(nextPlan);
+        } else if (companionLiveUi.assistantEl && companionLiveUi.assistantEl.isConnected) {
+          chatlog.insertBefore(nextPlan, companionLiveUi.assistantEl);
+        } else {
+          chatlog.appendChild(nextPlan);
+        }
+        companionLiveUi.planEl = nextPlan;
+        companionLiveUi.lastPlanKey = planKey;
+      }
+    }
+    if (!companionLiveUi.assistantEl || !companionLiveUi.assistantEl.isConnected) {
+      const assistantEl = document.createElement('div');
+      assistantEl.className = 'msg assistant pending';
+      assistantEl.dataset.companionLive = 'assistant';
+      chatlog.appendChild(assistantEl);
+      companionLiveUi.assistantEl = assistantEl;
+    }
+    const streamText = typeof live.streaming_text === 'string' ? live.streaming_text : '';
+    const reasoning = typeof live.reasoning_summary === 'string' ? live.reasoning_summary : '';
+    const stepLabel = typeof live.step_label === 'string' ? live.step_label : '';
+    if (streamText) {
+      if (companionLiveUi.lastStreamText !== streamText || companionLiveUi.assistantEl.classList.contains('pending')) {
+        companionLiveUi.assistantEl.classList.remove('pending');
+        setMsgText(companionLiveUi.assistantEl, 'assistant', streamText);
+        companionLiveUi.lastStreamText = streamText;
+        companionLiveUi.lastReasoning = '';
+      }
+    } else if (reasoning) {
+      if (companionLiveUi.lastReasoning !== reasoning || companionLiveUi.assistantEl.classList.contains('pending')) {
+        companionLiveUi.assistantEl.classList.remove('pending');
+        setMsgText(companionLiveUi.assistantEl, 'assistant', reasoning);
+        companionLiveUi.lastReasoning = reasoning;
+      }
+    } else if (!companionLiveUi.lastStreamText && !companionLiveUi.lastReasoning) {
+      const pendingText = stepLabel || t('chat.preparing');
+      if (companionLiveUi.lastStepLabel !== pendingText) {
+        companionLiveUi.assistantEl.classList.add('pending');
+        setMsgText(companionLiveUi.assistantEl, 'assistant', pendingText);
+        companionLiveUi.lastStepLabel = pendingText;
+      }
+    }
+    chatFollow.stick();
+    setComposerActivity(stepLabel || t('chat.preparing'));
+    if (stepLabel) status(stepLabel);
+  }
+
+  let documentEventStream = null;
+  function documentEventStreamConnected(documentId = current && current.id) {
+    return Boolean(documentEventStream && documentEventStream.connected && (!documentId || documentEventStream.documentId === documentId));
+  }
+  function stopDocumentEventStream() {
+    if (!documentEventStream) return;
+    if (documentEventStream.retryTimer) clearTimeout(documentEventStream.retryTimer);
+    documentEventStream.stopped = true;
+    documentEventStream.connected = false;
+    documentEventStream.controller?.abort();
+    documentEventStream = null;
+  }
+  function startDocumentEventStream(documentId = current && current.id) {
+    stopDocumentEventStream();
+    if (!documentId || typeof token !== 'string' || !token || document.hidden) return;
+    const state = {
+      documentId,
+      connected: false,
+      stopped: false,
+      controller: null,
+      retryTimer: null,
+      backoffMs: 500,
+      knownSha256: null,
+    };
+    documentEventStream = state;
+
+    const handleFrame = frame => {
+      if (!frame || typeof frame !== 'object' || state.stopped || documentEventStream !== state) return;
+      if (!current || current.id !== documentId) return;
+      if (frame.type === 'ready') {
+        state.connected = true;
+        state.backoffMs = 500;
+        if (typeof frame.sha256 === 'string') state.knownSha256 = frame.sha256;
+        return;
+      }
+      if (frame.type === 'ping') return;
+      if (frame.type === 'resync') {
+        if (typeof pollEntryFollow === 'function') void pollEntryFollow(documentId);
+        void pollConversationFollow(documentId);
+        if (!selectedTurnActive() && !contentTurnSession) void restoreCanvasOnly(documentId).catch(() => {});
+        return;
+      }
+      if (frame.type !== 'event') return;
+      if (frame.kind === 'conversation_updated') {
+        void pollConversationFollow(documentId);
+        return;
+      }
+      if (frame.kind === 'state_changed') {
+        if (typeof pollEntryFollow === 'function') void pollEntryFollow(documentId);
+        return;
+      }
+      if (frame.kind === 'document_changed') {
+        const inlineBusy = Boolean(typeof inlineSession !== 'undefined' && inlineSession && inlineSession.documentId === documentId && (inlineSession.dirty || inlineSession.pending));
+        if (selectedTurnActive() || contentTurnSession || inlineBusy || document.querySelector('dialog[open]')) return;
+        if (typeof frame.sha256 === 'string' && state.knownSha256 && frame.sha256 === state.knownSha256) return;
+        if (typeof frame.sha256 === 'string') state.knownSha256 = frame.sha256;
+        void restoreCanvasOnly(documentId).catch(() => {});
+      }
+    };
+
+    const connectLoop = async () => {
+      if (state.stopped || documentEventStream !== state || document.hidden || !current || current.id !== documentId || typeof token !== 'string' || !token) return;
+      const controller = new AbortController();
+      state.controller = controller;
+      try {
+        const res = await fetch('/api/documents/' + documentId + '/events', {
+          headers: { Authorization: 'Bearer ' + token },
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) throw new Error('event stream unavailable');
+        state.connected = true;
+        state.backoffMs = 500;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!state.stopped && documentEventStream === state) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nl;
+          while ((nl = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (!line) continue;
+            try { handleFrame(JSON.parse(line)); } catch (_) {}
+          }
+        }
+      } catch (_) {
+      } finally {
+        state.connected = false;
+        state.controller = null;
+        if (!state.stopped && documentEventStream === state && !document.hidden && current && current.id === documentId) {
+          const wait = state.backoffMs;
+          state.backoffMs = Math.min(5000, state.backoffMs * 2);
+          state.retryTimer = setTimeout(() => { state.retryTimer = null; void connectLoop(); }, wait);
+        }
+      }
+    };
+    void connectLoop();
+  }
+
+  function scheduleConversationFollow(delayMs) {
+    if (conversationFollowTimer) {
+      clearTimeout(conversationFollowTimer);
+      conversationFollowTimer = null;
+    }
+    if (typeof token !== 'string' || !token || document.hidden) return;
+    const docId = current && current.id;
+    const entry = docId ? conversationFollowState.get(docId) : null;
+    if (documentEventStreamConnected(docId) && !(entry && entry.active)) return;
+    conversationFollowTimer = setTimeout(() => {
+      conversationFollowTimer = null;
+      void pollConversationFollow();
+    }, delayMs);
+  }
+
+  async function askWebsiteBrowserConsent(detail) {
+    return appConfirm(detail, t('website.allowChat'), t('consent.deny'), 'primary', false, t('website.consentTitle'));
+  }
+  async function askLoopLimitApproval(detail) {
+    return appConfirm(detail, t('chatflow.continueHigherLimit'), t('chatflow.stopHere'), 'danger-primary', false, t('chatflow.watchdogTitle'));
+  }
+  async function handleCompanionApproval(documentId, wait) {
+    if (!wait || !wait.request_id || handledCompanionApprovals.has(wait.request_id)) return;
+    handledCompanionApprovals.add(wait.request_id);
+    const base = '/documents/' + documentId;
+    try {
+      if (wait.kind === 'website_consent_required') {
+        const approved = await askWebsiteBrowserConsent(wait.detail || wait.title);
+        await api(base + '/website-browser-consents/' + wait.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'chat' : 'deny' }) });
+      } else if (wait.kind === 'loop_limit_reached') {
+        const approved = await askLoopLimitApproval(wait.detail || wait.title);
+        await api(base + '/tool-loop-continuations/' + wait.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'increase' : 'stop' }) });
+      } else if (wait.kind === 'source_consent_required') {
+        const decision = await requestSymlinkConsent(wait);
+        await api(base + '/source-consents/' + wait.request_id, { method: 'POST', body: JSON.stringify({ decision }) });
+      } else if (wait.kind === 'file_upload_consent_required') {
+        const decision = await requestFileUploadConsent(wait);
+        await api(base + '/model-upload-consents/' + wait.request_id, { method: 'POST', body: JSON.stringify({ decision }) });
+      }
+    } catch (_) {}
+  }
+  async function pollConversationFollow(documentId = current && current.id) {
+    if (conversationFollowInFlight) return null;
+    conversationFollowInFlight = true;
+    let nextDelay = 1000;
+    try {
+      const owner = activeConversationBinding();
+      if (!documentId || !current || current.id !== documentId || current.immutable || owner.kind !== 'document') {
+        if (companionLiveUi.documentId && companionLiveUi.documentId !== (current && current.id)) clearCompanionLiveUi();
+        return null;
+      }
+      const data = await api('/documents/' + documentId + '/conversation-live').catch(() => null);
+      if (!data || !current || current.id !== documentId) return null;
+      const liveToken = typeof data.token === 'string' ? data.token : null;
+      if (!liveToken) return null;
+      const live = data.live || null;
+      const state = conversationState(owner);
+      const historyChanged = typeof data.history_count === 'number' && data.history_count !== state.historyCount;
+      let entry = conversationFollowState.get(documentId);
+      if (!entry) {
+        entry = { token: liveToken, active: Boolean(live && live.active), wasLocal: false };
+        conversationFollowState.set(documentId, entry);
+        if (!entry.active && !historyChanged) return { status: 'baseline', token: liveToken };
+      }
+      const tokenChanged = liveToken !== entry.token;
+      const wasActive = entry.active;
+      const wasLocal = entry.wasLocal;
+      entry.token = liveToken;
+      entry.active = Boolean(live && live.active);
+      if (selectedTurnActive() || contentTurnSession) {
+        entry.wasLocal = true;
+        clearCompanionLiveUi();
+        return { status: 'local', token: liveToken };
+      }
+      if (entry.active) {
+        entry.wasLocal = false;
+        state.suppressNextStoppedHistory = false;
+        renderCompanionLiveUi(documentId, live);
+        if (live.waiting_approval) void handleCompanionApproval(documentId, live.waiting_approval);
+        nextDelay = 300;
+        return { status: 'active', token: liveToken };
+      }
+      entry.wasLocal = false;
+      if (state.suppressNextStoppedHistory) {
+        if (historyChanged) state.historyCount = data.history_count;
+        return { status: 'suppressed', token: liveToken };
+      }
+      if (!wasLocal && (wasActive || tokenChanged || historyChanged)) {
+        clearCompanionLiveUi();
+        setComposerActivity(null);
+        await restoreCanvasOnly(documentId).catch(() => {});
+        if (current && current.id === documentId) await loadHistory(documentId).catch(() => {});
+        return { status: 'followed', token: liveToken };
+      }
+      return { status: 'unchanged', token: liveToken };
+    } finally {
+      conversationFollowInFlight = false;
+      scheduleConversationFollow(nextDelay);
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopDocumentEventStream();
+    } else if (current && current.id) {
+      startDocumentEventStream(current.id);
+      if (!current.immutable) void pollConversationFollow(current.id);
+    }
+  });
+  window.addEventListener('focus', () => {
+    if (current && current.id && !documentEventStreamConnected(current.id)) startDocumentEventStream(current.id);
+    if (current && current.id && !current.immutable) void pollConversationFollow(current.id);
+  });
   chatHooks.stop = () => {
     const turn = selectedDocumentTurn() || contentTurnSession;
     const confirmation = el('confirm-overlay');
@@ -17043,7 +18085,10 @@ window.PapyrusApp = {
       return;
     }
     const node = await api('/node');
-    ambientListeningAdmitted = node.ambient_listening === true;
+    hostCapabilities = node.capabilities || null;
+    ambientListeningAdmitted = hostCapabilities?.ambient_listening
+      ? hostCapabilities.ambient_listening.available === true
+      : node.ambient_listening === true;
     // DET-PAP-009 3l: the key the open-document memory is filed under. Read
     // before anything opens a document, so the first open of the load records
     // under the identity that is actually active.
@@ -17153,6 +18198,11 @@ window.PapyrusApp = {
       if (peopleVisible) refreshPeers().catch(() => {});
     }, 5000);
     workspaceStartupReady = true;
+    const pendingSettingsPage = window.__PAPYRUS_PENDING_SETTINGS_PAGE__;
+    if (pendingSettingsPage && typeof headerHooks?.settingsPage === 'function') {
+      window.__PAPYRUS_PENDING_SETTINGS_PAGE__ = null;
+      void headerHooks.settingsPage(pendingSettingsPage);
+    }
     if (typeof syncDialogModelPicker === 'function') syncDialogModelPicker();
     updateHeader({designs:{enabled:true}});
     if (startupOpensLibrary) void guideStarting.then(() => { if (!current) return showLibraryWorkspace(); }).catch(error => status(error.message, true));

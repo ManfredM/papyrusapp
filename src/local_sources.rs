@@ -1511,6 +1511,16 @@ impl LocalSourceStore {
         Ok((source, meta, body))
     }
 
+    /// REQ-PAP-077 / REQ-PAP-383 (issues #951, #1960): inherited author locks
+    /// carried by `document_id` when it is a clone; empty for originals or
+    /// non-document scopes.
+    pub fn inherited_locks(&self, document_id: &str) -> Vec<crate::reader_access::InheritedLock> {
+        let Ok((meta, _)) = self.referenced_package(document_id) else {
+            return Vec::new();
+        };
+        meta.inherited_locks
+    }
+
     /// DET-PAP-156: the live bodies of this chat's referenced documents, for
     /// the widened re-inflation map. A reference that cannot be read
     /// contributes nothing — a fragment carrying its handle then refuses by

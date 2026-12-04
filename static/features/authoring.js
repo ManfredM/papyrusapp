@@ -815,7 +815,8 @@
   function setMsgText(div, role, text) {
     if (role === 'assistant') {
       div.classList.add('md');
-      div.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text));
+      const options = typeof libraryMarkdownOptions === 'function' ? libraryMarkdownOptions(div, text) : undefined;
+      div.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text, options));
     } else {
       div.textContent = text;
     }
@@ -1943,6 +1944,8 @@
     let planState = null;
     let planLive = false;
     let planEntry = null;
+    let libraryItemsState = null;
+    let libraryItemsEntry = null;
     const planActivity = () => {
       if (!planState || !planLive) return null;
       const progress = PapyrusDeliveryPlan.project(planState, { live: true, t }).progress;
@@ -2062,6 +2065,17 @@
       // Stop and navigation remain authoritative before the captured POST.
       controller.signal.throwIfAborted();
       if (contentOwner && !ownsTurnView()) { admissionRefused = true; break turnExecution; }
+      if (!contentOwner && turnDocumentId) {
+        viewState.suppressNextStoppedHistory = false;
+        if (typeof conversationFollowState !== 'undefined') {
+          const followEntry = conversationFollowState.get(turnDocumentId);
+          conversationFollowState.set(turnDocumentId, {
+            token: followEntry?.token || null,
+            active: Boolean(followEntry?.active),
+            wasLocal: true,
+          });
+        }
+      }
       chatMsg('user', message);
       pending = chatMsg('assistant', t('chat.preparing'), true);
       turnSession.liveTurn = { controller, pending, silentModelChange: false, contentOwner };
@@ -2181,7 +2195,7 @@
               await api(turnApiBase + '/model-upload-consents/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision }) });
               setTurnMessage(decision === 'deny' ? t('consent.uploadDeclinedPending') : t('chatflow.uploadingApprovedPending'));
             } else if (ev.type === 'website_consent_required') {
-              const approved = await appConfirm(t('website.consentDetail', { model: ev.model_label || ev.provider }), t('website.allowChat'), t('consent.deny'), 'primary', false, t('website.consentTitle'));
+              const approved = await askWebsiteBrowserConsent(t('website.consentDetail', { model: ev.model_label || ev.provider }));
               await api(turnApiBase + '/website-browser-consents/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'chat' : 'deny' }) });
               setTurnMessage(approved ? t('consent.continuing') : t('website.declined'));
             } else if (ev.type === 'illustration_cloud_consent_required') {
@@ -2195,7 +2209,7 @@
               if (!postNativeWebsiteBrowser({ type: 'request', request: ev.request })) throw new Error(t('website.nativeUnavailable'));
             } else if (ev.type === 'loop_limit_reached') {
               const setting = 'tool_loop.' + ev.setting + ': ' + ev.limit;
-              const approved = await appConfirm(t('chatflow.watchdogDetail', { setting, limit: ev.proposed_limit }), t('chatflow.continueHigherLimit'), t('chatflow.stopHere'), 'danger-primary', false, t('chatflow.watchdogTitle'));
+              const approved = await askLoopLimitApproval(t('chatflow.watchdogDetail', { setting, limit: ev.proposed_limit }));
               await api(turnApiBase + '/tool-loop-continuations/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'increase' : 'stop' }) });
               setTurnMessage(approved ? t('consent.continuing') : t('chatflow.stoppingLoop'));
             } else if (ev.type === 'canvas_inspect_required') {
@@ -2458,6 +2472,25 @@
             currentBody = ev.body_html;
             renderCanvas(true);
             refreshSelfStyled();
+          } else if (ev.type === 'library_items') {
+            if (contentOwner && ownsEventView() && ev.presentation) {
+              libraryItemsState = ev.presentation;
+              contentOwner.onLibraryItems?.(ev);
+              if (typeof contentOwner.renderLibraryItems === 'function') {
+                const rendered = contentOwner.renderLibraryItems(ev.presentation);
+                if (rendered) {
+                  if (libraryItemsEntry && libraryItemsEntry.isConnected) {
+                    libraryItemsEntry.replaceWith(rendered);
+                  } else if (pending && pending.parentNode === chatlog) {
+                    chatlog.insertBefore(rendered, pending);
+                  } else {
+                    chatlog.appendChild(rendered);
+                  }
+                  libraryItemsEntry = rendered;
+                  chatFollow.stick();
+                }
+              }
+            }
           } else if (ev.type === 'review_anchor_conflict') {
             if (pending && pending.isConnected) pending.remove();
             terminalOutcome = { changed: false, conflict: ev };
@@ -2488,6 +2521,23 @@
             // Issue #1533 / DET-PAP-409: the document's saved values could not be updated.
             if (!contentOwner && ev.state_refused) chatMsg('assistant', t('chat.stateRefused'));
             if (contentOwner) {
+              const finalItems = ev.library_items || libraryItemsState;
+              if (finalItems && typeof contentOwner.renderLibraryItems === 'function') {
+                if (ev.library_items && !libraryItemsState && ev.library_items.show_in_library !== false) {
+                  contentOwner.onLibraryItems?.({
+                    workspace_id: contentOwner.id,
+                    binding_generation: contentOwner.requestFields?.().binding_generation,
+                    presentation: ev.library_items,
+                  });
+                }
+                const finalized = contentOwner.renderLibraryItems(finalItems);
+                if (libraryItemsEntry && libraryItemsEntry.isConnected) libraryItemsEntry.remove();
+                if (finalized) {
+                  replyMessage.after(finalized);
+                  libraryItemsEntry = finalized;
+                }
+                chatFollow.stick();
+              }
               terminalOutcome = { changed: Boolean(ev.changed) };
               contentOwner.onContentResult?.(ev.workspace);
               status(ev.changed ? contentOwner.changedMessage() : contentOwner.unchangedMessage());
@@ -2602,6 +2652,7 @@
           if (!contentOwner && current) await restoreCanvasOnly(turnDocumentId).catch(() => {});
         }
       }
+      if (kind === 'model-change' && !contentOwner) viewState.suppressNextStoppedHistory = true;
       updateTurnEntry({ activity: kind === 'stop' || kind === 'model-change' ? 'idle' : 'attention' });
     } finally {
       stopModelActivity();
@@ -2654,6 +2705,7 @@
         documentTurns.delete(turnRegistryKey);
       }
       finishTurnSession();
+      if (typeof notifyEntryFollowIdle === 'function') notifyEntryFollowIdle();
       renderDocumentTabs();
       // Exact pre-turn header first, before anything here can throw;
       // setDocEnabled/loadModels below then recompute their own controls for
@@ -2775,6 +2827,325 @@
     }
   }
   chatHooks.submit = submitComposer;
+
+  // REQ-PAP-448 / DET-PAP-472 (issue #1740): keep an open desktop document aligned
+  // with a companion-started turn without interrupting local composer edits.
+  const conversationFollowState = new Map();
+  const handledCompanionApprovals = new Set();
+  const companionLiveUi = {
+    documentId: null,
+    turnId: null,
+    userEl: null,
+    planEl: null,
+    assistantEl: null,
+    lastPlanKey: '',
+    lastStreamText: '',
+    lastReasoning: '',
+    lastStepLabel: '',
+  };
+  let conversationFollowTimer = null;
+  let conversationFollowInFlight = false;
+
+  function clearCompanionLiveUi() {
+    if (chatlog) {
+      for (const node of chatlog.querySelectorAll('[data-companion-live]')) node.remove();
+    }
+    companionLiveUi.documentId = null;
+    companionLiveUi.turnId = null;
+    companionLiveUi.userEl = null;
+    companionLiveUi.planEl = null;
+    companionLiveUi.assistantEl = null;
+    companionLiveUi.lastPlanKey = '';
+    companionLiveUi.lastStreamText = '';
+    companionLiveUi.lastReasoning = '';
+    companionLiveUi.lastStepLabel = '';
+  }
+
+  function renderCompanionLiveUi(documentId, live) {
+    if (!chatlog || !live || !current || current.id !== documentId) return;
+    if (activeConversationBinding().kind !== 'document') return;
+    if (companionLiveUi.documentId !== documentId || companionLiveUi.turnId !== live.turn_id) {
+      clearCompanionLiveUi();
+      companionLiveUi.documentId = documentId;
+      companionLiveUi.turnId = live.turn_id || null;
+    }
+    if (live.user_message && (!companionLiveUi.userEl || !companionLiveUi.userEl.isConnected)) {
+      const existingUsers = chatlog.querySelectorAll('.msg.user:not([data-companion-live])');
+      const tailUser = existingUsers.length ? existingUsers[existingUsers.length - 1] : null;
+      if (!tailUser || tailUser.textContent !== live.user_message) {
+        const userEl = chatMsg('user', live.user_message, false);
+        userEl.dataset.companionLive = 'user';
+        companionLiveUi.userEl = userEl;
+      }
+    }
+    if (live.plan && typeof PapyrusDeliveryPlan === 'object' && PapyrusDeliveryPlan) {
+      const planKey = JSON.stringify(live.plan);
+      if (planKey !== companionLiveUi.lastPlanKey || !companionLiveUi.planEl || !companionLiveUi.planEl.isConnected) {
+        const nextPlan = PapyrusDeliveryPlan.render(
+          PapyrusDeliveryPlan.project(live.plan, { live: true, t }),
+          { document, Signal, t },
+        );
+        nextPlan.dataset.companionLive = 'plan';
+        if (companionLiveUi.planEl && companionLiveUi.planEl.isConnected) {
+          companionLiveUi.planEl.replaceWith(nextPlan);
+        } else if (companionLiveUi.assistantEl && companionLiveUi.assistantEl.isConnected) {
+          chatlog.insertBefore(nextPlan, companionLiveUi.assistantEl);
+        } else {
+          chatlog.appendChild(nextPlan);
+        }
+        companionLiveUi.planEl = nextPlan;
+        companionLiveUi.lastPlanKey = planKey;
+      }
+    }
+    if (!companionLiveUi.assistantEl || !companionLiveUi.assistantEl.isConnected) {
+      const assistantEl = document.createElement('div');
+      assistantEl.className = 'msg assistant pending';
+      assistantEl.dataset.companionLive = 'assistant';
+      chatlog.appendChild(assistantEl);
+      companionLiveUi.assistantEl = assistantEl;
+    }
+    const streamText = typeof live.streaming_text === 'string' ? live.streaming_text : '';
+    const reasoning = typeof live.reasoning_summary === 'string' ? live.reasoning_summary : '';
+    const stepLabel = typeof live.step_label === 'string' ? live.step_label : '';
+    if (streamText) {
+      if (companionLiveUi.lastStreamText !== streamText || companionLiveUi.assistantEl.classList.contains('pending')) {
+        companionLiveUi.assistantEl.classList.remove('pending');
+        setMsgText(companionLiveUi.assistantEl, 'assistant', streamText);
+        companionLiveUi.lastStreamText = streamText;
+        companionLiveUi.lastReasoning = '';
+      }
+    } else if (reasoning) {
+      if (companionLiveUi.lastReasoning !== reasoning || companionLiveUi.assistantEl.classList.contains('pending')) {
+        companionLiveUi.assistantEl.classList.remove('pending');
+        setMsgText(companionLiveUi.assistantEl, 'assistant', reasoning);
+        companionLiveUi.lastReasoning = reasoning;
+      }
+    } else if (!companionLiveUi.lastStreamText && !companionLiveUi.lastReasoning) {
+      const pendingText = stepLabel || t('chat.preparing');
+      if (companionLiveUi.lastStepLabel !== pendingText) {
+        companionLiveUi.assistantEl.classList.add('pending');
+        setMsgText(companionLiveUi.assistantEl, 'assistant', pendingText);
+        companionLiveUi.lastStepLabel = pendingText;
+      }
+    }
+    chatFollow.stick();
+    setComposerActivity(stepLabel || t('chat.preparing'));
+    if (stepLabel) status(stepLabel);
+  }
+
+  let documentEventStream = null;
+  function documentEventStreamConnected(documentId = current && current.id) {
+    return Boolean(documentEventStream && documentEventStream.connected && (!documentId || documentEventStream.documentId === documentId));
+  }
+  function stopDocumentEventStream() {
+    if (!documentEventStream) return;
+    if (documentEventStream.retryTimer) clearTimeout(documentEventStream.retryTimer);
+    documentEventStream.stopped = true;
+    documentEventStream.connected = false;
+    documentEventStream.controller?.abort();
+    documentEventStream = null;
+  }
+  function startDocumentEventStream(documentId = current && current.id) {
+    stopDocumentEventStream();
+    if (!documentId || typeof token !== 'string' || !token || document.hidden) return;
+    const state = {
+      documentId,
+      connected: false,
+      stopped: false,
+      controller: null,
+      retryTimer: null,
+      backoffMs: 500,
+      knownSha256: null,
+    };
+    documentEventStream = state;
+
+    const handleFrame = frame => {
+      if (!frame || typeof frame !== 'object' || state.stopped || documentEventStream !== state) return;
+      if (!current || current.id !== documentId) return;
+      if (frame.type === 'ready') {
+        state.connected = true;
+        state.backoffMs = 500;
+        if (typeof frame.sha256 === 'string') state.knownSha256 = frame.sha256;
+        return;
+      }
+      if (frame.type === 'ping') return;
+      if (frame.type === 'resync') {
+        if (typeof pollEntryFollow === 'function') void pollEntryFollow(documentId);
+        void pollConversationFollow(documentId);
+        if (!selectedTurnActive() && !contentTurnSession) void restoreCanvasOnly(documentId).catch(() => {});
+        return;
+      }
+      if (frame.type !== 'event') return;
+      if (frame.kind === 'conversation_updated') {
+        void pollConversationFollow(documentId);
+        return;
+      }
+      if (frame.kind === 'state_changed') {
+        if (typeof pollEntryFollow === 'function') void pollEntryFollow(documentId);
+        return;
+      }
+      if (frame.kind === 'document_changed') {
+        const inlineBusy = Boolean(typeof inlineSession !== 'undefined' && inlineSession && inlineSession.documentId === documentId && (inlineSession.dirty || inlineSession.pending));
+        if (selectedTurnActive() || contentTurnSession || inlineBusy || document.querySelector('dialog[open]')) return;
+        if (typeof frame.sha256 === 'string' && state.knownSha256 && frame.sha256 === state.knownSha256) return;
+        if (typeof frame.sha256 === 'string') state.knownSha256 = frame.sha256;
+        void restoreCanvasOnly(documentId).catch(() => {});
+      }
+    };
+
+    const connectLoop = async () => {
+      if (state.stopped || documentEventStream !== state || document.hidden || !current || current.id !== documentId || typeof token !== 'string' || !token) return;
+      const controller = new AbortController();
+      state.controller = controller;
+      try {
+        const res = await fetch('/api/documents/' + documentId + '/events', {
+          headers: { Authorization: 'Bearer ' + token },
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) throw new Error('event stream unavailable');
+        state.connected = true;
+        state.backoffMs = 500;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!state.stopped && documentEventStream === state) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nl;
+          while ((nl = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (!line) continue;
+            try { handleFrame(JSON.parse(line)); } catch (_) {}
+          }
+        }
+      } catch (_) {
+      } finally {
+        state.connected = false;
+        state.controller = null;
+        if (!state.stopped && documentEventStream === state && !document.hidden && current && current.id === documentId) {
+          const wait = state.backoffMs;
+          state.backoffMs = Math.min(5000, state.backoffMs * 2);
+          state.retryTimer = setTimeout(() => { state.retryTimer = null; void connectLoop(); }, wait);
+        }
+      }
+    };
+    void connectLoop();
+  }
+
+  function scheduleConversationFollow(delayMs) {
+    if (conversationFollowTimer) {
+      clearTimeout(conversationFollowTimer);
+      conversationFollowTimer = null;
+    }
+    if (typeof token !== 'string' || !token || document.hidden) return;
+    const docId = current && current.id;
+    const entry = docId ? conversationFollowState.get(docId) : null;
+    if (documentEventStreamConnected(docId) && !(entry && entry.active)) return;
+    conversationFollowTimer = setTimeout(() => {
+      conversationFollowTimer = null;
+      void pollConversationFollow();
+    }, delayMs);
+  }
+
+  async function askWebsiteBrowserConsent(detail) {
+    return appConfirm(detail, t('website.allowChat'), t('consent.deny'), 'primary', false, t('website.consentTitle'));
+  }
+  async function askLoopLimitApproval(detail) {
+    return appConfirm(detail, t('chatflow.continueHigherLimit'), t('chatflow.stopHere'), 'danger-primary', false, t('chatflow.watchdogTitle'));
+  }
+  async function handleCompanionApproval(documentId, wait) {
+    if (!wait || !wait.request_id || handledCompanionApprovals.has(wait.request_id)) return;
+    handledCompanionApprovals.add(wait.request_id);
+    const base = '/documents/' + documentId;
+    try {
+      if (wait.kind === 'website_consent_required') {
+        const approved = await askWebsiteBrowserConsent(wait.detail || wait.title);
+        await api(base + '/website-browser-consents/' + wait.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'chat' : 'deny' }) });
+      } else if (wait.kind === 'loop_limit_reached') {
+        const approved = await askLoopLimitApproval(wait.detail || wait.title);
+        await api(base + '/tool-loop-continuations/' + wait.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'increase' : 'stop' }) });
+      } else if (wait.kind === 'source_consent_required') {
+        const decision = await requestSymlinkConsent(wait);
+        await api(base + '/source-consents/' + wait.request_id, { method: 'POST', body: JSON.stringify({ decision }) });
+      } else if (wait.kind === 'file_upload_consent_required') {
+        const decision = await requestFileUploadConsent(wait);
+        await api(base + '/model-upload-consents/' + wait.request_id, { method: 'POST', body: JSON.stringify({ decision }) });
+      }
+    } catch (_) {}
+  }
+  async function pollConversationFollow(documentId = current && current.id) {
+    if (conversationFollowInFlight) return null;
+    conversationFollowInFlight = true;
+    let nextDelay = 1000;
+    try {
+      const owner = activeConversationBinding();
+      if (!documentId || !current || current.id !== documentId || current.immutable || owner.kind !== 'document') {
+        if (companionLiveUi.documentId && companionLiveUi.documentId !== (current && current.id)) clearCompanionLiveUi();
+        return null;
+      }
+      const data = await api('/documents/' + documentId + '/conversation-live').catch(() => null);
+      if (!data || !current || current.id !== documentId) return null;
+      const liveToken = typeof data.token === 'string' ? data.token : null;
+      if (!liveToken) return null;
+      const live = data.live || null;
+      const state = conversationState(owner);
+      const historyChanged = typeof data.history_count === 'number' && data.history_count !== state.historyCount;
+      let entry = conversationFollowState.get(documentId);
+      if (!entry) {
+        entry = { token: liveToken, active: Boolean(live && live.active), wasLocal: false };
+        conversationFollowState.set(documentId, entry);
+        if (!entry.active && !historyChanged) return { status: 'baseline', token: liveToken };
+      }
+      const tokenChanged = liveToken !== entry.token;
+      const wasActive = entry.active;
+      const wasLocal = entry.wasLocal;
+      entry.token = liveToken;
+      entry.active = Boolean(live && live.active);
+      if (selectedTurnActive() || contentTurnSession) {
+        entry.wasLocal = true;
+        clearCompanionLiveUi();
+        return { status: 'local', token: liveToken };
+      }
+      if (entry.active) {
+        entry.wasLocal = false;
+        state.suppressNextStoppedHistory = false;
+        renderCompanionLiveUi(documentId, live);
+        if (live.waiting_approval) void handleCompanionApproval(documentId, live.waiting_approval);
+        nextDelay = 300;
+        return { status: 'active', token: liveToken };
+      }
+      entry.wasLocal = false;
+      if (state.suppressNextStoppedHistory) {
+        if (historyChanged) state.historyCount = data.history_count;
+        return { status: 'suppressed', token: liveToken };
+      }
+      if (!wasLocal && (wasActive || tokenChanged || historyChanged)) {
+        clearCompanionLiveUi();
+        setComposerActivity(null);
+        await restoreCanvasOnly(documentId).catch(() => {});
+        if (current && current.id === documentId) await loadHistory(documentId).catch(() => {});
+        return { status: 'followed', token: liveToken };
+      }
+      return { status: 'unchanged', token: liveToken };
+    } finally {
+      conversationFollowInFlight = false;
+      scheduleConversationFollow(nextDelay);
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopDocumentEventStream();
+    } else if (current && current.id) {
+      startDocumentEventStream(current.id);
+      if (!current.immutable) void pollConversationFollow(current.id);
+    }
+  });
+  window.addEventListener('focus', () => {
+    if (current && current.id && !documentEventStreamConnected(current.id)) startDocumentEventStream(current.id);
+    if (current && current.id && !current.immutable) void pollConversationFollow(current.id);
+  });
   chatHooks.stop = () => {
     const turn = selectedDocumentTurn() || contentTurnSession;
     const confirmation = el('confirm-overlay');

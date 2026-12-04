@@ -1380,14 +1380,22 @@ fn ut_pap_915_set_reader_access_refusals_name_what_is_missing() {
         &body,
         &call(serde_json::json!({"ids":[ids[0]],"open":false})),
     );
-    assert_eq!(
-        locked
-            .new_body
-            .expect("locked")
-            .matches("data-papyrus-open")
-            .count(),
-        1
+    let locked_body = locked.new_body.expect("locked");
+    assert_eq!(locked_body.matches("data-papyrus-open").count(), 1);
+    assert_eq!(locked_body.matches("data-papyrus-locked").count(), 1);
+
+    let with_script = annotate("<p>Doc</p><script>const vat = 8.1;</script>");
+    let script_id = outline(&with_script)
+        .into_iter()
+        .find(|item| item.tag == "script")
+        .map(|item| item.id)
+        .expect("script id");
+    let locked_script = crate::authoring::model_tools::execution::set_reader_access(
+        &with_script,
+        &call(serde_json::json!({"ids":[script_id],"open":false})),
     );
+    let script_body = locked_script.new_body.expect("script locked");
+    assert!(script_body.contains("<script") && script_body.contains("data-papyrus-locked"));
 }
 
 /// UT-PAP-988 (DET-PAP-409, issue #1533): `set_document_state` records valid

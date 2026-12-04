@@ -1,6 +1,6 @@
 {
   "banner-flipped": {
-    "author": "75dc1be9e71d927f834e0802ba3f8d4a5a0e2330fc37f0528cf864e401e26f20",
+    "author": "65bb8cec16ff6ac5ab9df976bb309ff272dde5d633d12cc49bd62566a32701f7",
     "content_hash": "c682e0022f160ded1d9e77c86633d234cc16a2ffc141f0103fc15d8616ca1617",
     "document_id": "doc-corpus",
     "index": 0,
@@ -9,7 +9,7 @@
     "verdict": "tampered"
   },
   "body-flipped": {
-    "author": "75dc1be9e71d927f834e0802ba3f8d4a5a0e2330fc37f0528cf864e401e26f20",
+    "author": "65bb8cec16ff6ac5ab9df976bb309ff272dde5d633d12cc49bd62566a32701f7",
     "content_hash": "c682e0022f160ded1d9e77c86633d234cc16a2ffc141f0103fc15d8616ca1617",
     "document_id": "doc-corpus",
     "index": 0,
@@ -35,8 +35,17 @@
     "title": "",
     "verdict": "malformed"
   },
+  "relocated": {
+    "author": null,
+    "content_hash": null,
+    "document_id": null,
+    "index": null,
+    "timestamp": null,
+    "title": "Bericht & Plan <2026>",
+    "verdict": "malformed"
+  },
   "resigned-other-key": {
-    "author": "59e815c1ad3a09f0f42432846defb3f049dd2fc43639452646dcbf506c9f5ddb",
+    "author": "61cd49f04f71c30ac5d23729d5134f332f946809e9e19ab1e37940afe257f641",
     "content_hash": "6ba82681061c80b5c221aaf904ca14a1fb059d6b72f4d8933c836aa69f9fa9b8",
     "document_id": "doc-corpus",
     "index": 0,
@@ -54,7 +63,7 @@
     "verdict": "malformed"
   },
   "signature-corrupted": {
-    "author": "75dc1be9e71d927f834e0802ba3f8d4a5a0e2330fc37f0528cf864e401e26f20",
+    "author": "65bb8cec16ff6ac5ab9df976bb309ff272dde5d633d12cc49bd62566a32701f7",
     "content_hash": "c682e0022f160ded1d9e77c86633d234cc16a2ffc141f0103fc15d8616ca1617",
     "document_id": "doc-corpus",
     "index": 0,
@@ -108,7 +117,7 @@
     "verdict": "malformed"
   },
   "verified": {
-    "author": "75dc1be9e71d927f834e0802ba3f8d4a5a0e2330fc37f0528cf864e401e26f20",
+    "author": "65bb8cec16ff6ac5ab9df976bb309ff272dde5d633d12cc49bd62566a32701f7",
     "content_hash": "c682e0022f160ded1d9e77c86633d234cc16a2ffc141f0103fc15d8616ca1617",
     "document_id": "doc-corpus",
     "index": 0,

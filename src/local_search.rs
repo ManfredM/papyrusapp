@@ -1865,6 +1865,10 @@ mod tests {
                 // COUNTEREXAMPLE: an omitted renderer or broad exemption loses
                 // the exact reviewed non-search process inventory.
                 "src/library_thumbnails/renderer.rs",
+                // CONFORMANCE: REQ-PAP-446 / UT-PAP-320
+                // COUNTEREXAMPLE: the Vault browser-handoff launcher is omitted, or an
+                // unreviewed launcher enters src/ without review.
+                "src/library_vault/pairing.rs",
                 "src/llm/local/llama/server.rs",
                 "src/llm/local/mistralrs.rs",
                 // CONFORMANCE: REQ-PAP-152 / UT-PAP-320

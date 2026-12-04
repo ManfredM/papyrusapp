@@ -11,6 +11,13 @@ use std::{
     },
 };
 
+struct ActiveWatch {
+    key: (String, Source, String),
+    conn_stable_id: usize,
+    _send: iroh::endpoint::SendStream,
+    recv: tokio::io::BufReader<iroh::endpoint::RecvStream>,
+}
+
 pub struct Mobile {
     runtime: tokio::runtime::Runtime,
     client: Mutex<Client>,
@@ -19,6 +26,15 @@ pub struct Mobile {
     progress: Arc<Progress>,
     /// The connected desktop advertised `document_stream_v1`.
     streams: AtomicBool,
+    /// Issue #1739: the connected desktop advertised `document_state_v1`.
+    document_state: AtomicBool,
+    /// Issue #1740: the connected desktop advertised `document_conversation_v1`.
+    document_conversation: AtomicBool,
+    /// Issue #1959: the connected desktop advertised `document_events_v1`.
+    document_events: AtomicBool,
+    shared_connection: Arc<Mutex<Option<iroh::endpoint::Connection>>>,
+    watch_epoch: tokio::sync::watch::Sender<u64>,
+    watch_state: tokio::sync::Mutex<Option<ActiveWatch>>,
 }
 
 struct FileSink(std::fs::File);
@@ -182,6 +198,22 @@ unsafe fn input<'a>(text: *const c_char) -> Result<&'a str> {
     Ok(text)
 }
 
+unsafe fn execute_input<'a>(text: *const c_char) -> Result<&'a str> {
+    if text.is_null() {
+        return Err(Error("Missing native input"));
+    }
+    let text = unsafe { CStr::from_ptr(text) }
+        .to_str()
+        .map_err(|_| Error("Invalid native UTF-8"))?;
+    if text.len() > (MAX_DOCUMENT as usize) + MAX_REQUEST {
+        return Err(Error("Native input is too large"));
+    }
+    if text.len() > MAX_REQUEST && !text.trim_start().starts_with('{') {
+        return Err(Error("Native input is too large"));
+    }
+    Ok(text)
+}
+
 /// # Safety
 /// `seed` must point to a valid NUL-terminated UTF-8 string for this call.
 #[no_mangle]
@@ -195,12 +227,20 @@ pub unsafe extern "C" fn papyrus_mobile_new(seed: *const c_char) -> *mut Mobile 
             .ok()?;
         let client = runtime.block_on(Client::bind(seed, false)).ok()?;
         let endpoint = client.endpoint();
+        let shared_connection = client.shared_connection();
+        let (watch_epoch, _) = tokio::sync::watch::channel(0u64);
         Some(Box::into_raw(Box::new(Mobile {
             runtime,
             client: Mutex::new(client),
             endpoint,
             progress: Arc::new(Progress::default()),
             streams: AtomicBool::new(false),
+            document_state: AtomicBool::new(false),
+            document_conversation: AtomicBool::new(false),
+            document_events: AtomicBool::new(false),
+            shared_connection,
+            watch_epoch,
+            watch_state: tokio::sync::Mutex::new(None),
         })))
     }))
     .ok()
@@ -218,14 +258,19 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
     let mut failure: Option<serde_json::Value> = None;
     let operation = catch_unwind(AssertUnwindSafe(|| -> Result<serde_json::Value> {
         let mobile = unsafe { handle.as_ref() }.ok_or(Error("Missing native client"))?;
-        let value: serde_json::Value = serde_json::from_str(unsafe { input(text) }?)
-            .map_err(|_| Error("Invalid native request"))?;
+        let raw = unsafe { execute_input(text) }?;
+        let value: serde_json::Value =
+            serde_json::from_str(raw).map_err(|_| Error("Invalid native request"))?;
+        let action = value.get("action").and_then(|v| v.as_str());
+        if raw.len() > MAX_REQUEST && !matches!(action, Some("write_state" | "conversation_send")) {
+            return Err(Error("Native input is too large"));
+        }
         let mut client = mobile
             .client
             .lock()
             .map_err(|_| Error("Native client is unavailable"))?;
         mobile.runtime.block_on(async {
-            match value.get("action").and_then(|v| v.as_str()) {
+            match action {
                 Some("connect") => {
                     let host: Host = serde_json::from_value(
                         value
@@ -235,11 +280,29 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
                     )
                     .map_err(|_| Error("Invalid paired desktop"))?;
                     mobile.streams.store(false, Ordering::SeqCst);
+                    mobile.document_state.store(false, Ordering::SeqCst);
+                    mobile.document_conversation.store(false, Ordering::SeqCst);
+                    mobile.document_events.store(false, Ordering::SeqCst);
+                    mobile.watch_epoch.send_modify(|v| *v = v.saturating_add(1));
                     client.connect(&host).await?;
                     let response = client.request(&Request::Identities {}).await?;
                     if let Response::Identities { capabilities, .. } = &response {
                         mobile.streams.store(
                             capabilities.iter().any(|c| c == CAPABILITY_DOCUMENT_STREAM),
+                            Ordering::SeqCst,
+                        );
+                        mobile.document_state.store(
+                            capabilities.iter().any(|c| c == CAPABILITY_DOCUMENT_STATE),
+                            Ordering::SeqCst,
+                        );
+                        mobile.document_conversation.store(
+                            capabilities
+                                .iter()
+                                .any(|c| c == CAPABILITY_DOCUMENT_CONVERSATION),
+                            Ordering::SeqCst,
+                        );
+                        mobile.document_events.store(
+                            capabilities.iter().any(|c| c == CAPABILITY_DOCUMENT_EVENTS),
                             Ordering::SeqCst,
                         );
                     }
@@ -276,12 +339,209 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
                 Some("read_document") => {
                     read_document(mobile, &mut client, &value, &mut failure).await
                 }
+                Some("write_state") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct WriteStateCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                        operations: Vec<WriteOperation>,
+                    }
+                    if !mobile.document_state.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support saving entries"));
+                    }
+                    let req: WriteStateCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing entry write request"))?,
+                    )
+                    .map_err(|_| Error("Invalid entry write request"))?;
+                    serde_json::to_value(
+                        client
+                            .write_state(
+                                &req.identity,
+                                req.source,
+                                &req.document_id,
+                                req.operations,
+                            )
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode entry write response"))
+                }
+                Some("reader_state") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct ReaderStateCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                    }
+                    if !mobile.document_state.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support saving entries"));
+                    }
+                    let req: ReaderStateCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing reader state request"))?,
+                    )
+                    .map_err(|_| Error("Invalid reader state request"))?;
+                    serde_json::to_value(
+                        client
+                            .reader_state(&req.identity, req.source, &req.document_id)
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode reader state response"))
+                }
+                Some("read_conversation") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct ReadConversationCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                        offset: usize,
+                        #[serde(default)]
+                        limit: Option<usize>,
+                    }
+                    if !mobile.document_conversation.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support document conversations"));
+                    }
+                    let req: ReadConversationCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing conversation request"))?,
+                    )
+                    .map_err(|_| Error("Invalid conversation request"))?;
+                    serde_json::to_value(
+                        client
+                            .read_conversation(
+                                &req.identity,
+                                req.source,
+                                &req.document_id,
+                                req.offset,
+                                req.limit,
+                            )
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode conversation response"))
+                }
+                Some("conversation_status") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct StatusConversationCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                        #[serde(default)]
+                        after_seq: u64,
+                    }
+                    if !mobile.document_conversation.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support document conversations"));
+                    }
+                    let req: StatusConversationCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing conversation status request"))?,
+                    )
+                    .map_err(|_| Error("Invalid conversation status request"))?;
+                    serde_json::to_value(
+                        client
+                            .conversation_status(
+                                &req.identity,
+                                req.source,
+                                &req.document_id,
+                                req.after_seq,
+                            )
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode conversation status response"))
+                }
+                Some("conversation_send") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct SendConversationCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                        client_message_id: String,
+                        origin: ConversationSendOrigin,
+                        text: String,
+                    }
+                    if !mobile.document_conversation.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support document conversations"));
+                    }
+                    let req: SendConversationCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing conversation send request"))?,
+                    )
+                    .map_err(|_| Error("Invalid conversation send request"))?;
+                    serde_json::to_value(
+                        client
+                            .send_conversation(
+                                &req.identity,
+                                req.source,
+                                &req.document_id,
+                                &req.client_message_id,
+                                req.origin,
+                                &req.text,
+                            )
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode conversation send response"))
+                }
+                Some("conversation_stop") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct StopConversationCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                    }
+                    if !mobile.document_conversation.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support document conversations"));
+                    }
+                    let req: StopConversationCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing conversation stop request"))?,
+                    )
+                    .map_err(|_| Error("Invalid conversation stop request"))?;
+                    serde_json::to_value(
+                        client
+                            .stop_conversation(&req.identity, req.source, &req.document_id)
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode conversation stop response"))
+                }
                 Some("status") => Ok(
                     serde_json::json!({"connected":client.connected(),"device":client.identity()}),
                 ),
                 Some("disconnect") => {
+                    mobile.streams.store(false, Ordering::SeqCst);
+                    mobile.document_state.store(false, Ordering::SeqCst);
+                    mobile.document_conversation.store(false, Ordering::SeqCst);
+                    mobile.document_events.store(false, Ordering::SeqCst);
+                    mobile.watch_epoch.send_modify(|v| *v = v.saturating_add(1));
                     client.disconnect();
                     Ok(serde_json::json!({"connected":false}))
+                }
+                Some("parse_vault_pairing") => {
+                    let uri = value
+                        .get("uri")
+                        .and_then(|v| v.as_str())
+                        .ok_or(Error("Missing Vault pairing URI"))?;
+                    let parsed =
+                        crate::vault_pairing::VaultPairingUri::parse(uri).map_err(Error)?;
+                    serde_json::to_value(parsed)
+                        .map_err(|_| Error("Cannot encode Vault pairing URI"))
                 }
                 _ => Err(Error("Unsupported native operation")),
             }
@@ -324,6 +584,136 @@ pub unsafe extern "C" fn papyrus_mobile_progress(
     .unwrap_or(false)
 }
 
+/// Issue #1959: wait on a `0x02` push stream for the next document event without
+/// taking the RPC client lock. Returns `{"ok":true,"value":...}` or `{"ok":false,"error":...}`.
+/// # Safety
+/// Handle is live and owned by native code; input is a valid NUL-terminated JSON object.
+#[no_mangle]
+pub unsafe extern "C" fn papyrus_mobile_watch_next(
+    handle: *mut Mobile,
+    text: *const c_char,
+) -> *mut c_char {
+    let operation = catch_unwind(AssertUnwindSafe(|| -> Result<serde_json::Value> {
+        use tokio::io::AsyncBufReadExt;
+        let mobile = unsafe { handle.as_ref() }.ok_or(Error("Missing native client"))?;
+        let raw = unsafe { input(text) }?;
+        let req: SubscribeDocumentRequest =
+            serde_json::from_str(raw).map_err(|_| Error("Invalid document watch request"))?;
+        if !mobile.document_events.load(Ordering::SeqCst) {
+            return Err(Error("Desktop does not support live document updates"));
+        }
+        mobile.runtime.block_on(async {
+            let mut epoch_rx = mobile.watch_epoch.subscribe();
+            let _ = *epoch_rx.borrow_and_update();
+            let mut guard = tokio::select! {
+                g = mobile.watch_state.lock() => g,
+                _ = epoch_rx.changed() => {
+                    return Ok(serde_json::json!({
+                        "event": "stopped",
+                        "identity": req.identity,
+                        "source": req.source,
+                        "document_id": req.document_id,
+                    }));
+                }
+            };
+            let conn = mobile
+                .shared_connection
+                .lock()
+                .ok()
+                .and_then(|c| c.clone())
+                .filter(|c| c.close_reason().is_none())
+                .ok_or(Error("Phone is not connected"))?;
+            let key = (
+                req.identity.clone(),
+                req.source.clone(),
+                req.document_id.clone(),
+            );
+            let stale = guard.as_ref().is_some_and(|active| {
+                active.key != key || active.conn_stable_id != conn.stable_id()
+            });
+            if stale {
+                *guard = None;
+            }
+            if guard.is_none() {
+                let opened = tokio::select! {
+                    res = Client::open_document_events(&conn, &req) => res?,
+                    _ = epoch_rx.changed() => {
+                        return Ok(serde_json::json!({
+                            "event": "stopped",
+                            "identity": req.identity,
+                            "source": req.source,
+                            "document_id": req.document_id,
+                        }));
+                    }
+                };
+                *guard = Some(ActiveWatch {
+                    key,
+                    conn_stable_id: conn.stable_id(),
+                    _send: opened.0,
+                    recv: opened.1,
+                });
+            }
+            let active = guard.as_mut().expect("active watch set");
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let read = tokio::select! {
+                    res = active.recv.read_line(&mut line) => res,
+                    _ = epoch_rx.changed() => {
+                        *guard = None;
+                        return Ok(serde_json::json!({
+                            "event": "stopped",
+                            "identity": req.identity,
+                            "source": req.source,
+                            "document_id": req.document_id,
+                        }));
+                    }
+                };
+                match read {
+                    Ok(0) => {
+                        *guard = None;
+                        return Err(Error("Document watch stream ended"));
+                    }
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let frame: DocumentEventFrame = serde_json::from_str(trimmed)
+                            .map_err(|_| Error("Invalid document watch frame"))?;
+                        if matches!(frame.event.as_str(), "refused" | "deleted") {
+                            *guard = None;
+                        }
+                        return serde_json::to_value(frame)
+                            .map_err(|_| Error("Cannot encode document watch frame"));
+                    }
+                    Err(_) => {
+                        *guard = None;
+                        return Err(Error("Document watch stream ended"));
+                    }
+                }
+            }
+        })
+    }));
+    match operation {
+        Ok(Ok(value)) => output(serde_json::json!({"ok": true, "value": value})),
+        Ok(Err(error)) => output(serde_json::json!({"ok": false, "error": error.to_string()})),
+        Err(_) => output(serde_json::json!({"ok": false, "error": "Native watch failed"})),
+    }
+}
+
+/// Interrupt an active document watch stream without blocking on locks.
+/// # Safety
+/// Handle is live or null.
+#[no_mangle]
+pub unsafe extern "C" fn papyrus_mobile_watch_stop(handle: *mut Mobile) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(mobile) = unsafe { handle.as_ref() } {
+            mobile.watch_epoch.send_modify(|v| *v = v.saturating_add(1));
+        }
+    }));
+}
+
 /// Interrupts pending IO without waiting for the client lock. Recreate before reuse.
 /// # Safety
 /// Handle must remain live for this call, and free must wait for all callers.
@@ -331,6 +721,7 @@ pub unsafe extern "C" fn papyrus_mobile_progress(
 pub unsafe extern "C" fn papyrus_mobile_interrupt(handle: *mut Mobile) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if let Some(mobile) = unsafe { handle.as_ref() } {
+            mobile.watch_epoch.send_modify(|v| *v = v.saturating_add(1));
             mobile.runtime.block_on(mobile.endpoint.close());
         }
     }));
@@ -615,5 +1006,295 @@ mod tests {
         );
         drop(client);
         drop(runtime);
+    }
+
+    #[test]
+    fn ut_pap_1106_native_ffi_write_and_reader_state() {
+        // CONFORMANCE: REQ-PAP-432 / UT-PAP-1106
+        // COUNTEREXAMPLE: FFI succeeds without document_state_v1, drops outcomes,
+        // or rejects valid write_state commands over MAX_REQUEST.
+        struct StateLib(bool);
+        #[async_trait::async_trait]
+        impl Library for StateLib {
+            async fn read(&self, request: Request) -> Result<Response> {
+                match request {
+                    Request::Identities {} => Ok(Response::Identities {
+                        identities: vec![],
+                        capabilities: if self.0 {
+                            vec![CAPABILITY_DOCUMENT_STATE.into()]
+                        } else {
+                            vec![]
+                        },
+                    }),
+                    Request::ReaderState {
+                        identity,
+                        source,
+                        document_id,
+                    } => Ok(Response::ReaderState {
+                        document: DocumentRef {
+                            identity,
+                            source,
+                            document_id,
+                        },
+                        state: Some(serde_json::json!({"ok": true})),
+                    }),
+                    _ => Ok(Response::Refused),
+                }
+            }
+            async fn write(&self, request: WriteRequest) -> Result<Response> {
+                Ok(Response::StateWritten {
+                    document: DocumentRef {
+                        identity: request.identity,
+                        source: request.source,
+                        document_id: request.document_id,
+                    },
+                    outcomes: request
+                        .operations
+                        .iter()
+                        .map(|op| WriteOutcome::saved(&op.id))
+                        .collect(),
+                })
+            }
+        }
+        for capable in [false, true] {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let server = runtime
+                .block_on(Server::bind(dir.path(), Arc::new(StateLib(capable)), true))
+                .unwrap();
+            let client = OwnedClient(unsafe {
+                papyrus_mobile_new(CString::new("42".repeat(32)).unwrap().as_ptr())
+            });
+            let code = runtime.block_on(server.pairing()).unwrap();
+            client.command(
+                &serde_json::json!({
+                    "action": "pair",
+                    "qr": serde_json::to_string(&code).unwrap(),
+                    "name": "Phone",
+                })
+                .to_string(),
+            );
+            let connected = client.command(
+                &serde_json::json!({
+                    "action": "connect",
+                    "host": code.host,
+                })
+                .to_string(),
+            );
+            assert_eq!(connected["ok"], true);
+            let big_value = "a".repeat(MAX_REQUEST + 128);
+            let write_cmd = serde_json::json!({
+                "action": "write_state",
+                "request": {
+                    "identity": "owner",
+                    "source": "local",
+                    "document_id": "doc-1",
+                    "operations": [{
+                        "id": "op-1",
+                        "op": "set",
+                        "path": ["big"],
+                        "value": big_value,
+                        "entered_ms": 1000,
+                    }],
+                },
+            })
+            .to_string();
+            let write_res = client.command(&write_cmd);
+            let reader_res = client.command(
+                &serde_json::json!({
+                    "action": "reader_state",
+                    "request": {
+                        "identity": "owner",
+                        "source": "inbox",
+                        "document_id": "doc-1",
+                    },
+                })
+                .to_string(),
+            );
+            if capable {
+                assert_eq!(
+                    write_res,
+                    serde_json::json!({
+                        "ok": true,
+                        "value": {
+                            "result": "state_written",
+                            "document": {"identity": "owner", "source": "local", "document_id": "doc-1"},
+                            "outcomes": [{"id": "op-1", "outcome": "saved"}],
+                        }
+                    })
+                );
+                assert_eq!(
+                    reader_res,
+                    serde_json::json!({
+                        "ok": true,
+                        "value": {
+                            "result": "reader_state",
+                            "document": {"identity": "owner", "source": "inbox", "document_id": "doc-1"},
+                            "state": {"ok": true},
+                        }
+                    })
+                );
+            } else {
+                assert_eq!(
+                    write_res,
+                    serde_json::json!({"ok": false, "error": "Desktop does not support saving entries"})
+                );
+                assert_eq!(
+                    reader_res,
+                    serde_json::json!({"ok": false, "error": "Desktop does not support saving entries"})
+                );
+            }
+            drop(client);
+            runtime.block_on(server.close());
+        }
+    }
+
+    #[test]
+    fn ut_pap_1156_ffi_conversation_commands_follow_capability() {
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1156
+        // CONFORMANCE: REQ-PAP-449 / UT-PAP-1156
+        // COUNTEREXAMPLE: FFI accepts conversation commands on a desktop without document_conversation_v1 or truncates oversized sends.
+        struct ConvFfiLib(bool);
+        #[async_trait::async_trait]
+        impl Library for ConvFfiLib {
+            async fn read(&self, request: Request) -> Result<Response> {
+                match request {
+                    Request::Identities {} => Ok(Response::Identities {
+                        identities: vec![],
+                        capabilities: if self.0 {
+                            vec![CAPABILITY_DOCUMENT_CONVERSATION.into()]
+                        } else {
+                            vec![]
+                        },
+                    }),
+                    Request::ConversationRead {
+                        identity,
+                        source,
+                        document_id,
+                        ..
+                    } => Ok(Response::Conversation {
+                        document: DocumentRef {
+                            identity,
+                            source,
+                            document_id,
+                        },
+                        entries: vec![],
+                        total_entries: 0,
+                        next_offset: None,
+                        sources: vec![],
+                        reviews: vec![],
+                        live: None,
+                        writable: true,
+                        read_only_reason: None,
+                        model_ready: true,
+                        model_label: None,
+                        model_unavailable_reason: None,
+                        document_modified: "2026-12-02".into(),
+                        document_etag: None,
+                    }),
+                    _ => Ok(Response::Refused),
+                }
+            }
+            async fn send_conversation(
+                &self,
+                request: ConversationSendRequest,
+            ) -> Result<Response> {
+                Ok(Response::ConversationSent {
+                    document: DocumentRef {
+                        identity: request.identity,
+                        source: request.source,
+                        document_id: request.document_id,
+                    },
+                    accepted: true,
+                    turn_id: Some("t-1".into()),
+                    client_message_id: request.client_message_id,
+                    reason: None,
+                    detail: None,
+                })
+            }
+            async fn stop_conversation(
+                &self,
+                request: ConversationStopRequest,
+            ) -> Result<Response> {
+                Ok(Response::ConversationStopped {
+                    document: DocumentRef {
+                        identity: request.identity,
+                        source: request.source,
+                        document_id: request.document_id,
+                    },
+                    stopped: true,
+                })
+            }
+        }
+        for capable in [false, true] {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let server = runtime
+                .block_on(Server::bind(
+                    dir.path(),
+                    Arc::new(ConvFfiLib(capable)),
+                    true,
+                ))
+                .unwrap();
+            let client = OwnedClient(unsafe {
+                papyrus_mobile_new(CString::new("42".repeat(32)).unwrap().as_ptr())
+            });
+            let code = runtime.block_on(server.pairing()).unwrap();
+            client.command(
+                &serde_json::json!({
+                    "action": "pair",
+                    "qr": serde_json::to_string(&code).unwrap(),
+                    "name": "Phone",
+                })
+                .to_string(),
+            );
+            client
+                .command(&serde_json::json!({"action": "connect", "host": code.host}).to_string());
+            let read_res = client.command(
+                &serde_json::json!({
+                    "action": "read_conversation",
+                    "request": {"identity": "id", "source": "local", "document_id": "doc", "offset": 0}
+                })
+                .to_string(),
+            );
+            let big_msg = "x".repeat(MAX_REQUEST + 100);
+            let send_res = client.command(
+                &serde_json::json!({
+                    "action": "conversation_send",
+                    "request": {
+                        "identity": "id",
+                        "source": "local",
+                        "document_id": "doc",
+                        "client_message_id": "msg-big",
+                        "origin": "composer",
+                        "text": big_msg,
+                    }
+                })
+                .to_string(),
+            );
+            let stop_res = client.command(
+                &serde_json::json!({
+                    "action": "conversation_stop",
+                    "request": {"identity": "id", "source": "local", "document_id": "doc"}
+                })
+                .to_string(),
+            );
+            if capable {
+                assert_eq!(read_res["ok"], true);
+                assert_eq!(send_res["ok"], true);
+                assert_eq!(send_res["value"]["accepted"], true);
+                assert_eq!(stop_res["ok"], true);
+                assert_eq!(stop_res["value"]["stopped"], true);
+            } else {
+                for res in [&read_res, &send_res, &stop_res] {
+                    assert_eq!(
+                        *res,
+                        serde_json::json!({"ok": false, "error": "Desktop does not support document conversations"})
+                    );
+                }
+            }
+            drop(client);
+            runtime.block_on(server.close());
+        }
     }
 }

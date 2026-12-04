@@ -1,6 +1,7 @@
 {
   "menu.file": "&Fichier",
   "menu.print": "&Imprimer…",
+  "menu.checkForUpdates": "&Rechercher les mises à jour…",
   "menu.exit": "&Quitter",
   "menu.edit": "&Édition",
   "menu.cut": "Co&uper",
@@ -16,5 +17,10 @@
   "recovery.appDataUnavailable": "Le dossier local des données d’application est indisponible.",
   "recovery.webView2InitFailed": "WebView2 n’a pas pu démarrer.",
   "recovery.webView2ControllerFailed": "La fenêtre de Papyrus n’a pas pu être préparée.",
-  "recovery.serverNotStarted": "PapyrusServer.exe n’a pas pu être lancé."
+  "recovery.serverNotStarted": "PapyrusServer.exe n’a pas pu être lancé.",
+  "recovery.checkForUpdates": "Rechercher les mises à jour",
+  "update.title": "Mise à jour disponible",
+  "update.body": "Une version plus récente de Papyrus est disponible. Ouvrez Programme d’installation d’application pour installer la mise à jour signée.",
+  "update.install": "Installer la mise à jour",
+  "update.later": "Plus tard"
 }

@@ -1,5 +1,7 @@
 //! Atomic partial mutation semantics for authored document state (DET-PAP-161).
 
+pub(crate) mod entered;
+
 /// One ordinary document-state mutation. The enum is the wire contract as well
 /// as the server-side input: there is deliberately no root/replace variant and
 /// no field capable of carrying a complete snapshot.
@@ -16,7 +18,7 @@ pub(crate) enum StateOperation {
 }
 
 impl StateOperation {
-    fn path(&self) -> &[String] {
+    pub(crate) fn path(&self) -> &[String] {
         match self {
             StateOperation::Set { path, .. } | StateOperation::Delete { path } => path,
         }
@@ -73,6 +75,23 @@ fn delete_path(current: &mut serde_json::Value, path: &[String]) -> Result<(), S
         return Ok(());
     };
     delete_path(child, &path[1..])
+}
+
+/// Apply one validated operation to a defensive copy of `current`.
+pub(crate) fn apply_one(
+    current: &serde_json::Value,
+    operation: &StateOperation,
+) -> Result<serde_json::Value, String> {
+    if !current.is_object() {
+        return Err("stored document state must be a JSON object".to_string());
+    }
+    operation.validate()?;
+    let mut next = current.clone();
+    match operation {
+        StateOperation::Set { path, value } => set_path(&mut next, path, value.clone())?,
+        StateOperation::Delete { path } => delete_path(&mut next, path)?,
+    }
+    Ok(next)
 }
 
 /// Apply a non-empty ordered operation batch to a defensive copy of

@@ -20,7 +20,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::document_state::{apply_operations, StateOperation};
+use crate::document_state::{apply_one, apply_operations, StateOperation};
+use crate::document_store::repository::{EnteredOutcome, EnteredStateOp};
 use crate::library_fs as fs;
 use crate::reader_access::{open_slices, open_text_blocks, OpenSlices};
 
@@ -50,6 +51,40 @@ impl EntryKey {
         let digest = Sha256::digest(self.origin.as_bytes());
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         format!("{hex}.json")
+    }
+}
+
+/// REQ-PAP-382 / DET-PAP-379 / DET-PAP-445: derive the recipient-entries key
+/// for a received library document package.
+pub(crate) fn entry_key_for_document(document: &crate::store::Document) -> EntryKey {
+    match &document.meta.pedigree {
+        Some(pedigree) => EntryKey {
+            origin: format!("{}/{}", pedigree.root.node, pedigree.root.document_id),
+            document_id: document.meta.id.clone(),
+            content_hash: pedigree.root.content_hash.clone(),
+        },
+        None => EntryKey {
+            origin: document.meta.id.clone(),
+            document_id: document.meta.id.clone(),
+            content_hash: crate::ledger::content_hash(document.body_html.as_bytes()),
+        },
+    }
+}
+
+/// DET-PAP-445: derive the recipient-entries key for an Inbox artifact so
+/// entries written from the companion match the imported library document.
+pub(crate) fn entry_key_for_inbox(name: &str, bytes: &[u8]) -> EntryKey {
+    match crate::ledger::proof::verify_presented(bytes).entry {
+        Some(entry) => EntryKey {
+            origin: format!("{}/{}", entry.author, entry.document_id),
+            document_id: name.to_string(),
+            content_hash: entry.content_hash,
+        },
+        None => EntryKey {
+            origin: name.to_string(),
+            document_id: name.to_string(),
+            content_hash: crate::ledger::content_hash(bytes),
+        },
     }
 }
 
@@ -154,6 +189,7 @@ fn within_bound(file: &EntryFile) -> Result<(), WriteOutcome> {
 /// One identity's reader entries.
 pub struct ReaderEntries {
     dir: PathBuf,
+    entry_times_dir: PathBuf,
     guard: Mutex<()>,
 }
 
@@ -161,6 +197,7 @@ impl ReaderEntries {
     pub fn new(profile_dir: &Path) -> Self {
         ReaderEntries {
             dir: profile_dir.join("reader-entries"),
+            entry_times_dir: profile_dir.join("entry-times"),
             guard: Mutex::new(()),
         }
     }
@@ -290,10 +327,98 @@ impl ReaderEntries {
         }
         file = next;
         self.store(key, &file)?;
+        let mut times =
+            crate::document_state::entered::load_file(&self.entry_times_dir, &key.origin);
+        let now = crate::document_state::entered::now_ms();
+        for operation in operations {
+            times.record(operation.path(), now, None);
+        }
+        crate::document_state::entered::save_file(&self.entry_times_dir, &key.origin, &times)?;
         Ok(WriteOutcome::Saved {
             state: effective(&signed, &file),
             text: file.text,
         })
+    }
+
+    /// REQ-PAP-432 / DET-PAP-445 (issue #1739): apply a companion entry batch
+    /// per operation inside `self.guard`, ordered by entry age and subject to
+    /// the author's open marks and the entries size bound.
+    pub(crate) fn write_entered(
+        &self,
+        key: &EntryKey,
+        body: &str,
+        received_ms: u64,
+        sent_ms: u64,
+        ops: &[EnteredStateOp],
+    ) -> Result<(Vec<EnteredOutcome>, bool), ReaderEntryError> {
+        let _guard = self.guard.lock().unwrap_or_else(|p| p.into_inner());
+        let open: OpenSlices = open_slices(body);
+        let signed = signed_state(body);
+        let mut working_file = self.current(key, body)?.unwrap_or_else(|| EntryFile {
+            version: 1,
+            document_id: key.document_id.clone(),
+            content_hash: key.content_hash.clone(),
+            ..EntryFile::default()
+        });
+        let mut working_state = effective(&signed, &working_file);
+        let mut times =
+            crate::document_state::entered::load_file(&self.entry_times_dir, &key.origin);
+        let mut any_applied = false;
+        let mut outcomes = Vec::with_capacity(ops.len());
+        for op in ops {
+            let placed = crate::document_state::entered::place(received_ms, sent_ms, op.entered_ms);
+            match times.decide(op.state_op.path(), placed, Some(&op.id)) {
+                crate::document_state::entered::Decision::Replay => {
+                    outcomes.push(EnteredOutcome::saved(&op.id));
+                }
+                crate::document_state::entered::Decision::Superseded => {
+                    outcomes.push(EnteredOutcome::superseded(&op.id));
+                }
+                crate::document_state::entered::Decision::Apply => {
+                    let slice = op.state_op.first();
+                    if !open.admits(slice) {
+                        outcomes.push(EnteredOutcome::refused(&op.id, LOCKED_REASON));
+                        continue;
+                    }
+                    let candidate_state = match apply_one(&working_state, &op.state_op) {
+                        Ok(next) => next,
+                        Err(reason) => {
+                            outcomes.push(EnteredOutcome::refused(&op.id, reason));
+                            continue;
+                        }
+                    };
+                    let mut candidate_file = working_file.clone();
+                    match candidate_state.get(slice) {
+                        Some(value) => {
+                            candidate_file
+                                .state
+                                .insert(slice.to_string(), value.clone());
+                            candidate_file.deleted.remove(slice);
+                        }
+                        None => {
+                            candidate_file.state.remove(slice);
+                            if signed.get(slice).is_some() {
+                                candidate_file.deleted.insert(slice.to_string());
+                            }
+                        }
+                    }
+                    if let Err(WriteOutcome::Refused(reason)) = within_bound(&candidate_file) {
+                        outcomes.push(EnteredOutcome::refused(&op.id, reason));
+                        continue;
+                    }
+                    working_state = candidate_state;
+                    working_file = candidate_file;
+                    times.record(op.state_op.path(), placed, Some(op.id.clone()));
+                    any_applied = true;
+                    outcomes.push(EnteredOutcome::saved(&op.id));
+                }
+            }
+        }
+        if any_applied {
+            self.store(key, &working_file)?;
+            crate::document_state::entered::save_file(&self.entry_times_dir, &key.origin, &times)?;
+        }
+        Ok((outcomes, any_applied))
     }
 
     /// `POST {text}` (issue #1515): set (`Some`) or remove (`None`) the
@@ -367,6 +492,10 @@ impl ReaderEntries {
         if fs::exists(&path)? {
             fs::remove_file(&path)?;
         }
+        let mut times =
+            crate::document_state::entered::load_file(&self.entry_times_dir, &key.origin);
+        times.raise_floor(crate::document_state::entered::now_ms());
+        crate::document_state::entered::save_file(&self.entry_times_dir, &key.origin, &times)?;
         Ok(signed_state(body))
     }
 }

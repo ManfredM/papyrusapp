@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "assets": {
+    "boot.js": {
+      "bytes": 3358,
+      "integrity": "sha384-llJ+47OZQEq9EKYavZXEKrVaJMlHqLPAWXOV/4pM/Mjbbeiiivd4EuBopVJ04h8I"
+    },
+    "browser-media.js": {
+      "bytes": 2898,
+      "integrity": "sha384-TMPDvBVTssfbJRZlijimkLabjorKXScpWAO0NI73KpPLUJvt2JV6+wDPQDyYvjMf"
+    },
+    "canvas-script-runner.js": {
+      "bytes": 3520,
+      "integrity": "sha384-1iuV0TVOgZSvgV/upy4VaFJ1Hd3X4kQnc1iLCSBsYpZd43ag6ImCaKbEPAPEdZsc"
+    },
+    "core-worker.js": {
+      "bytes": 13237,
+      "integrity": "sha384-egPNPF79Qh1lpaPenb1igiRaWzmAzXlDwcSLidEIYEDpfI9vBNu3lSLQDrDXDwZH"
+    },
+    "index.html": {
+      "bytes": 1390,
+      "integrity": "sha384-9/0juJkLLBQx5XlhpfMJ5n5ZDN4prf6wyM58m1mWV1JMpX2RGqe1l+4qMGrl5Y4o"
+    },
+    "key-custody.js": {
+      "bytes": 9932,
+      "integrity": "sha384-tc8lzbGMQVO8YhEoV2n+86wrzzSywZhHGiPpxL9uh060X0BCPXPgmHN+287Bzxkz"
+    },
+    "llm-driver.js": {
+      "bytes": 16214,
+      "integrity": "sha384-gEl+JrFTmqybTnfdXjwW1lMrWJwy18OocsG7Y8tgADmMpX49iOx7GBlF7240/dAT"
+    },
+    "qr-svg.js": {
+      "bytes": 12247,
+      "integrity": "sha384-MZATmsat0dx3jYjcCBM2AFqB3CYynS1HFmTiwZ0qDZ9NX2O2u1UWYSDJShmx2fLj"
+    },
+    "style-preview-host-boot.js": {
+      "bytes": 3747,
+      "integrity": "sha384-t2C7qet1lkniwC348z9Xnxt91k/JkiQsA5dyIf2NaBbxCqRv7M+eZSZrhrulzwBh"
+    },
+    "style-specimen-bridge.js": {
+      "bytes": 1696,
+      "integrity": "sha384-Fh+ICxk+QJ1RH3maGZpAfgv6L5jDvGpDGGWUJnGilepU/GfBQ/1c3cZvuAs4fMO7"
+    },
+    "tab-coordinator.js": {
+      "bytes": 7535,
+      "integrity": "sha384-TN3EkQnutNXNNiKwx5WV0M+ox0gx7nPxiMXAAiZqpRBXDkFlYYiJlGfnImJn4jWl"
+    },
+    "vault-sync.js": {
+      "bytes": 44531,
+      "integrity": "sha384-jzqCABx9XGktFf4+/PyfbZ/4VjfZ+UPoJoJCUa/xgBWBtxIzl8+6vnJaKU8YtC2b"
+    },
+    "web-app-adapter.js": {
+      "bytes": 187216,
+      "integrity": "sha384-aY4bENKlDtz+/+cXSEpZ6Kh4yeYvtX4BmIZWIJuZExpJjouL7YgXHqty6/sbXLE3"
+    },
+    "web-cloud-ui.js": {
+      "bytes": 30778,
+      "integrity": "sha384-OhMOmMKsWt6I7H0r9IaJcTGZj0oEbSZhc+NvClpqcIFi/gmIOWTeOyqm69HA/DoI"
+    },
+    "web-transport.js": {
+      "bytes": 2827,
+      "integrity": "sha384-u0wZC6A+PuMLMnzCvSMqMXpDBeZJf24dw+jYyemMGrOCdVO8rr+yYCAwbOKvIvIe"
+    }
+  }
+}

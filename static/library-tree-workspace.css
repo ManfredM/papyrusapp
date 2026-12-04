@@ -25,7 +25,9 @@
 .library-tree-workspace > .pane-separator { --edge-structural:color-mix(in srgb,var(--content-muted) 25%,transparent); }
 .library-tree-workspace__metadata [data-folder-disclosure][aria-expanded="true"] > svg { transform:rotate(90deg); }
 @media(max-width:600px) {
-  .library-tree-workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(180px,30vh) minmax(0,1fr); gap:var(--space-related); }
+  .library-tree-workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); gap:var(--space-related); padding:var(--space-related); box-sizing:border-box; background:var(--surface-chrome); }
+  .library-tree-workspace__navigation { max-block-size:min(34vh,260px); padding:var(--space-related) var(--space-control); background:var(--surface-panel); border:var(--stroke-structural) solid var(--edge-quiet); border-radius:var(--radius-surface); }
+  .library-tree-workspace__content { border:var(--stroke-structural) solid var(--edge-quiet); border-radius:var(--radius-surface); }
   .library-tree-workspace > .pane-separator { display:none; }
   .library-tree-workspace[data-search-active="true"] { grid-template-rows:minmax(0,1fr); }
 }

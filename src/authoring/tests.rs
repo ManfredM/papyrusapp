@@ -887,6 +887,7 @@ fn doc(body: &str) -> Document {
     Document {
         meta: DocumentMeta {
             handovers: Vec::new(),
+            inherited_locks: Vec::new(),
             id: "fixture".into(),
             node: "testnode".into(),
             title: "Fixture Title".into(),

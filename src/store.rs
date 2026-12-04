@@ -14,8 +14,9 @@ pub use crate::document_store::history::*;
 #[cfg(test)]
 use crate::document_store::model::is_digest;
 pub use crate::document_store::model::{
-    ChatTurn, DeliveryPlan, Document, DocumentMeta, DocumentPedigree, PedigreeParent, PedigreeRoot,
-    PlanStep, StepState, StoreError, VersionToken, WriteFields,
+    ChatTurn, DeliveryPlan, Document, DocumentMeta, DocumentPedigree, LibraryPresentation,
+    PedigreeParent, PedigreeRoot, PlanStep, PresentedItemKind, PresentedLibraryItem, StepState,
+    StoreError, VersionToken, WriteFields,
 };
 pub use crate::document_store::render::{
     is_self_styled, read_document_at, read_document_metadata_at,

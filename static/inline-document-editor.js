@@ -112,8 +112,25 @@
   function holdsBlocks(element) {
     return Array.from(element.querySelectorAll('*')).some(node => !phrasing(node) && !node.closest(FORBIDDEN));
   }
-  function isEligible(element, originals) {
+  function isInheritedLocked(element, inheritedLocks) {
+    if (!inheritedLocks || !inheritedLocks.size) return false;
+    for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
+      if (node.hasAttribute('data-papyrus-open') && !node.hasAttribute('data-papyrus-locked')) return false;
+      const anchor = node.getAttribute('data-papyrus-anchor');
+      if (anchor && inheritedLocks.has(anchor)) return true;
+    }
+    return false;
+  }
+  function containsInheritedLock(element, inheritedLocks) {
+    if (!inheritedLocks || !inheritedLocks.size) return false;
+    return elements(element).some(node => {
+      const anchor = node.getAttribute('data-papyrus-anchor');
+      return anchor && inheritedLocks.has(anchor);
+    });
+  }
+  function isEligible(element, originals, inheritedLocks = null) {
     if (!element || element.nodeType !== 1 || !hasUniqueAnchor(element)) return false;
+    if (inheritedLocks && inheritedLocks.size && (isInheritedLocked(element, inheritedLocks) || containsInheritedLock(element, inheritedLocks))) return false;
     const tag = tagOf(element);
     if (phrasing(element) || NOT_PASSAGE.test(tag) || element.closest(FORBIDDEN)) return false;
     const parent = element.parentElement && tagOf(element.parentElement);
@@ -158,7 +175,7 @@
     });
     return node;
   }
-  function structuralEdit(active, command, labels = DEFAULTS, originals) {
+  function structuralEdit(active, command, labels = DEFAULTS, originals, inheritedLocks = null) {
     if (!active || !hasUniqueAnchor(active)) return null;
     const doc = active.ownerDocument;
     const li = active.closest('li');
@@ -195,6 +212,7 @@
       }
     } else return null;
     if (!hasUniqueAnchor(target)) return null;
+    if (inheritedLocks && inheritedLocks.size && (isInheritedLocked(target, inheritedLocks) || (target.parentElement && isInheritedLocked(target.parentElement, inheritedLocks)))) return null;
     const result = { anchor_id: target.getAttribute('data-papyrus-anchor'), operation };
     if (node) result.html = removeNewIdentity(cleanClone(node, originals)).outerHTML;
     return result;
@@ -218,6 +236,7 @@
     const binding = { documentId: String(options.documentId || ''), renderId: String(options.renderId || '') };
     if (!binding.documentId || !binding.renderId) throw new TypeError('Inline editor document/render binding is required');
     const labels = { ...DEFAULTS, ...(options.labels || {}) };
+    const inheritedLocks = new Set(Array.isArray(options.inheritedLocks) ? options.inheritedLocks : []);
     const historyUsesMeta = /Mac|iPhone|iPad|iPod/.test(win.navigator && win.navigator.platform || '');
     const originals = snapshotAttributes(doc.body), listeners = [], controls = {};
     let destroyed = false, enabled = options.enabled !== false, active = null, baseline = '', baselineInner = '', error = '', seq = 0;
@@ -400,7 +419,7 @@
       if (selection) savedSelection = win.getSelection().getRangeAt(0).cloneRange();
       ['bold', 'strike'].forEach(command => { controls[command].hidden = !selection; controls[command].disabled = !enabled || !!pending; });
       ['add-p', 'del-p', 'add-bullet', 'del-bullet', 'add-row', 'del-row', 'add-check', 'del-check'].forEach(command => {
-        controls[command].hidden = !structuralEdit(active, command, labels, originals); controls[command].disabled = !enabled || !!pending;
+        controls[command].hidden = !structuralEdit(active, command, labels, originals, inheritedLocks); controls[command].disabled = !enabled || !!pending;
       });
       const link = enabled && linkAtCaret(), section = enabled && sectionOf(active);
       controls['open-link'].hidden = !link;
@@ -443,7 +462,7 @@
       return true;
     }
     async function activate(element) {
-      if (destroyed || !enabled || !isEligible(element, originals)) return false;
+      if (destroyed || !enabled || !isEligible(element, originals, inheritedLocks)) return false;
       if (active === element) return true;
       if (active && !(await commit())) return false;
       if (destroyed || !enabled) return false;
@@ -530,7 +549,7 @@
         send({ type: 'papyrus-history-shortcut', key: 'z', ctrlKey: !historyUsesMeta, metaKey: historyUsesMeta, shiftKey: command === 'redo', altKey: false }); return true;
       }
       if (!(await commit()) || !enabled || !active) return false;
-      const edit = structuralEdit(active, command, labels, originals);
+      const edit = structuralEdit(active, command, labels, originals, inheritedLocks);
       if (!edit) return false;
       const saved = await request(edit);
       if (saved) deactivate();
@@ -541,7 +560,7 @@
       const element = target && (target.nodeType === 1 ? target : target.parentElement);
       if (!element || toolbar.contains(element) || element.closest(FORBIDDEN + ',input')) return null;
       const found = blockOf(element);
-      return isEligible(found, originals) ? found : null;
+      return isEligible(found, originals, inheritedLocks) ? found : null;
     }
     listen(toolbar, 'mousedown', event => { if (event.target.closest('button')) event.preventDefault(); });
     listen(doc, 'mousedown', event => {

@@ -234,6 +234,14 @@
       // The existing poll cadence is exactly the "appears without a reload"
       // interval of REQ-PAP-168.
       pollResource('/dictation'),
+      current && current.id && typeof pollEntryFollow === 'function'
+          && (typeof documentEventStreamConnected !== 'function' || !documentEventStreamConnected(current.id))
+        ? pollEntryFollow(current.id).catch(() => null)
+        : Promise.resolve(null),
+      current && current.id && typeof pollConversationFollow === 'function'
+          && (typeof documentEventStreamConnected !== 'function' || !documentEventStreamConnected(current.id))
+        ? pollConversationFollow(current.id).catch(() => null)
+        : Promise.resolve(null),
     ]);
     if (dictation) renderDictationStatus(dictation);
     if (arrivals && typeof arrivals.token === 'string') {

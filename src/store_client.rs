@@ -152,6 +152,30 @@ pub fn connect_message(origin: &str, fingerprint: &str, challenge_id: &str, code
     .join("\n")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct PairingLookup {
+    pub pair_id: String,
+    pub short_code: String,
+    pub requester_public_key: String,
+    pub requester_label: String,
+    pub expires_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct HandoffCreated {
+    pub pair_id: String,
+    pub claim_secret: String,
+    pub expires_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct VaultDevice {
+    pub id: String,
+    pub label: String,
+    pub created_ms: u64,
+    pub current: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {
     pub code: String,
@@ -291,6 +315,12 @@ pub struct LatestManifest {
     pub generation_id: String,
     pub created_ms: u64,
     pub manifest: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordPutResult {
+    Ok { revision: String, updated_ms: u64 },
+    Conflict { current_revision: Option<String> },
 }
 
 #[derive(Clone)]
@@ -745,6 +775,245 @@ impl StoreClient {
         )
         .await?;
         Ok(())
+    }
+
+    pub async fn lookup_pairing_by_code(
+        &self,
+        fingerprint: &str,
+        short_code: &str,
+    ) -> StoreResult<PairingLookup> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .get(self.url(&format!("/v1/vaults/pair/code/{short_code}")))
+                .bearer_auth(&token),
+        )
+        .await
+    }
+
+    pub async fn approve_pairing(
+        &self,
+        fingerprint: &str,
+        pair_id: &str,
+        short_code: &str,
+        approver_public_key: &str,
+        encrypted_payload: &str,
+    ) -> StoreResult<()> {
+        let token = self.token(fingerprint)?;
+        self.send(
+            self.http
+                .post(self.url("/v1/vaults/pair/approve"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "pair_id": pair_id,
+                    "short_code": short_code,
+                    "approver_public_key": approver_public_key,
+                    "encrypted_payload": encrypted_payload,
+                })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn create_pairing_handoff(
+        &self,
+        fingerprint: &str,
+        label: &str,
+        encrypted_payload: &str,
+    ) -> StoreResult<HandoffCreated> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .post(self.url("/v1/vaults/pair/handoff"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "label": label,
+                    "encrypted_payload": encrypted_payload,
+                })),
+        )
+        .await
+    }
+
+    pub async fn list_vault_devices(&self, fingerprint: &str) -> StoreResult<Vec<VaultDevice>> {
+        #[derive(Deserialize)]
+        struct DevicesResponse {
+            devices: Vec<VaultDevice>,
+        }
+        let token = self.token(fingerprint)?;
+        let resp: DevicesResponse = self
+            .json(
+                self.http
+                    .get(self.url("/v1/vaults/devices"))
+                    .bearer_auth(&token),
+            )
+            .await?;
+        Ok(resp.devices)
+    }
+
+    pub async fn revoke_vault_device(&self, fingerprint: &str, device_id: &str) -> StoreResult<()> {
+        let token = self.token(fingerprint)?;
+        self.send(
+            self.http
+                .delete(self.url(&format!("/v1/vaults/devices/{device_id}")))
+                .bearer_auth(&token),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn list_vault_records(
+        &self,
+        session: &VaultSession,
+        since: u64,
+        prefix: Option<&str>,
+    ) -> StoreResult<Vec<papyrus_core::sync::SyncRecordDescriptor>> {
+        #[derive(Deserialize)]
+        struct RecordsList {
+            records: Vec<papyrus_core::sync::SyncRecordDescriptor>,
+        }
+        let mut url = reqwest::Url::parse(&self.vault_url(&session.account_id, "records"))
+            .map_err(|e| StoreError::new("unexpected", e.to_string()))?;
+        if since > 0 || prefix.is_some_and(|p| !p.is_empty()) {
+            let mut qp = url.query_pairs_mut();
+            if since > 0 {
+                qp.append_pair("since", &since.to_string());
+            }
+            if let Some(p) = prefix.filter(|p| !p.is_empty()) {
+                qp.append_pair("prefix", p);
+            }
+        }
+        let resp: RecordsList = self
+            .json(self.http.get(url).bearer_auth(&session.token))
+            .await?;
+        Ok(resp.records)
+    }
+
+    pub async fn get_vault_record(
+        &self,
+        session: &VaultSession,
+        record_key: &str,
+    ) -> StoreResult<Option<(Vec<u8>, String, u64)>> {
+        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"));
+        let response = match self
+            .send(self.http.get(url).bearer_auth(&session.token))
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) if err.code == "not_found" => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let revision = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .unwrap_or_default();
+        let updated_ms = response
+            .headers()
+            .get("x-papyrus-record-updated-ms")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let bytes = read_bounded_bytes(response, 16 * 1024 * 1024).await?;
+        Ok(Some((bytes, revision, updated_ms)))
+    }
+
+    pub async fn put_vault_record(
+        &self,
+        session: &VaultSession,
+        record_key: &str,
+        body: Vec<u8>,
+        expected_revision: Option<&str>,
+    ) -> StoreResult<RecordPutResult> {
+        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"));
+        let mut req = self
+            .http
+            .put(url)
+            .bearer_auth(&session.token)
+            .header("content-type", "application/octet-stream");
+        if let Some(rev) = expected_revision.filter(|r| !r.is_empty()) {
+            req = req.header("if-match", format!("\"{}\"", rev.trim_matches('"')));
+        }
+        if let Some(key) = &self.test_key {
+            req = req.header(TEST_KEY_HEADER, key);
+        }
+        let response = req.body(body).send().await.map_err(|error| {
+            StoreError::new(
+                "network",
+                format!("the Papyrus Store could not be reached: {error}"),
+            )
+        })?;
+        let status = response.status();
+        if status == reqwest::StatusCode::PRECONDITION_FAILED {
+            #[derive(Deserialize)]
+            struct ConflictBody {
+                current_revision: Option<String>,
+            }
+            let bytes = read_bounded_bytes(response, MAX_ERROR_RESPONSE_BYTES)
+                .await
+                .unwrap_or_default();
+            let current_revision = serde_json::from_slice::<ConflictBody>(&bytes)
+                .ok()
+                .and_then(|b| b.current_revision);
+            return Ok(RecordPutResult::Conflict { current_revision });
+        }
+        if !status.is_success() {
+            let retry_after = parse_retry_after(response.headers());
+            match read_bounded_bytes(response, MAX_ERROR_RESPONSE_BYTES)
+                .await
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<ErrorBody>(&raw).ok())
+            {
+                Some(b) => {
+                    return Err(StoreError::new(&b.error, b.message).with_retry_after(retry_after))
+                }
+                None => {
+                    return Err(StoreError::new(
+                        if status.is_server_error() {
+                            "storage_unavailable"
+                        } else {
+                            "unexpected"
+                        },
+                        format!("the Papyrus Store answered {status}"),
+                    )
+                    .with_retry_after(retry_after))
+                }
+            }
+        }
+        #[derive(Deserialize)]
+        struct PutResp {
+            revision: String,
+            updated_ms: u64,
+        }
+        let bytes = read_bounded_bytes(response, MAX_JSON_RESPONSE_BYTES).await?;
+        let parsed: PutResp = serde_json::from_slice(&bytes).map_err(|error| {
+            StoreError::new(
+                "unexpected",
+                format!("the Papyrus Store answered unexpectedly: {error}"),
+            )
+        })?;
+        Ok(RecordPutResult::Ok {
+            revision: parsed.revision,
+            updated_ms: parsed.updated_ms,
+        })
+    }
+
+    pub async fn delete_vault_record(
+        &self,
+        session: &VaultSession,
+        record_key: &str,
+        expected_revision: Option<&str>,
+    ) -> StoreResult<()> {
+        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"));
+        let mut req = self.http.delete(url).bearer_auth(&session.token);
+        if let Some(rev) = expected_revision.filter(|r| !r.is_empty()) {
+            req = req.header("if-match", format!("\"{}\"", rev.trim_matches('"')));
+        }
+        match self.send(req).await {
+            Ok(_) => Ok(()),
+            Err(err) if err.code == "not_found" => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn deletion(

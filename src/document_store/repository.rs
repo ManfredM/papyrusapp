@@ -33,6 +33,53 @@ fn count_search_work(slot: usize) {
     });
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct EnteredStateOp {
+    pub(crate) id: String,
+    pub(crate) state_op: crate::document_state::StateOperation,
+    pub(crate) entered_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EnteredOutcomeStatus {
+    Saved,
+    Superseded,
+    Refused(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EnteredOutcome {
+    pub(crate) id: String,
+    pub(crate) status: EnteredOutcomeStatus,
+}
+
+impl EnteredOutcome {
+    pub(crate) fn saved(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            status: EnteredOutcomeStatus::Saved,
+        }
+    }
+    pub(crate) fn superseded(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            status: EnteredOutcomeStatus::Superseded,
+        }
+    }
+    pub(crate) fn refused(id: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            status: EnteredOutcomeStatus::Refused(reason.into()),
+        }
+    }
+}
+
+pub(crate) struct EnteredWriteReport {
+    pub(crate) outcomes: Vec<EnteredOutcome>,
+    pub(crate) stored: bool,
+    pub(crate) body_html: Option<String>,
+}
+
 pub struct DocumentStore {
     pub(super) root: PathBuf,
     pub(super) reference_lock: Mutex<()>,
@@ -69,6 +116,17 @@ impl DocumentStore {
             chat_append_lock: Mutex::new(()),
             doc_locks: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub(crate) fn entry_times_dir(&self) -> PathBuf {
+        if self.root.file_name() == Some(std::ffi::OsStr::new("documents")) {
+            self.root
+                .parent()
+                .map(|parent| parent.join("entry-times"))
+                .unwrap_or_else(|| self.root.join("entry-times"))
+        } else {
+            self.root.join("entry-times")
+        }
     }
 
     pub(crate) fn node_fingerprint(&self) -> &str {
@@ -243,6 +301,7 @@ impl DocumentStore {
         let now = now_rfc3339();
         let meta = DocumentMeta {
             handovers: Vec::new(),
+            inherited_locks: Vec::new(),
             id,
             node: self.node_fp.clone(),
             title: title.to_string(),
@@ -301,6 +360,18 @@ impl DocumentStore {
         } else {
             Ok(())
         }
+    }
+
+    pub(crate) fn verify_clone_locks(
+        current: &Document,
+        candidate_body: &str,
+    ) -> Result<Vec<crate::reader_access::InheritedLock>, StoreError> {
+        if current.meta.inherited_locks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let anchored = crate::tools::anchor_preserving(&current.body_html, candidate_body);
+        crate::reader_access::verify_inherited_locks(&anchored, &current.meta.inherited_locks)
+            .map_err(StoreError::LockedContent)
     }
 
     /// REQ-PAP-077 / DET-PAP-047: preserve a verified received artifact as one
@@ -374,6 +445,7 @@ impl DocumentStore {
         let now = now_rfc3339();
         let meta = DocumentMeta {
             handovers: Vec::new(),
+            inherited_locks: Vec::new(),
             id,
             node: entry.author,
             title,
@@ -450,8 +522,21 @@ impl DocumentStore {
             id = destination.mint_id();
         }
         let now = now_rfc3339();
+        // DET-PAP-162 / REQ-PAP-174: an editable derivative contains authored
+        // content, not deterministic runtime/banner/provenance transport chrome.
+        // Received import already normalizes current artifacts; doing it again
+        // here is deliberately idempotent and repairs legacy/imported bodies in
+        // which that transport layer survived into the editable source.
+        // REQ-PAP-077 / REQ-PAP-383 (issues #951, #1960): anchor first so every
+        // inherited lock captures the durable anchor written to disk.
+        let authored_body = crate::tools::anchor(&crate::share::authored_html(&source.body_html));
+        let inherited_locks = crate::reader_access::extract_inherited_locks(
+            &authored_body,
+            &source.meta.inherited_locks,
+        );
         let meta = DocumentMeta {
             handovers: Vec::new(),
+            inherited_locks,
             id,
             node: destination.node_fp.clone(),
             title: format!("Copy of {}", source.meta.title),
@@ -468,12 +553,6 @@ impl DocumentStore {
                 recorded_at: now,
             }),
         };
-        // DET-PAP-162 / REQ-PAP-174: an editable derivative contains authored
-        // content, not deterministic runtime/banner/provenance transport chrome.
-        // Received import already normalizes current artifacts; doing it again
-        // here is deliberately idempotent and repairs legacy/imported bodies in
-        // which that transport layer survived into the editable source.
-        let authored_body = crate::share::authored_html(&source.body_html);
         let publication = destination.lock_doc(&meta.id);
         let _publication = publication.lock().unwrap_or_else(PoisonError::into_inner);
         destination.write_document(&meta, &authored_body, design_css)?;
@@ -719,7 +798,127 @@ impl DocumentStore {
             &design_css,
             HistoryKind::State,
         )?;
+        let entry_dir = self.entry_times_dir();
+        let mut times = crate::document_state::entered::load_file(&entry_dir, id);
+        let now = crate::document_state::entered::now_ms();
+        for operation in operations {
+            times.record(operation.path(), now, None);
+        }
+        crate::document_state::entered::save_file(&entry_dir, id, &times)?;
         Ok((meta, next, body))
+    }
+
+    /// REQ-PAP-432 / DET-PAP-445 (issue #1739): apply a companion entry batch
+    /// per operation inside the per-document guard, ordered by entry age.
+    #[expect(dead_code)]
+    pub(crate) fn update_state_entered(
+        &self,
+        id: &str,
+        received_ms: u64,
+        sent_ms: u64,
+        ops: &[EnteredStateOp],
+    ) -> Result<EnteredWriteReport, StoreError> {
+        self.update_state_entered_with_hook(id, received_ms, sent_ms, ops, || {})
+    }
+
+    /// REQ-PAP-432 / DET-PAP-445 (issues #1739, #2027): apply a companion entry
+    /// batch inside the per-document guard, running `on_committed` before the
+    /// lock releases when the batch stored changes.
+    pub(crate) fn update_state_entered_with_hook<F>(
+        &self,
+        id: &str,
+        received_ms: u64,
+        sent_ms: u64,
+        ops: &[EnteredStateOp],
+        on_committed: F,
+    ) -> Result<EnteredWriteReport, StoreError>
+    where
+        F: FnOnce(),
+    {
+        Self::check_id(id)?;
+        self.ensure_mutable(id)?;
+        let guard = self.lock_doc(id);
+        let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
+        self.recover_history_locked(id)?;
+        let current = self.read(id)?;
+        let standalone_before = self.standalone_html(id)?;
+        let entry_dir = self.entry_times_dir();
+        let mut times = crate::document_state::entered::load_file(&entry_dir, id);
+        let mut working_state = match crate::tools::state_json(&current.body_html) {
+            Some(raw) => serde_json::from_str::<serde_json::Value>(&raw).map_err(|error| {
+                StoreError::InvalidState(format!("stored JSON cannot be parsed: {error}"))
+            })?,
+            None => serde_json::json!({}),
+        };
+        let mut working_body = current.body_html.clone();
+        let mut any_applied = false;
+        let mut outcomes = Vec::with_capacity(ops.len());
+        for op in ops {
+            let placed = crate::document_state::entered::place(received_ms, sent_ms, op.entered_ms);
+            match times.decide(op.state_op.path(), placed, Some(&op.id)) {
+                crate::document_state::entered::Decision::Replay => {
+                    outcomes.push(EnteredOutcome::saved(&op.id));
+                }
+                crate::document_state::entered::Decision::Superseded => {
+                    outcomes.push(EnteredOutcome::superseded(&op.id));
+                }
+                crate::document_state::entered::Decision::Apply => {
+                    let candidate_state =
+                        match crate::document_state::apply_one(&working_state, &op.state_op) {
+                            Ok(next) => next,
+                            Err(reason) => {
+                                outcomes.push(EnteredOutcome::refused(&op.id, reason));
+                                continue;
+                            }
+                        };
+                    let json = match serde_json::to_string(&candidate_state) {
+                        Ok(json) => json,
+                        Err(error) => {
+                            outcomes.push(EnteredOutcome::refused(
+                                &op.id,
+                                format!("updated JSON cannot be serialized: {error}"),
+                            ));
+                            continue;
+                        }
+                    };
+                    let candidate_body = crate::tools::set_state_json(&working_body, &json);
+                    if candidate_body.len() > crate::store::MAX_DOCUMENT_BYTES
+                        && candidate_body.len() > current.body_html.len()
+                    {
+                        let stored =
+                            crate::tools::state_json(&candidate_body).map_or(0, |raw| raw.len());
+                        let err = StoreError::StateTooLarge {
+                            actual: stored,
+                            available: crate::store::MAX_DOCUMENT_BYTES
+                                .saturating_sub(candidate_body.len().saturating_sub(stored)),
+                        };
+                        outcomes.push(EnteredOutcome::refused(&op.id, err.to_string()));
+                        continue;
+                    }
+                    working_state = candidate_state;
+                    working_body = candidate_body;
+                    times.record(op.state_op.path(), placed, Some(op.id.clone()));
+                    any_applied = true;
+                    outcomes.push(EnteredOutcome::saved(&op.id));
+                }
+            }
+        }
+        if any_applied {
+            self.commit_state_change_locked(&current, &standalone_before, &working_body)?;
+            crate::document_state::entered::save_file(&entry_dir, id, &times)?;
+            on_committed();
+            Ok(EnteredWriteReport {
+                outcomes,
+                stored: true,
+                body_html: Some(working_body),
+            })
+        } else {
+            Ok(EnteredWriteReport {
+                outcomes,
+                stored: false,
+                body_html: None,
+            })
+        }
     }
 
     /// REQ-PAP-177 / DET-PAP-161 (issue #378): empty the document's entered
@@ -763,6 +962,10 @@ impl DocumentStore {
             &design_css,
             HistoryKind::StateCleared,
         )?;
+        let entry_dir = self.entry_times_dir();
+        let mut times = crate::document_state::entered::load_file(&entry_dir, id);
+        times.raise_floor(crate::document_state::entered::now_ms());
+        crate::document_state::entered::save_file(&entry_dir, id, &times)?;
         Ok((meta, body))
     }
 
@@ -824,6 +1027,9 @@ impl DocumentStore {
             }
         });
         let body = carried.as_deref().unwrap_or(&current.body_html);
+        if body_html.is_some() && !current.meta.inherited_locks.is_empty() {
+            meta.inherited_locks = Self::verify_clone_locks(&current, body)?;
+        }
         self.commit_history_change_locked(&current, meta, body, &design_css, kind)
     }
 
@@ -978,6 +1184,9 @@ impl DocumentStore {
                 None => crate::tools::strip_state(body_html),
             }
         };
+        if !current.meta.inherited_locks.is_empty() {
+            meta.inherited_locks = Self::verify_clone_locks(&current, &body)?;
+        }
         self.commit_history_change_locked(&current, meta, &body, &design_css, kind)
     }
 
@@ -1094,6 +1303,35 @@ impl DocumentStore {
         Ok(())
     }
 
+    pub fn upsert_synced(
+        &self,
+        meta: &DocumentMeta,
+        body_html: &str,
+        design_css: &str,
+    ) -> Result<DocumentMeta, StoreError> {
+        Self::check_id(&meta.id)?;
+        let guard = self.lock_doc(&meta.id);
+        let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
+        self.write_document(meta, body_html, design_css)?;
+        Ok(meta.clone())
+    }
+
+    pub fn delete_synced(&self, id: &str) -> Result<(), StoreError> {
+        Self::check_id(id)?;
+        let guard = self.lock_doc(id);
+        let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.dir(id).exists() {
+            return Ok(());
+        }
+        let reserved = self.deleting_path(id);
+        if reserved.exists() {
+            let _ = fs::remove_dir_all(&reserved);
+        }
+        fs::rename(self.dir(id), &reserved)?;
+        self.finish_delete(id)?;
+        Ok(())
+    }
+
     /// Permanent removal of the whole package directory — only from the archived
     /// state (REQ-PAP-034): deletion is a deliberate two-step act.
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {
@@ -1145,10 +1383,12 @@ impl DocumentStore {
         Self::check_id(id)?;
         let reserved = self.deleting_path(id);
         match fs::remove_dir_all(&reserved) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
+        crate::document_state::entered::remove_file(&self.entry_times_dir(), id)?;
+        Ok(())
     }
 
     /// DET-PAP-017: read the document's dialog history. Absent file → empty

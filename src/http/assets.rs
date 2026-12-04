@@ -97,6 +97,7 @@ const READER_VIEW_JS: &str = include_str!("../../static/reader-view.js");
 const MENTION_COMPOSER_JS: &str = include_str!("../../static/mention-composer.js");
 const CHAT_RESIZE_JS: &str = include_str!("../../static/chat-resize.js");
 const CHAT_FOLLOW_JS: &str = include_str!("../../static/chat-follow.js");
+const ENTRY_FOLLOW_JS: &str = include_str!("../../static/entry-follow.js");
 const TRANSPORT_FAILURE_JS: &str = include_str!("../../static/transport-failure.js");
 const UPDATE_WATCHDOG_JS: &str = include_str!("../../static/update-watchdog.js");
 const DICTATION_JS: &str = include_str!("../../static/dictation.js");
@@ -106,6 +107,8 @@ const MODEL_TURN_JS: &str = include_str!("../../static/model-turn.js");
 const TURN_RECOVERY_JS: &str = include_str!("../../static/turn-recovery.js");
 // REQ-PAP-423 / DET-PAP-428 (issue #1702): the plan entry, synced from design-system/.
 const DELIVERY_PLAN_JS: &str = include_str!("../../static/delivery-plan.js");
+// REQ-PAP-356 / DET-PAP-349 (issue #1933): interactive Library chat items, synced from design-system/.
+const LIBRARY_CHAT_ITEMS_JS: &str = include_str!("../../static/library-chat-items.js");
 const OPENAI_ROUTING_JS: &str = include_str!("../../static/openai-routing.js");
 const REASONING_SUMMARY_JS: &str = include_str!("../../static/reasoning-summary.js");
 const INVITATION_HANDOFF_JS: &str = include_str!("../../static/invitation-handoff.js");
@@ -489,6 +492,11 @@ javascript_handler!(
     "text/javascript; charset=utf-8"
 );
 javascript_handler!(
+    entry_follow_js,
+    ENTRY_FOLLOW_JS,
+    "text/javascript; charset=utf-8"
+);
+javascript_handler!(
     transport_failure_js,
     TRANSPORT_FAILURE_JS,
     "text/javascript; charset=utf-8"
@@ -522,6 +530,11 @@ javascript_handler!(
 javascript_handler!(
     delivery_plan_js,
     DELIVERY_PLAN_JS,
+    "text/javascript; charset=utf-8"
+);
+javascript_handler!(
+    library_chat_items_js,
+    LIBRARY_CHAT_ITEMS_JS,
     "text/javascript; charset=utf-8"
 );
 javascript_handler!(
@@ -738,6 +751,7 @@ where
         .route("/mention-composer.js", get(mention_composer_js))
         .route("/chat-resize.js", get(chat_resize_js))
         .route("/chat-follow.js", get(chat_follow_js))
+        .route("/entry-follow.js", get(entry_follow_js))
         .route("/transport-failure.js", get(transport_failure_js))
         .route("/update-watchdog.js", get(update_watchdog_js))
         .route("/dictation.js", get(dictation_js))
@@ -746,6 +760,7 @@ where
         .route("/model-turn.js", get(model_turn_js))
         .route("/turn-recovery.js", get(turn_recovery_js))
         .route("/delivery-plan.js", get(delivery_plan_js))
+        .route("/library-chat-items.js", get(library_chat_items_js))
         .route("/openai-routing.js", get(openai_routing_js))
         .route("/reasoning-summary.js", get(reasoning_summary_js))
         .route("/invitation-handoff.js", get(invitation_handoff_js))

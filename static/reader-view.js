@@ -136,12 +136,33 @@
     return result;
   }
 
+  function isInheritedLocked(element, inheritedSet) {
+    if (!inheritedSet || !inheritedSet.size) return false;
+    for (let node = element; node && node.getAttribute; node = node.parentElement) {
+      if (node.hasAttribute(OPEN) && !node.hasAttribute(LOCKED)) return false;
+      const anchor = anchorOf(node);
+      if (anchor && inheritedSet.has(anchor)) return true;
+    }
+    return false;
+  }
+
+  function containsInheritedLock(element, inheritedSet) {
+    if (!inheritedSet || !inheritedSet.size) return false;
+    return [element, ...descendants(element)].some(node => {
+      const anchor = anchorOf(node);
+      return anchor && inheritedSet.has(anchor);
+    });
+  }
+
   /**
    * DET-PAP-382: what the toolbar offers for one part. `caption` names a
    * label key, `action` is 'open', 'lock' or null, never something the direct
    * route cannot do.
    */
-  function partAction(part, body) {
+  function partAction(part, body, inheritedSet = null) {
+    if (inheritedSet && inheritedSet.size && (isInheritedLocked(part, inheritedSet) || containsInheritedLock(part, inheritedSet))) {
+      return { caption: 'lockedByOriginal', action: null };
+    }
     const declared = slicesDeclared(body);
     const hasAnchor = !!anchorOf(part);
     if (access(part, declared) === 'open') return { caption: 'label', action: hasAnchor ? 'lock' : null };
@@ -165,6 +186,19 @@
     const post = options.post || (message => win.parent.postMessage(message, '*'));
     const Signal = options.Signal || root.PapyrusSignal;
     let enabled = false, labels = {}, selected = null, offer = null, toolbar = null, caption = null, button = null;
+    let inheritedSet = new Set(Array.isArray(options.inheritedLocks) ? options.inheritedLocks : []);
+
+    function disableInheritedLockedFields() {
+      if (!inheritedSet.size) return;
+      each(doc.body, element => {
+        if (CONTROLS.has(tag(element)) && isControl(element) && isInheritedLocked(element, inheritedSet)) {
+          element.disabled = true;
+          element.setAttribute('disabled', '');
+          element.setAttribute(RECIPIENT_LOCKED, '');
+        }
+      });
+    }
+    disableInheritedLockedFields();
 
     function clear() {
       each(doc.body, element => OWNED.forEach(name => element.removeAttribute(name)));
@@ -206,7 +240,7 @@
       const openPart = open.find(part => part === element || part.contains(element));
       selected = openPart || element;
       selected.setAttribute(SELECTED, '');
-      offer = partAction(selected, doc.body);
+      offer = partAction(selected, doc.body, inheritedSet);
       ensureToolbar();
       if (!toolbar) return;
       caption.textContent = labels[offer.caption] || '';
@@ -248,6 +282,10 @@
       if (event.source !== win.parent || !event.data || event.data.type !== 'papyrus-reader-view') return;
       enabled = !!event.data.enabled;
       labels = event.data.labels || {};
+      if (Array.isArray(event.data.inheritedLocks)) {
+        inheritedSet = new Set(event.data.inheritedLocks);
+        disableInheritedLockedFields();
+      }
       paint();
     }
     doc.addEventListener('click', onClick, true);
@@ -355,5 +393,5 @@
   }
 
   return { readerOpenElements, dimmedParts, cleanHtml, install, installRecipient, partAction, access, openTextBlocks,
-    slicesDeclared, textBlockShape, MARK, DIM, SELECTED, RECIPIENT_TEXT };
+    slicesDeclared, textBlockShape, isInheritedLocked, containsInheritedLock, MARK, DIM, SELECTED, RECIPIENT_TEXT };
 });

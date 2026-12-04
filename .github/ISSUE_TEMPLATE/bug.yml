@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: Papyrus version or commit
-      placeholder: 0.1.9 or commit SHA
+      placeholder: 0.22.1 or commit SHA
     validations:
       required: true
   - type: textarea

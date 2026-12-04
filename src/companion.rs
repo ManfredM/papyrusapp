@@ -1,10 +1,23 @@
 //! REQ-PAP-278 / DET-PAP-273: installation-scoped, identity-explicit read access.
-use crate::{identities::IdentityRegistry, p2p::PeerStore, store::DocumentStore};
+use crate::{
+    document_events::{sha256_hex as doc_sha256_hex, DocumentEventKind},
+    document_state::StateOperation,
+    document_store::repository::{EnteredOutcome, EnteredOutcomeStatus, EnteredStateOp},
+    identities::IdentityRegistry,
+    p2p::PeerStore,
+    store::{DocumentStore, StoreError},
+};
 use papyrus_companion::{
-    Document, Error, Identity, Library, Request, Response, Result, SearchExclusions, SearchHealth,
-    SearchIdentityStatus, SearchPhase, SearchQueryOutcome, SearchResult, SearchScope, SearchStatus,
-    Server, SnippetFragment, Source, TreeFolder, CAPABILITY_DOCUMENT_STREAM,
-    CAPABILITY_LIBRARY_TREE, CAPABILITY_SEARCH, PAGE_SIZE,
+    ConversationDeliveryPlan, ConversationEntry, ConversationMention, ConversationPlanStep,
+    ConversationReviewComment, ConversationSendRequest, ConversationSource,
+    ConversationStopRequest, ConversationUsageBucket, ConversationUsageSummary, Document,
+    DocumentEventFrame, DocumentRef, Error, Identity, Library, Request, Response, Result,
+    SearchExclusions, SearchHealth, SearchIdentityStatus, SearchPhase, SearchQueryOutcome,
+    SearchResult, SearchScope, SearchStatus, Server, SnippetFragment, Source, StateOp,
+    SubscribeDocumentRequest, TreeFolder, WriteOutcome, WriteRequest,
+    CAPABILITY_DOCUMENT_CONVERSATION, CAPABILITY_DOCUMENT_EVENTS, CAPABILITY_DOCUMENT_STATE,
+    CAPABILITY_DOCUMENT_STREAM, CAPABILITY_LIBRARY_TREE, CAPABILITY_SEARCH, CONVERSATION_PAGE_SIZE,
+    PAGE_SIZE,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -65,10 +78,15 @@ impl Library for DesktopLibrary {
             return Ok(Response::Identities {
                 identities,
                 // Issue #1675: documents stream as a header plus raw bytes.
+                // Issue #1739: paired phones save document entries.
+                // Issue #1740: paired phones read and continue document conversations.
                 capabilities: vec![
                     CAPABILITY_LIBRARY_TREE.into(),
                     CAPABILITY_SEARCH.into(),
                     CAPABILITY_DOCUMENT_STREAM.into(),
+                    CAPABILITY_DOCUMENT_STATE.into(),
+                    CAPABILITY_DOCUMENT_CONVERSATION.into(),
+                    CAPABILITY_DOCUMENT_EVENTS.into(),
                 ],
             });
         }
@@ -88,9 +106,11 @@ impl Library for DesktopLibrary {
             return companion_search_retry(&registry, identities);
         }
         let identity = match &request {
-            Request::Documents { identity, .. } | Request::Read { identity, .. } => {
-                identity.clone()
-            }
+            Request::Documents { identity, .. }
+            | Request::Read { identity, .. }
+            | Request::ReaderState { identity, .. }
+            | Request::ConversationRead { identity, .. }
+            | Request::ConversationStatus { identity, .. } => identity.clone(),
             _ => return Err(Error("Unsupported companion operation")),
         };
         let (root, _guard) = registry
@@ -121,9 +141,1198 @@ impl Library for DesktopLibrary {
                 version,
                 ..
             } => read_one(&identity, &store, &peers, source, &document_id, version),
+            Request::ReaderState {
+                source,
+                document_id,
+                ..
+            } => {
+                let reader_entries = if current.fingerprint == identity {
+                    current.reader_entries.clone()
+                } else {
+                    Arc::new(crate::reader_entries::ReaderEntries::new(&root))
+                };
+                read_reader_state(
+                    &identity,
+                    &store,
+                    &peers,
+                    &reader_entries,
+                    source,
+                    &document_id,
+                )
+            }
+            Request::ConversationRead {
+                source,
+                document_id,
+                offset,
+                limit,
+                ..
+            } => {
+                read_conversation(
+                    &registry,
+                    &identity,
+                    &root,
+                    &store,
+                    &peers,
+                    source,
+                    &document_id,
+                    offset,
+                    limit,
+                )
+                .await
+            }
+            Request::ConversationStatus {
+                source,
+                document_id,
+                ..
+            } => {
+                read_conversation_status(&registry, &identity, &store, &peers, source, &document_id)
+                    .await
+            }
             _ => Err(Error("Unsupported companion operation")),
         }
     }
+
+    async fn write(&self, request: WriteRequest) -> Result<Response> {
+        let registry = self.0.upgrade().ok_or(Error("Desktop is shutting down"))?;
+        let _gate = registry.companion_gate().await;
+        if matches!(request.source, Source::Local | Source::Publication)
+            && DocumentStore::check_id(&request.document_id).is_err()
+        {
+            return Ok(Response::Refused);
+        }
+        let target = match registry.companion_write_target(&request.identity) {
+            Ok(target) => target,
+            Err(_) => return Ok(Response::Refused),
+        };
+        let doc_ref = DocumentRef {
+            identity: request.identity.clone(),
+            source: request.source.clone(),
+            document_id: request.document_id.clone(),
+        };
+        let all_refused = |reason: &str| Response::StateWritten {
+            document: doc_ref.clone(),
+            outcomes: request
+                .operations
+                .iter()
+                .map(|op| WriteOutcome::refused(&op.id, reason))
+                .collect(),
+        };
+        let Some((root, store, reader_entries)) = target else {
+            return Ok(all_refused("not-writable"));
+        };
+        if request.source == Source::Publication {
+            return Ok(all_refused("not-writable"));
+        }
+        let peers = PeerStore {
+            root,
+            lock: Arc::new(Mutex::new(())),
+        };
+        let ops: Vec<EnteredStateOp> = request
+            .operations
+            .iter()
+            .map(|op| EnteredStateOp {
+                id: op.id.clone(),
+                state_op: match op.op {
+                    StateOp::Set => StateOperation::Set {
+                        path: op.path.clone(),
+                        value: op.value.clone().unwrap_or(serde_json::Value::Null),
+                    },
+                    StateOp::Delete => StateOperation::Delete {
+                        path: op.path.clone(),
+                    },
+                },
+                entered_ms: op.entered_ms,
+            })
+            .collect();
+        let received_ms = crate::document_state::entered::now_ms();
+        let sent_ms = request.sent_ms;
+        let source = request.source.clone();
+        let identity_for_blocking = request.identity.clone();
+        let document_id = request.document_id.clone();
+        let registry_for_blocking = Arc::clone(&registry);
+        let (entered_outcomes, stored, updated_body) = tokio::task::spawn_blocking(move || {
+            write_entered_blocking(
+                &registry_for_blocking,
+                &identity_for_blocking,
+                &store,
+                &peers,
+                &reader_entries,
+                source,
+                &document_id,
+                received_ms,
+                sent_ms,
+                &ops,
+            )
+        })
+        .await
+        .map_err(|_| Error("Cannot save document entries"))??;
+
+        if stored {
+            let source_wire = match request.source {
+                Source::Local => "local",
+                Source::Inbox => "inbox",
+                Source::Publication => "publication",
+            };
+            if let Ok(targets) = registry.search_targets() {
+                if let Some((_, service)) = targets
+                    .into_iter()
+                    .find(|(profile, _)| profile.fingerprint == request.identity)
+                {
+                    service.schedule_upsert(request.document_id.clone());
+                }
+            }
+            let event_sha = updated_body
+                .as_deref()
+                .map(|b| doc_sha256_hex(b.as_bytes()));
+            if let Some(body) = updated_body {
+                let current = registry.current();
+                if current.fingerprint == request.identity {
+                    registry.notify_document_changed(current, &request.document_id, &body);
+                }
+            }
+            registry.publish_document_event(
+                &request.identity,
+                source_wire,
+                &request.document_id,
+                DocumentEventKind::StateChanged,
+                event_sha,
+                None,
+            );
+        }
+        let outcomes = entered_outcomes
+            .into_iter()
+            .map(|outcome| match outcome.status {
+                EnteredOutcomeStatus::Saved => WriteOutcome::saved(outcome.id),
+                EnteredOutcomeStatus::Superseded => WriteOutcome::superseded(outcome.id),
+                EnteredOutcomeStatus::Refused(reason) => WriteOutcome::refused(outcome.id, reason),
+            })
+            .collect();
+        Ok(Response::StateWritten {
+            document: doc_ref,
+            outcomes,
+        })
+    }
+
+    async fn send_conversation(&self, request: ConversationSendRequest) -> Result<Response> {
+        let registry = self.0.upgrade().ok_or(Error("Desktop is shutting down"))?;
+        let _gate = registry.companion_gate().await;
+        if matches!(request.source, Source::Local | Source::Publication)
+            && DocumentStore::check_id(&request.document_id).is_err()
+        {
+            return Ok(Response::Refused);
+        }
+        let Some(host) = registry.companion_authoring() else {
+            return Err(Error("Conversation host is unavailable"));
+        };
+        host.send(request).await
+    }
+
+    async fn stop_conversation(&self, request: ConversationStopRequest) -> Result<Response> {
+        let registry = self.0.upgrade().ok_or(Error("Desktop is shutting down"))?;
+        let _gate = registry.companion_gate().await;
+        if matches!(request.source, Source::Local | Source::Publication)
+            && DocumentStore::check_id(&request.document_id).is_err()
+        {
+            return Ok(Response::Refused);
+        }
+        let Some(host) = registry.companion_authoring() else {
+            return Err(Error("Conversation host is unavailable"));
+        };
+        host.stop(request).await
+    }
+
+    async fn subscribe_document(
+        &self,
+        request: SubscribeDocumentRequest,
+    ) -> Result<tokio::sync::mpsc::Receiver<DocumentEventFrame>> {
+        let registry = self.0.upgrade().ok_or(Error("Desktop is shutting down"))?;
+        let _gate = registry.companion_gate().await;
+        if matches!(request.source, Source::Local | Source::Publication)
+            && DocumentStore::check_id(&request.document_id).is_err()
+        {
+            return Err(unavailable());
+        }
+        let mut rx = registry.document_events.subscribe();
+        let snapshot_hash = read_document_watch_hash(
+            &registry,
+            &request.identity,
+            &request.source,
+            &request.document_id,
+        )
+        .await?;
+        let (tx, out_rx) = tokio::sync::mpsc::channel(32);
+        let source_wire = match request.source {
+            Source::Local => "local",
+            Source::Inbox => "inbox",
+            Source::Publication => "publication",
+        };
+        let weak = self.0.clone();
+        tokio::spawn(async move {
+            if let Some(known) = request.known_sha256.as_deref() {
+                if let Some((ref current_sha, ref modified)) = snapshot_hash {
+                    if known != current_sha {
+                        let _ = tx
+                            .send(DocumentEventFrame {
+                                event: "document_changed".into(),
+                                identity: request.identity.clone(),
+                                source: request.source.clone(),
+                                document_id: request.document_id.clone(),
+                                sha256: Some(current_sha.clone()),
+                                modified: modified.clone(),
+                            })
+                            .await;
+                    }
+                }
+            }
+
+            let mut pending: Option<DocumentEventKind> = None;
+            let debounce = tokio::time::sleep(std::time::Duration::from_secs(3600));
+            tokio::pin!(debounce);
+            let mut debounce_active = false;
+
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    received = rx.recv() => {
+                        match received {
+                            Ok(event)
+                                if event.identity == request.identity
+                                    && event.document_id == request.document_id
+                                    && matches!(
+                                        event.kind,
+                                        DocumentEventKind::DocumentChanged
+                                            | DocumentEventKind::StateChanged
+                                            | DocumentEventKind::Deleted
+                                    )
+                                    && (event.source == source_wire || event.source == "local") =>
+                            {
+                                if event.kind == DocumentEventKind::Deleted {
+                                    let _ = tx.send(DocumentEventFrame {
+                                        event: "deleted".into(),
+                                        identity: request.identity.clone(),
+                                        source: request.source.clone(),
+                                        document_id: request.document_id.clone(),
+                                        sha256: None,
+                                        modified: None,
+                                    }).await;
+                                    break;
+                                }
+                                pending = Some(match (pending, event.kind) {
+                                    (Some(DocumentEventKind::DocumentChanged), _) => DocumentEventKind::DocumentChanged,
+                                    (_, kind) => kind,
+                                });
+                                debounce.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_millis(120));
+                                debounce_active = true;
+                            }
+                            Ok(_) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                pending = Some(DocumentEventKind::DocumentChanged);
+                                debounce.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_millis(20));
+                                debounce_active = true;
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    () = &mut debounce, if debounce_active => {
+                        debounce_active = false;
+                        let Some(kind) = pending.take() else { continue; };
+                        let Some(registry) = weak.upgrade() else { break; };
+                        let (sha256, modified) = match read_document_watch_hash(
+                            &registry,
+                            &request.identity,
+                            &request.source,
+                            &request.document_id,
+                        )
+                        .await
+                        {
+                            Ok(Some((s, m))) => (Some(s), m),
+                            Ok(None) => (None, None),
+                            Err(_) => {
+                                let _ = tx.send(DocumentEventFrame {
+                                    event: "deleted".into(),
+                                    identity: request.identity.clone(),
+                                    source: request.source.clone(),
+                                    document_id: request.document_id.clone(),
+                                    sha256: None,
+                                    modified: None,
+                                }).await;
+                                break;
+                            }
+                        };
+                        if tx.send(DocumentEventFrame {
+                            event: kind.as_wire().into(),
+                            identity: request.identity.clone(),
+                            source: request.source.clone(),
+                            document_id: request.document_id.clone(),
+                            sha256,
+                            modified,
+                        }).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(out_rx)
+    }
+}
+
+async fn read_document_watch_hash(
+    registry: &IdentityRegistry,
+    identity: &str,
+    source: &Source,
+    document_id: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    let (root, _guard) = registry
+        .companion_profile(identity)
+        .await
+        .map_err(|_| Error("Identity is unavailable"))?;
+    let current = registry.current();
+    let store = if current.fingerprint == identity {
+        current.store.clone()
+    } else {
+        Arc::new(DocumentStore::for_companion_read(
+            root.join("documents"),
+            identity.to_string(),
+        ))
+    };
+    let peers = PeerStore {
+        root,
+        lock: Arc::new(Mutex::new(())),
+    };
+    match source {
+        Source::Local => {
+            let meta = store.read_meta(document_id).map_err(|_| unavailable())?;
+            let html = store
+                .standalone_html(document_id)
+                .map_err(|_| Error("Cannot read document"))?;
+            Ok(Some((doc_sha256_hex(html.as_bytes()), Some(meta.modified))))
+        }
+        Source::Inbox => {
+            let item = peers
+                .list_inbox()
+                .map_err(|_| Error("Cannot list Inbox"))?
+                .into_iter()
+                .find(|item| item.name == document_id)
+                .ok_or_else(unavailable)?;
+            let bytes = peers
+                .read_inbox(document_id)
+                .map_err(|_| Error("Cannot read Inbox document"))?;
+            Ok(Some((doc_sha256_hex(&bytes), Some(item.received_at))))
+        }
+        Source::Publication => {
+            store.read_meta(document_id).map_err(|_| unavailable())?;
+            Ok(None)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn read_conversation(
+    registry: &Arc<IdentityRegistry>,
+    identity: &str,
+    root: &Path,
+    store: &DocumentStore,
+    peers: &PeerStore,
+    source: Source,
+    document_id: &str,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<Response> {
+    if matches!(source, Source::Local | Source::Publication)
+        && DocumentStore::check_id(document_id).is_err()
+    {
+        return Err(unavailable());
+    }
+    let retired = registry
+        .list_retired()
+        .into_iter()
+        .any(|p| p.fingerprint == identity)
+        || !registry.list().into_iter().any(|p| {
+            p.fingerprint == identity && p.state == crate::identities::ProfileState::Established
+        });
+    let doc_ref = DocumentRef {
+        identity: identity.into(),
+        source: source.clone(),
+        document_id: document_id.into(),
+    };
+    let page_limit = limit
+        .unwrap_or(CONVERSATION_PAGE_SIZE)
+        .clamp(1, CONVERSATION_PAGE_SIZE);
+    let current = registry.current();
+    let live = registry.live_conversations.snapshot(identity, document_id);
+
+    match source {
+        Source::Inbox => {
+            let item = peers
+                .list_inbox()
+                .map_err(|_| Error("Cannot list Inbox"))?
+                .into_iter()
+                .find(|item| item.name == document_id)
+                .ok_or_else(unavailable)?;
+            let notice = ConversationEntry {
+                id: format!("received-{document_id}"),
+                kind: "received_notice".into(),
+                timestamp: item.received_at.clone(),
+                title: Some("Received document".into()),
+                text: Some("You received this signed document in your Inbox. Import an editable copy on your computer to start a conversation.".into()),
+                badge: Some("Read-only".into()),
+                ..Default::default()
+            };
+            let entries = if offset == 0 { vec![notice] } else { vec![] };
+            return Ok(Response::Conversation {
+                document: doc_ref,
+                entries,
+                total_entries: 1,
+                next_offset: None,
+                sources: vec![],
+                reviews: vec![],
+                live: None,
+                writable: false,
+                read_only_reason: Some(
+                    "Documents in your Inbox cannot be changed by a conversation.".into(),
+                ),
+                model_ready: false,
+                model_label: None,
+                model_unavailable_reason: None,
+                document_modified: item.received_at,
+                document_etag: None,
+            });
+        }
+        Source::Publication => {
+            let meta = store.read_meta(document_id).map_err(|_| unavailable())?;
+            let notice = ConversationEntry {
+                id: format!("publication-{document_id}"),
+                kind: "received_notice".into(),
+                timestamp: meta.modified.clone(),
+                title: Some("Signed version".into()),
+                text: Some("Signed versions cannot be changed. Open the working document to continue its conversation.".into()),
+                badge: Some("Read-only".into()),
+                ..Default::default()
+            };
+            let entries = if offset == 0 { vec![notice] } else { vec![] };
+            return Ok(Response::Conversation {
+                document: doc_ref,
+                entries,
+                total_entries: 1,
+                next_offset: None,
+                sources: vec![],
+                reviews: vec![],
+                live: None,
+                writable: false,
+                read_only_reason: Some(
+                    "Signed versions cannot be changed by a conversation.".into(),
+                ),
+                model_ready: false,
+                model_label: None,
+                model_unavailable_reason: None,
+                document_modified: meta.modified,
+                document_etag: None,
+            });
+        }
+        Source::Local => {}
+    }
+
+    let doc = store.read(document_id).map_err(|_| unavailable())?;
+    let document_etag = store.version_token(document_id).ok().map(|t| t.encode());
+    let sources_store = if current.fingerprint == identity {
+        current.sources.clone()
+    } else {
+        Arc::new(crate::local_sources::LocalSourceStore::new(
+            root.join("documents"),
+        ))
+    };
+    let labelled = sources_store.list_labelled(document_id).ok();
+    let ref_designs = sources_store.reference_designs(document_id);
+    let sources: Vec<ConversationSource> = labelled
+        .as_ref()
+        .map(|s| {
+            s.sources
+                .iter()
+                .map(|src| {
+                    let ref_doc_id = src
+                        .path
+                        .strip_prefix("document://library/")
+                        .map(str::to_string);
+                    let ref_design = ref_doc_id
+                        .as_deref()
+                        .and_then(|id| ref_designs.get(id).cloned());
+                    ConversationSource {
+                        id: src.id.clone(),
+                        kind: src.kind.clone(),
+                        label: src.name.clone(),
+                        path: (!src.path.starts_with("document://library/")
+                            && !src.path.starts_with("folder://library/"))
+                        .then(|| src.path.clone()),
+                        in_context: src.in_context,
+                        reference_document_id: ref_doc_id,
+                        reference_title: if src.kind == "document" {
+                            Some(src.name.clone())
+                        } else {
+                            None
+                        },
+                        reference_design: ref_design,
+                        reference_status: src.unavailable_reason.clone(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut reviews = Vec::new();
+    let review_source = crate::reviews::source_from_meta(&doc.meta).ok();
+    if let (Some(rev_src), true) = (
+        review_source,
+        current.fingerprint == identity || root.join("reviews").is_dir(),
+    ) {
+        let rev_store = if current.fingerprint == identity {
+            Some(current.reviews.clone())
+        } else {
+            crate::reviews::ReviewStore::new(root).ok().map(Arc::new)
+        };
+        if let Some(rev_store) = rev_store {
+            if let Ok(local) = rev_store.list_local(&rev_src) {
+                for c in local {
+                    let decision = Some(format!("{:?}", c.state).to_lowercase());
+                    reviews.push(ConversationReviewComment {
+                        id: c.id,
+                        author: None,
+                        target_text: (!c.target.context.is_empty()).then_some(c.target.context),
+                        text: c.text,
+                        timestamp: c.created_at,
+                        resolved: false,
+                        decision,
+                    });
+                }
+            }
+            if let Ok(received) = rev_store.list_received() {
+                for rx in received {
+                    if rx.envelope.payload.source == rev_src {
+                        let author = rx.envelope.payload.commenter.clone();
+                        for c in rx.envelope.payload.comments {
+                            reviews.push(ConversationReviewComment {
+                                id: c.comment_id,
+                                author: Some(author.clone()),
+                                target_text: (!c.target.context.is_empty())
+                                    .then_some(c.target.context),
+                                text: c.text,
+                                timestamp: rx.received_at.clone(),
+                                resolved: false,
+                                decision: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut timeline: Vec<ConversationEntry> = Vec::new();
+    if doc.meta.immutable {
+        timeline.push(ConversationEntry {
+            id: format!("received-{document_id}"),
+            kind: "received_notice".into(),
+            timestamp: doc.meta.modified.clone(),
+            title: Some("Received document".into()),
+            text: Some("This document was signed and fixed by its author. Make an editable copy on your computer to continue a conversation.".into()),
+            badge: Some("Read-only".into()),
+            ..Default::default()
+        });
+        for rev in &reviews {
+            timeline.push(ConversationEntry {
+                id: format!("review-{}", rev.id),
+                kind: "review_comment".into(),
+                timestamp: rev.timestamp.clone(),
+                title: rev.author.clone().or_else(|| Some("Review note".into())),
+                text: Some(rev.text.clone()),
+                detail: rev.target_text.clone(),
+                status: rev.decision.clone(),
+                badge: Some(if rev.resolved { "Resolved" } else { "Comment" }.into()),
+                ..Default::default()
+            });
+        }
+    } else {
+        for src in &sources {
+            timeline.push(ConversationEntry {
+                id: format!("source-{}", src.id),
+                kind: "attached_source".into(),
+                timestamp: String::new(),
+                title: Some(src.label.clone()),
+                text: src.reference_design.clone().or_else(|| src.path.clone()),
+                detail: src.reference_status.clone(),
+                status: Some(
+                    if src.in_context {
+                        "in_context"
+                    } else {
+                        "parked"
+                    }
+                    .into(),
+                ),
+                badge: Some(src.kind.clone()),
+                mentions: src
+                    .reference_document_id
+                    .as_ref()
+                    .map(|id| {
+                        vec![ConversationMention {
+                            id: id.clone(),
+                            title: src
+                                .reference_title
+                                .clone()
+                                .unwrap_or_else(|| src.label.clone()),
+                        }]
+                    })
+                    .unwrap_or_default(),
+                path: src.path.clone(),
+                ..Default::default()
+            });
+        }
+        for rev in &reviews {
+            timeline.push(ConversationEntry {
+                id: format!("review-{}", rev.id),
+                kind: "review_comment".into(),
+                timestamp: rev.timestamp.clone(),
+                title: rev.author.clone().or_else(|| Some("Review note".into())),
+                text: Some(rev.text.clone()),
+                detail: rev.target_text.clone(),
+                status: rev.decision.clone(),
+                badge: Some(if rev.resolved { "Resolved" } else { "Comment" }.into()),
+                ..Default::default()
+            });
+        }
+
+        let turns = store.read_chat(document_id).unwrap_or_default();
+        for (idx, turn) in turns.iter().enumerate() {
+            let ts = turn.timestamp.clone();
+            if turn.role == "user" {
+                let mentions = extract_document_mentions(&turn.text, &sources);
+                timeline.push(ConversationEntry {
+                    id: format!("turn-{idx}-user"),
+                    kind: "user_message".into(),
+                    timestamp: ts,
+                    text: Some(turn.text.clone()),
+                    mentions,
+                    ..Default::default()
+                });
+            } else {
+                if let Some(route) = &turn.route {
+                    timeline.push(ConversationEntry {
+                        id: format!("turn-{idx}-route"),
+                        kind: "model_route".into(),
+                        timestamp: ts.clone(),
+                        title: Some("Model route".into()),
+                        route_provider: Some(route.provider.to_string()),
+                        route_model: Some(route.selected_model.clone()),
+                        route_mode: Some(route.mode.clone()),
+                        thinking: (!route.reasoning_effort.is_empty())
+                            .then(|| route.reasoning_effort.clone()),
+                        ..Default::default()
+                    });
+                }
+                if let Some(plan) = &turn.plan {
+                    timeline.push(ConversationEntry {
+                        id: format!("turn-{idx}-plan"),
+                        kind: "delivery_plan".into(),
+                        timestamp: ts.clone(),
+                        title: Some("Plan".into()),
+                        plan: Some(ConversationDeliveryPlan {
+                            request: plan.request.clone(),
+                            revision: plan.revision,
+                            steps: plan
+                                .steps
+                                .iter()
+                                .map(|s| ConversationPlanStep {
+                                    title: s.title.clone(),
+                                    state: serde_json::to_value(s.state)
+                                        .ok()
+                                        .and_then(|v| v.as_str().map(str::to_owned))
+                                        .unwrap_or_else(|| "pending".into()),
+                                    detail: s.error.clone().or_else(|| s.result.clone()),
+                                    changed: s.changed,
+                                })
+                                .collect(),
+                        }),
+                        ..Default::default()
+                    });
+                }
+                let is_failure = turn.retryable == Some(true)
+                    || turn.text.starts_with("⚠ ")
+                    || matches!(
+                        turn.notice.as_deref(),
+                        Some("stopped" | "image_unresolved" | "review_anchor_conflict")
+                    );
+                timeline.push(ConversationEntry {
+                    id: format!("turn-{idx}-assistant"),
+                    kind: if is_failure {
+                        "refusal_or_error"
+                    } else {
+                        "assistant_message"
+                    }
+                    .into(),
+                    timestamp: ts.clone(),
+                    title: is_failure.then(|| {
+                        if turn.notice.as_deref() == Some("stopped") {
+                            "Stopped".into()
+                        } else {
+                            "Could not finish".into()
+                        }
+                    }),
+                    text: Some(turn.text.clone()),
+                    notice: turn.notice.clone(),
+                    changed: turn.changed,
+                    retryable: turn.retryable,
+                    ..Default::default()
+                });
+                if let Some(usage) = turn.usage.as_ref().and_then(parse_usage_summary) {
+                    timeline.push(ConversationEntry {
+                        id: format!("turn-{idx}-usage"),
+                        kind: "usage_summary".into(),
+                        timestamp: ts,
+                        title: Some("Usage".into()),
+                        usage: Some(usage),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        if let Ok(accesses) = sources_store.disclosures(document_id) {
+            for access in accesses {
+                timeline.push(ConversationEntry {
+                    id: format!("access-{}", access.id),
+                    kind: "source_access".into(),
+                    timestamp: access.timestamp,
+                    title: Some(access.operation),
+                    text: access.actual.or(access.requested),
+                    detail: access.detail,
+                    status: Some(access.status),
+                    path: (!access.path.is_empty()).then_some(access.path),
+                    ..Default::default()
+                });
+            }
+        }
+        if let Ok(uploads) = sources_store.uploads().disclosures(document_id) {
+            for upload in uploads {
+                timeline.push(ConversationEntry {
+                    id: format!("upload-{}", upload.id),
+                    kind: "model_file_upload".into(),
+                    timestamp: upload.timestamp,
+                    title: Some(if upload.local {
+                        "File shared locally".into()
+                    } else {
+                        "File sent to model".into()
+                    }),
+                    detail: upload.detail.or(Some(upload.model_label)),
+                    status: Some(upload.status),
+                    path: Some(upload.path),
+                    scope: Some(upload.scope),
+                    local: Some(upload.local),
+                    ..Default::default()
+                });
+            }
+        }
+        if let Some(jobs) = crate::helpers::list_jobs(document_id, &doc.body_html)
+            .get("jobs")
+            .and_then(|v| v.as_array())
+        {
+            for job in jobs {
+                let job_id = job["job_id"].as_str().unwrap_or_default().to_string();
+                let anchors = job["anchors"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                timeline.push(ConversationEntry {
+                    id: format!("helper-{job_id}"),
+                    kind: "helper_job".into(),
+                    timestamp: job["started_at"].as_str().unwrap_or_default().to_string(),
+                    title: job["title"]
+                        .as_str()
+                        .or_else(|| job["helper"].as_str())
+                        .map(str::to_string),
+                    status: job["status"].as_str().map(str::to_string),
+                    anchors,
+                    ..Default::default()
+                });
+            }
+        }
+        if let Some(ref snap) = live {
+            if !snap.active {
+                for step in &snap.tool_steps {
+                    timeline.push(ConversationEntry {
+                        id: step.id.clone(),
+                        kind: "tool_step".into(),
+                        timestamp: step.timestamp.clone(),
+                        title: Some(step.label.clone()),
+                        detail: step.detail.clone(),
+                        status: Some(step.status.clone()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        timeline.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    }
+
+    let total_entries = timeline.len();
+    let end = offset.saturating_add(page_limit).min(total_entries);
+    let slice = if offset < total_entries {
+        timeline[offset..end].to_vec()
+    } else {
+        Vec::new()
+    };
+    let next_offset = (end < total_entries).then_some(end);
+
+    let (writable, read_only_reason) = if retired {
+        (
+            false,
+            Some("Retired identities cannot continue conversations.".into()),
+        )
+    } else if doc.meta.immutable {
+        (
+            false,
+            Some(
+                "This document was signed by its author and cannot be changed by a conversation."
+                    .into(),
+            ),
+        )
+    } else {
+        (true, None)
+    };
+    let (model_ready, model_label, model_unavailable_reason) = if writable {
+        if let Some(host) = registry.companion_authoring() {
+            host.model_status(identity, document_id).await
+        } else {
+            (
+                false,
+                None,
+                Some("Authoring host is unavailable on the computer.".into()),
+            )
+        }
+    } else {
+        (false, None, None)
+    };
+
+    Ok(Response::Conversation {
+        document: doc_ref,
+        entries: slice,
+        total_entries,
+        next_offset,
+        sources,
+        reviews,
+        live,
+        writable,
+        read_only_reason,
+        model_ready,
+        model_label,
+        model_unavailable_reason,
+        document_modified: doc.meta.modified,
+        document_etag,
+    })
+}
+
+async fn read_conversation_status(
+    registry: &Arc<IdentityRegistry>,
+    identity: &str,
+    store: &DocumentStore,
+    peers: &PeerStore,
+    source: Source,
+    document_id: &str,
+) -> Result<Response> {
+    if matches!(source, Source::Local | Source::Publication)
+        && DocumentStore::check_id(document_id).is_err()
+    {
+        return Err(unavailable());
+    }
+    let retired = registry
+        .list_retired()
+        .into_iter()
+        .any(|p| p.fingerprint == identity)
+        || !registry.list().into_iter().any(|p| {
+            p.fingerprint == identity && p.state == crate::identities::ProfileState::Established
+        });
+    let doc_ref = DocumentRef {
+        identity: identity.into(),
+        source: source.clone(),
+        document_id: document_id.into(),
+    };
+    match source {
+        Source::Inbox => {
+            let item = peers
+                .list_inbox()
+                .map_err(|_| Error("Cannot list Inbox"))?
+                .into_iter()
+                .find(|item| item.name == document_id)
+                .ok_or_else(unavailable)?;
+            return Ok(Response::ConversationStatus {
+                document: doc_ref,
+                live: None,
+                total_entries: 1,
+                document_modified: item.received_at,
+                document_etag: None,
+                writable: false,
+                read_only_reason: Some(
+                    "Documents in your Inbox cannot be changed by a conversation.".into(),
+                ),
+                model_ready: false,
+                model_unavailable_reason: None,
+            });
+        }
+        Source::Publication => {
+            let meta = store.read_meta(document_id).map_err(|_| unavailable())?;
+            return Ok(Response::ConversationStatus {
+                document: doc_ref,
+                live: None,
+                total_entries: 1,
+                document_modified: meta.modified,
+                document_etag: None,
+                writable: false,
+                read_only_reason: Some(
+                    "Signed versions cannot be changed by a conversation.".into(),
+                ),
+                model_ready: false,
+                model_unavailable_reason: None,
+            });
+        }
+        Source::Local => {}
+    }
+    let meta = store.read_meta(document_id).map_err(|_| unavailable())?;
+    let document_etag = store.version_token(document_id).ok().map(|t| t.encode());
+    let total_entries = store.read_chat(document_id).map(|t| t.len()).unwrap_or(0);
+    let live = registry.live_conversations.snapshot(identity, document_id);
+    let (writable, read_only_reason) = if retired {
+        (
+            false,
+            Some("Retired identities cannot continue conversations.".into()),
+        )
+    } else if meta.immutable {
+        (
+            false,
+            Some(
+                "This document was signed by its author and cannot be changed by a conversation."
+                    .into(),
+            ),
+        )
+    } else {
+        (true, None)
+    };
+    let (model_ready, _label, model_unavailable_reason) = if writable {
+        if let Some(host) = registry.companion_authoring() {
+            host.model_status(identity, document_id).await
+        } else {
+            (
+                false,
+                None,
+                Some("Authoring host is unavailable on the computer.".into()),
+            )
+        }
+    } else {
+        (false, None, None)
+    };
+    Ok(Response::ConversationStatus {
+        document: doc_ref,
+        live,
+        total_entries,
+        document_modified: meta.modified,
+        document_etag,
+        writable,
+        read_only_reason,
+        model_ready,
+        model_unavailable_reason,
+    })
+}
+
+fn extract_document_mentions(
+    text: &str,
+    sources: &[ConversationSource],
+) -> Vec<ConversationMention> {
+    let mut out = Vec::new();
+    for src in sources {
+        if let Some(ref doc_id) = src.reference_document_id {
+            let title = src.reference_title.as_deref().unwrap_or(&src.label);
+            if !title.is_empty() && text.contains(&format!("@{title}")) {
+                out.push(ConversationMention {
+                    id: doc_id.clone(),
+                    title: title.to_string(),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn parse_usage_bucket(v: Option<&serde_json::Value>) -> Option<ConversationUsageBucket> {
+    let obj = v?.as_object()?;
+    Some(ConversationUsageBucket {
+        coverage: obj.get("coverage")?.as_str()?.to_string(),
+        known: obj.get("known").and_then(|x| x.as_u64()),
+    })
+}
+
+fn parse_usage_summary(value: &serde_json::Value) -> Option<ConversationUsageSummary> {
+    let obj = value.as_object()?;
+    let answer = obj.get("answer").and_then(|v| v.as_object());
+    let doc = obj.get("document").and_then(|v| v.as_object());
+    Some(ConversationUsageSummary {
+        tokens: obj.get("tokens").and_then(|v| v.as_u64()),
+        cached: obj.get("cached").and_then(|v| v.as_u64()),
+        reused: obj.get("reused").and_then(|v| v.as_u64()),
+        read_ms: obj.get("read_ms").and_then(|v| v.as_u64()),
+        write_ms: obj.get("write_ms").and_then(|v| v.as_u64()),
+        context_used: obj.get("context_used").and_then(|v| v.as_u64()),
+        context_window: obj.get("context_window").and_then(|v| v.as_u64()),
+        document_tokens: doc.and_then(|d| d.get("tokens")).and_then(|v| v.as_u64()),
+        document_coverage: doc
+            .and_then(|d| d.get("coverage"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        answer_input: parse_usage_bucket(answer.and_then(|a| a.get("input"))),
+        answer_thinking: parse_usage_bucket(answer.and_then(|a| a.get("thinking"))),
+        answer_cache: parse_usage_bucket(answer.and_then(|a| a.get("cache"))),
+        answer_output: parse_usage_bucket(answer.and_then(|a| a.get("output"))),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_entered_blocking(
+    registry: &IdentityRegistry,
+    identity: &str,
+    store: &DocumentStore,
+    peers: &PeerStore,
+    reader_entries: &crate::reader_entries::ReaderEntries,
+    source: Source,
+    document_id: &str,
+    received_ms: u64,
+    sent_ms: u64,
+    ops: &[EnteredStateOp],
+) -> Result<(Vec<EnteredOutcome>, bool, Option<String>)> {
+    let not_found = || {
+        ops.iter()
+            .map(|op| EnteredOutcome::refused(&op.id, "not-found"))
+            .collect::<Vec<_>>()
+    };
+    match source {
+        Source::Publication => Ok((
+            ops.iter()
+                .map(|op| EnteredOutcome::refused(&op.id, "not-writable"))
+                .collect(),
+            false,
+            None,
+        )),
+        Source::Local => {
+            let meta = match store.read_meta(document_id) {
+                Ok(meta) => meta,
+                Err(StoreError::NotFound) => return Ok((not_found(), false, None)),
+                Err(_) => return Err(Error("Cannot read document")),
+            };
+            if !meta.immutable {
+                let report = store
+                    .update_state_entered_with_hook(document_id, received_ms, sent_ms, ops, || {
+                        registry.bump_entry_token(identity, document_id);
+                    })
+                    .map_err(|_| Error("Cannot save document entries"))?;
+                Ok((report.outcomes, report.stored, report.body_html))
+            } else {
+                let doc = store
+                    .read(document_id)
+                    .map_err(|_| Error("Cannot read received document"))?;
+                let key = crate::reader_entries::entry_key_for_document(&doc);
+                let (outcomes, stored) = reader_entries
+                    .write_entered(&key, &doc.body_html, received_ms, sent_ms, ops)
+                    .map_err(|_| Error("Cannot save document entries"))?;
+                if stored {
+                    registry.bump_entry_token(identity, document_id);
+                }
+                Ok((outcomes, stored, None))
+            }
+        }
+        Source::Inbox => {
+            let exists = peers
+                .list_inbox()
+                .map_err(|_| Error("Cannot list Inbox"))?
+                .into_iter()
+                .any(|item| item.name == document_id);
+            if !exists {
+                return Ok((not_found(), false, None));
+            }
+            let bytes = peers
+                .read_inbox(document_id)
+                .map_err(|_| Error("Cannot read Inbox document"))?;
+            let html =
+                String::from_utf8(bytes).map_err(|_| Error("Inbox document is not UTF-8"))?;
+            let key = crate::reader_entries::entry_key_for_inbox(document_id, html.as_bytes());
+            let (outcomes, stored) = reader_entries
+                .write_entered(&key, &html, received_ms, sent_ms, ops)
+                .map_err(|_| Error("Cannot save document entries"))?;
+            if stored {
+                registry.bump_entry_token(identity, document_id);
+            }
+            Ok((outcomes, stored, None))
+        }
+    }
+}
+
+fn read_reader_state(
+    identity: &str,
+    store: &DocumentStore,
+    peers: &PeerStore,
+    reader_entries: &crate::reader_entries::ReaderEntries,
+    source: Source,
+    document_id: &str,
+) -> Result<Response> {
+    if matches!(source, Source::Local | Source::Publication)
+        && DocumentStore::check_id(document_id).is_err()
+    {
+        return Err(unavailable());
+    }
+    let state = match source {
+        Source::Local => {
+            let doc = store.read(document_id).map_err(|_| unavailable())?;
+            if doc.meta.immutable {
+                let key = crate::reader_entries::entry_key_for_document(&doc);
+                let view = reader_entries
+                    .view(&key, &doc.body_html)
+                    .map_err(|_| Error("Cannot read recipient entries"))?;
+                Some(view.state)
+            } else {
+                None
+            }
+        }
+        Source::Inbox => {
+            let exists = peers
+                .list_inbox()
+                .map_err(|_| Error("Cannot list Inbox"))?
+                .into_iter()
+                .any(|item| item.name == document_id);
+            if !exists {
+                return Err(unavailable());
+            }
+            let bytes = peers
+                .read_inbox(document_id)
+                .map_err(|_| Error("Cannot read Inbox document"))?;
+            let html =
+                String::from_utf8(bytes).map_err(|_| Error("Inbox document is not UTF-8"))?;
+            let key = crate::reader_entries::entry_key_for_inbox(document_id, html.as_bytes());
+            let view = reader_entries
+                .view(&key, &html)
+                .map_err(|_| Error("Cannot read recipient entries"))?;
+            Some(view.state)
+        }
+        Source::Publication => {
+            store.read_meta(document_id).map_err(|_| unavailable())?;
+            None
+        }
+    };
+    Ok(Response::ReaderState {
+        document: DocumentRef {
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+        },
+        state,
+    })
 }
 
 async fn companion_tree(
@@ -1140,5 +2349,807 @@ mod tests {
         }
         assert_eq!(registry.current().fingerprint, first.fingerprint);
         assert_eq!(first.store.standalone_html(&meta.id).unwrap(), expected);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ut_pap_1108_entry_write_variants_concurrency_and_entry_tokens() {
+        // CONFORMANCE: REQ-PAP-432 / UT-PAP-1108
+        // COUNTEREXAMPLE: a write falls back to the selected identity's store,
+        // alters bytes outside the state element, drops concurrent updates on a
+        // non-selected identity, or changes the entry token on a no-op write.
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(
+            IdentityRegistry::start(dir.path(), Transport::Disabled)
+                .await
+                .unwrap(),
+        );
+        let first = registry.current();
+        let second = registry.create("Second").await.unwrap();
+        let retired_id = registry.create("Retired").await.unwrap();
+
+        // Working & archived mutable documents in `second` (non-selected).
+        let (_, second_store, _) = registry
+            .companion_write_target(&second.fingerprint)
+            .unwrap()
+            .unwrap();
+        let working = second_store
+            .create("Working form", "plain", "body{color:navy}")
+            .unwrap();
+        second_store
+            .update(
+                &working.id,
+                None,
+                Some(
+                    r#"<script type="application/json" data-papyrus-state>{"keep":1,"drop":2}</script><p>Body text</p>"#,
+                ),
+                "body{color:navy}",
+                None,
+            )
+            .unwrap();
+        let archived = second_store
+            .create("Archived form", "plain", "body{color:navy}")
+            .unwrap();
+        second_store
+            .update(
+                &archived.id,
+                None,
+                Some(
+                    r#"<script type="application/json" data-papyrus-state>{"keep":1,"drop":2}</script><p>Archived body</p>"#,
+                ),
+                "body{color:navy}",
+                None,
+            )
+            .unwrap();
+        second_store.set_archived(&archived.id, true, None).unwrap();
+
+        // Published version in `first`.
+        let pub_meta = first
+            .store
+            .create("Published", "plain", "body{color:teal}")
+            .unwrap();
+        first
+            .store
+            .update(
+                &pub_meta.id,
+                None,
+                Some(r#"<script type="application/json" data-papyrus-state>{"a":1}</script><p>Signed</p>"#),
+                "body{color:teal}",
+                None,
+            )
+            .unwrap();
+        let working_html_for_pub = first.store.standalone_html(&pub_meta.id).unwrap();
+        let canonical = crate::share::canonical_html(&working_html_for_pub);
+        let ledger_entry = first
+            .ledger
+            .record(
+                &first.identity,
+                &pub_meta.id,
+                canonical.as_bytes(),
+                "2026-11-20T10:00:00Z".into(),
+            )
+            .unwrap();
+        let artifact = crate::ledger::proof::embed(&canonical, &ledger_entry).unwrap();
+        first
+            .store
+            .write_published(&pub_meta.id, ledger_entry.index, &artifact)
+            .unwrap();
+
+        // Received document with open `hours` and locked `vat`, in both `local` and `inbox` of `first`.
+        let open_body = r#"<script type="application/json" data-papyrus-state>{"hours":1,"vat":8.1}</script><td data-papyrus-open="hours">1</td><td data-papyrus-locked>8.1</td>"#;
+        let rx_src = second_store.create("Received doc", "plain", "").unwrap();
+        second_store
+            .update(&rx_src.id, None, Some(open_body), "", None)
+            .unwrap();
+        let rx_html = second_store.standalone_html(&rx_src.id).unwrap();
+        let rx_canon = crate::share::canonical_html(&rx_html);
+        let second_identity = Arc::new(
+            crate::ledger::identity::NodeIdentity::load_established(
+                &dir.path()
+                    .join("identities/profiles")
+                    .join(&second.fingerprint)
+                    .join("node.key"),
+            )
+            .unwrap(),
+        );
+        let rx_entry = crate::ledger::Ledger::for_identity(
+            dir.path()
+                .join("identities/profiles")
+                .join(&second.fingerprint)
+                .join("ledger.jsonl"),
+            second_identity.clone(),
+        )
+        .record(
+            &second_identity,
+            &rx_src.id,
+            rx_canon.as_bytes(),
+            "2026-11-20T10:00:00Z".into(),
+        )
+        .unwrap();
+        let rx_artifact = crate::ledger::proof::embed(&rx_canon, &rx_entry).unwrap();
+        let imported = first
+            .store
+            .import_received(rx_artifact.as_bytes(), "plain", "")
+            .unwrap();
+        let imported_before = first.store.standalone_html(&imported.id).unwrap();
+        let imported_pkg_bytes =
+            std::fs::read(first.store.package_dir(&imported.id).join("received.html")).unwrap();
+        crate::p2p::PeerStore::new(first.profile_dir.clone()).unwrap();
+        let inbox_name = format!("{}.html", rx_entry.content_hash);
+        let inbox_row = crate::p2p::ReceivedArtifact {
+            line: None,
+            name: inbox_name.clone(),
+            document_id: rx_src.id.clone(),
+            author: second.fingerprint.clone(),
+            index: rx_entry.index,
+            version: None,
+            title: String::new(),
+            timestamp: rx_entry.timestamp.clone(),
+            received_at: "2026-11-20T10:05:00Z".into(),
+            bytes: rx_artifact.len(),
+        };
+        std::fs::write(
+            first.profile_dir.join("inbox").join(&inbox_name),
+            &rx_artifact,
+        )
+        .unwrap();
+        std::fs::write(
+            first.profile_dir.join("inbox/index.json"),
+            serde_json::to_vec(&vec![inbox_row]).unwrap(),
+        )
+        .unwrap();
+
+        // Retire `retired_id`.
+        let backup = registry.backup(&retired_id.fingerprint).unwrap();
+        let digest = registry
+            .verify_backup(
+                &retired_id.fingerprint,
+                backup.export.backup.as_bytes(),
+                &backup.export.recovery_code,
+            )
+            .unwrap();
+        registry
+            .retire(
+                &retired_id.fingerprint,
+                "UNDERSTOOD",
+                crate::identities::RetireEvidence::VerifiedBackup { digest },
+            )
+            .await
+            .unwrap();
+
+        let library = DesktopLibrary(Arc::downgrade(&registry));
+        let op_set = |id: &str, path: &[&str], val: serde_json::Value, entered_ms: u64| {
+            papyrus_companion::WriteOperation {
+                id: id.into(),
+                op: papyrus_companion::StateOp::Set,
+                path: path.iter().map(|s| s.to_string()).collect(),
+                value: Some(val),
+                entered_ms,
+            }
+        };
+        let op_del = |id: &str, path: &[&str], entered_ms: u64| papyrus_companion::WriteOperation {
+            id: id.into(),
+            op: papyrus_companion::StateOp::Delete,
+            path: path.iter().map(|s| s.to_string()).collect(),
+            value: None,
+            entered_ms,
+        };
+
+        // Step (1): Working and archived mutable documents.
+        let now = crate::document_state::entered::now_ms();
+        for doc_id in [&working.id, &archived.id] {
+            let before_standalone = second_store.standalone_html(doc_id).unwrap();
+            let before_doc = second_store.read(doc_id).unwrap();
+            let Response::StateWritten { outcomes, .. } = library
+                .write(WriteRequest {
+                    identity: second.fingerprint.clone(),
+                    source: Source::Local,
+                    document_id: doc_id.clone(),
+                    sent_ms: now,
+                    operations: vec![
+                        op_set("s1", &["keep"], serde_json::json!(99), now - 50),
+                        op_del("d1", &["drop"], now - 20),
+                    ],
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected StateWritten");
+            };
+            assert_eq!(
+                outcomes,
+                vec![WriteOutcome::saved("s1"), WriteOutcome::saved("d1")]
+            );
+            let after_standalone = second_store.standalone_html(doc_id).unwrap();
+            let after_doc = second_store.read(doc_id).unwrap();
+            assert_eq!(
+                crate::tools::strip_state(&after_doc.body_html),
+                crate::tools::strip_state(&before_doc.body_html)
+            );
+            assert_eq!(
+                crate::tools::strip_state(&after_standalone),
+                crate::tools::strip_state(&before_standalone)
+            );
+            let state: serde_json::Value =
+                serde_json::from_str(&crate::tools::state_json(&after_doc.body_html).unwrap())
+                    .unwrap();
+            assert_eq!(state, serde_json::json!({"keep": 99}));
+            let history = second_store.history_envelope(doc_id).unwrap();
+            assert_eq!(
+                history.history.undo.as_ref().map(|u| u.kind),
+                Some(crate::store::HistoryKind::State)
+            );
+            let times =
+                crate::document_state::entered::load_file(&second_store.entry_times_dir(), doc_id);
+            assert!(times.paths.contains_key(r#"["keep"]"#));
+            assert!(times.paths.contains_key(r#"["drop"]"#));
+
+            // Step (6): Replay with same ids leaves bytes and history unchanged.
+            let before_replay_bytes = second_store.standalone_html(doc_id).unwrap();
+            let Response::StateWritten { outcomes, .. } = library
+                .write(WriteRequest {
+                    identity: second.fingerprint.clone(),
+                    source: Source::Local,
+                    document_id: doc_id.clone(),
+                    sent_ms: now + 10,
+                    operations: vec![
+                        op_set("s1", &["keep"], serde_json::json!(99), now - 50),
+                        op_del("d1", &["drop"], now - 20),
+                    ],
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected StateWritten");
+            };
+            assert_eq!(
+                outcomes,
+                vec![WriteOutcome::saved("s1"), WriteOutcome::saved("d1")]
+            );
+            assert_eq!(
+                second_store.standalone_html(doc_id).unwrap(),
+                before_replay_bytes
+            );
+        }
+
+        // Step (7): Selected identity unchanged; concurrent writes on non-selected doc both land.
+        assert_eq!(registry.current().fingerprint, first.fingerprint);
+        let (r1, r2) = tokio::join!(
+            library.write(WriteRequest {
+                identity: second.fingerprint.clone(),
+                source: Source::Local,
+                document_id: working.id.clone(),
+                sent_ms: now + 20,
+                operations: vec![op_set("c1", &["c1"], serde_json::json!(1), now + 20)],
+            }),
+            library.write(WriteRequest {
+                identity: second.fingerprint.clone(),
+                source: Source::Local,
+                document_id: working.id.clone(),
+                sent_ms: now + 20,
+                operations: vec![op_set("c2", &["c2"], serde_json::json!(2), now + 20)],
+            })
+        );
+        assert!(matches!(r1.unwrap(), Response::StateWritten { .. }));
+        assert!(matches!(r2.unwrap(), Response::StateWritten { .. }));
+        let merged_state: serde_json::Value = serde_json::from_str(
+            &crate::tools::state_json(&second_store.read(&working.id).unwrap().body_html).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(merged_state["c1"], 1);
+        assert_eq!(merged_state["c2"], 2);
+
+        // Step (2): Received document (local + inbox): open saved, locked refused, package byte-identical.
+        let rx_token_before = registry.entry_token(&first.fingerprint, &imported.id);
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: imported.id.clone(),
+                sent_ms: now + 30,
+                operations: vec![
+                    op_set("rx1", &["hours"], serde_json::json!(7), now + 30),
+                    op_set("rx2", &["vat"], serde_json::json!(0), now + 30),
+                ],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(
+            outcomes,
+            vec![
+                WriteOutcome::saved("rx1"),
+                WriteOutcome::refused("rx2", crate::reader_entries::LOCKED_REASON),
+            ]
+        );
+        assert_ne!(
+            registry.entry_token(&first.fingerprint, &imported.id),
+            rx_token_before
+        );
+        assert_eq!(
+            first.store.standalone_html(&imported.id).unwrap(),
+            imported_before
+        );
+        assert_eq!(
+            std::fs::read(first.store.package_dir(&imported.id).join("received.html")).unwrap(),
+            imported_pkg_bytes
+        );
+
+        // Inbox write on the same origin shares the entry key and succeeds for open slice.
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Inbox,
+                document_id: inbox_name.clone(),
+                sent_ms: now + 40,
+                operations: vec![
+                    op_set("ib1", &["hours"], serde_json::json!(9), now + 40),
+                    op_set("ib2", &["vat"], serde_json::json!(0), now + 40),
+                ],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(
+            outcomes,
+            vec![
+                WriteOutcome::saved("ib1"),
+                WriteOutcome::refused("ib2", crate::reader_entries::LOCKED_REASON),
+            ]
+        );
+
+        // Step (9): ReaderState returns applied entries for received doc & inbox, null for others.
+        let Response::ReaderState { state, .. } = library
+            .read(Request::ReaderState {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: imported.id.clone(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected ReaderState");
+        };
+        assert_eq!(state, Some(serde_json::json!({"hours": 9, "vat": 8.1})));
+        let Response::ReaderState { state, .. } = library
+            .read(Request::ReaderState {
+                identity: first.fingerprint.clone(),
+                source: Source::Inbox,
+                document_id: inbox_name.clone(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected ReaderState");
+        };
+        assert_eq!(state, Some(serde_json::json!({"hours": 9, "vat": 8.1})));
+        let Response::ReaderState { state, .. } = library
+            .read(Request::ReaderState {
+                identity: second.fingerprint.clone(),
+                source: Source::Local,
+                document_id: working.id.clone(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected ReaderState");
+        };
+        assert_eq!(state, None);
+
+        // Step (3): Published, retired, missing doc (including id in other identity), invalid id/identity.
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Publication,
+                document_id: pub_meta.id.clone(),
+                sent_ms: now,
+                operations: vec![op_set("p1", &["a"], serde_json::json!(2), now)],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(outcomes, vec![WriteOutcome::refused("p1", "not-writable")]);
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: retired_id.fingerprint.clone(),
+                source: Source::Local,
+                document_id: working.id.clone(),
+                sent_ms: now,
+                operations: vec![op_set("r1", &["a"], serde_json::json!(2), now)],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(outcomes, vec![WriteOutcome::refused("r1", "not-writable")]);
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: working.id.clone(), // exists in `second`, not `first`!
+                sent_ms: now,
+                operations: vec![op_set("m1", &["a"], serde_json::json!(2), now)],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(outcomes, vec![WriteOutcome::refused("m1", "not-found")]);
+        assert_eq!(
+            library
+                .write(WriteRequest {
+                    identity: first.fingerprint.clone(),
+                    source: Source::Local,
+                    document_id: "../bad".into(),
+                    sent_ms: now,
+                    operations: vec![op_set("x1", &["a"], serde_json::json!(1), now)],
+                })
+                .await
+                .unwrap(),
+            Response::Refused
+        );
+        assert_eq!(
+            library
+                .write(WriteRequest {
+                    identity: "00".repeat(32),
+                    source: Source::Local,
+                    document_id: working.id.clone(),
+                    sent_ms: now,
+                    operations: vec![op_set("x1", &["a"], serde_json::json!(1), now)],
+                })
+                .await
+                .unwrap(),
+            Response::Refused
+        );
+
+        // Step (4) & (5) & (10): Partial batch refusal ([valid, scalar-traversal, valid]) + size limit + token unchanged on zero-stored batch.
+        let editable = first.store.create("Editable", "plain", "").unwrap();
+        first
+            .store
+            .update(
+                &editable.id,
+                None,
+                Some(r#"<script type="application/json" data-papyrus-state>{"scalar":1}</script><p>x</p>"#),
+                "",
+                None,
+            )
+            .unwrap();
+        let tok0 = registry.entry_token(&first.fingerprint, &editable.id);
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                sent_ms: now + 50,
+                operations: vec![
+                    op_set("v1", &["good1"], serde_json::json!(1), now + 50),
+                    op_set("bad", &["scalar", "nested"], serde_json::json!(2), now + 50),
+                    op_set("v2", &["good2"], serde_json::json!(3), now + 50),
+                ],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(outcomes[0], WriteOutcome::saved("v1"));
+        assert!(matches!(
+            &outcomes[1],
+            WriteOutcome {
+                id,
+                outcome: papyrus_companion::OutcomeStatus::Refused,
+                reason: Some(r),
+            } if id == "bad" && r.contains("non-object")
+        ));
+        assert_eq!(outcomes[2], WriteOutcome::saved("v2"));
+        let tok1 = registry.entry_token(&first.fingerprint, &editable.id);
+        assert_ne!(tok1, tok0);
+
+        // Step (8): Editor route writes `good1`, then older phone entry is superseded, token unchanged; clear_state supersedes all.
+        let ver = first.store.version_token(&editable.id).unwrap();
+        first
+            .store
+            .update_state(
+                &editable.id,
+                &[StateOperation::Set {
+                    path: vec!["good1".into()],
+                    value: serde_json::json!("desktop"),
+                }],
+                &ver,
+                |_| Ok(String::new()),
+            )
+            .unwrap();
+        let now_after = crate::document_state::entered::now_ms();
+        let older = now_after.saturating_sub(10_000);
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                sent_ms: now_after,
+                operations: vec![op_set(
+                    "old1",
+                    &["good1"],
+                    serde_json::json!("phone"),
+                    older,
+                )],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(outcomes, vec![WriteOutcome::superseded("old1")]);
+        assert_eq!(registry.entry_token(&first.fingerprint, &editable.id), tok1);
+
+        let ver = first.store.version_token(&editable.id).unwrap();
+        first
+            .store
+            .clear_state(&editable.id, &ver, |_| Ok(String::new()))
+            .unwrap();
+        let now_clear = crate::document_state::entered::now_ms();
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                sent_ms: now_clear,
+                operations: vec![op_set(
+                    "old2",
+                    &["good2"],
+                    serde_json::json!("phone"),
+                    now_clear.saturating_sub(10_000),
+                )],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(outcomes, vec![WriteOutcome::superseded("old2")]);
+
+        // Step (5): Size limit refusal on second operation while first succeeds.
+        let big_str = "x".repeat(crate::store::MAX_DOCUMENT_BYTES);
+        let now2 = crate::document_state::entered::now_ms();
+        let Response::StateWritten { outcomes, .. } = library
+            .write(WriteRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                sent_ms: now2,
+                operations: vec![
+                    op_set("small", &["ok"], serde_json::json!(1), now2),
+                    op_set("huge", &["too_big"], serde_json::json!(big_str), now2),
+                ],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected StateWritten");
+        };
+        assert_eq!(outcomes[0], WriteOutcome::saved("small"));
+        assert!(matches!(
+            &outcomes[1],
+            WriteOutcome {
+                id,
+                outcome: papyrus_companion::OutcomeStatus::Refused,
+                reason: Some(r),
+            } if id == "huge" && r.contains("bytes")
+        ));
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1167_entry_token_bumped_before_document_lock_release() {
+        // CONFORMANCE: REQ-PAP-432 / UT-PAP-1167
+        // COUNTEREXAMPLE: update_state_entered releases the per-document lock before the entry token is bumped, so a concurrent update_state observing StaleDocument reads the pre-write entry token.
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(
+            IdentityRegistry::start(dir.path(), Transport::Disabled)
+                .await
+                .unwrap(),
+        );
+        let first = registry.current();
+        let doc = first.store.create("LockOrderDoc", "plain", "").unwrap();
+        first
+            .store
+            .update(
+                &doc.id,
+                None,
+                Some(r#"<script type="application/json" data-papyrus-state>{}</script><p>x</p>"#),
+                "",
+                None,
+            )
+            .unwrap();
+        let peers = PeerStore {
+            root: dir.path().join("peers"),
+            lock: Arc::new(Mutex::new(())),
+        };
+        let token_before = registry.entry_token(&first.fingerprint, &doc.id);
+        let now = crate::document_state::entered::now_ms();
+
+        // Invariant 1: update_state_entered_with_hook runs its hook while lock_doc is still held.
+        let mut hook_observed_held = false;
+        let lock = first.store.lock_doc(&doc.id);
+        let ops_hook = vec![EnteredStateOp {
+            id: "op-lock-1".to_string(),
+            state_op: StateOperation::Set {
+                path: vec!["fieldA".to_string()],
+                value: serde_json::json!("in-lock"),
+            },
+            entered_ms: now,
+        }];
+        let hook_report = first
+            .store
+            .update_state_entered_with_hook(&doc.id, now, now, &ops_hook, || {
+                hook_observed_held = lock.try_lock().is_err();
+                registry.bump_entry_token(&first.fingerprint, &doc.id);
+            })
+            .unwrap();
+        assert!(hook_report.stored);
+        assert!(
+            hook_observed_held,
+            "on_committed hook must run while the per-document lock is still held"
+        );
+        let token_after_hook = registry.entry_token(&first.fingerprint, &doc.id);
+        assert_ne!(token_after_hook, token_before);
+
+        // Invariant 2: write_entered_blocking returns with entry_token already bumped.
+        let ops_blocking = vec![EnteredStateOp {
+            id: "op-lock-2".to_string(),
+            state_op: StateOperation::Set {
+                path: vec!["fieldA".to_string()],
+                value: serde_json::json!("from-phone"),
+            },
+            entered_ms: now + 10,
+        }];
+        let (_, stored, _) = write_entered_blocking(
+            &registry,
+            &first.fingerprint,
+            &first.store,
+            &peers,
+            &first.reader_entries,
+            Source::Local,
+            &doc.id,
+            now + 10,
+            now + 10,
+            &ops_blocking,
+        )
+        .unwrap();
+        assert!(stored);
+        let token_after_blocking = registry.entry_token(&first.fingerprint, &doc.id);
+        assert_ne!(
+            token_after_blocking, token_after_hook,
+            "entry_token must already be bumped before write_entered_blocking returns"
+        );
+
+        // Invariant 3: a superseded batch neither invokes the hook nor changes entry_token.
+        let mut hook_called_on_superseded = false;
+        let superseded_ops = vec![EnteredStateOp {
+            id: "op-lock-stale".to_string(),
+            state_op: StateOperation::Set {
+                path: vec!["fieldA".to_string()],
+                value: serde_json::json!("stale"),
+            },
+            entered_ms: now.saturating_sub(1_000),
+        }];
+        let stale_report = first
+            .store
+            .update_state_entered_with_hook(&doc.id, now + 20, now + 20, &superseded_ops, || {
+                hook_called_on_superseded = true;
+                registry.bump_entry_token(&first.fingerprint, &doc.id);
+            })
+            .unwrap();
+        assert!(!stale_report.stored);
+        assert!(!hook_called_on_superseded);
+        assert_eq!(
+            registry.entry_token(&first.fingerprint, &doc.id),
+            token_after_blocking
+        );
+
+        let (_, stored_superseded, _) = write_entered_blocking(
+            &registry,
+            &first.fingerprint,
+            &first.store,
+            &peers,
+            &first.reader_entries,
+            Source::Local,
+            &doc.id,
+            now + 30,
+            now + 30,
+            &superseded_ops,
+        )
+        .unwrap();
+        assert!(!stored_superseded);
+        assert_eq!(
+            registry.entry_token(&first.fingerprint, &doc.id),
+            token_after_blocking
+        );
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1156_subscribe_document_catchup_and_coalesced_push() {
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1156
+        // COUNTEREXAMPLE: CompanionLibrary::subscribe_document misses stale known_sha256 catch-up or fails to push on DocumentChanged.
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(
+            IdentityRegistry::start(dir.path(), Transport::Disabled)
+                .await
+                .unwrap(),
+        );
+        let first = registry.current();
+        let editable = first.store.create("PushDoc", "plain", "").unwrap();
+        let v0 = first.store.version_token(&editable.id).unwrap();
+        first
+            .store
+            .update(&editable.id, None, Some("<p>Initial</p>"), "", Some(&v0))
+            .unwrap();
+        let library = DesktopLibrary(Arc::downgrade(&registry));
+
+        let standalone0 = first.store.standalone_html(&editable.id).unwrap();
+        let sha0 = doc_sha256_hex(standalone0.as_bytes());
+
+        // Matching known_sha256 sends no false catch-up, then pushes when updated.
+        let mut rx_match = library
+            .subscribe_document(SubscribeDocumentRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                known_sha256: Some(sha0.clone()),
+            })
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(80), rx_match.recv())
+                .await
+                .is_err(),
+            "matching known_sha256 must stay idle"
+        );
+
+        let v1 = first.store.version_token(&editable.id).unwrap();
+        first
+            .store
+            .update(&editable.id, None, Some("<p>Updated</p>"), "", Some(&v1))
+            .unwrap();
+        let standalone1 = first.store.standalone_html(&editable.id).unwrap();
+        let sha1 = doc_sha256_hex(standalone1.as_bytes());
+        registry.publish_document_event(
+            &first.fingerprint,
+            "local",
+            &editable.id,
+            DocumentEventKind::DocumentChanged,
+            Some(doc_sha256_hex(b"<p>Updated</p>")),
+            None,
+        );
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), rx_match.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.event, "document_changed");
+        assert_eq!(frame.sha256.as_deref(), Some(sha1.as_str()));
+
+        // Stale known_sha256 gets an immediate catch-up frame.
+        let mut rx_stale = library
+            .subscribe_document(SubscribeDocumentRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                known_sha256: Some(sha0),
+            })
+            .await
+            .unwrap();
+        let catchup = tokio::time::timeout(std::time::Duration::from_secs(2), rx_stale.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(catchup.event, "document_changed");
+        assert_eq!(catchup.sha256.as_deref(), Some(sha1.as_str()));
     }
 }

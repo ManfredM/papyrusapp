@@ -518,6 +518,7 @@ mod tests {
         for n in 0..10_000 {
             let meta = crate::store::DocumentMeta {
                 handovers: Vec::new(),
+                inherited_locks: Vec::new(),
                 id: format!("doc-{n:04}"),
                 node: "ab".repeat(32),
                 title: format!("Note {n}"),
@@ -553,6 +554,7 @@ mod tests {
             false,
             &sort_key(&crate::store::DocumentMeta {
                 handovers: Vec::new(),
+                inherited_locks: Vec::new(),
                 id: "doc-9999".into(),
                 node: "ab".repeat(32),
                 title: "Note 9999".into(),

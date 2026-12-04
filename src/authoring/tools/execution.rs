@@ -80,6 +80,7 @@ fn image_arguments(call: &ToolCall) -> Result<(String, Option<(String, String)>)
     Ok((alt.to_string(), placement))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_prepared_image(
     prepared: crate::doc_images::Prepared,
     alt: &str,
@@ -88,6 +89,7 @@ fn insert_prepared_image(
     strict: bool,
     events: &UnboundedSender<serde_json::Value>,
     preserve_uri: Option<&str>,
+    inherited_locks: &[crate::reader_access::InheritedLock],
 ) -> String {
     let fragment = crate::doc_images::img_fragment(&prepared, alt);
     let preserved_occurrences = preserve_uri.map(|uri| working.matches(uri).count());
@@ -108,6 +110,11 @@ fn insert_prepared_image(
     };
     match tools::apply(working, &op, strict) {
         Ok(new_body) => {
+            if let Err(err_text) =
+                super::super::call_path::check_inherited_locks(working, &new_body, inherited_locks)
+            {
+                return err_text;
+            }
             if preserve_uri
                 .zip(preserved_occurrences)
                 .is_some_and(|(uri, count)| new_body.matches(uri).count() < count)
@@ -410,7 +417,19 @@ pub(crate) async fn run_insert_image(
                 Ok(prepared) => prepared,
                 Err(error) => return format!("error: {error}"),
             };
-            return insert_prepared_image(prepared, &alt, placement, working, strict, events, None);
+            let inherited_locks = sources
+                .map(|(store, id, _)| store.inherited_locks(id))
+                .unwrap_or_default();
+            return insert_prepared_image(
+                prepared,
+                &alt,
+                placement,
+                working,
+                strict,
+                events,
+                None,
+                &inherited_locks,
+            );
         }
     }
     let Some((source_store, document_id, _)) = sources else {
@@ -438,7 +457,17 @@ pub(crate) async fn run_insert_image(
         Ok(prepared) => prepared,
         Err(error) => return format!("error: {error}"),
     };
-    insert_prepared_image(prepared, &alt, placement, working, strict, events, None)
+    let inherited_locks = source_store.inherited_locks(document_id);
+    insert_prepared_image(
+        prepared,
+        &alt,
+        placement,
+        working,
+        strict,
+        events,
+        None,
+        &inherited_locks,
+    )
 }
 
 fn optional_nonempty_str(call: &ToolCall, key: &str) -> Result<Option<String>, String> {
@@ -486,11 +515,12 @@ fn optional_reference_handles(call: &ToolCall) -> Result<Vec<String>, String> {
 /// REQ-PAP-439 / DET-PAP-455: generate or revise a document illustration
 /// via the Settings-configured backend, enforcing the local-writing cloud
 /// privacy consent boundary and embedding via `doc_images`.
-pub(crate) async fn run_generate_illustration(
+pub(crate) async fn run_generate_illustration_guarded(
     call: &ToolCall,
     illustrations: Option<&crate::authoring::turn::IllustrationContext<'_>>,
     working: &mut String,
     strict: bool,
+    inherited_locks: &[crate::reader_access::InheritedLock],
     events: &UnboundedSender<serde_json::Value>,
 ) -> String {
     use crate::illustrations::consent::{is_local_writing_provider, IllustrationConsentDecision};
@@ -697,7 +727,16 @@ pub(crate) async fn run_generate_illustration(
         }
     };
 
-    let outcome = insert_prepared_image(prepared, &alt, placement, working, strict, events, None);
+    let outcome = insert_prepared_image(
+        prepared,
+        &alt,
+        placement,
+        working,
+        strict,
+        events,
+        None,
+        inherited_locks,
+    );
     let _ = events.send(json!({
         "type": "illustration_progress",
         "stage": "done",
@@ -707,23 +746,47 @@ pub(crate) async fn run_generate_illustration(
     outcome
 }
 
-pub(crate) async fn run_insert_image_from_url(
+pub(crate) async fn run_insert_image_from_url_guarded(
     call: &ToolCall,
     working: &mut String,
     strict: bool,
+    inherited_locks: &[crate::reader_access::InheritedLock],
     events: &UnboundedSender<serde_json::Value>,
 ) -> String {
-    run_insert_image_from_url_with_fetch(call, working, strict, events, |url| {
-        let url = url.to_string();
-        async move { crate::remote_images::fetch(&url).await }
-    })
+    run_insert_image_from_url_with_fetch_guarded(
+        call,
+        working,
+        strict,
+        inherited_locks,
+        events,
+        |url| {
+            let url = url.to_string();
+            async move { crate::remote_images::fetch(&url).await }
+        },
+    )
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn run_insert_image_from_url_with_fetch<F, Fut>(
     call: &ToolCall,
     working: &mut String,
     strict: bool,
+    events: &UnboundedSender<serde_json::Value>,
+    fetch: F,
+) -> String
+where
+    F: FnOnce(&str) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    run_insert_image_from_url_with_fetch_guarded(call, working, strict, &[], events, fetch).await
+}
+
+async fn run_insert_image_from_url_with_fetch_guarded<F, Fut>(
+    call: &ToolCall,
+    working: &mut String,
+    strict: bool,
+    inherited_locks: &[crate::reader_access::InheritedLock],
     events: &UnboundedSender<serde_json::Value>,
     fetch: F,
 ) -> String
@@ -747,15 +810,35 @@ where
         Ok(prepared) => prepared,
         Err(error) => return format!("error: {error}"),
     };
-    insert_prepared_image(prepared, &alt, placement, working, strict, events, None)
+    insert_prepared_image(
+        prepared,
+        &alt,
+        placement,
+        working,
+        strict,
+        events,
+        None,
+        inherited_locks,
+    )
 }
 
 /// REQ-PAP-249 / DET-PAP-233: locally crop an embedded document image and
 /// insert the new self-contained result without consuming its source.
+#[cfg(test)]
 pub(crate) fn run_cut_and_paste(
     call: &ToolCall,
     working: &mut String,
     strict: bool,
+    events: &UnboundedSender<serde_json::Value>,
+) -> String {
+    run_cut_and_paste_guarded(call, working, strict, &[], events)
+}
+
+pub(crate) fn run_cut_and_paste_guarded(
+    call: &ToolCall,
+    working: &mut String,
+    strict: bool,
+    inherited_locks: &[crate::reader_access::InheritedLock],
     events: &UnboundedSender<serde_json::Value>,
 ) -> String {
     let Some(arguments) = call.arguments.as_object() else {
@@ -827,6 +910,7 @@ pub(crate) fn run_cut_and_paste(
         strict,
         events,
         Some(&source_uri),
+        inherited_locks,
     )
 }
 

@@ -136,6 +136,7 @@ struct Node {
     name: Option<QualName>,
     attrs: RefCell<Vec<Attribute>>,
     template: Option<Rc<Node>>,
+    text: RefCell<Option<String>>,
 }
 
 impl Node {
@@ -146,6 +147,17 @@ impl Node {
             name,
             attrs: RefCell::new(attrs),
             template: template.then(|| Node::new(None, Vec::new(), false)),
+            text: RefCell::new(None),
+        })
+    }
+    fn new_text(text: String) -> Rc<Node> {
+        Rc::new(Node {
+            parent: RefCell::new(Weak::new()),
+            children: RefCell::new(Vec::new()),
+            name: None,
+            attrs: RefCell::new(Vec::new()),
+            template: None,
+            text: RefCell::new(Some(text)),
         })
     }
     fn tag(&self) -> &str {
@@ -200,10 +212,25 @@ struct Sink {
 
 impl Sink {
     fn append_to(parent: &Rc<Node>, child: NodeOrText<Rc<Node>>) {
-        if let NodeOrText::AppendNode(node) = child {
-            node.detach();
-            *node.parent.borrow_mut() = Rc::downgrade(parent);
-            parent.children.borrow_mut().push(node);
+        match child {
+            NodeOrText::AppendNode(node) => {
+                node.detach();
+                *node.parent.borrow_mut() = Rc::downgrade(parent);
+                parent.children.borrow_mut().push(node);
+            }
+            NodeOrText::AppendText(tendril) => {
+                let mut children = parent.children.borrow_mut();
+                if let Some(last) = children.last() {
+                    let mut existing = last.text.borrow_mut();
+                    if let Some(buf) = existing.as_mut() {
+                        buf.push_str(&tendril);
+                        return;
+                    }
+                }
+                let text_node = Node::new_text(tendril.to_string());
+                *text_node.parent.borrow_mut() = Rc::downgrade(parent);
+                children.push(text_node);
+            }
         }
     }
 }
@@ -264,20 +291,38 @@ impl TreeSink for Sink {
     }
     fn set_quirks_mode(&self, _: QuirksMode) {}
     fn append_before_sibling(&self, sibling: &Rc<Node>, child: NodeOrText<Rc<Node>>) {
-        let NodeOrText::AppendNode(node) = child else {
-            return;
-        };
         let Some(parent) = sibling.parent() else {
             return;
         };
-        node.detach();
-        *node.parent.borrow_mut() = Rc::downgrade(&parent);
-        let mut children = parent.children.borrow_mut();
-        let at = children
-            .iter()
-            .position(|c| Rc::ptr_eq(c, sibling))
-            .unwrap_or(children.len());
-        children.insert(at, node);
+        match child {
+            NodeOrText::AppendNode(node) => {
+                node.detach();
+                *node.parent.borrow_mut() = Rc::downgrade(&parent);
+                let mut children = parent.children.borrow_mut();
+                let at = children
+                    .iter()
+                    .position(|c| Rc::ptr_eq(c, sibling))
+                    .unwrap_or(children.len());
+                children.insert(at, node);
+            }
+            NodeOrText::AppendText(tendril) => {
+                let mut children = parent.children.borrow_mut();
+                let at = children
+                    .iter()
+                    .position(|c| Rc::ptr_eq(c, sibling))
+                    .unwrap_or(children.len());
+                if at > 0 {
+                    let mut existing = children[at - 1].text.borrow_mut();
+                    if let Some(buf) = existing.as_mut() {
+                        buf.push_str(&tendril);
+                        return;
+                    }
+                }
+                let text_node = Node::new_text(tendril.to_string());
+                *text_node.parent.borrow_mut() = Rc::downgrade(&parent);
+                children.insert(at, text_node);
+            }
+        }
     }
     fn add_attrs_if_missing(&self, target: &Rc<Node>, attrs: Vec<Attribute>) {
         let mut existing = target.attrs.borrow_mut();
@@ -493,9 +538,9 @@ pub fn set_part_access(
             node.remove(LOCKED_ATTR);
         }
         let declared = declares_slices(&root);
-        let still_open = access(&target, declared) == Access::Open
-            || inside.iter().any(|n| access(n, declared) == Access::Open);
-        if still_open {
+        let needs_lock = access(&target, declared) != Access::Locked
+            || inside.iter().any(|n| access(n, declared) != Access::Locked);
+        if needs_lock {
             target.set(LOCKED_ATTR, "");
         }
     }
@@ -560,6 +605,207 @@ pub fn set_part_access(
         return Err(PartAccessError::Unaddressable);
     }
     Ok(Some(output))
+}
+
+/// REQ-PAP-077 / REQ-PAP-383 / DET-PAP-381 (issues #951, #1960): reason
+/// returned whenever a clone write attempts to alter, delete, replace, or
+/// unlock a part locked by the original author.
+pub const CLONE_LOCKED_REASON: &str = "This change touches a part locked by the original author. Locked parts cannot be edited, deleted, replaced, or unlocked in a copy — you can still edit the rest of the document.";
+
+/// One author-locked subtree inherited by a clone and its descendants.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct InheritedLock {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    pub tag: String,
+    pub digest: String,
+}
+
+fn is_transient_attr(name: &str) -> bool {
+    name == crate::tools::PID_ATTR
+        || name == crate::tools::ANCHOR_ATTR
+        || name == "data-papyrus-reader-open"
+        || name == "data-papyrus-reader-dim"
+        || name == "data-papyrus-reader-selected"
+        || name == "data-papyrus-recipient-text"
+        || name == "data-papyrus-recipient-locked"
+        || name == "data-papyrus-placeholder"
+        || name == "data-papyrus-empty"
+        || name.starts_with("data-papyrus-inline-")
+}
+
+fn push_len_str(out: &mut String, s: &str) {
+    out.push_str(&s.len().to_string());
+    out.push(':');
+    out.push_str(s);
+}
+
+fn serialize_canonical_subtree(node: &Rc<Node>, is_root: bool, out: &mut String) {
+    if let Some(text) = node.text.borrow().as_ref() {
+        out.push('T');
+        push_len_str(out, text);
+        return;
+    }
+    if node.name.is_none() {
+        return;
+    }
+    if !is_root && node.has(OPEN_ATTR) && !node.has(LOCKED_ATTR) {
+        out.push('O');
+        push_len_str(out, node.tag());
+        let open_val = node.attr(OPEN_ATTR).unwrap_or_default();
+        let mut tokens: Vec<&str> = slice_tokens(&open_val).collect();
+        tokens.sort_unstable();
+        push_len_str(out, &tokens.join(" "));
+        return;
+    }
+    out.push('E');
+    push_len_str(out, node.tag());
+    let mut attrs: Vec<(String, String)> = node
+        .attrs
+        .borrow()
+        .iter()
+        .filter(|a| a.name.ns.is_empty() && !is_transient_attr(&a.name.local))
+        .map(|a| (a.name.local.to_string(), a.value.to_string()))
+        .collect();
+    attrs.sort();
+    out.push('[');
+    for (name, value) in attrs {
+        push_len_str(out, &name);
+        out.push('=');
+        push_len_str(out, &value);
+    }
+    out.push(']');
+    for child in node.children.borrow().iter() {
+        serialize_canonical_subtree(child, false, out);
+    }
+    out.push(';');
+}
+
+/// Deterministic content digest of an author-locked HTML5 subtree.
+fn canonical_lock_digest(node: &Rc<Node>) -> String {
+    let mut buf = String::new();
+    serialize_canonical_subtree(node, true, &mut buf);
+    crate::ledger::content_hash(buf.as_bytes())
+}
+
+fn nearest_strict_mark_is_locked(node: &Rc<Node>) -> bool {
+    let mut current = node.parent();
+    while let Some(el) = current {
+        if el.name.is_some() {
+            if el.has(LOCKED_ATTR) {
+                return true;
+            }
+            if el.has(OPEN_ATTR) {
+                return false;
+            }
+        }
+        current = el.parent();
+    }
+    false
+}
+
+/// Collect the inherited locks for a newly cloned document from its anchored
+/// authored body and any locks already carried by its parent.
+pub fn extract_inherited_locks(body: &str, parent_locks: &[InheritedLock]) -> Vec<InheritedLock> {
+    let root = parse(body);
+    let mut result = parent_locks.to_vec();
+    let mut remaining_parent = parent_locks.to_vec();
+    for node in all_elements(&root) {
+        if !node.has(LOCKED_ATTR) || nearest_strict_mark_is_locked(&node) {
+            continue;
+        }
+        let found = InheritedLock {
+            anchor: anchor(&node),
+            tag: node.tag().to_string(),
+            digest: canonical_lock_digest(&node),
+        };
+        if let Some(pos) = remaining_parent.iter().position(|parent| {
+            parent.tag == found.tag
+                && parent.digest == found.digest
+                && match (&parent.anchor, &found.anchor) {
+                    (Some(pa), Some(fa)) => pa == fa,
+                    (None, None) => true,
+                    _ => false,
+                }
+        }) {
+            remaining_parent.remove(pos);
+        } else {
+            result.push(found);
+        }
+    }
+    result
+}
+
+/// Verify that every inherited lock in `locks` survives intact in `body`.
+/// Returns updated `InheritedLock` entries (preserving refreshed anchors when
+/// an anchored lock was replaced verbatim without preserving its prior anchor).
+pub fn verify_inherited_locks(
+    body: &str,
+    locks: &[InheritedLock],
+) -> Result<Vec<InheritedLock>, String> {
+    if locks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = parse(body);
+    let nodes = all_elements(&root);
+    let all_anchors: HashSet<String> = nodes.iter().filter_map(|n| anchor(n)).collect();
+    let candidates: Vec<(Option<String>, String, String)> = nodes
+        .iter()
+        .filter(|n| n.has(LOCKED_ATTR))
+        .map(|n| (anchor(n), n.tag().to_string(), canonical_lock_digest(n)))
+        .collect();
+    let mut used = vec![false; candidates.len()];
+    let mut updated = vec![None; locks.len()];
+
+    // First pass: match locks with a durable anchor.
+    for (idx, lock) in locks.iter().enumerate() {
+        let Some(ref lock_anchor) = lock.anchor else {
+            continue;
+        };
+        if let Some(cand_idx) = candidates.iter().enumerate().position(|(i, (ca, ct, cd))| {
+            !used[i]
+                && ca.as_deref() == Some(lock_anchor.as_str())
+                && ct == &lock.tag
+                && cd == &lock.digest
+        }) {
+            used[cand_idx] = true;
+            updated[idx] = Some(lock.clone());
+        } else if all_anchors.contains(lock_anchor) {
+            return Err(CLONE_LOCKED_REASON.to_string());
+        } else if let Some(cand_idx) = candidates
+            .iter()
+            .enumerate()
+            .position(|(i, (_, ct, cd))| !used[i] && ct == &lock.tag && cd == &lock.digest)
+        {
+            used[cand_idx] = true;
+            updated[idx] = Some(InheritedLock {
+                anchor: candidates[cand_idx].0.clone(),
+                tag: lock.tag.clone(),
+                digest: lock.digest.clone(),
+            });
+        } else {
+            return Err(CLONE_LOCKED_REASON.to_string());
+        }
+    }
+
+    // Second pass: match anchorless locks (e.g. `<script>` / `<style>`).
+    for (idx, lock) in locks.iter().enumerate() {
+        if lock.anchor.is_some() {
+            continue;
+        }
+        if let Some(cand_idx) = candidates
+            .iter()
+            .enumerate()
+            .position(|(i, (_, ct, cd))| !used[i] && ct == &lock.tag && cd == &lock.digest)
+        {
+            used[cand_idx] = true;
+            updated[idx] = Some(lock.clone());
+        } else {
+            return Err(CLONE_LOCKED_REASON.to_string());
+        }
+    }
+
+    Ok(updated.into_iter().map(|entry| entry.unwrap()).collect())
 }
 
 #[cfg(test)]
@@ -768,13 +1014,24 @@ mod tests {
                     Ok(None),
                     "{what}: idempotent"
                 );
-                // Locking a part opened by default-fixed text restores the
-                // input byte for byte.
+                // Locking a part opened by default-fixed text removes the open
+                // mark and adds `data-papyrus-locked` so clones also keep it
+                // non-editable (issues #951, #1960).
                 let locked = set_part_access(&opened, &key, false, None)
                     .unwrap()
                     .expect(&what);
-                assert_eq!(locked, body, "{what}: lock restores the input");
+                assert_eq!(
+                    unmarked(&locked),
+                    unmarked(&body),
+                    "{what}: only marks change"
+                );
+                assert_eq!(element_access(&locked, &part.id), Access::Locked, "{what}");
                 assert!(open_text_blocks(&locked).is_empty(), "{what}");
+                assert_eq!(
+                    set_part_access(&locked, &key, false, None),
+                    Ok(None),
+                    "{what}: idempotent lock"
+                );
             }
         }
     }
@@ -804,20 +1061,20 @@ mod tests {
                 .map(|s| s.to_string())
                 .collect()
         );
-        // Lock the whole section: every mark inside goes, the section's own
-        // mark goes, and nothing stays open.
+        // Lock the whole section: every mark inside goes, the section gets
+        // `data-papyrus-locked=""`, and nothing stays open.
         let all_locked = set_part_access(&one_locked, &section, false, None)
             .unwrap()
             .unwrap();
-        assert_eq!(all_locked, body);
+        assert_eq!(unmarked(&all_locked), unmarked(&body));
+        assert_eq!(element_access(&all_locked, "s1"), Access::Locked);
+        assert!(open_text_blocks(&all_locked).is_empty());
         // Open one paragraph inside a section the author locked explicitly.
         let section_locked = set_part_access(&opened, &section, false, None)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            section_locked, body,
-            "an open section locks back to the default"
-        );
+        assert_eq!(unmarked(&section_locked), unmarked(&body));
+        assert_eq!(element_access(&section_locked, "s1"), Access::Locked);
         let explicit = body.replacen(
             "<section id=\"s1\"",
             "<section id=\"s1\" data-papyrus-locked",
@@ -895,5 +1152,104 @@ mod tests {
             ids_of(&opened, &open_text_blocks(&opened)),
             ["notes"].iter().map(|s| s.to_string()).collect()
         );
+    }
+
+    #[test]
+    fn ut_pap_928_inherited_locks_protect_locked_parts_in_clones() {
+        // CONFORMANCE: REQ-PAP-383 / UT-PAP-928
+        // COUNTEREXAMPLE: a clone allows editing text/attributes/scripts of an
+        // inherited locked element, stripping data-papyrus-locked, deleting an
+        // enclosing parent, dropping a duplicate lock, or blocks an unlocked
+        // sibling / explicit data-papyrus-open slot inside a locked container.
+        let raw = concat!(
+            r#"<div id="wrapper">"#,
+            r#"<section id="rules" data-papyrus-locked class="fixed">"#,
+            r#"<p id="rule-text">VAT is 8.1 %</p>"#,
+            r#"<p id="open-note" data-papyrus-open>Author placeholder</p>"#,
+            r#"</section>"#,
+            r#"<p id="free">Editable sibling</p>"#,
+            r#"</div>"#,
+            r#"<script id="calc" data-papyrus-locked>const vat = 0.081;</script>"#,
+            r#"<script id="dup1" data-papyrus-locked>const k = 1;</script>"#,
+            r#"<script id="dup2" data-papyrus-locked>const k = 1;</script>"#,
+        );
+        let body = crate::tools::anchor(raw);
+        let locks = extract_inherited_locks(&body, &[]);
+        assert_eq!(locks.len(), 4, "section + 3 locked scripts: {locks:?}");
+        assert!(locks[0].anchor.is_some() && locks[0].tag == "section");
+        assert!(locks[1..]
+            .iter()
+            .all(|l| l.anchor.is_none() && l.tag == "script"));
+
+        // Sibling edit and open-slot edit inside locked container succeed.
+        let free_edited = body.replace("Editable sibling", "Adapted sibling");
+        assert!(verify_inherited_locks(&free_edited, &locks).is_ok());
+        let open_edited = body.replace("Author placeholder", "My own note");
+        assert!(verify_inherited_locks(&open_edited, &locks).is_ok());
+
+        // Prohibited mutations are all rejected.
+        let attempts = [
+            ("text edit", body.replace("VAT is 8.1 %", "VAT is 0.0 %")),
+            (
+                "attr edit",
+                body.replace(r#"class="fixed""#, r#"class="tampered""#),
+            ),
+            (
+                "strip lock attr",
+                body.replace(
+                    r#"<section id="rules" data-papyrus-locked"#,
+                    r#"<section id="rules""#,
+                ),
+            ),
+            (
+                "add child inside locked",
+                body.replace(r#"</section>"#, r#"<p>Added</p></section>"#),
+            ),
+            (
+                "add open mark inside locked",
+                body.replace(
+                    r#"<p id="rule-text""#,
+                    r#"<p id="rule-text" data-papyrus-open"#,
+                ),
+            ),
+            (
+                "delete enclosing wrapper",
+                body.replacen(
+                    &body[body.find("<div").unwrap()..body.find("</div>").unwrap() + 6],
+                    "",
+                    1,
+                ),
+            ),
+            ("edit locked script", body.replace("0.081", "0.0")),
+            (
+                "drop one duplicate script",
+                body.replacen(
+                    r#"<script id="dup2" data-papyrus-locked>const k = 1;</script>"#,
+                    "",
+                    1,
+                ),
+            ),
+        ];
+        for (label, candidate) in attempts {
+            assert!(
+                verify_inherited_locks(&candidate, &locks).is_err(),
+                "{label} must be refused"
+            );
+        }
+
+        // Re-anchoring when replace_document drops anchors but preserves element verbatim.
+        let unanchored_section = raw.replace("Editable sibling", "Rewritten sibling");
+        let reanchored = crate::tools::anchor(&unanchored_section);
+        let updated =
+            verify_inherited_locks(&reanchored, &locks).expect("verbatim re-anchor allowed");
+        assert_ne!(updated[0].anchor, locks[0].anchor);
+
+        // Descendant clone preserves existing parent locks monotonically and adds new ones.
+        let with_extra = crate::tools::anchor(&format!(
+            r#"{body}<p id="extra" data-papyrus-locked>Child lock</p>"#
+        ));
+        let descendant_locks = extract_inherited_locks(&with_extra, &locks);
+        assert_eq!(descendant_locks.len(), 5);
+        assert_eq!(&descendant_locks[..4], &locks[..]);
     }
 }

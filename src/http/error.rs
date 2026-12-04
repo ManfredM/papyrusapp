@@ -145,6 +145,9 @@ impl IntoResponse for ApiError {
                 "immutable_document",
                 format!("document '{id}' is immutable — clone it before editing"),
             ),
+            ApiError::Store(StoreError::LockedContent(reason)) => {
+                (StatusCode::CONFLICT, "locked_content", reason)
+            }
             ApiError::Store(StoreError::HistoryUnavailable(direction)) => (
                 StatusCode::CONFLICT,
                 if direction == "undo" {

@@ -5743,7 +5743,7 @@ dependencies = [
 
 [[package]]
 name = "papyrus"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "anyhow",
@@ -5772,10 +5772,12 @@ dependencies = [
  "monty-alloc",
  "monty-types",
  "papyrus-companion",
+ "papyrus-core",
  "papyrus-proof",
  "qrcode",
  "regex",
  "reqwest 0.13.5",
+ "ring",
  "rmcp",
  "rubato",
  "security-framework",
@@ -5808,6 +5810,24 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+ "url",
+]
+
+[[package]]
+name = "papyrus-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm 0.11.1",
+ "async-trait",
+ "base64 0.23.1",
+ "bm25",
+ "ed25519-dalek",
+ "hkdf",
+ "hmac",
+ "papyrus-proof",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -6068,9 +6088,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs8"

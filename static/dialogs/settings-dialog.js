@@ -179,27 +179,205 @@
     let pageLead = null;
     let pageFeedback = null;
     let pageBack = null;
-    if (page === 'connectivity') {
+    if (page === 'connectivity' && model.capabilities && model.capabilities.web_host) {
+      const webVault = model.vault || {};
+      const linked = Boolean(webVault.linked);
+      const temporary = Boolean(webVault.temporary);
+      const busy = Boolean(model.busy || webVault.busy);
+      const devices = Array.isArray(webVault.devices) ? webVault.devices : [];
+      const whenShort = (ms) => ms ? new Date(ms).toLocaleString(model.locale || undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      if (webVault.error && webVault.error.message) pageFeedback = { text: webVault.error.message, kind: 'error' };
+      if (!linked) {
+        pageLead = 'Connect or create a Vault to sync your library and connect other devices like PapyrusMobile.';
+        detail = [
+          ui.notice({
+            id: 'settings-connectivity-vault-required',
+            title: 'Connect to a Vault first',
+            detail: 'Your browser is currently in local-only mode. Connect to a Vault in Settings → Vault before pairing PapyrusMobile or another browser.',
+            status: { text: temporary ? 'Temporary session' : 'Local only', variant: temporary ? 'caution' : 'outline' },
+            actions: [
+              ui.Signal.button({
+                document: ui.document,
+                text: 'Open Vault settings',
+                variant: 'primary',
+                attributes: { id: 'settings-connectivity-open-vault', 'data-dialog-action': 'navigate', 'data-settings-page': 'vault' },
+              }),
+            ],
+          }),
+        ];
+      } else if (temporary) {
+        pageLead = 'Approve another device — such as PapyrusMobile, another browser, or Papyrus Desktop — to join your encrypted Vault.';
+        detail = [
+          ui.notice({
+            id: 'settings-connectivity-temporary-guard',
+            title: 'Temporary sessions cannot manage devices',
+            detail: 'This temporary memory-only browser session can sync with your Vault while open, but only remembered browsers or Desktop can approve new devices or revoke access.',
+            status: { text: 'Temporary', variant: 'caution' },
+            actions: [
+              ui.Signal.button({
+                document: ui.document,
+                text: 'Open Vault settings',
+                variant: 'secondary',
+                attributes: { id: 'settings-connectivity-open-vault', 'data-dialog-action': 'navigate', 'data-settings-page': 'vault' },
+              }),
+            ],
+          }),
+        ];
+      } else {
+        pageLead = 'Approve another device — such as PapyrusMobile, another browser, or Papyrus Desktop — to join your encrypted Vault.';
+        const approveField = ui.Signal.field({
+          document: ui.document,
+          label: 'Pairing code',
+          value: webVault.approveInput || '',
+          placeholder: 'ABCD-EFGH',
+          disabled: busy,
+          attributes: { id: 'settings-vault-approve-input', autocomplete: 'off', spellcheck: 'false', 'data-dialog-action': 'vault-web-approve-input' },
+        });
+        const approveStatusNode = webVault.approve_status
+          ? ui.Signal.node('p', { document: ui.document, text: webVault.approve_status, attributes: { id: 'settings-vault-approve-status', role: 'status' } })
+          : null;
+        const approveTrailing = [
+          webVault.qr_scan_supported ? ui.action('vault-web-scan-qr', 'Scan QR code', 'secondary', busy, { id: 'settings-vault-scan-qr' }) : null,
+          ui.action('vault-web-approve-code', 'Approve device', 'primary', busy, { id: 'settings-vault-approve-btn' }),
+        ].filter(Boolean);
+        const pairOtherGroup = group('Connect another device', null, rows([{
+          id: 'settings-vault-approve-row',
+          title: 'Approve with pairing code',
+          detail: 'Open Settings → Vault on another browser or device, generate an 8-character pairing code, and enter it here.',
+          setting: true,
+          composite: true,
+          content: [approveField, approveStatusNode].filter(Boolean),
+          trailing: approveTrailing,
+        }]));
+        const devicesGroup = group('Connected devices', null, rows(devices.map((device) => ({
+          id: 'settings-vault-device-' + device.id,
+          title: device.label || 'Connected device',
+          detail: device.created_ms ? 'Connected ' + whenShort(device.created_ms) : undefined,
+          setting: true,
+          composite: true,
+          status: device.current ? { text: 'This browser', variant: 'success' } : { text: 'Active', variant: 'outline' },
+          trailing: device.current ? [] : [
+            ui.action('vault-web-revoke-device', 'Revoke', 'danger-secondary', busy, {
+              id: 'settings-vault-revoke-' + device.id,
+              'data-device-id': device.id,
+            }),
+          ],
+        })), { title: 'No other connected devices yet', supporting: 'Devices paired to this Vault appear here and sync automatically.' }));
+        detail = [pairOtherGroup, devicesGroup];
+      }
+    } else if (page === 'connectivity') {
       const pairing = model.pairing;
       const qr = pairing ? ui.Signal.node('img', { document: ui.document, attributes: {
         src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(pairing.svg),
         alt: text('qrAlt', 'Scan this QR code with PapyrusMobile'), width: '280', height: '280',
         style: 'max-width:100%;height:auto', 'data-companion-qr': '',
       } }) : null;
-      pageLead = text('pairHelp', 'Open PapyrusMobile and scan the code shown here. Pairing grants read access to all identities and documents on this computer.');
+      pageLead = text('pairHelp', 'Open PapyrusMobile and scan this code. A paired phone can read your library, save what you enter in documents, and read and continue their conversations.');
       const pairingGroup = group(text('pairTitle', 'Connect an iPhone'), null,
-        pairing ? [qr, ui.facts([[text('expires', 'Expires'), model.expiresLabel || String(pairing.expires_at)]], { density: 'compact' })] : null,
+        pairing ? [qr, ui.facts([
+          [text('access', 'Access'), model.pairAccessLabel || text('pairAccess', 'A paired phone can read your library, save what you enter in documents, and read and continue their conversations.')],
+          [text('expires', 'Expires'), model.expiresLabel || String(pairing.expires_at)],
+        ], { density: 'compact' })] : null,
         [pairing ? ui.action('cancel-pairing', text('cancelPairing', 'Cancel pairing'), 'secondary', model.busy) : ui.action('pair', text('showQr', 'Show pairing QR code'), 'primary', model.busy)]);
       const devices = group(text('devices', 'Paired iPhones'), null, rows((model.devices || []).map(device => ({
         id: device.fingerprint, title: device.name, setting: true,
         content: ui.facts([
+          [text('access', 'Access'), device.accessLabel || text('deviceAccess', 'Reads your library, saves entries, and continues conversations')],
           [text('fingerprint', 'Device fingerprint'), ui.Signal.fingerprint({ document: ui.document, value: device.fingerprint, label: text('fingerprint', 'Device fingerprint'), tooltip: device.fingerprint })],
           [text('pairedAt', 'Paired'), device.pairedLabel || String(device.paired_at)],
           [text('lastUsed', 'Last used'), device.lastUsedLabel || String(device.last_used)],
         ], { density: 'compact' }),
         trailing: ui.action('disconnect', text('disconnect', 'Disconnect'), 'danger-secondary', model.busy, { id: 'settings-disconnect-' + device.fingerprint, 'data-device-fingerprint': device.fingerprint }),
       })), { title: text('noDevices', 'No paired iPhones'), supporting: text('noDevicesHelp', 'Only a fresh QR scan can authorize a new device.') }));
-      detail = [pairingGroup, devices, group(text('trustTitle', 'Your computer remains in control'), text('trustHelp', 'Each iPhone has its own device identity. Disconnect immediately revokes its access without affecting other phones. iroh encrypts the connection; direct local connections work without internet. Public iroh relay services may assist connectivity when internet is available.'))];
+      const trustGroup = group(text('trustTitle', 'Your computer remains in control'), text('trustHelp', 'Each iPhone has its own device identity. Disconnect immediately revokes its access without affecting other phones. iroh encrypts the connection; direct local connections work without internet. Public iroh relay services may assist connectivity when internet is available.'));
+      const connectivityGroups = [pairingGroup, devices, trustGroup];
+      const vault = model.vault || {};
+      const vaultBusy = Boolean(model.busy || vault.busy);
+      const whenShort = (ms) => ms ? new Date(ms).toLocaleString(model.locale || undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+      if (vault.error && vault.error.message) pageFeedback = { text: vault.error.message, kind: 'error' };
+      if (vault.state === 'on' && vault.web_pairing) {
+        const approveField = ui.Signal.field({
+          document: ui.document,
+          label: 'Pairing code',
+          value: vault.desktopApproveInput || '',
+          placeholder: 'XXXX-XXXX',
+          disabled: vaultBusy,
+          attributes: { id: 'settings-vault-desktop-approve-input', autocomplete: 'off', spellcheck: 'false', 'data-dialog-action': 'vault-desktop-approve-input' },
+        });
+        const approveStatus = vault.desktopApproveStatus
+          ? ui.Signal.node('p', { document: ui.document, text: vault.desktopApproveStatus, attributes: { id: 'settings-vault-desktop-approve-status', role: 'status' } })
+          : null;
+        const desktopQrImg = vault.desktopPairQr && vault.desktopPairQr.svg
+          ? ui.Signal.node('img', {
+              document: ui.document,
+              attributes: {
+                id: 'settings-vault-desktop-qr',
+                'data-vault-desktop-qr': '',
+                src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(vault.desktopPairQr.svg),
+                alt: 'Scan this QR code to connect to your Vault',
+                width: '220',
+                height: '220',
+                style: 'max-width:100%;height:auto;border-radius:8px',
+              },
+            })
+          : null;
+        connectivityGroups.push(group('Web app and other devices', null, rows([
+          {
+            id: 'settings-vault-open-browser-row',
+            title: 'Papyrus Web',
+            detail: 'Opens Papyrus Web in your default browser and connects it to this Vault automatically.',
+            setting: true,
+            composite: true,
+            trailing: [ui.action('vault-open-browser', 'Open & connect in browser', 'primary', vaultBusy, { id: 'settings-vault-open-browser' })],
+          },
+          {
+            id: 'settings-vault-desktop-qr-row',
+            title: 'Connect with QR code',
+            detail: 'Shows a temporary one-time QR code to connect another browser or PapyrusMobile.',
+            setting: true,
+            composite: true,
+            content: desktopQrImg ? [desktopQrImg] : undefined,
+            trailing: [desktopQrImg
+              ? ui.action('vault-desktop-hide-qr', 'Hide QR code', 'secondary', vaultBusy, { id: 'settings-vault-desktop-qr-btn' })
+              : ui.action('vault-desktop-show-qr', 'Show pairing QR code', 'secondary', vaultBusy, { id: 'settings-vault-desktop-qr-btn' })],
+          },
+          {
+            id: 'settings-vault-desktop-approve-row',
+            title: 'Connect another browser or companion device',
+            detail: 'Enter the 8-character pairing code shown on the other device.',
+            setting: true,
+            composite: true,
+            content: approveStatus ? [approveField, approveStatus] : approveField,
+            trailing: [ui.action('vault-desktop-approve', 'Approve', 'secondary', vaultBusy, { id: 'settings-vault-desktop-approve-btn' })],
+          },
+        ])));
+        const devs = Array.isArray(vault.devices) ? vault.devices : [];
+        connectivityGroups.push(group('Connected devices', null, rows(devs.map((dev) => ({
+          composite: true,
+          setting: true,
+          id: 'settings-vault-device-' + dev.id,
+          title: dev.label || 'Connected device',
+          detail: dev.created_ms ? 'Connected ' + whenShort(dev.created_ms) : '',
+          status: dev.current ? { text: 'This computer', variant: 'success' } : { text: 'Active', variant: 'outline' },
+          trailing: dev.current ? [] : [ui.action('vault-desktop-revoke-device', 'Revoke', 'danger-secondary', vaultBusy, { 'data-device-id': dev.id })],
+        })), { title: 'No other connected devices', supporting: 'Open Papyrus Web or approve a pairing code above to connect a browser or companion device.' })));
+      } else if (vault.state && vault.state !== 'loading' && vault.state !== 'on') {
+        connectivityGroups.push(group('Web app and other devices', null, ui.notice({
+          id: 'settings-connectivity-desktop-vault-required',
+          title: 'Turn on Vault to connect browsers and other devices',
+          detail: 'Enable Papyrus Vault in Settings → Vault to connect Papyrus Web and manage Vault devices.',
+          status: { text: 'Vault required', variant: 'outline' },
+          actions: [
+            ui.Signal.button({
+              document: ui.document,
+              text: 'Open Vault settings',
+              variant: 'primary',
+              attributes: { id: 'settings-connectivity-open-vault', 'data-dialog-action': 'navigate', 'data-settings-page': 'vault' },
+            }),
+          ],
+        })));
+      }
+      detail = connectivityGroups;
     } else if (page === 'api') {
       // Issue #1143: every provider credential in place, no second dialog.
       const keys = model.providerKeys || { providers: [], copy: {} };
@@ -237,20 +415,23 @@
     } else if (page === 'providers') {
       pageLead = text('providersHelp', 'Choose which providers appear in model menus. Saved keys and conversation choices are kept.');
       const hosted = (model.cloudModels || []).filter(cloud => !['openai','anthropic','xai','gemini'].includes(cloud.provider) && !/^(openai|anthropic|xai|gemini)\//.test(cloud.id));
+      const showCloudGroup = hosted.length > 0 || Boolean(model.catalogueError);
+      const refreshBtn = ui.action('refresh-cloud-catalogue', text('refreshCatalogue', 'Refresh models'), 'secondary');
       detail = [
         group(text('providersGroup', 'Providers'), !(model.providers || []).some(provider => provider.enabled) ? text('noProviders', 'Enable a provider in Settings to choose a model.') : null,
           rows((model.providers || []).map(provider => switchRow(provider.id, provider.title, [(provider.models || []).map(entry => entry.title).join(' · '), provider.error].filter(Boolean).join(' · '), provider.enabled, false,
-            { id: 'settings-provider-' + provider.id, 'data-dialog-action': 'set-provider-visible', 'data-model-provider': provider.id })))),
+            { id: 'settings-provider-' + provider.id, 'data-dialog-action': 'set-provider-visible', 'data-model-provider': provider.id }))),
+          showCloudGroup ? [] : [refreshBtn]),
         // REQ-PAP-025 (issue #1361): one switch per provider with its own web search.
         (model.providers || []).some(provider => provider.webSearch) ? group(text('webSearchGroup', 'Web search'), text('webSearchHelp', 'Lets these providers’ models search the web with the provider’s own search. When it’s off, those models can’t use the web.'),
           rows(model.providers.filter(provider => provider.webSearch).map(provider => switchRow('web-search-' + provider.id, provider.title, null, provider.webSearch.enabled, false,
             { id: 'settings-web-search-' + provider.id, 'data-dialog-action': 'set-provider-web-search', 'data-web-search-provider': provider.id })))) : null,
         (model.localModels || []).length ? group(text('nativeModels', 'Papyrus local models'), text('localModelsHelp', 'Choose which supported local models may load when used. Downloaded files and conversations are kept.'),
           rows(model.localModels.map(local => switchRow(local.id, local.title, local.detail, local.enabled, false, { id: 'settings-local-model-' + local.id, 'data-dialog-action': 'set-local-model-enabled', 'data-local-model': local.id })))) : null,
-        group(text('cloudCatalogue', 'Ollama Cloud models'), model.catalogueError || text('cloudCatalogueHelp', 'Choose which Ollama Cloud models appear in model menus. Refresh to discover current choices; new models start off.'),
+        showCloudGroup ? group(text('cloudCatalogue', 'Ollama Cloud models'), model.catalogueError || text('cloudCatalogueHelp', 'Choose which Ollama Cloud models appear in model menus. Refresh to discover current choices; new models start off.'),
           rows(hosted.map(cloud => switchRow(cloud.id, cloud.title, cloud.detail, cloud.enabled, false, { id: 'settings-cloud-model-' + cloud.id, 'data-dialog-action': 'set-cloud-model-visible', 'data-cloud-model': cloud.id },
             { trailing: [ui.action('open-model-card', text('modelCard', 'Model card'), 'secondary', !cloud.modelCardUrl, { 'data-cloud-model-card': cloud.id })] }))),
-          [ui.action('refresh-cloud-catalogue', text('refreshCatalogue', 'Refresh models'), 'secondary')]),
+          [refreshBtn]) : null,
       ];
     } else if (page === 'models') {
       const picker = settingsModelPicker('set-default-model', 'settings-default', 'writing', model.writingListing, model.defaultChoice);
@@ -409,6 +590,128 @@
       detail = storageBody
         ? group(text('storageLibrary', 'Library'), null, storageParts.filter(part => part !== storageActions), storageActions ? Array.from(storageActions.children) : [])
         : ui.Signal.node('p', { document: ui.document, text: text('toolsLoading', 'Loading settings…'), attributes: { role: 'status' } });
+    } else if (page === 'vault' && model.capabilities && model.capabilities.web_host) {
+      const vault = model.vault || {};
+      const busy = Boolean(model.busy || vault.busy);
+      const linked = Boolean(vault.linked);
+      const temporary = Boolean(vault.temporary);
+      const pendingMerge = vault.pending_local_merge && vault.pending_local_merge.count > 0 ? vault.pending_local_merge : null;
+      const activePair = vault.active_pairing && vault.active_pairing.shortCode ? vault.active_pairing : null;
+      const accountLabel = vault.account_id ? String(vault.account_id).slice(0, 12) + '…' : '';
+      const vaultRows = (items) => rows(items.filter(Boolean).map((item) => ({ composite: true, setting: true, ...item })));
+      pageLead = 'Encrypted multi-device sync for your browser library, identities, and optional AI keys. Your library stays private in this browser from app.papyrusapp.net with local key custody.';
+      if (vault.error && vault.error.message) pageFeedback = { text: vault.error.message, kind: 'error' };
+      const webGroups = [];
+      if (pendingMerge) {
+        const draftWord = pendingMerge.count === 1 ? 'document' : 'documents';
+        webGroups.push(ui.notice({
+          id: 'settings-vault-merge-notice',
+          title: 'Keep your browser drafts?',
+          detail: 'This browser already holds ' + pendingMerge.count + ' local ' + draftWord + '. Add them to your Vault library, or discard them and load your Vault.',
+          status: { text: 'Action needed', variant: 'caution' },
+          actions: [
+            ui.action('vault-web-merge-keep', 'Keep drafts & add to Vault', 'primary', busy, { id: 'settings-vault-merge-keep' }),
+            ui.action('vault-web-merge-discard', 'Discard drafts & load Vault', 'danger-secondary', busy, { id: 'settings-vault-merge-discard' }),
+          ],
+        }));
+      }
+      webGroups.push(ui.notice({
+        id: 'settings-vault-web-status',
+        title: linked ? 'Vault synced' : (temporary ? 'Temporary memory-only session' : 'Local browser library only'),
+        detail: linked
+          ? ('Connected to Vault ' + accountLabel + '. Document edits push on save and refresh automatically.')
+          : (temporary
+            ? 'Nothing is saved to disk on this computer. Pair with a Vault if you want changes saved remotely.'
+            : 'Use Papyrus free in this browser with no account, or connect a Vault to sync across Desktop, browsers, and PapyrusMobile.'),
+        status: linked ? { text: 'Vault synced', variant: 'success' } : (temporary ? { text: 'Temporary session', variant: 'caution' } : { text: 'Local only', variant: 'outline' }),
+        actions: linked ? [
+          ui.action('vault-web-sync', 'Sync now', 'secondary', busy, { id: 'settings-vault-sync-now' }),
+        ] : [],
+      }));
+      const pairContent = [
+        activePair && activePair.qrDataUri ? ui.Signal.node('img', {
+          document: ui.document,
+          attributes: {
+            id: 'settings-vault-pair-qr',
+            'data-vault-pair-qr': '',
+            src: activePair.qrDataUri,
+            alt: 'Scan this QR code from a connected device to approve this browser',
+            width: '192',
+            height: '192',
+            style: 'max-width:100%;height:auto;border-radius:8px',
+          },
+        }) : null,
+        activePair ? ui.Signal.node('code', {
+          document: ui.document,
+          text: activePair.shortCode,
+          attributes: { id: 'settings-vault-pair-code-out', 'data-vault-pair-code': '' },
+        }) : null,
+        vault.pair_status ? ui.Signal.node('p', {
+          document: ui.document,
+          text: vault.pair_status,
+          attributes: { id: 'settings-vault-pair-status', role: 'status' },
+        }) : null,
+      ].filter(Boolean);
+      const recoveryField = ui.Signal.field({
+        document: ui.document,
+        label: 'Recovery code',
+        value: vault.webRecoveryInput || '',
+        placeholder: 'PV1-...',
+        disabled: busy,
+        attributes: { id: 'settings-vault-web-recovery-input', autocomplete: 'off', spellcheck: 'false', 'data-dialog-action': 'vault-web-recovery-input' },
+      });
+      const recoveryStatus = vault.recovery_status
+        ? ui.Signal.node('p', { document: ui.document, text: vault.recovery_status, attributes: { id: 'settings-vault-web-recovery-status', role: 'status' } })
+        : null;
+      webGroups.push(group('Connect to a Vault', null, [vaultRows([
+        {
+          id: 'settings-vault-web-pair-row',
+          title: linked ? 'Pair to a different Vault' : 'Pair this browser from Desktop or another browser',
+          detail: 'Generates an 8-character code and QR code to approve on an already-connected device with end-to-end encryption.',
+          content: pairContent.length ? pairContent : undefined,
+          trailing: [ui.action('vault-web-start-pair', activePair ? 'New pairing code' : 'Generate pairing code', linked ? 'secondary' : 'primary', busy, { id: 'settings-vault-start-pair' })],
+        },
+        {
+          id: 'settings-vault-web-recovery-row',
+          title: linked ? 'Switch Vault with Recovery Code' : 'Unlock with Vault Recovery Code',
+          detail: 'Enter your PV1-… recovery code when no other signed-in device is nearby.',
+          content: recoveryStatus ? [recoveryField, recoveryStatus] : recoveryField,
+          trailing: [ui.action('vault-web-recovery-unlock', 'Unlock Vault', 'secondary', busy, { id: 'settings-vault-web-recovery-btn' })],
+        },
+        linked ? switchRow('settings-vault-pk-sync-row', 'Sync hosted AI provider keys', 'Store your connected AI keys encrypted in your Vault so newly paired browsers can write right away.', vault.provider_key_sync !== false, busy, {
+          id: 'settings-vault-pk-sync',
+          'data-dialog-action': 'vault-web-pk-sync',
+        }) : null,
+        vault.is_local_dev && !linked ? {
+          id: 'settings-vault-web-dev-row',
+          title: 'Local development Vault',
+          detail: 'Create a temporary Vault on this local dev server so you can test multi-browser pairing.',
+          trailing: [ui.action('vault-web-dev-create', 'Create test Vault', 'secondary', busy, { id: 'settings-vault-dev-create' })],
+        } : null,
+      ])]));
+      webGroups.push(group('This browser', null, [vaultRows([
+        {
+          id: 'settings-vault-storage-mode',
+          title: 'Storage on this browser',
+          detail: temporary
+            ? 'Memory-only session: everything is cleared when this tab closes.'
+            : 'Remembering your encrypted library locally in this browser across reloads.',
+          status: { text: temporary ? 'Temporary' : 'Remembered', variant: temporary ? 'caution' : 'outline' },
+          trailing: [
+            ui.action('vault-web-mode-persistent', 'Remember this browser', temporary ? 'secondary' : 'primary', busy || !temporary, { id: 'settings-vault-mode-persistent' }),
+            ui.action('vault-web-mode-temporary', 'Temporary session', temporary ? 'primary' : 'secondary', busy || temporary, { id: 'settings-vault-mode-temporary' }),
+          ],
+        },
+        {
+          id: 'settings-vault-wipe-row',
+          title: 'Sign out & wipe this browser',
+          detail: linked
+            ? 'Revokes this browser’s Vault access and removes local browser documents and keys from this computer.'
+            : 'Removes local browser documents and keys from this computer.',
+          trailing: [ui.action('vault-web-wipe', 'Sign out & wipe this browser', 'danger-secondary', busy, { id: 'settings-vault-wipe' })],
+        },
+      ])]));
+      detail = webGroups;
     } else if (page === 'vault') {
       // REQ-PAP-375 / DET-PAP-373: exactly one state with its controls; the
       // restore section is always present. No string names a kind of computer.
@@ -589,14 +892,19 @@
       scopeTrigger.setAttribute('aria-label', scopeLabel);
       scopeField.querySelector('label').setAttribute('for', scopeTrigger.id);
 
+      const localIllustrationsAvailable = !model.capabilities || !model.capabilities.local_illustrations || model.capabilities.local_illustrations.available !== false;
+      const illustrationProviderOptions = [
+        ['gemini', text('illustrationsProviderGemini', 'Google Gemini (Automatic)')],
+        ...(localIllustrationsAvailable ? [['local', text('illustrationsProviderLocal', 'Local (FLUX.2 Klein 4B)')]] : []),
+      ];
+      const selectedIllustrationProvider = localIllustrationsAvailable
+        ? (illSettings.provider || 'gemini')
+        : 'gemini';
       const providerLabel = text('illustrationsProvider', 'Illustration model');
-      const providerField = ui.field(providerLabel, illSettings.provider || 'gemini', text('illustrationsProviderHelp', 'Google Gemini picks its current image model automatically. Local FLUX.2 Klein 4B keeps illustration prompts on this computer.'), {
+      const providerField = ui.field(providerLabel, selectedIllustrationProvider, text('illustrationsProviderHelp', 'Google Gemini picks its current image model automatically. Local FLUX.2 Klein 4B keeps illustration prompts on this computer.'), {
           tagName: 'select', disabled: disabled || !illEffectiveEnabled,
           attributes: { id: 'settings-illustrations-provider', 'data-dialog-action': 'set-illustrations-provider' },
-          content: [
-            ['gemini', text('illustrationsProviderGemini', 'Google Gemini (Automatic)')],
-            ['local', text('illustrationsProviderLocal', 'Local (FLUX.2 Klein 4B)')],
-          ].map(([value, label]) => ui.Signal.node('option', { document: ui.document, text: label, attributes: { value } })),
+          content: illustrationProviderOptions.map(([value, label]) => ui.Signal.node('option', { document: ui.document, text: label, attributes: { value } })),
         });
       const providerSelect = providerField.querySelector('select');
       root.PapyrusSelect.enhanceSelect(providerSelect, { document: ui.document, Signal: ui.Signal });

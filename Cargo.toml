@@ -1,6 +1,6 @@
 [package]
 name = "papyrus"
-version = "0.22.1"
+version = "0.23.0"
 rust-version = "1.100"
 edition = "2021"
 description = "Universal HTML document editor — local Rust server, browser UI, design management"
@@ -66,6 +66,7 @@ monty = "=1.7.0"
 monty-alloc = { version = "=1.7.0", features = ["exit-code"] }
 monty-types = "=1.7.0"
 papyrus-companion = { path = "crates/papyrus-companion" }
+papyrus-core = { path = "crates/papyrus-core" }
 papyrus-proof = { path = "crates/papyrus-proof" }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 # DET-PAP-148: the free-space facility's volume-statistics call (statfs on
@@ -89,6 +90,8 @@ mistralrs = { git = "https://github.com/ManfredM/mistral.rs.git", rev = "6f87469
 # than for convenience: it never backtracks, so a hostile pattern cannot make
 # matching super-linear, and compilation is bounded by its own size limits.
 regex = "1"
+# Already in the pinned, audited rustls/reqwest graph (`ring 0.17.14`), so this introduces no new package.
+ring = "0.17"
 # DET-PAP-154: streaming resampler for a browser whose AudioContext declines
 # the 16 kHz capture hint (Firefox feeds the microphone at device rate).
 # Already in the audited graph through mistralrs-audio.
@@ -180,4 +183,7 @@ debug = false
 
 # A path dependency, not a workspace member, so "*" would otherwise strip it.
 [profile.dev.package.papyrus-companion]
+debug = "line-tables-only"
+
+[profile.dev.package.papyrus-core]
 debug = "line-tables-only"

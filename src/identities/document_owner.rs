@@ -40,9 +40,10 @@ impl IdentityRegistry {
             Some(runtime) => runtime.clone(),
             None => {
                 // Opening an inactive document must never bind transport or select it.
+                let root = profile_dir(&self.data_dir, &owner.fingerprint);
                 let derived_dir = self.derived_dir(&owner.fingerprint);
-                let runtime = build_runtime(
-                    &profile_dir(&self.data_dir, &owner.fingerprint),
+                let built = build_runtime(
+                    &root,
                     derived_dir.as_deref(),
                     &owner.fingerprint,
                     Transport::Disabled,
@@ -52,6 +53,24 @@ impl IdentityRegistry {
                     None,
                 )
                 .await?;
+                let existing_target = self
+                    .companion_write_targets
+                    .lock()
+                    .expect("companion write targets lock poisoned")
+                    .get(&root)
+                    .cloned();
+                let runtime = if let Some((store, reader_entries)) = existing_target {
+                    let mut cloned = (*built).clone();
+                    cloned.store = store;
+                    cloned.reader_entries = reader_entries;
+                    Arc::new(cloned)
+                } else {
+                    self.companion_write_targets
+                        .lock()
+                        .expect("companion write targets lock poisoned")
+                        .insert(root, (built.store.clone(), built.reader_entries.clone()));
+                    built
+                };
                 runtimes.insert(owner.fingerprint.clone(), runtime.clone());
                 runtime
             }
@@ -74,7 +93,7 @@ impl IdentityRegistry {
         }
     }
 
-    fn occupy(&self, runtime: Arc<IdentityRuntime>, id: &str) -> Arc<DocumentOwner> {
+    pub(super) fn occupy(&self, runtime: Arc<IdentityRuntime>, id: &str) -> Arc<DocumentOwner> {
         let mut activity = self.document_activity.lock().expect("document activity");
         let token = activity
             .get(&runtime.fingerprint)

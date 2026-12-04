@@ -662,8 +662,25 @@ fn vault_restore_request(path: &str) -> bool {
 }
 
 fn transient_storage_control(method: &axum::http::Method, path: &str) -> bool {
-    method == axum::http::Method::DELETE
-        && path.strip_prefix("/api").unwrap_or(path) == "/companion/pair"
+    let trimmed = path.strip_prefix("/api").unwrap_or(path);
+    if method == axum::http::Method::DELETE && trimmed == "/companion/pair" {
+        return true;
+    }
+    if method != axum::http::Method::POST {
+        return false;
+    }
+    let parts: Vec<_> = trimmed.split('/').collect();
+    match parts.as_slice() {
+        [
+            "",
+            "documents",
+            doc_id,
+            "canvas-inspections" | "canvas-screenshots" | "tool-loop-continuations",
+            req_id,
+        ] => crate::store::valid_id(doc_id) && !req_id.is_empty(),
+        ["", "document-screenshot-hosts", host_id] => !host_id.is_empty(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -675,10 +692,15 @@ mod proportional_storage_tests {
     #[test]
     fn ut_pap_628_control_routes() {
         // CONFORMANCE: REQ-PAP-346 / UT-PAP-628
-        // COUNTEREXAMPLE: granting a blanket companion or DELETE exemption skips durable device revocation.
+        // COUNTEREXAMPLE: granting a blanket companion or DELETE exemption skips durable device revocation,
+        // or wrapping pure in-memory inspection callbacks in publish_mutation blocks or refuses them under a held gate.
         for prefix in ["", "/api"] {
             for (method, path, expected) in [
                 ("DELETE", "/companion/pair", true),
+                ("POST", "/documents/doc-1/canvas-inspections/req-1", true),
+                ("POST", "/documents/doc-1/canvas-screenshots/req-1", true),
+                ("POST", "/documents/doc-1/tool-loop-continuations/req-1", true),
+                ("POST", "/document-screenshot-hosts/host-1", true),
                 ("POST", "/companion/pair", false),
                 ("DELETE", "/companion/devices/phone", false),
                 ("PUT", "/documents/doc/sources/source/context", false),
@@ -686,6 +708,15 @@ mod proportional_storage_tests {
                 ("DELETE", "/unknown", false),
                 ("DELETE", "/companion/pair/extra", false),
                 ("GET", "/companion/pair", false),
+                ("GET", "/documents/doc-1/canvas-inspections/req-1", false),
+                ("POST", "/documents/doc-1/canvas-inspections", false),
+                ("POST", "/documents/doc-1/canvas-inspections/", false),
+                ("POST", "/documents/doc-1/canvas-inspections/req-1/extra", false),
+                ("POST", "/documents/bad..id/canvas-inspections/req-1", false),
+                ("POST", "/documents/doc-1/chat", false),
+                ("POST", "/documents/doc-1/model-upload-consents/req-1", false),
+                ("POST", "/documents/doc-1/website-browser-consents/req-1", false),
+                ("POST", "/documents/doc-1/source-consents/req-1", false),
             ] {
                 assert_eq!(
                     transient_storage_control(&method.parse().unwrap(), &format!("{prefix}{path}")),
@@ -694,6 +725,110 @@ mod proportional_storage_tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn it_pap_258_canvas_callbacks_bypass_publication() {
+        // CONFORMANCE: REQ-PAP-346 / IT-PAP-258
+        // COUNTEREXAMPLE: pure in-memory mid-turn canvas/continuation callbacks wait on or get refused by publish_mutation while a save gate is held.
+        let root = tempfile::tempdir().unwrap();
+        let handle = Arc::new(crate::protected_library::ProtectedLibraryHandle::new(
+            &root.path().join("data"),
+            root.path(),
+            None,
+        ));
+        let gate = handle.lock_mutation().await;
+        let token = Arc::new(crate::security::SessionToken::generate());
+        let authorization = format!("Bearer {}", token.as_str());
+        let router = Router::new()
+            .route(
+                "/api/documents/{id}/canvas-inspections/{request_id}",
+                axum::routing::post(|| async { StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/api/documents/{id}/canvas-screenshots/{request_id}",
+                axum::routing::post(|| async { StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/api/documents/{id}/tool-loop-continuations/{request_id}",
+                axum::routing::post(|| async { StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/api/document-screenshot-hosts/{host_id}",
+                axum::routing::post(|| async { StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/api/durable",
+                axum::routing::post(|| async { StatusCode::NO_CONTENT }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Some(handle.clone()),
+                publish_mutation,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                token,
+                crate::security::require_token,
+            ));
+        for uri in [
+            "/api/documents/doc-1/canvas-inspections/req-1",
+            "/api/documents/doc-1/canvas-screenshots/req-1",
+            "/api/documents/doc-1/tool-loop-continuations/req-1",
+            "/api/document-screenshot-hosts/host-1",
+        ] {
+            let unauth = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                router.clone().oneshot(unauth).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED,
+                "callback {uri} must still require auth"
+            );
+            let auth_req = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("Authorization", &authorization)
+                .body(Body::empty())
+                .unwrap();
+            let completed = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                router.clone().oneshot(auth_req),
+            )
+            .await;
+            assert!(
+                completed.is_ok(),
+                "mid-turn callback {uri} waited for the durable mutation gate"
+            );
+            assert_eq!(completed.unwrap().unwrap().status(), StatusCode::NO_CONTENT);
+        }
+        let durable_req = Request::builder()
+            .method("POST")
+            .uri("/api/durable")
+            .header("Authorization", &authorization)
+            .body(Body::empty())
+            .unwrap();
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                router.clone().oneshot(durable_req),
+            )
+            .await
+            .is_err(),
+            "durable routes must still serialize"
+        );
+        drop(gate);
+        let durable_req = Request::builder()
+            .method("POST")
+            .uri("/api/durable")
+            .header("Authorization", &authorization)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            router.oneshot(durable_req).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(!root.path().join(".protected-library.json").exists());
     }
 
     #[tokio::test]

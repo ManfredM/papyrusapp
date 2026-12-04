@@ -251,14 +251,39 @@ pub(super) fn reference_bodies(call: &ToolCall, sources: Sources<'_>) -> Vec<Str
         .unwrap_or_default()
 }
 
+/// REQ-PAP-077 / REQ-PAP-383 (issues #951, #1960): verify that a proposed
+/// working body keeps every inherited author-locked element intact.
+pub(super) fn check_inherited_locks(
+    working: &str,
+    candidate: &str,
+    inherited_locks: &[crate::reader_access::InheritedLock],
+) -> Result<(), String> {
+    if inherited_locks.is_empty() {
+        return Ok(());
+    }
+    let anchored =
+        crate::tools::anchor_preserving(&tools::strip(working), &tools::strip(candidate));
+    crate::reader_access::verify_inherited_locks(&anchored, inherited_locks)
+        .map(|_| ())
+        .map_err(|reason| {
+        format!(
+            "error: {reason} Leave the locked elements intact and edit only unprotected parts, then explain this restriction to the user."
+        )
+    })
+}
+
 /// A dispatched outcome lands: a new body replaces the working copy and is
 /// shown on the canvas; the result text goes back to the caller.
 pub(super) fn commit(
     outcome: ToolOutcome,
     working: &mut String,
+    inherited_locks: &[crate::reader_access::InheritedLock],
     events: &UnboundedSender<Value>,
 ) -> String {
     if let Some(new_body) = outcome.new_body {
+        if let Err(err_text) = check_inherited_locks(working, &new_body, inherited_locks) {
+            return err_text;
+        }
         *working = new_body;
         let _ = events.send(json!({ "type": "canvas", "body_html": tools::strip(working) }));
     }
@@ -279,8 +304,11 @@ pub(super) fn apply_edit(
     plugins: &PluginAuthoringSnapshot,
     events: &UnboundedSender<Value>,
 ) -> String {
+    let inherited_locks = sources
+        .map(|(store, id, _)| store.inherited_locks(id))
+        .unwrap_or_default();
     if call.name == "cut_and_paste" {
-        return run_cut_and_paste(call, working, strict, events);
+        return run_cut_and_paste_guarded(call, working, strict, &inherited_locks, events);
     }
     let bodies = reference_bodies(call, sources);
     let outcome = dispatch_with_images(
@@ -293,5 +321,5 @@ pub(super) fn apply_edit(
         components,
         plugins,
     );
-    commit(outcome, working, events)
+    commit(outcome, working, &inherited_locks, events)
 }

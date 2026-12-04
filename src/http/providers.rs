@@ -177,6 +177,10 @@ async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQu
         if let Some(offered) = state.models.hosted_offered(model) {
             value["offered"] = json!(offered);
         }
+        if model.provider == "ollama-cloud" && !state.models.ollama_cloud_configured() {
+            value["offered"] = json!(false);
+            value["catalogue_error"] = json!(null);
+        }
         if model.provider == "ollama-cloud" {
             value["model_card_url"] = json!(state.models.cloud_model_card(model));
         }

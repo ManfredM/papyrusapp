@@ -2,22 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlatformKind {
-    Macos,
-    Windows,
-    Other,
-}
-
-impl PlatformKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Macos => "macos",
-            Self::Windows => "windows",
-            Self::Other => "other",
-        }
-    }
-}
+pub use papyrus_core::capabilities::{
+    classify_setting_path, secure_store_name_for, vault_excluded_setting, CapabilityManifest,
+    CapabilityStatus, PlatformKind, SettingBucket, LOCAL_MODELS_UNAVAILABLE,
+    PROTECTED_STORAGE_UNAVAILABLE,
+};
 
 pub const fn current() -> PlatformKind {
     if cfg!(target_os = "macos") {
@@ -31,11 +20,7 @@ pub const fn current() -> PlatformKind {
 
 /// The name of the store that holds provider and plugin secrets.
 pub const fn secure_store_name() -> &'static str {
-    match current() {
-        PlatformKind::Macos => "keychain",
-        PlatformKind::Windows => "windows-credential-manager",
-        PlatformKind::Other => "unavailable",
-    }
+    secure_store_name_for(current())
 }
 
 /// Stage 1 of Windows offers no local speech (REQ-PAP-256).
@@ -55,9 +40,6 @@ pub const fn local_plugin_servers_available() -> bool {
     !cfg!(target_os = "windows")
 }
 
-/// REQ-PAP-413: the fact every refused protected-storage action carries.
-pub const PROTECTED_STORAGE_UNAVAILABLE: &str = "Protected storage isn't available on Windows yet.";
-
 /// Stage 1 of Windows offers company models only (REQ-PAP-255).
 pub const fn local_models_supported() -> bool {
     !cfg!(target_os = "windows")
@@ -74,10 +56,6 @@ pub fn listed_on_platform(provider: &str, local_models_supported: bool) -> bool 
         )
         .is_some_and(|origin| origin.local)
 }
-
-/// The reason a local-provider entry carries where local models are absent.
-pub const LOCAL_MODELS_UNAVAILABLE: &str =
-    "Models that run on this computer are not available on Windows yet.";
 
 fn is_company_entry(value: &serde_yaml::Value) -> bool {
     value
@@ -498,6 +476,145 @@ mod tests {
                 r"Local\PapyrusAbsent-{}",
                 unique_suffix()
             )));
+        }
+    }
+
+    /// CONFORMANCE: REQ-PAP-441 / UT-PAP-1135
+    /// COUNTEREXAMPLE: `Web` advertises `local_models` or `local_illustrations`
+    /// as available, `secret_store` does not match the host, an unavailable
+    /// capability omits `reason`, or `selection.json` / `.local-model-selection.json`
+    /// / `sources.json` / `speech-downloads.json` is not marked `DeviceLocal`
+    /// (`vault_excluded_setting == false`).
+    #[test]
+    fn ut_pap_1135_capability_manifest_and_settings_buckets() {
+        let mac = CapabilityManifest::for_host(PlatformKind::Macos, true, true, true);
+        assert_eq!(mac.host_kind, "macos");
+        assert_eq!(mac.secret_store, "keychain");
+        assert!(mac.local_models.available && mac.local_models.reason.is_none());
+        assert!(mac.local_illustrations.available);
+        assert!(mac.dictation.available);
+        assert!(mac.ambient_listening.available);
+        assert!(mac.privacy_shield.available);
+        assert!(mac.protected_storage.available);
+        assert!(mac.local_plugins.available);
+        assert!(mac.native_folders.available);
+        assert!(mac.updates.available);
+        assert!(!mac.cors_relay.available);
+        assert!(mac
+            .cors_relay
+            .reason
+            .as_deref()
+            .is_some_and(|r| !r.is_empty()));
+
+        let win = CapabilityManifest::for_host(PlatformKind::Windows, false, false, false);
+        assert_eq!(win.host_kind, "windows");
+        assert_eq!(win.secret_store, "windows-credential-manager");
+        assert!(!win.local_models.available);
+        assert!(!win.local_illustrations.available);
+        assert!(!win.dictation.available);
+        assert!(!win.ambient_listening.available);
+        assert!(!win.privacy_shield.available);
+        assert!(!win.protected_storage.available);
+        assert!(!win.local_plugins.available);
+        assert!(win.native_folders.available);
+        assert!(win.updates.available);
+        assert!(!win.cors_relay.available);
+
+        let web = CapabilityManifest::for_host(PlatformKind::Web, true, true, true);
+        assert_eq!(web.host_kind, "web");
+        assert_eq!(web.secret_store, "browser-subtle-crypto");
+        assert!(!web.local_models.available);
+        assert!(!web.local_illustrations.available);
+        assert!(!web.dictation.available);
+        assert!(!web.ambient_listening.available);
+        assert!(!web.privacy_shield.available);
+        assert!(!web.protected_storage.available);
+        assert!(!web.local_plugins.available);
+        assert!(!web.native_folders.available);
+        assert!(!web.updates.available);
+        assert!(web.cors_relay.available && web.cors_relay.reason.is_none());
+
+        let other = CapabilityManifest::for_host(PlatformKind::Other, false, true, false);
+        assert_eq!(other.host_kind, "other");
+        assert_eq!(other.secret_store, "unavailable");
+        assert!(!other.local_models.available);
+        assert!(other.privacy_shield.available);
+
+        for manifest in [&mac, &win, &web, &other] {
+            for status in [
+                &manifest.local_models,
+                &manifest.local_illustrations,
+                &manifest.dictation,
+                &manifest.ambient_listening,
+                &manifest.privacy_shield,
+                &manifest.protected_storage,
+                &manifest.local_plugins,
+                &manifest.native_folders,
+                &manifest.updates,
+                &manifest.cors_relay,
+            ] {
+                if status.available {
+                    assert_eq!(status.reason, None);
+                } else {
+                    assert!(
+                        status
+                            .reason
+                            .as_deref()
+                            .is_some_and(|r| !r.trim().is_empty()),
+                        "unavailable capability must explain why"
+                    );
+                }
+            }
+        }
+
+        for device_local in [
+            "selection.json",
+            ".local-model-selection.json",
+            "sources.json",
+            "source-access.json",
+            "source-symlink-consents.json",
+            "speech-downloads.json",
+            "speech-downloads/snapshots/v1.json",
+            "models/gemma4.gguf",
+            "identities/profiles/alice/selection.json",
+            r"identities\profiles\alice\.local-model-selection.json",
+        ] {
+            assert_eq!(
+                classify_setting_path(device_local),
+                SettingBucket::DeviceLocal,
+                "{device_local}"
+            );
+            assert!(vault_excluded_setting(device_local), "{device_local}");
+        }
+
+        for gated in [
+            "tools.json",
+            "identities/profiles/alice/privacy-shield/choices.json",
+            "identities/profiles/alice/privacy-shield/tables/abc.json",
+            "plugin-registry.json",
+        ] {
+            assert_eq!(
+                classify_setting_path(gated),
+                SettingBucket::CapabilityGated,
+                "{gated}"
+            );
+            assert!(!vault_excluded_setting(gated), "{gated}");
+        }
+
+        for portable in [
+            "ui-preferences.json",
+            "identities/profiles/alice/library-folders.json",
+            "authors.json",
+            "consent.json",
+            "peers.json",
+            "style-workspaces/default/owner.json",
+        ] {
+            assert_eq!(
+                classify_setting_path(portable),
+                SettingBucket::LibraryPortable,
+                "{portable}"
+            );
+            assert!(!vault_excluded_setting(portable), "{portable}");
         }
     }
 }

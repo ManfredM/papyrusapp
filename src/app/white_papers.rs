@@ -33,10 +33,13 @@ pub(crate) struct WhitePaper {
 // every file (UT-PAP-453).
 macro_rules! white_paper {
     ($slug:literal, $title:literal, $html:expr) => {
+        white_paper!($slug, $title, $html, 1)
+    };
+    ($slug:literal, $title:literal, $html:expr, $version:literal) => {
         WhitePaper {
             slug: $slug,
             title: $title,
-            version: 1,
+            version: $version,
             html: $html,
         }
     };
@@ -83,7 +86,8 @@ pub(crate) static WHITE_PAPERS: [WhitePaper; 10] = [
     white_paper!(
         "vault",
         "The Papyrus Vault",
-        include_str!("../../docs/white-papers/vault.html")
+        include_str!("../../docs/white-papers/vault.html"),
+        2
     ),
     white_paper!(
         "design-systems",

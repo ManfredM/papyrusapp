@@ -489,6 +489,7 @@ async fn resolve_canvas_inspection(
         (Some(report), _) => Ok(report),
         (None, Some("canvas_painting")) => Err(InspectError::CanvasPainting),
         (None, Some("canvas_unavailable")) => Err(InspectError::CanvasUnavailable),
+        (None, Some("timed_out")) => Err(InspectError::TimedOut),
         (None, Some(other)) if other.starts_with("unknown_id:") => Err(InspectError::UnknownId(
             other.trim_start_matches("unknown_id:").to_string(),
         )),
@@ -1544,7 +1545,7 @@ async fn update_document(
         catalog_css_resolver(&state),
     )?;
     ctx.document_search.schedule_upsert(id.clone());
-    if let Some(body_html) = req.body_html.as_deref() {
+    let event_body = if let Some(body_html) = req.body_html.as_deref() {
         state.helpers.sync_body(&id, body_html);
         crate::provider_runtime::document_changed(
             state.provider_host(),
@@ -1552,7 +1553,19 @@ async fn update_document(
             &id,
             body_html,
         );
-    }
+        Some(body_html.to_string())
+    } else {
+        ctx.store.read(&id).ok().map(|d| d.body_html)
+    };
+    emit_document_event(
+        &state.identities,
+        &ctx,
+        &id,
+        "local",
+        crate::document_events::DocumentEventKind::DocumentChanged,
+        event_body.as_deref(),
+        Some(meta.modified.clone()),
+    );
     let token = ctx.store.version_token(&id)?;
     Ok(with_etag(Json(meta).into_response(), &token))
 }
@@ -1590,6 +1603,15 @@ async fn insert_dropped_image(
     ctx.document_search.schedule_upsert(id.clone());
     crate::provider_runtime::document_changed(state.provider_host(), ctx.clone(), &id, &body);
     let document = ctx.store.read(&id)?;
+    emit_document_event(
+        &state.identities,
+        &ctx,
+        &id,
+        "local",
+        crate::document_events::DocumentEventKind::DocumentChanged,
+        Some(&document.body_html),
+        Some(document.meta.modified.clone()),
+    );
     let token = VersionToken::derive(&document.meta, &document.body_html);
     Ok(with_etag(Json(document).into_response(), &token))
 }
@@ -1637,6 +1659,15 @@ async fn apply_inline_edit(
         ctx.clone(),
         &id,
         &document.body_html,
+    );
+    emit_document_event(
+        &state.identities,
+        &ctx,
+        &id,
+        "local",
+        crate::document_events::DocumentEventKind::DocumentChanged,
+        Some(&document.body_html),
+        Some(document.meta.modified.clone()),
     );
     let token = VersionToken::derive(&document.meta, &document.body_html);
     Ok(with_etag(Json(document).into_response(), &token))
@@ -1690,6 +1721,15 @@ async fn apply_reader_access(
         ctx.clone(),
         &id,
         &document.body_html,
+    );
+    emit_document_event(
+        &state.identities,
+        &ctx,
+        &id,
+        "local",
+        crate::document_events::DocumentEventKind::DocumentChanged,
+        Some(&document.body_html),
+        Some(document.meta.modified.clone()),
     );
     let token = VersionToken::derive(&document.meta, &document.body_html);
     Ok(with_etag(Json(document).into_response(), &token))
@@ -1895,6 +1935,15 @@ async fn write_document_state(
     )?;
     ctx.document_search.schedule_upsert(id.clone());
     crate::provider_runtime::document_changed(state.provider_host(), ctx.clone(), &id, &body);
+    emit_document_event(
+        &state.identities,
+        &ctx,
+        &id,
+        "local",
+        crate::document_events::DocumentEventKind::StateChanged,
+        Some(&body),
+        Some(meta.modified.clone()),
+    );
     let token = ctx.store.version_token(&id)?;
     Ok(with_etag(
         Json(StateResponse {
@@ -1921,6 +1970,15 @@ async fn clear_document_state(
         .clear_state(&id, &expected, catalog_css_resolver(&state))?;
     ctx.document_search.schedule_upsert(id.clone());
     crate::provider_runtime::document_changed(state.provider_host(), ctx.clone(), &id, &body);
+    emit_document_event(
+        &state.identities,
+        &ctx,
+        &id,
+        "local",
+        crate::document_events::DocumentEventKind::StateChanged,
+        Some(&body),
+        Some(meta.modified.clone()),
+    );
     let token = ctx.store.version_token(&id)?;
     Ok(with_etag(
         Json(StateResponse {
@@ -1932,22 +1990,127 @@ async fn clear_document_state(
     ))
 }
 
+fn emit_document_event(
+    identities: &crate::identities::IdentityRegistry,
+    runtime: &crate::identities::IdentityRuntime,
+    id: &str,
+    source: &str,
+    kind: crate::document_events::DocumentEventKind,
+    body_html: Option<&str>,
+    modified: Option<String>,
+) {
+    let sha256 = body_html.map(|b| crate::document_events::sha256_hex(b.as_bytes()));
+    identities.publish_document_event(&runtime.fingerprint, source, id, kind, sha256, modified);
+}
+
+/// DET-PAP-445 (issue #1739): opaque entry token for the open editor to detect
+/// entries saved from a paired phone. Strictly scoped to the selected identity.
+async fn read_document_entry_token(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let ctx = state.identities.current();
+    ctx.store.read(&id)?;
+    Ok(Json(json!({
+        "token": state.identities.entry_token(&ctx.fingerprint, &id),
+    }))
+    .into_response())
+}
+
+/// DET-PAP-472 (issue #1740): bounded live conversation status & token for the
+/// open desktop editor to mirror companion turns without switching identities.
+async fn read_document_conversation_live(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let ctx = state.identities.current();
+    let doc = ctx.store.read(&id)?;
+    let history_count = ctx.store.read_chat(&id).map(|turns| turns.len()).unwrap_or(0);
+    let live = state
+        .identities
+        .live_conversations
+        .snapshot(&ctx.fingerprint, &id);
+    Ok(Json(json!({
+        "token": state.identities.live_conversations.token(&ctx.fingerprint, &id),
+        "live": live,
+        "history_count": history_count,
+        "document_modified": doc.meta.modified,
+    }))
+    .into_response())
+}
+
+/// Issue #1959: desktop NDJSON push stream (`GET /api/documents/{id}/events`)
+/// so the open editor receives document, state, and conversation updates with
+/// zero idle polling.
+async fn read_document_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    if !crate::store::valid_id(&id) {
+        return Err(ApiError::BadRequest("invalid document id".into()));
+    }
+    let ctx = state.identities.current();
+    let mut rx = state.identities.document_events.subscribe();
+    let doc = ctx.store.read(&id)?;
+    let fingerprint = ctx.fingerprint.clone();
+    let doc_id = id.clone();
+    let ready = json!({
+        "type": "ready",
+        "document_id": doc_id,
+        "sha256": crate::document_events::sha256_hex(doc.body_html.as_bytes()),
+        "modified": doc.meta.modified,
+        "entry_token": state.identities.entry_token(&fingerprint, &id),
+        "conversation_token": state.identities.live_conversations.token(&fingerprint, &id),
+    });
+    let stream = async_stream::stream! {
+        yield Ok::<String, std::convert::Infallible>(format!("{ready}\n"));
+        let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(25));
+        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        keepalive.tick().await;
+        loop {
+            tokio::select! {
+                received = rx.recv() => {
+                    match received {
+                        Ok(event) if event.identity == fingerprint && event.document_id == doc_id => {
+                            let line = json!({
+                                "type": "event",
+                                "kind": event.kind.as_wire(),
+                                "source": event.source,
+                                "sha256": event.sha256,
+                                "modified": event.modified,
+                                "entry_token": event.entry_token,
+                                "conversation_token": event.conversation_token,
+                            });
+                            yield Ok(format!("{line}\n"));
+                        }
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            yield Ok("{\"type\":\"resync\"}\n".to_string());
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = keepalive.tick() => {
+                    yield Ok("{\"type\":\"ping\"}\n".to_string());
+                }
+            }
+        }
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response())
+}
+
 /// REQ-PAP-382 / DET-PAP-379 (issue #1484): which reader entries belong to a
 /// received document. Entries follow the author's document across signed
 /// versions, so they are keyed by its origin, not by this package's id.
 fn reader_entry_key(document: &crate::store::Document) -> crate::reader_entries::EntryKey {
-    match &document.meta.pedigree {
-        Some(pedigree) => crate::reader_entries::EntryKey {
-            origin: format!("{}/{}", pedigree.root.node, pedigree.root.document_id),
-            document_id: document.meta.id.clone(),
-            content_hash: pedigree.root.content_hash.clone(),
-        },
-        None => crate::reader_entries::EntryKey {
-            origin: document.meta.id.clone(),
-            document_id: document.meta.id.clone(),
-            content_hash: crate::ledger::content_hash(document.body_html.as_bytes()),
-        },
-    }
+    crate::reader_entries::entry_key_for_document(document)
 }
 
 fn reader_entry_refusal(status: StatusCode, code: &str, message: String) -> Response {
@@ -2047,8 +2210,18 @@ async fn write_reader_entries(
         }
     };
     Ok(match outcome {
-        Ok(crate::reader_entries::WriteOutcome::Saved { state, text }) => {
-            Json(serde_json::json!({ "saved": true, "state": state, "text": text })).into_response()
+        Ok(crate::reader_entries::WriteOutcome::Saved { state: saved_state, text }) => {
+            emit_document_event(
+                &state.identities,
+                &ctx,
+                &id,
+                "inbox",
+                crate::document_events::DocumentEventKind::StateChanged,
+                None,
+                None,
+            );
+            Json(serde_json::json!({ "saved": true, "state": saved_state, "text": text }))
+                .into_response()
         }
         Ok(crate::reader_entries::WriteOutcome::Refused(reason)) => {
             Json(serde_json::json!({ "saved": false, "reason": reason })).into_response()
@@ -2072,7 +2245,18 @@ async fn clear_reader_entries(
             .reader_entries
             .clear(&reader_entry_key(&document), &document.body_html)
         {
-            Ok(state) => Json(serde_json::json!({ "state": state, "text": {} })).into_response(),
+            Ok(cleared_state) => {
+                emit_document_event(
+                    &state.identities,
+                    &ctx,
+                    &id,
+                    "inbox",
+                    crate::document_events::DocumentEventKind::StateChanged,
+                    None,
+                    None,
+                );
+                Json(serde_json::json!({ "state": cleared_state, "text": {} })).into_response()
+            }
             Err(error) => reader_entry_error(error),
         },
     )
@@ -2112,6 +2296,15 @@ async fn move_document_history(
         ctx.clone(),
         &id,
         &envelope.document.body_html,
+    );
+    emit_document_event(
+        &state.identities,
+        &ctx,
+        &id,
+        "local",
+        crate::document_events::DocumentEventKind::DocumentChanged,
+        Some(&envelope.document.body_html),
+        Some(envelope.document.meta.modified.clone()),
     );
     let token = VersionToken::derive(&envelope.document.meta, &envelope.document.body_html);
     Ok(with_etag(Json(envelope).into_response(), &token))
@@ -2272,6 +2465,15 @@ async fn delete_document_cleanup(
         }
         Err(error) => return Err(error.into()),
     }
+    emit_document_event(
+        &state.identities,
+        ctx,
+        id,
+        "local",
+        crate::document_events::DocumentEventKind::Deleted,
+        None,
+        None,
+    );
     Ok(())
 }
 
@@ -2282,12 +2484,21 @@ async fn apply_design(
     Json(req): Json<DesignRequest>,
 ) -> Result<Response, ApiError> {
     let ctx = state.identity_runtime();
-    ctx.store.read(&id)?;
+    let doc = ctx.store.read(&id)?;
     let expected = required_expectation(&headers, &ctx.store, &id)?;
     let css = state.designs.css(&req.design)?;
     let meta = ctx
         .store
         .apply_design(&id, &req.design, css, Some(&expected))?;
+    emit_document_event(
+        &state.identities,
+        &ctx,
+        &id,
+        "local",
+        crate::document_events::DocumentEventKind::DocumentChanged,
+        Some(&doc.body_html),
+        Some(meta.modified.clone()),
+    );
     let token = ctx.store.version_token(&id)?;
     Ok(with_etag(Json(meta).into_response(), &token))
 }

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' data:; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <title>Papyrus Web Shell</title>
+</head>
+<body>
+  <header id="trust-boundary-banner" role="region" aria-label="Trust boundary disclosure">
+    <p id="trust-boundary-disclosure">Papyrus Web runs locally in your browser with WebAssembly and OPFS; because its static scripts load from app.papyrusapp.net, using this web version trusts app.papyrusapp.net (narrower than an offline signed macOS or Windows app).</p>
+    <p id="worker-role-badge">Worker: initializing</p>
+  </header>
+  <main>
+    <iframe id="canvas" class="document-viewport__canvas" sandbox="allow-scripts allow-popups allow-downloads allow-pointer-lock" title="Live document canvas"></iframe>
+  </main>
+  <script src="./key-custody.js"></script>
+  <script src="./browser-media.js"></script>
+  <script src="./tab-coordinator.js"></script>
+  <script src="./vault-sync.js"></script>
+  <script src="./web-transport.js"></script>
+  <script src="./boot.js"></script>
+</body>
+</html>

@@ -13,12 +13,20 @@
   let librarySpace = null, libraryInsight = null, libraryProjection = null;
   let librarySpaceRequest = 0, librarySpaceSearch = 0, librarySpaceSearchTimer = null;
   let librarySpaceQuery = '', librarySpaceAll = rememberedSearchScope(), librarySpaceArchived = false;
-  let librarySpaceFeedback = null, librarySpaceStage = null, librarySummaryTimer = null, libraryTreeArchiveControl = null;
+  let librarySpaceFeedback = null, librarySpaceSelection = null, librarySpaceStage = null, librarySummaryTimer = null, libraryTreeArchiveControl = null;
+  let librarySelectedIds = new Set(), librarySelectedIdentity = null;
+  function currentLibrarySelectedIds(){
+    const ids=[...librarySelectedIds];
+    const valid=libraryProjection?ids.filter(id=>{const r=libraryProjection.routes.get(activeFingerprint+'/document/'+id);return r?.kind==='document'&&r.identityRef===activeFingerprint;}):ids;
+    return valid.sort();
+  }
   // REQ-PAP-359 / DET-PAP-352 (issue #1729): the kind being created, or null,
   // and the Progress indicator that names the step while it is.
   let libraryCreating = null, librarySpaceProgressNode = null;
   let librarySpaceSources = new Map();
   const librarySpaceCameras = new Map();
+  const renderedLibraryChatPresentations = new WeakMap();
+  const renderedLibraryChatMessages = new WeakMap();
   const workspaceData = window.PapyrusLibraryWorkspace;
   let librarySummaryLanguageAcknowledged=null;
   async function synchronizeLibrarySummaryLanguage(language=localeStore.get()) {
@@ -88,7 +96,7 @@
     if(contentTurnSession?.contentOwner?.ownsView()){status(t('library.conversationActive'),true);return false;}
     captureConversationView();rememberLibraryDraft(chatinput.value);void persistLibraryDraft();
     conversationGeneration++;helperEventsController?.abort();resetConversationProjection();
-    rememberLibrarySpaceCamera();libraryWorkspaceVisible=false;libraryWorkspaceTools=null;++librarySpaceRequest;++librarySpaceSearch;
+    rememberLibrarySpaceCamera();libraryWorkspaceVisible=false;libraryWorkspaceTools=null;librarySpaceSelection=null;++librarySpaceRequest;++librarySpaceSearch;
     clearTimeout(librarySpaceSearchTimer);disposeLibrarySpace();
     el('library-workspace').hidden=true;document.body.classList.remove('library-workspace-open');
     document.querySelector('.document-viewport').hidden=false;
@@ -158,8 +166,10 @@
       onChange:async value=>{rememberLibrarySpaceCamera();librarySpaceArchived=writeLibraryArchivePreference(value);updateSidebar({showArchived:value});await refreshLibraryWorkspace();}});
     libraryWorkspaceTools=[Signal.fieldGroup({control:search}),all];
     librarySpaceFeedback=Signal.node('div',{document,attributes:{id:'library-workspace-feedback','aria-live':'polite'}});
+    librarySpaceSelection=Signal.node('div',{document,attributes:{id:'library-workspace-selection',hidden:true}});
     librarySpaceStage=Signal.node('div',{document,attributes:{id:'library-workspace-stage'}});
-    mount.replaceChildren(librarySpaceFeedback,librarySpaceStage);renderHeader();
+    if(librarySelectedIdentity!==identity){librarySelectedIdentity=identity;librarySelectedIds=new Set(Array.isArray(view.selected_ids)?view.selected_ids:[]);}
+    mount.replaceChildren(librarySpaceFeedback,librarySpaceSelection,librarySpaceStage);renderHeader();
     // Issue #1729: a creation that outlives a Library visit keeps its indicator.
     if(libraryCreating)librarySpaceProgress(libraryCreatingLabel());
     await startLibraryConversation();
@@ -220,7 +230,8 @@
         if(!this.ownsView())return false;
         const focus=librarySpace?.controller.snapshot().focusId,route=libraryProjection?.routes.get(focus);
         if(route&&!route.active){status(t('library.conversationActive'),true);return false;}
-        const view=await api(this.apiBase+'/binding',{method:'PATCH',body:JSON.stringify({binding_generation:libraryConversationView.binding_generation,folder_id:route?.folderId||null,query:librarySpaceQuery,selected_ids:[]})});
+        const selectedIds=typeof currentLibrarySelectedIds==='function'?currentLibrarySelectedIds():[];
+        const view=await api(this.apiBase+'/binding',{method:'PATCH',body:JSON.stringify({binding_generation:libraryConversationView.binding_generation,folder_id:route?.folderId||null,query:librarySpaceQuery,selected_ids:selectedIds})});
         if(!this.ownsView())return false;
         libraryConversationView={...view,composer_draft:libraryConversationView.composer_draft};
         return this.ownsView();
@@ -229,6 +240,11 @@
       async refresh(){if(this.ownsView()){await refreshLibraryWorkspace();await loadHistory(id,this);}},
       async refreshContent(){if(this.ownsView())await refreshLibraryWorkspace();},
       changedMessage:()=>t('chat.updated'),unchangedMessage:()=>t('chat.noReply'),
+      onLibraryItems(event){
+        if(!this.ownsView()||event?.workspace_id!==id||event?.binding_generation!==libraryConversationView.binding_generation||!event.presentation)return;
+        if(event.presentation.show_in_library!==false)showLibraryChatPresentation(event.presentation);
+      },
+      renderLibraryItems(presentation){return renderLibraryChatItems(presentation);},
       onContentResult(value){if(value?.id===id&&value.binding_generation===libraryConversationView.binding_generation)destination=value.destination;},
       destination:()=>destination,
       async navigationRequest(event){
@@ -309,6 +325,7 @@
       rememberLibrarySpaceCamera();
       let selection=librarySpaceCameras.get(librarySpaceCameraKey());
       if(!selection)try{selection=JSON.parse(localStorage.getItem('papyrus-library-tree-selection:'+librarySpaceCameraKey())||'null');}catch{}
+      const priorCurated=!librarySpaceQuery.trim()?librarySpace?.controller.snapshot().curatedView:null;
       disposeLibrarySpace();libraryProjection=projection;
       // REQ-PAP-366: the Library returns to where the author was; with nothing
       // remembered and documents open, it starts on My current work.
@@ -316,7 +333,7 @@
       libraryFocus=initial.focusId||null;
       librarySpace=Signal.libraryTreeWorkspace({document,tree:projection.tree,activeRootId:activeFingerprint+'/folder/root',initial,archiveControl:libraryTreeArchiveControl,actionsDisabled:Boolean(libraryCreating),
         currentWork:currentWorkModel(ticket,libraryFocus==='current-work'&&!currentWorkCaptured),
-        labels:{library:t('library.treeRoot'),folders:t('folders.root'),resize:t('library.resize'),summaryPending:t('library.summaryPending'),folderDocuments:count=>t('library.folderDocuments',{count}) /* REQ-PAP-359, issue #1611 */,addDocument:t('list.newDocument'),addFolder:t('list.newFolder'),empty:t('library.noDocuments'),move:t('library.move'),moveToIdentity:t('library.moveToIdentity'),rename:t('library.rename'),delete:t('action.delete'),renameHint:t('inlineName.editableHint'),renameCommit:{label:t('folders.namePrompt'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('folders.renaming') /* REQ-PAP-346: folder copy names renaming */,emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')},createCommit:{label:t('folders.namePrompt'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('library.creatingFolder'),emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')}},
+        labels:{library:t('library.treeRoot'),folders:t('folders.root'),resize:t('library.resize'),summaryPending:t('library.summaryPending'),folderDocuments:count=>t('library.folderDocuments',{count}) /* REQ-PAP-359, issue #1611 */,addDocument:t('list.newDocument'),addFolder:t('list.newFolder'),empty:t('library.noDocuments'),move:t('library.move'),moveToIdentity:t('library.moveToIdentity'),rename:t('library.rename'),delete:t('action.delete'),clearChatSelection:t('library.chatItems.clearView'),renameHint:t('inlineName.editableHint'),renameCommit:{label:t('folders.namePrompt'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('folders.renaming') /* REQ-PAP-346: folder copy names renaming */,emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')},createCommit:{label:t('folders.namePrompt'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('library.creatingFolder'),emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')}},
         createPreview:({id,path})=>librarySpacePreview(id,ticket,path),
         folderActions:scope=>({onAddDocument:item=>createLibrarySpaceItem(item.id,'document'),onAddFolder:item=>createLibrarySpaceItem(item.id,'folder'),
           onRename:(item,name)=>renameLibraryTreeEntry(item.id,name),...(workspaceData.moveDestinations(projection,scope.id).length?{onMove:item=>moveLibraryTreeEntry(item.id)}:{}),
@@ -326,6 +343,12 @@
       const query=librarySpaceQuery.trim();if(Array.from(query).length>=2)librarySpace.controller.setMatches([],{query});
       librarySpaceStage.replaceChildren(librarySpace);
       await searchLibrarySpace();
+      if(priorCurated&&!librarySpaceQuery.trim()){
+        const validIds=priorCurated.ids.filter(id=>projection.routes.has(id));
+        if(validIds.length)librarySpace.controller.setCuratedView({heading:priorCurated.heading,ids:validIds});
+      }
+      pruneLibrarySelection();
+      syncLibrarySelectionUi();
       scheduleLibraryFolderSummaries(ticket);
     }catch(error){if(alive())librarySpaceMessage(t('library.workspaceUnavailable')+': '+error.message,'error',refreshLibraryWorkspace);}
   }
@@ -426,6 +449,161 @@
     const path=libraryProjection?walk(libraryProjection.tree,[]):null;
     return path?path.join(' / '):null;
   }
+  function libraryChatLiveLookups(){
+    if(!libraryProjection)return {liveDocuments:null,liveFolders:null,includeArchived:librarySpaceArchived,activeIdentity:activeFingerprint};
+    const liveDocuments=new Map(),liveFolders=new Map();
+    const walk=(node,trail)=>{
+      const isWrapper=node.scope.id==='identities';
+      const isActiveRoot=node.scope.id===activeFingerprint+'/folder/root';
+      const route=libraryProjection.routes.get(node.scope.id);
+      if(!isWrapper&&!isActiveRoot&&(!route||route.identityRef!==activeFingerprint))return;
+      if(route?.kind==='folder'&&route.folderId){
+        liveFolders.set(route.folderId,{title:node.scope.title,path:trail.length?trail.join(' / '):null});
+      }
+      const here=isWrapper||isActiveRoot?trail:[...trail,node.scope.title];
+      for(const doc of node.documents){
+        const docRoute=libraryProjection.routes.get(doc.id);
+        if(docRoute?.kind==='document'&&docRoute.identityRef===activeFingerprint){
+          liveDocuments.set(docRoute.documentId,{title:docRoute.meta.title,path:here.length?here.join(' / '):null,archived:Boolean(docRoute.meta.archived),immutable:Boolean(docRoute.meta.immutable)});
+        }
+      }
+      for(const child of node.children)walk(child,here);
+    };
+    walk(libraryProjection.tree,[]);
+    return {liveDocuments,liveFolders,includeArchived:librarySpaceArchived,activeIdentity:activeFingerprint,selectedIds:librarySelectedIds};
+  }
+  function libraryChatCallbacks(presentation){
+    return {
+      document,Signal,t,
+      onOpenDocument:id=>{if(documentSwitchAllowed(id))void openDoc(id).catch(error=>status(error.message,true));},
+      onRevealDocument:id=>{if(librarySpace?.controller.revealDocument(activeFingerprint+'/document/'+id))setDrawers(false,false);},
+      onRevealFolder:id=>{if(librarySpace?.controller.selectFolder(activeFingerprint+'/folder/'+id))setDrawers(false,false);},
+      onShowInLibrary:()=>showLibraryChatPresentation(presentation,{fromUserClick:true}),
+      onToggleSelect:id=>toggleLibrarySelection(id),
+      onSelectAll:(ids,select)=>setLibrarySelectionBatch(ids,select),
+    };
+  }
+  function pruneLibrarySelection(){
+    if(!libraryProjection)return;
+    for(const id of [...librarySelectedIds]){
+      const r=libraryProjection.routes.get(activeFingerprint+'/document/'+id);
+      if(!r||r.kind!=='document'||r.identityRef!==activeFingerprint)librarySelectedIds.delete(id);
+    }
+  }
+  function renderLibrarySelectionBar(){
+    if(!librarySpaceSelection||typeof PapyrusLibraryChatItems==='undefined'||typeof PapyrusLibraryChatItems.renderSelectionBar!=='function')return;
+    const ids=currentLibrarySelectedIds();
+    const lookups=libraryChatLiveLookups();
+    const items=ids.map(id=>{
+      const route=libraryProjection?.routes.get(activeFingerprint+'/document/'+id);
+      const live=lookups.liveDocuments?.get(id);
+      const title=live?.title||route?.meta?.title||'';
+      if(!title)return null;
+      return {id,title,path:live?.path||libraryPathFor(activeFingerprint+'/document/'+id)||null};
+    }).filter(Boolean);
+    const bar=PapyrusLibraryChatItems.renderSelectionBar({items,canShowInLibrary:Boolean(librarySpace&&libraryProjection&&items.length)},{
+      document,Signal,t,
+      onRemove:id=>toggleLibrarySelection(id),
+      onClear:()=>clearLibrarySelection(),
+      onShowSelected:()=>{
+        if(!libraryWorkspaceVisible||!librarySpace||!libraryProjection)return;
+        const routeIds=currentLibrarySelectedIds().map(id=>activeFingerprint+'/document/'+id).filter(id=>libraryProjection.routes.has(id));
+        if(!routeIds.length)return;
+        librarySpaceQuery='';++librarySpaceSearch;clearTimeout(librarySpaceSearchTimer);
+        const searchInput=el('library-workspace-search');if(searchInput)searchInput.value='';
+        librarySpaceMessage('');
+        librarySpace.controller.setCuratedView({heading:t('library.selection.selected'),ids:routeIds});
+      },
+    });
+    if(bar){librarySpaceSelection.replaceChildren(bar);librarySpaceSelection.hidden=false;}
+    else{librarySpaceSelection.replaceChildren();librarySpaceSelection.hidden=true;}
+  }
+  function syncLibrarySelectionUi(){
+    renderLibrarySelectionBar();
+    refreshRenderedLibraryChatItems();
+    if(librarySpace){
+      const prefix=activeFingerprint+'/document/';
+      for(const card of librarySpace.querySelectorAll('[data-library-document]')){
+        const routeId=card.getAttribute('data-library-document')||'';
+        if(!routeId.startsWith(prefix))continue;
+        card.controller?.setSelected?.(librarySelectedIds.has(routeId.slice(prefix.length)));
+      }
+    }
+  }
+  function toggleLibrarySelection(id){
+    if(!id)return false;
+    if(librarySelectedIds.has(id))librarySelectedIds.delete(id);
+    else librarySelectedIds.add(id);
+    syncLibrarySelectionUi();
+    return true;
+  }
+  function setLibrarySelectionBatch(ids,select){
+    if(!Array.isArray(ids))return false;
+    for(const id of ids){
+      if(!id)continue;
+      if(select)librarySelectedIds.add(id);
+      else librarySelectedIds.delete(id);
+    }
+    syncLibrarySelectionUi();
+    return true;
+  }
+  function clearLibrarySelection(){
+    if(!librarySelectedIds.size)return false;
+    librarySelectedIds.clear();
+    syncLibrarySelectionUi();
+    return true;
+  }
+  function showLibraryChatPresentation(presentation,{fromUserClick=false}={}){
+    if(!libraryWorkspaceVisible||!librarySpace||!libraryProjection||!presentation||presentation.identity_ref!==activeFingerprint)return false;
+    const model=PapyrusLibraryChatItems.project(presentation,{t,...libraryChatLiveLookups()});
+    const docRouteIds=model.documentIds.map(id=>activeFingerprint+'/document/'+id).filter(id=>libraryProjection.routes.has(id));
+    const folderRouteIds=model.folderIds.map(id=>activeFingerprint+'/folder/'+id).filter(id=>libraryProjection.routes.has(id));
+    let shown=false;
+    if(docRouteIds.length){
+      librarySpaceQuery='';++librarySpaceSearch;clearTimeout(librarySpaceSearchTimer);
+      const searchInput=el('library-workspace-search');if(searchInput)searchInput.value='';
+      librarySpaceMessage('');
+      shown=librarySpace.controller.setCuratedView({heading:model.heading,ids:docRouteIds});
+    }else if(folderRouteIds.length===1){
+      librarySpaceQuery='';++librarySpaceSearch;clearTimeout(librarySpaceSearchTimer);
+      const searchInput=el('library-workspace-search');if(searchInput)searchInput.value='';
+      librarySpaceMessage('');
+      shown=librarySpace.controller.selectFolder(folderRouteIds[0]);
+    }
+    if(shown&&fromUserClick)setDrawers(false,false);
+    return shown;
+  }
+  function libraryMarkdownOptions(div, text){
+    if(!libraryWorkspaceVisible||typeof PapyrusLibraryChatItems==='undefined'||typeof PapyrusLibraryChatItems.createLinkResolver!=='function')return undefined;
+    if(div&&typeof text==='string')renderedLibraryChatMessages.set(div,text);
+    return {resolveInternalLink:PapyrusLibraryChatItems.createLinkResolver({...libraryChatLiveLookups(),...libraryChatCallbacks(null)})};
+  }
+  function renderLibraryChatItems(presentation){
+    if(!presentation||typeof PapyrusLibraryChatItems==='undefined')return null;
+    const model=PapyrusLibraryChatItems.project(presentation,{t,...libraryChatLiveLookups()});
+    const node=PapyrusLibraryChatItems.render(model,libraryChatCallbacks(presentation));
+    renderedLibraryChatPresentations.set(node,presentation);
+    return node;
+  }
+  function refreshRenderedLibraryChatItems(){
+    if(typeof chatlog==='undefined'||!chatlog||typeof PapyrusLibraryChatItems==='undefined')return;
+    const lookups=libraryChatLiveLookups();
+    for(const node of chatlog.querySelectorAll('[data-library-chat-items]')){
+      const presentation=renderedLibraryChatPresentations.get(node);
+      if(!presentation)continue;
+      const model=PapyrusLibraryChatItems.project(presentation,{t,...lookups});
+      PapyrusLibraryChatItems.update(node,model,libraryChatCallbacks(presentation));
+    }
+    if(typeof setMsgText==='function'){
+      for(const msg of chatlog.querySelectorAll('.msg.assistant.md')){
+        const raw=renderedLibraryChatMessages.get(msg);
+        if(!raw||!raw.includes('papyrus:'))continue;
+        const turnActions=[...msg.querySelectorAll(':scope > [data-turn-action]')];
+        setMsgText(msg,'assistant',raw);
+        for(const action of turnActions)msg.appendChild(action);
+      }
+    }
+  }
   function currentWorkPreview(documentId,ticket){
     const routeId=activeFingerprint+'/document/'+documentId,libraryRoute=libraryProjection?.routes.get(routeId);
     const entry=workspaceState.entries.find(item=>item.documentId===documentId),metadata=workspaceMetadata.get(documentId)||{};
@@ -467,13 +645,14 @@
     const versionLine=document.createElement('span');versionLine.dataset.cardVersion='';
     versionLine.textContent=referenceVersionBadge(meta)?.text||(route.active&&typeof workspaceVersions!=='undefined'&&workspaceVersions.get(route.documentId)?.text)||'';
     const preview=Signal.referencePreview({document,id,kind:'document',layout:'flow',title:meta.title||t('docactions.untitled'),titleNode,supporting:versionLine,path:path?path+' / '+meta.title:null,size:174,
-      actionPlacement:'center',actionPresentation:'overlay',summaryPresentation:'overlay',archived:meta.archived,readOnly:!route.active,
+      actionPlacement:'center',actionPresentation:'overlay',summaryPresentation:'overlay',archived:meta.archived,readOnly:!route.active,selected:route.active&&typeof librarySelectedIds!=='undefined'&&librarySelectedIds.has(route.documentId),
       preview:{state:'pending'},summary:{state:'pending',label:t('library.summaryPending'),text:null},
       labels:{loadingPreview:t('library.loadingPreview'),unavailablePreview:t('library.previewUnavailable'),retry:t('library.workspaceRetry'),
+        select:t('library.selection.select'),deselect:t('library.selection.deselect'),selected:t('library.selection.selected'),
         move:t('library.move'),moveToIdentity:t('library.moveToIdentity'),transfer:t('library.cardCopy'),graph:t('library.cardGraph'),archive:t('library.cardArchive'),unarchive:t('library.cardUnarchive'),delete:t('action.delete'),archived:t('search.archived'),open:()=>t('action.open')},
       onRetry:route.active?async()=>{await api('/documents/'+encodeURIComponent(route.documentId)+'/thumbnail/retry',{method:'POST'});const entry=librarySpaceSources.get(id);if(entry)await hydrateLibraryCard(entry);}:null,
       onOpen:()=>sidebarHooks.searchOpen({identityRef:route.identityRef,documentId:route.documentId}),
-      actions:{onMove:workspaceData.moveDestinations(libraryProjection,id).length?()=>moveLibraryTreeEntry(id):undefined,
+      actions:{...(route.active&&typeof toggleLibrarySelection==='function'?{onSelect:()=>toggleLibrarySelection(route.documentId)}:{}),onMove:workspaceData.moveDestinations(libraryProjection,id).length?()=>moveLibraryTreeEntry(id):undefined,
         onMoveToIdentity:route.active&&typeof libraryMoveTargetsExist==='function'&&libraryMoveTargetsExist()?()=>moveLibraryEntryToIdentity(id):undefined,
         onGraph:route.active?async()=>{if(await openDoc(route.documentId)!==false)await showReferenceWorkspace();}:undefined,
         onArchive:route.active?()=>librarySpaceMutation(id,r=>applyArchiveState(r.meta,true)):undefined,
@@ -553,18 +732,30 @@
           if(entry.url)URL.revokeObjectURL(entry.url);entry.url=candidateURL;candidateURL=null;entry.key=image.render_key;
         }
         publish({preview:{state:'ready',imageUrl:entry.url},summary:value.summary,versionState:value.versionState});
-      }else{
+      }else if(typeof window!=='undefined'&&typeof window.__PAPYRUS_WEB_FETCH__==='function'){
         if(entry.url)URL.revokeObjectURL(entry.url);entry.url=null;entry.key=null;
+        if(!entry.html||entry.value?.preview?.state!=='ready'){
+          const html=workspaceData.previewHTML(await api('/documents/'+encodeURIComponent(entry.route.documentId)+'/library-preview',{signal:abort.signal}),entry.route);
+          if(!alive())return;
+          entry.html=html;
+          publish({preview:{state:'ready',html},summary:value.summary,versionState:value.versionState});
+        }else if(JSON.stringify(value.summary)!==JSON.stringify(entry.value?.summary)||JSON.stringify(value.versionState)!==JSON.stringify(entry.value?.versionState)){
+          publish({preview:entry.value.preview,summary:value.summary,versionState:value.versionState});
+        }
+      }else{
+        if(entry.url)URL.revokeObjectURL(entry.url);entry.url=null;entry.key=null;entry.html=null;
         // Issue #1307: the author sees a plain sentence, never the renderer's internal error.
         publish({preview:{state:image.state==='failed'?'unavailable':'pending',...(image.state==='failed'?{reason:t('library.previewFailed')}:{})},summary:value.summary,versionState:value.versionState});
       }
     }catch(error){if(alive()){
-      if(entry.url)URL.revokeObjectURL(entry.url);entry.url=null;entry.key=null;
+      if(entry.url)URL.revokeObjectURL(entry.url);entry.url=null;entry.key=null;entry.html=null;
       publish({preview:{state:'unavailable',reason:t('library.previewFailed')},summary:metadataSummary||{state:'unavailable',label:t('library.summaryPending'),text:null},versionState:metadataVersion});
     }}
     finally{
       if(candidateURL)URL.revokeObjectURL(candidateURL);
-      if(entry.abort===abort){if(alive())entry.timer=setTimeout(()=>hydrateLibraryCard(entry),2000);entry.busy=false;entry.abort=null;}
+      const isWeb=typeof window!=='undefined'&&typeof window.__PAPYRUS_WEB_FETCH__==='function';
+      const webNeedsPoll=!isWeb||entry.value?.preview?.state!=='ready'||['pending','stale'].includes(metadataSummary?.state);
+      if(entry.abort===abort){if(alive()&&webNeedsPoll)entry.timer=setTimeout(()=>hydrateLibraryCard(entry),2000);entry.busy=false;entry.abort=null;}
     }
   }
   async function librarySpaceMutation(id,action,refresh=true) {

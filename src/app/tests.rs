@@ -3209,7 +3209,13 @@ mod white_paper_tests {
             let document = library.store.read(&id).unwrap();
             assert_eq!(document.meta.title, paper.title);
             assert!(!document.meta.immutable);
-            assert_eq!(document.body_html.matches(&paper.marker_for(1)).count(), 1);
+            assert_eq!(
+                document
+                    .body_html
+                    .matches(&paper.marker_for(paper.version))
+                    .count(),
+                1
+            );
             assert_eq!(
                 library.folders.folder_for(&id).unwrap().as_deref(),
                 Some(folder.id.as_str())
@@ -3433,7 +3439,7 @@ mod white_paper_tests {
                 paper.slug
             );
             let stored = without_anchors(&stored);
-            assert_eq!(stored.matches(&paper.marker_for(1)).count(), 1);
+            assert_eq!(stored.matches(&paper.marker_for(paper.version)).count(), 1);
             let header = [
                 "<p><strong>Papyrus white paper</strong></p>".to_string(),
                 format!("<h1>{}</h1>", paper.title),

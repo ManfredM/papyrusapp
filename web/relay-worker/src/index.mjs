@@ -1,0 +1,409 @@
+// Stateless SSRF-hardened Fetch & Model CORS Relay Worker for Papyrus Web
+// (REQ-PAP-445, SYS-PAP-248, DET-PAP-466, IT-PAP-389, issue #1940).
+// Plain ES module running both in Cloudflare Workers and directly in Node tests.
+
+export const DEFAULT_WEB_APP_ORIGIN = "https://app.papyrusapp.net";
+export const MAX_FETCH_BYTES = 5 * 1024 * 1024;
+export const MAX_REDIRECTS = 3;
+
+export const ALLOWED_MODEL_ORIGINS = new Set([
+  "https://api.openai.com",
+  "https://api.anthropic.com",
+  "https://generativelanguage.googleapis.com",
+  "https://api.x.ai",
+  "https://api.moonshot.ai",
+  "https://api.deepseek.com",
+  "https://ollama.com",
+]);
+
+function allowedOrigins(env) {
+  const set = new Set([DEFAULT_WEB_APP_ORIGIN]);
+  const raw = typeof env?.WEB_APP_ORIGINS === "string" ? env.WEB_APP_ORIGINS : "";
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed || trimmed === "*") continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        set.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin config values.
+    }
+  }
+  return set;
+}
+
+function corsHeaders(request, env) {
+  const origin = request.headers.get("origin");
+  const headers = new Headers({ vary: "Origin", "cache-control": "no-store" });
+  if (!origin) return { headers, allowed: true, hasOrigin: false };
+  if (!allowedOrigins(env).has(origin)) {
+    return { headers, allowed: false, hasOrigin: true };
+  }
+  headers.set("access-control-allow-origin", origin);
+  headers.set("access-control-allow-methods", "POST, OPTIONS");
+  headers.set("access-control-allow-headers", "Content-Type, Authorization, X-API-Key, X-Goog-Api-Key, Anthropic-Version");
+  headers.set("access-control-max-age", "600");
+  return { headers, allowed: true, hasOrigin: true };
+}
+
+function jsonError(code, message, status, cors) {
+  const headers = new Headers(cors);
+  headers.set("content-type", "application/json");
+  return new Response(JSON.stringify({ error: code, message }), { status, headers });
+}
+
+function parseIpv4Octets(host) {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const octets = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    if (part.length > 1 && part.startsWith("0")) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return octets;
+}
+
+function isDisallowedIpv4Octets([a, b]) {
+  if (a === 0) return true; // 0.0.0.0/8 ("this network")
+  if (a === 10) return true; // 10.0.0.0/8 RFC 1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC 1918
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC 1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking
+  if (a >= 224) return true; // multicast & reserved
+  return false;
+}
+
+function expandIpv6(raw) {
+  let host = raw;
+  const zoneIdx = host.indexOf("%");
+  if (zoneIdx !== -1) host = host.slice(0, zoneIdx);
+  if (host.includes(".")) {
+    const lastColon = host.lastIndexOf(":");
+    if (lastColon === -1) return null;
+    const octets = parseIpv4Octets(host.slice(lastColon + 1));
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    host = `${host.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = host.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  const fill = 8 - (left.length + right.length);
+  if (fill < 0) return null;
+  const full = halves.length === 2 ? [...left, ...Array(fill).fill("0"), ...right] : left;
+  if (full.length !== 8) return null;
+  const groups = [];
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+    groups.push(Number.parseInt(part, 16));
+  }
+  return groups;
+}
+
+export function isDisallowedHostOrIp(rawHostname) {
+  if (typeof rawHostname !== "string" || !rawHostname) return true;
+  let host = rawHostname.trim().toLowerCase().replace(/\.+$/, "");
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1);
+  }
+  if (!host) return true;
+
+  if (
+    host === "localhost"
+    || host.endsWith(".localhost")
+    || host.endsWith(".local")
+    || host.endsWith(".internal")
+    || host.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+
+  // Reject single-label hostnames and integer/octal/hex IP aliases (e.g. 2130706433, 0x7f000001).
+  if (/^(0x[0-9a-f]+|0[0-7]+|\d+)$/.test(host)) return true;
+  if (host.split(".").every((label) => /^(0x[0-9a-f]+|0[0-7]+|\d+)$/.test(label))) {
+    const v4 = parseIpv4Octets(host);
+    if (!v4) return true; // Catch octal/hex/partial numeric forms like 0177.0.0.1 or 127.1
+    return isDisallowedIpv4Octets(v4);
+  }
+
+  if (host.includes(":")) {
+    const groups = expandIpv6(host);
+    if (!groups) return true;
+    const isAllZeroPrefix = groups.slice(0, 7).every((g) => g === 0);
+    if (isAllZeroPrefix && (groups[7] === 0 || groups[7] === 1)) return true; // :: or ::1
+    if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((groups[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b) return true; // 64:ff9b:: NAT64
+    // ::ffff:0:0/96 IPv4-mapped IPv6
+    if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+      const a = (groups[6] >> 8) & 0xff;
+      const b = groups[6] & 0xff;
+      return isDisallowedIpv4Octets([a, b]);
+    }
+    return false;
+  }
+
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4) return isDisallowedIpv4Octets(ipv4);
+  if (!host.includes(".")) return true; // Require FQDN for non-IP hostnames.
+  return false;
+}
+
+export function validateFetchTargetUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return { ok: false, code: "bad_url", message: "Invalid target URL" };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, code: "https_required", message: "Only HTTPS URLs are permitted" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, code: "ssrf_blocked", message: "Embedded URL credentials are forbidden" };
+  }
+  if (isDisallowedHostOrIp(parsed.hostname)) {
+    return { ok: false, code: "ssrf_blocked", message: "Target host or IP range is blocked" };
+  }
+  return { ok: true, url: parsed };
+}
+
+export function validateModelTargetUrl(rawUrl) {
+  const base = validateFetchTargetUrl(rawUrl);
+  if (!base.ok) return base;
+  if (!ALLOWED_MODEL_ORIGINS.has(base.url.origin)) {
+    return { ok: false, code: "provider_not_allowlisted", message: "Hosted model origin is not allowlisted" };
+  }
+  return base;
+}
+
+function sanitizedForwardHeaders(rawHeaders, extraAllowed = []) {
+  const out = new Headers();
+  if (!rawHeaders || typeof rawHeaders !== "object") return out;
+  const blocked = new Set(["host", "connection", "content-length", "cookie", "x-forwarded-for", "cf-connecting-ip"]);
+  const allowExtra = new Set(extraAllowed.map((h) => h.toLowerCase()));
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    const lower = String(k).toLowerCase();
+    if (blocked.has(lower)) continue;
+    if (extraAllowed.length > 0 && !allowExtra.has(lower)) continue;
+    out.set(lower, String(v));
+  }
+  return out;
+}
+
+async function readLimitedBytes(response, maxBytes) {
+  const contentLength = response.headers.get("content-length");
+  if (contentLength !== null && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
+    return { tooLarge: true };
+  }
+  if (!response.body || typeof response.body.getReader !== "function") {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    return buf.byteLength > maxBytes ? { tooLarge: true } : { bytes: buf };
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return { tooLarge: true };
+    }
+    chunks.push(value);
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { bytes: combined };
+}
+
+async function handleRelayFetch(request, cors, fetcher) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return jsonError("bad_request", "Malformed JSON body", 400, cors);
+  }
+  const method = String(payload?.method || "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    return jsonError("method_not_allowed", "Relay fetch permits only GET or HEAD", 405, cors);
+  }
+  const maxBytes = Math.min(Number(payload?.maxBytes) || MAX_FETCH_BYTES, MAX_FETCH_BYTES);
+
+  let check = validateFetchTargetUrl(payload?.url);
+  if (!check.ok) {
+    return jsonError(check.code, check.message, 403, cors);
+  }
+  let currentUrl = check.url.toString();
+  const fwdHeaders = sanitizedForwardHeaders(payload?.headers, ["accept", "accept-language", "user-agent"]);
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const upstream = await fetcher(currentUrl, { method, headers: fwdHeaders, redirect: "manual" });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      const loc = upstream.headers.get("location");
+      if (!loc) return jsonError("bad_gateway", "Redirect missing Location header", 502, cors);
+      const resolved = new URL(loc, currentUrl).toString();
+      check = validateFetchTargetUrl(resolved);
+      if (!check.ok) {
+        return jsonError(check.code, `Redirect target blocked: ${check.message}`, 403, cors);
+      }
+      currentUrl = check.url.toString();
+      continue;
+    }
+
+    const bodyResult = await readLimitedBytes(upstream, maxBytes);
+    if (bodyResult.tooLarge) {
+      return jsonError("payload_too_large", "Response exceeded 5 MiB relay cap", 413, cors);
+    }
+    const resHeaders = new Headers(cors);
+    const ct = upstream.headers.get("content-type");
+    if (ct) resHeaders.set("content-type", ct);
+    resHeaders.set("x-papyrus-relay-final-url", currentUrl);
+    return new Response(method === "HEAD" ? null : bodyResult.bytes, {
+      status: upstream.status,
+      headers: resHeaders,
+    });
+  }
+  return jsonError("too_many_redirects", "Exceeded maximum redirect hops", 502, cors);
+}
+
+async function handleRelayModel(request, cors, fetcher) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return jsonError("bad_request", "Malformed JSON body", 400, cors);
+  }
+  const check = validateModelTargetUrl(payload?.url);
+  if (!check.ok) {
+    return jsonError(check.code, check.message, 403, cors);
+  }
+  const method = String(payload?.method || "POST").toUpperCase();
+  if (method !== "POST" && method !== "GET") {
+    return jsonError("method_not_allowed", "Model relay permits only POST or GET", 405, cors);
+  }
+  const fwdHeaders = sanitizedForwardHeaders(payload?.headers);
+  const body = method === "GET"
+    ? undefined
+    : (typeof payload?.body === "string" ? payload.body : JSON.stringify(payload?.body ?? {}));
+
+  const upstream = await fetcher(check.url.toString(), {
+    method,
+    headers: fwdHeaders,
+    body,
+    redirect: "error",
+  });
+  const resHeaders = new Headers(cors);
+  const ct = upstream.headers.get("content-type");
+  if (ct) resHeaders.set("content-type", ct);
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: resHeaders,
+  });
+}
+
+export const APP_CSP_HEADER =
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' data:; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'";
+
+export function buildAppCsp(origin = "") {
+  let cleanOrigin = "";
+  try {
+    const parsed = new URL(String(origin || ""));
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      cleanOrigin = parsed.origin;
+    }
+  } catch {
+    cleanOrigin = "";
+  }
+  if (!cleanOrigin) return APP_CSP_HEADER;
+  return `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: ${cleanOrigin}; style-src 'self' 'unsafe-inline' data: ${cleanOrigin}; font-src 'self' data: ${cleanOrigin}; img-src 'self' data: blob:; connect-src 'self' https:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`;
+}
+
+export async function handle(request, env = {}, { fetcher = fetch } = {}) {
+  const { headers: cors, allowed, hasOrigin } = corsHeaders(request, env);
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "");
+
+  if (request.method === "OPTIONS") {
+    if (hasOrigin && !allowed) {
+      return new Response(null, { status: 403, headers: { vary: "Origin" } });
+    }
+    return new Response(null, { status: 204, headers: cors });
+  }
+  if (hasOrigin && !allowed) {
+    return jsonError("origin_forbidden", "Origin is not allowlisted for relay access", 403, cors);
+  }
+  if (request.method === "GET" && path === "/web-config.json") {
+    return new Response(
+      JSON.stringify({
+        storeOrigin: env.STORE_ORIGIN || "https://store.papyrusapp.net",
+        relayOrigin: env.RELAY_ORIGIN || url.origin,
+        environment: env.ENVIRONMENT || "production",
+      }),
+      {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        },
+      },
+    );
+  }
+  if (request.method === "POST" && path === "/v1/relay/fetch") {
+    return handleRelayFetch(request, cors, fetcher);
+  }
+  if (request.method === "POST" && path === "/v1/relay/model") {
+    return handleRelayModel(request, cors, fetcher);
+  }
+  if (env?.ASSETS && typeof env.ASSETS.fetch === "function" && (request.method === "GET" || request.method === "HEAD")) {
+    const assetRes = await env.ASSETS.fetch(request);
+    const ct = assetRes.headers.get("content-type") || "";
+    if (!ct.includes("text/html")) return assetRes;
+    const csp = buildAppCsp(url.origin);
+    const headers = new Headers(assetRes.headers);
+    headers.set("content-security-policy", csp);
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("referrer-policy", "no-referrer");
+    headers.set("cache-control", "no-cache");
+    if (request.method === "HEAD") {
+      return new Response(null, {
+        status: assetRes.status,
+        headers,
+      });
+    }
+    const rawHtml = await assetRes.text();
+    const rewrittenHtml = rawHtml.replace(
+      /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i,
+      `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
+    );
+    headers.delete("content-length");
+    return new Response(rewrittenHtml, {
+      status: assetRes.status,
+      headers,
+    });
+  }
+  return jsonError("not_found", "Relay endpoint not found", 404, cors);
+}
+
+export default {
+  fetch(request, env) {
+    return handle(request, env);
+  },
+};

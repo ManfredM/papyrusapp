@@ -1,5 +1,7 @@
   // REQ-PAP-363 (issue #1092): set from /api/node at startup.
   let ambientListeningAdmitted = false;
+  // REQ-PAP-441 (issue #1936): runtime host capabilities from /api/node.
+  let hostCapabilities = null;
   // REQ-PAP-368 / DET-PAP-363 (issue #1191): Settings is a workspace. `var`, so
   // the shell's rail can read it before this fragment has run.
   var settingsVisible = false;
@@ -95,8 +97,11 @@
   // REQ-PAP-375 / DET-PAP-373 (issue #1461): Settings › Vault. The recovery
   // code lives only in this page's memory between Turn on and the
   // confirmation; no route returns it again.
-  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, error: null, poll: null, restoring: false };
-  const vaultRender = () => { if (settingsPages.isOpen('vault')) settingsPages.rerender('vault'); };
+  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, approveInput: '', webRecoveryInput: '', desktopApproveInput: '', desktopApproveStatus: '', desktopPairQr: null, error: null, poll: null, restoring: false };
+  const vaultRender = () => {
+    if (settingsPages.isOpen('vault')) settingsPages.rerender('vault');
+    else if (settingsPages.isOpen('connectivity')) settingsPages.rerender('connectivity');
+  };
   function vaultRefusal(error) {
     const problem = error?.problem || {};
     return { error: problem.error || error?.code || 'failed', message: problem.message || error?.message || '' };
@@ -135,8 +140,114 @@
     }
   }
   settingsPages.owners.vault = {
-    model: () => ({ vault: { ...(vaultPage.view || {}), recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
+    model: () => ({ vault: { ...(vaultPage.view || {}), approveInput: vaultPage.approveInput || '', webRecoveryInput: vaultPage.webRecoveryInput || '', desktopApproveInput: vaultPage.desktopApproveInput || '', desktopApproveStatus: vaultPage.desktopApproveStatus || '', desktopPairQr: vaultPage.desktopPairQr, recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
     actions: {
+      'vault-web-approve-input'({ value }) { vaultPage.approveInput = String(value || ''); },
+      async 'vault-web-approve-code'() {
+        const code = String(document.getElementById('settings-vault-approve-input')?.value ?? vaultPage.approveInput ?? '').trim();
+        await vaultCall('/vault/web/approve-code', { code });
+        if (!vaultPage.error) vaultPage.approveInput = '';
+        vaultRender();
+      },
+      'vault-web-recovery-input'({ value }) { vaultPage.webRecoveryInput = String(value || ''); },
+      async 'vault-web-recovery-unlock'() {
+        const code = String(document.getElementById('settings-vault-web-recovery-input')?.value ?? vaultPage.webRecoveryInput ?? '').trim();
+        await vaultCall('/vault/web/unlock-recovery', { code });
+        if (!vaultPage.error) {
+          vaultPage.webRecoveryInput = '';
+          if (typeof refreshList === 'function') await refreshList().catch(() => {});
+          else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+        }
+        vaultRender();
+      },
+      async 'vault-web-scan-qr'() {
+        if (typeof window.BarcodeDetector !== 'function' || !navigator.mediaDevices?.getUserMedia) {
+          vaultPage.error = { error: 'unsupported', message: 'Camera QR scanning is not available in this browser.' };
+          vaultRender();
+          return;
+        }
+        let stream = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          const video = document.createElement('video');
+          video.srcObject = stream;
+          video.muted = true;
+          await video.play();
+          const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+          const deadline = Date.now() + 20000;
+          let found = null;
+          while (!found && Date.now() < deadline) {
+            const codes = await detector.detect(video).catch(() => []);
+            const hit = codes.find((entry) => entry?.rawValue);
+            if (hit) found = String(hit.rawValue).trim();
+            else await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+          if (!found) {
+            vaultPage.error = { error: 'timeout', message: 'No QR code detected. Try again or enter the pairing code manually.' };
+          } else {
+            vaultPage.approveInput = found;
+            await vaultCall('/vault/web/approve-code', { code: found });
+            if (!vaultPage.error) vaultPage.approveInput = '';
+          }
+        } catch (err) {
+          vaultPage.error = { error: 'camera_failed', message: String(err?.message || 'Camera QR scan cancelled.') };
+        } finally {
+          if (stream) for (const track of stream.getTracks()) track.stop();
+          vaultRender();
+        }
+      },
+      async 'vault-open-browser'() { await vaultCall('/vault/pair/open-browser', {}); },
+      async 'vault-desktop-show-qr'() {
+        const res = await vaultCall('/vault/pair/qr', {});
+        if (res && res.svg) vaultPage.desktopPairQr = res;
+        vaultRender();
+      },
+      'vault-desktop-hide-qr'() {
+        vaultPage.desktopPairQr = null;
+        vaultRender();
+      },
+      'vault-desktop-approve-input'({ value }) { vaultPage.desktopApproveInput = String(value || ''); },
+      async 'vault-desktop-approve'() {
+        const code = String(document.getElementById('settings-vault-desktop-approve-input')?.value ?? vaultPage.desktopApproveInput ?? '').trim();
+        vaultPage.desktopApproveStatus = '';
+        const res = await vaultCall('/vault/pair/approve', { code });
+        if (res && !vaultPage.error) {
+          vaultPage.desktopApproveInput = '';
+          vaultPage.desktopApproveStatus = 'Approved ' + (res.approved_label || 'device') + '.';
+        }
+        vaultRender();
+      },
+      async 'vault-desktop-revoke-device'({ dataset }) {
+        const deviceId = dataset?.deviceId || '';
+        if (!deviceId) return;
+        await vaultCall('/vault/devices/revoke', { id: deviceId });
+      },
+      async 'vault-web-start-pair'() { await vaultCall('/vault/web/start-pair'); },
+      async 'vault-web-sync'() {
+        await vaultCall('/vault/web/sync');
+        if (typeof refreshList === 'function') await refreshList().catch(() => {});
+        else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      },
+      async 'vault-web-pk-sync'({ checked }) { await vaultCall('/vault/web/pk-sync', { enabled: Boolean(checked) }); },
+      async 'vault-web-merge-keep'() {
+        await vaultCall('/vault/web/merge-local');
+        if (typeof refreshList === 'function') await refreshList().catch(() => {});
+        else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      },
+      async 'vault-web-merge-discard'() {
+        await vaultCall('/vault/web/discard-local');
+        if (typeof refreshList === 'function') await refreshList().catch(() => {});
+        else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      },
+      async 'vault-web-revoke-device'({ dataset }) {
+        const deviceId = dataset?.deviceId || '';
+        if (!deviceId) return;
+        await vaultCall('/vault/web/revoke-device', { id: deviceId });
+      },
+      async 'vault-web-mode-persistent'() { await vaultCall('/vault/web/storage-mode', { mode: 'persistent' }); },
+      async 'vault-web-mode-temporary'() { await vaultCall('/vault/web/storage-mode', { mode: 'temporary' }); },
+      async 'vault-web-wipe'() { await vaultCall('/vault/web/wipe'); },
+      async 'vault-web-dev-create'() { await vaultCall('/vault/web/dev-bootstrap'); },
       async 'vault-enable'() {
         const result = await vaultCall('/vault/enable');
         if (result?.recovery_code) { vaultPage.recoveryCode = result.recovery_code; vaultRender(); }
@@ -210,6 +321,16 @@
       vaultSchedulePoll();
     },
     close() { clearTimeout(vaultPage.poll); vaultPage.inspect = { code: '', summary: null, busy: false }; },
+  };
+  settingsPages.owners.connectivity = {
+    model: () => settingsPages.owners.vault.model(),
+    actions: settingsPages.owners.vault.actions,
+    async open() {
+      if (hostCapabilities?.web_host) return settingsPages.owners.vault.open();
+      vaultPage.error = null;
+      try { vaultPage.view = await api('/vault'); } catch (_error) { vaultPage.view = null; }
+    },
+    close() { return settingsPages.owners.vault.close(); },
   };
   // REQ-PAP-415 / DET-PAP-422 (issue #1697): Settings › Store for the current identity.
   const storePageState = { view: null, busy: false };
@@ -364,6 +485,9 @@
       qrAlt: t('settings.qrAlt'),
       pairTitle: t('settings.pairTitle'),
       pairHelp: t('settings.pairHelp'),
+      access: t('settings.access'),
+      pairAccess: t('settings.pairAccess'),
+      deviceAccess: t('settings.deviceAccess'),
       expires: t('settings.expires'),
       cancelPairing: t('settings.cancelPairing'),
       showQr: t('settings.showQr'),
@@ -718,8 +842,9 @@
         providers: state.page === 'providers' ? providersWithWebSearch(modelProvidersSnapshot()) : [],
         cloudModels: state.page === 'providers' ? cloudModelsSnapshot() : [],
         localModels: state.page === 'providers' ? localModelsSnapshot() : [],
-        catalogueError: modelCatalogue.find(model => model.catalogue_error)?.catalogue_error || null,
+        catalogueError: modelCatalogue.find(model => model.provider === 'ollama-cloud' && model.catalogue_error)?.catalogue_error || null,
         ambientAdmitted: ambientListeningAdmitted,
+        capabilities: hostCapabilities,
         whatsNewAvailable: whatsNewReleases.length > 0,
         writingListing: state.page === 'models' ? (modelListings.writing || { function: 'writing', catalogue_loading: false, providers: [] }) : null,
         defaultChoice: newDocumentDefault,
@@ -759,9 +884,11 @@
         languages: window.PapyrusI18n.REGISTRY.map(({ tag, name }) => ({ tag, name,
           flagSrc: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(window.PapyrusFlags.markup(tag).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')),
         })),
+        pairAccessLabel: state.pairing && state.pairing.access_key ? t(state.pairing.access_key) : copy.pairAccess,
         expiresLabel: state.pairing ? fmtDateTime(new Date(state.pairing.expires_at * 1000)) : null,
         devices: state.devices.map(device => ({
           ...device,
+          accessLabel: device.access_key ? t(device.access_key) : copy.deviceAccess,
           pairedLabel: fmtDateTime(new Date(device.paired_at * 1000)),
           lastUsedLabel: fmtDateTime(new Date(device.last_used * 1000)),
         })),
@@ -841,5 +968,32 @@
     // Issue #1092: the ambient workspace links straight to its own page.
     headerHooks.settingsPage = (page, options) => open(page, options);
     headerHooks.leaveSettings = () => close();
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('papyrus-open-settings', (event) => {
+        window.__PAPYRUS_PENDING_SETTINGS_PAGE__ = null;
+        const targetPage = event?.detail?.page || 'vault';
+        open(targetPage);
+      });
+      window.addEventListener('papyrus-web-vault-changed', async () => {
+        if (settingsVisible && (controller.snapshot().page === 'vault' || controller.snapshot().page === 'connectivity')) {
+          try { vaultPage.view = await api('/vault'); } catch (_) {}
+          vaultRender();
+        }
+      });
+      window.addEventListener('papyrus-web-sync-pulled', async (event) => {
+        if (!hostCapabilities?.web_host && !window.PapyrusWebShell) return;
+        const plan = event?.detail?.plan || {};
+        const applied = event?.detail?.applied || {};
+        const changedCount = (plan.immediatePull?.length || 0)
+          + (plan.lazyAvailable?.length || 0)
+          + (plan.localDeletes?.length || 0)
+          + (applied.appliedCount || 0)
+          + (applied.foldersUpdated ? 1 : 0)
+          + (applied.deletedCount || 0);
+        if (changedCount === 0) return;
+        if (typeof refreshList === 'function') await refreshList().catch(() => {});
+        else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      });
+    }
     return { open, close, controller, getDialog: () => dialog };
   }

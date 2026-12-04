@@ -7,7 +7,7 @@
     "name": "Papyrus"
   },
   "homepage": "https://github.com/github/github-mcp-server",
-  "repository": "https://github.com/ManfredM/papyrus",
+  "repository": "https://github.com/ManfredM/papyrusapp",
   "license": "AGPL-3.0-only",
   "keywords": ["github", "review", "issues", "mcp", "skill"],
   "extensions": {

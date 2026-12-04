@@ -136,6 +136,10 @@ pub struct DocumentMeta {
     /// target; the id prefix keeps naming the identity that created it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handovers: Vec<crate::handover::HandoverStatement>,
+    /// REQ-PAP-077 / REQ-PAP-383 (issues #951, #1960): author-locked parts
+    /// inherited by a clone (and any descendant clone). Empty on originals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherited_locks: Vec<crate::reader_access::InheritedLock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -227,6 +231,11 @@ pub struct ChatTurn {
     /// older histories carry `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<DeliveryPlan>,
+    /// REQ-PAP-356 / DET-PAP-349 (issue #1933): structured library documents
+    /// and folders presented by this Library assistant turn. Additive: every
+    /// other turn and older histories carry `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_items: Option<LibraryPresentation>,
 }
 
 impl ChatTurn {
@@ -241,6 +250,7 @@ impl ChatTurn {
             changed: None,
             retryable: None,
             plan: None,
+            library_items: None,
         }
     }
 
@@ -281,6 +291,7 @@ pub enum StoreError {
     /// Deletion attempted on an active document (REQ-PAP-034).
     NotArchived(String),
     Immutable(String),
+    LockedContent(String),
     HistoryUnavailable(String),
     /// DET-PAP-161: a structurally valid request cannot be applied to the
     /// authoritative JSON object. This is a caller-visible atomic refusal.
@@ -320,6 +331,7 @@ impl std::fmt::Display for StoreError {
             StoreError::Immutable(id) => {
                 write!(f, "document '{id}' is immutable — clone it before editing")
             }
+            StoreError::LockedContent(reason) => write!(f, "{reason}"),
             StoreError::HistoryUnavailable(direction) => {
                 write!(f, "no {direction} operation is available")
             }
@@ -389,4 +401,42 @@ pub struct DeliveryPlan {
     #[serde(default)]
     pub revision: u32,
     pub steps: Vec<PlanStep>,
+}
+
+/// REQ-PAP-356 / DET-PAP-349 (issue #1933): a server-resolved document or
+/// folder item presented by a Library chat turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresentedItemKind {
+    Document,
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentedLibraryItem {
+    pub kind: PresentedItemKind,
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub immutable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryPresentation {
+    pub identity_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    pub items: Vec<PresentedLibraryItem>,
+    #[serde(default = "default_show_in_library")]
+    pub show_in_library: bool,
+}
+
+fn default_show_in_library() -> bool {
+    true
 }

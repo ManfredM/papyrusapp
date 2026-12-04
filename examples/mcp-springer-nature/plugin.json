@@ -6,7 +6,7 @@
   "author": {
     "name": "Papyrus"
   },
-  "repository": "https://github.com/ManfredM/papyrus",
+  "repository": "https://github.com/ManfredM/papyrusapp",
   "license": "AGPL-3.0-only",
   "keywords": ["mcp", "research", "metadata", "open-access"],
   "extensions": {

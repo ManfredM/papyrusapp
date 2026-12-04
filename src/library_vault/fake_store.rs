@@ -17,6 +17,16 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[derive(Clone, Default)]
+pub struct FakeRecord {
+    pub revision: String,
+    pub kind: String,
+    pub bytes: Vec<u8>,
+    pub updated_ms: u64,
+    pub updated_by: String,
+    pub deleted: bool,
+}
+
 #[derive(Default)]
 pub struct Vault {
     pub fingerprint: String,
@@ -27,7 +37,21 @@ pub struct Vault {
     pub chunks: BTreeMap<String, Vec<u8>>,
     /// (generation id, created, manifest, chunk list), oldest first.
     pub generations: Vec<(String, u64, Vec<u8>, Vec<String>)>,
+    pub records: BTreeMap<String, FakeRecord>,
     pub deleted: bool,
+}
+
+pub struct FakePairing {
+    pub pair_id: String,
+    pub short_code: String,
+    pub claim_digest: String,
+    pub requester_public_key: String,
+    pub requester_label: String,
+    pub account_id: Option<String>,
+    pub approver_public_key: Option<String>,
+    pub encrypted_payload: Option<String>,
+    pub device_token: Option<String>,
+    pub claimed: bool,
 }
 
 #[derive(Default)]
@@ -35,6 +59,8 @@ pub struct FakeState {
     pub origin: String,
     pub challenges: HashMap<String, (String, String, bool)>,
     pub tokens: HashMap<String, (String, bool)>,
+    pub device_meta: HashMap<String, (String, u64)>,
+    pub pairings: HashMap<String, FakePairing>,
     pub access: HashMap<String, u64>,
     pub vaults: BTreeMap<String, Vault>,
     /// session digest → (account, kind, device digest)
@@ -81,6 +107,12 @@ impl FakeState {
                 .iter()
                 .map(|g| g.2.len() as u64)
                 .sum::<u64>()
+            + vault
+                .records
+                .values()
+                .filter(|r| !r.deleted)
+                .map(|r| r.bytes.len() as u64)
+                .sum::<u64>()
     }
 }
 
@@ -116,6 +148,19 @@ impl FakeStore {
             .route("/v1/vaults", post(create))
             .route("/v1/vaults/session", post(session))
             .route("/v1/vaults/restore/challenge", post(restore_challenge))
+            .route("/v1/vaults/pair/start", post(pair_start))
+            .route(
+                "/v1/vaults/pair/code/{code}",
+                axum::routing::get(pair_lookup_code),
+            )
+            .route("/v1/vaults/pair/approve", post(pair_approve))
+            .route("/v1/vaults/pair/handoff", post(pair_handoff))
+            .route("/v1/vaults/pair/{pair_id}", axum::routing::get(pair_claim))
+            .route("/v1/vaults/devices", axum::routing::get(list_devices))
+            .route(
+                "/v1/vaults/devices/{device_id}",
+                axum::routing::delete(revoke_device),
+            )
             .route("/v1/vaults/{account}", any(ledger_root))
             .route("/v1/vaults/{account}/{*rest}", any(ledger))
             .route("/v1/store/me", axum::routing::get(store_me))
@@ -281,8 +326,289 @@ async fn complete(State(state): State<Shared>, Json(body): Json<Value>) -> Respo
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     let token = random();
-    s.tokens.insert(digest(&token), (fingerprint, false));
+    let tok_digest = digest(&token);
+    let now_ms = s.now_ms;
+    s.tokens.insert(tok_digest.clone(), (fingerprint, false));
+    s.device_meta
+        .insert(tok_digest, ("Papyrus Desktop".into(), now_ms));
     Json(json!({"token": token})).into_response()
+}
+
+#[allow(clippy::result_large_err)]
+fn vault_device_owner(
+    s: &FakeState,
+    headers: &HeaderMap,
+) -> Result<(String, String, String), Response> {
+    let Some((dev_digest, fp)) = device(s, headers) else {
+        return Err(error(StatusCode::UNAUTHORIZED, "unauthorized"));
+    };
+    let Some(account_id) = s
+        .vaults
+        .iter()
+        .find(|(_, v)| v.fingerprint == fp && !v.deleted)
+        .map(|(a, _)| a.clone())
+    else {
+        return Err(error(StatusCode::NOT_FOUND, "vault_missing"));
+    };
+    Ok((dev_digest, fp, account_id))
+}
+
+async fn pair_start(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let mut s = state.lock().unwrap();
+    let req_pub = body["requester_public_key"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let label = body["label"]
+        .as_str()
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or("Browser Web")
+        .to_string();
+    let pair_id = format!("pair_{}", &digest(&random())[..16]);
+    let claim_secret = random();
+    let claim_digest = digest(&claim_secret);
+    let short_code = "ABCD-EFGH".to_string();
+    let expires_ms = s.now_ms + 300_000;
+    s.pairings.insert(
+        pair_id.clone(),
+        FakePairing {
+            pair_id: pair_id.clone(),
+            short_code: short_code.clone(),
+            claim_digest,
+            requester_public_key: req_pub,
+            requester_label: label,
+            account_id: None,
+            approver_public_key: None,
+            encrypted_payload: None,
+            device_token: None,
+            claimed: false,
+        },
+    );
+    Json(json!({
+        "pair_id": pair_id,
+        "short_code": short_code,
+        "claim_secret": claim_secret,
+        "expires_ms": expires_ms,
+    }))
+    .into_response()
+}
+
+async fn pair_lookup_code(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(raw_code): Path<String>,
+) -> Response {
+    let s = state.lock().unwrap();
+    if let Err(resp) = vault_device_owner(&s, &headers) {
+        return resp;
+    }
+    let code = raw_code.trim().to_uppercase();
+    let Some(entry) = s.pairings.values().find(|p| p.short_code == code) else {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    };
+    if entry.claimed {
+        return error(StatusCode::GONE, "pairing_expired");
+    }
+    if entry.encrypted_payload.is_some() {
+        return error(StatusCode::CONFLICT, "pairing_already_approved");
+    }
+    Json(json!({
+        "pair_id": entry.pair_id,
+        "short_code": entry.short_code,
+        "requester_public_key": entry.requester_public_key,
+        "requester_label": entry.requester_label,
+        "expires_ms": s.now_ms + 300_000,
+    }))
+    .into_response()
+}
+
+async fn pair_approve(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut s = state.lock().unwrap();
+    let (_, fp, account_id) = match vault_device_owner(&s, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let pair_id = body["pair_id"].as_str().unwrap_or_default().to_string();
+    let short_code = body["short_code"]
+        .as_str()
+        .unwrap_or_default()
+        .to_uppercase();
+    let approver_pub = body["approver_public_key"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let payload = body["encrypted_payload"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let Some(entry) = s.pairings.get_mut(&pair_id) else {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    };
+    if entry.short_code != short_code {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    }
+    if entry.claimed {
+        return error(StatusCode::GONE, "pairing_expired");
+    }
+    if entry.encrypted_payload.is_some() {
+        return error(StatusCode::CONFLICT, "pairing_already_approved");
+    }
+    let new_tok = random();
+    let tok_digest = digest(&new_tok);
+    let label = entry.requester_label.clone();
+    entry.account_id = Some(account_id.clone());
+    entry.approver_public_key = Some(approver_pub);
+    entry.encrypted_payload = Some(payload);
+    entry.device_token = Some(new_tok);
+    let now_ms = s.now_ms;
+    s.tokens.insert(tok_digest.clone(), (fp, false));
+    s.device_meta.insert(tok_digest, (label, now_ms));
+    Json(json!({"approved": true, "account_id": account_id, "pair_id": pair_id})).into_response()
+}
+
+async fn pair_handoff(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut s = state.lock().unwrap();
+    let (_, fp, account_id) = match vault_device_owner(&s, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let payload = body["encrypted_payload"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let label = body["label"]
+        .as_str()
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or("Browser Web")
+        .to_string();
+    let pair_id = format!("hand_{}", &digest(&random())[..16]);
+    let claim_secret = random();
+    let claim_digest = digest(&claim_secret);
+    let new_tok = random();
+    let tok_digest = digest(&new_tok);
+    let expires_ms = s.now_ms + 120_000;
+    s.pairings.insert(
+        pair_id.clone(),
+        FakePairing {
+            pair_id: pair_id.clone(),
+            short_code: "HAND-OFF1".into(),
+            claim_digest,
+            requester_public_key: "handoff-v1".into(),
+            requester_label: label.clone(),
+            account_id: Some(account_id),
+            approver_public_key: Some("handoff-v1".into()),
+            encrypted_payload: Some(payload),
+            device_token: Some(new_tok),
+            claimed: false,
+        },
+    );
+    let now_ms = s.now_ms;
+    s.tokens.insert(tok_digest.clone(), (fp, false));
+    s.device_meta.insert(tok_digest, (label, now_ms));
+    Json(json!({
+        "pair_id": pair_id,
+        "claim_secret": claim_secret,
+        "expires_ms": expires_ms,
+    }))
+    .into_response()
+}
+
+async fn pair_claim(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(pair_id): Path<String>,
+) -> Response {
+    let mut s = state.lock().unwrap();
+    let claim_secret = headers
+        .get("x-papyrus-pair-claim")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let claim_dig = digest(&claim_secret);
+    let Some(entry) = s.pairings.get_mut(&pair_id) else {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    };
+    if entry.claim_digest != claim_dig {
+        return error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if entry.claimed {
+        return error(StatusCode::GONE, "pairing_expired");
+    }
+    let Some(payload) = entry.encrypted_payload.take() else {
+        return Json(json!({"status": "pending", "expires_ms": s.now_ms + 120_000}))
+            .into_response();
+    };
+    let tok = entry.device_token.take().unwrap_or_default();
+    entry.claimed = true;
+    Json(json!({
+        "status": "approved",
+        "account_id": entry.account_id.clone().unwrap_or_default(),
+        "device_token": tok,
+        "approver_public_key": entry.approver_public_key.clone().unwrap_or_default(),
+        "encrypted_payload": payload,
+    }))
+    .into_response()
+}
+
+async fn list_devices(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    let s = state.lock().unwrap();
+    let (current_digest, fp, account_id) = match vault_device_owner(&s, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let mut devices: Vec<Value> = s
+        .tokens
+        .iter()
+        .filter(|(_, (entry_fp, revoked))| *entry_fp == fp && !*revoked)
+        .map(|(tok_dig, _)| {
+            let (label, created_ms) = s
+                .device_meta
+                .get(tok_dig)
+                .cloned()
+                .unwrap_or_else(|| ("Connected device".into(), s.now_ms));
+            json!({
+                "id": &tok_dig[..16],
+                "label": label,
+                "created_ms": created_ms,
+                "current": *tok_dig == current_digest,
+            })
+        })
+        .collect();
+    devices.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Json(json!({"account_id": account_id, "devices": devices})).into_response()
+}
+
+async fn revoke_device(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(dev_id): Path<String>,
+) -> Response {
+    let mut s = state.lock().unwrap();
+    let (_, fp, _) = match vault_device_owner(&s, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(full_digest) = s
+        .tokens
+        .iter()
+        .find(|(d, (entry_fp, revoked))| *entry_fp == fp && !*revoked && d.starts_with(&dev_id))
+        .map(|(d, _)| d.clone())
+    else {
+        return error(StatusCode::NOT_FOUND, "device_missing");
+    };
+    if let Some(entry) = s.tokens.get_mut(&full_digest) {
+        entry.1 = true;
+    }
+    s.sessions.retain(|_, session| session.2 != full_digest);
+    Json(json!({"revoked": true, "id": dev_id})).into_response()
 }
 
 async fn revoke(State(state): State<Shared>, method: Method, headers: HeaderMap) -> Response {
@@ -403,9 +729,18 @@ async fn ledger_root(
     Path(account): Path<String>,
     method: Method,
     headers: HeaderMap,
+    raw_query: axum::extract::RawQuery,
     body: Bytes,
 ) -> Response {
-    ledger(state, Path((account, String::new())), method, headers, body).await
+    ledger(
+        state,
+        Path((account, String::new())),
+        method,
+        headers,
+        raw_query,
+        body,
+    )
+    .await
 }
 
 async fn ledger(
@@ -413,6 +748,7 @@ async fn ledger(
     Path((account, rest)): Path<(String, String)>,
     method: Method,
     headers: HeaderMap,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     body: Bytes,
 ) -> Response {
     let mut s = state.lock().unwrap();
@@ -572,6 +908,191 @@ async fn ledger(
             s.vaults.get_mut(&account).unwrap().deleted = true;
             s.sessions.retain(|_, session| session.0 != account);
             Json(json!({"removing": true})).into_response()
+        }
+        ("GET", "records") => {
+            let q = raw_query.as_deref().unwrap_or("");
+            let mut since: u64 = 0;
+            let mut prefix = String::new();
+            for pair in q.split('&').filter(|p| !p.is_empty()) {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "since" {
+                        since = v.parse::<u64>().unwrap_or(0);
+                    } else if k == "prefix" {
+                        prefix = v.replace("%2F", "/").replace("%2f", "/");
+                    }
+                }
+            }
+            let vault = &s.vaults[&account];
+            let records: Vec<Value> = vault
+                .records
+                .iter()
+                .filter(|(key, rec)| {
+                    rec.updated_ms >= since && (prefix.is_empty() || key.starts_with(&prefix))
+                })
+                .map(|(key, rec)| {
+                    json!({
+                        "key": key,
+                        "revision": rec.revision,
+                        "kind": rec.kind,
+                        "size": if rec.deleted { 0 } else { rec.bytes.len() as u64 },
+                        "updated_ms": rec.updated_ms,
+                        "updated_by": rec.updated_by,
+                        "deleted": rec.deleted,
+                    })
+                })
+                .collect();
+            Json(json!({ "records": records })).into_response()
+        }
+        ("GET", r) if r.starts_with("records/") => {
+            let key = r.trim_start_matches("records/");
+            if papyrus_core::sync::SyncRecordKind::from_key(key).is_none() {
+                return error(StatusCode::BAD_REQUEST, "bad_request");
+            }
+            let Some(rec) = s.vaults[&account].records.get(key) else {
+                return error(StatusCode::NOT_FOUND, "not_found");
+            };
+            if rec.deleted {
+                return error(StatusCode::NOT_FOUND, "not_found");
+            }
+            (
+                StatusCode::OK,
+                [
+                    ("content-type", "application/octet-stream".to_string()),
+                    ("etag", format!("\"{}\"", rec.revision)),
+                    ("x-papyrus-record-updated-ms", rec.updated_ms.to_string()),
+                ],
+                rec.bytes.clone(),
+            )
+                .into_response()
+        }
+        ("PUT", r) if r.starts_with("records/") => {
+            let key = r.trim_start_matches("records/").to_string();
+            let Some(kind) = papyrus_core::sync::SyncRecordKind::from_key(&key) else {
+                return error(StatusCode::BAD_REQUEST, "bad_request");
+            };
+            if body.is_empty() {
+                return error(StatusCode::BAD_REQUEST, "bad_request");
+            }
+            let if_match = headers
+                .get("if-match")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.trim().trim_matches('"').to_string());
+            let prev_size = {
+                let vault = &s.vaults[&account];
+                let existing = vault.records.get(&key);
+                if let Some(ex) = existing.filter(|e| !e.deleted) {
+                    if if_match.as_deref().is_none_or(|m| m != "*" && m != ex.revision) {
+                        return (
+                            StatusCode::PRECONDITION_FAILED,
+                            Json(json!({
+                                "error": "precondition_failed",
+                                "current_revision": ex.revision,
+                                "updated_ms": ex.updated_ms,
+                            })),
+                        )
+                            .into_response();
+                    }
+                    ex.bytes.len() as i64
+                } else {
+                    if let Some(m) = if_match.as_deref() {
+                        if m != "*" && !m.eq_ignore_ascii_case("none") {
+                            return (
+                                StatusCode::PRECONDITION_FAILED,
+                                Json(json!({
+                                    "error": "precondition_failed",
+                                    "current_revision": existing.map(|e| e.revision.clone()),
+                                    "updated_ms": existing.map(|e| e.updated_ms),
+                                })),
+                            )
+                                .into_response();
+                        }
+                    }
+                    0
+                }
+            };
+            let current_used = FakeState::stored_bytes(&s.vaults[&account]) as i64;
+            let next_used = current_used - prev_size + (body.len() as i64);
+            if next_used > s.vaults[&account].quota as i64 {
+                return error(StatusCode::INSUFFICIENT_STORAGE, "vault_full");
+            }
+            s.now_ms += 1;
+            let now = s.now_ms;
+            let revision = random();
+            let kind_str = if key == "provider-keys" {
+                "provider-keys".to_string()
+            } else {
+                serde_json::to_value(kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "doc_meta".into())
+            };
+            let rec = FakeRecord {
+                revision: revision.clone(),
+                kind: kind_str.clone(),
+                bytes: body.to_vec(),
+                updated_ms: now,
+                updated_by: session_device,
+                deleted: false,
+            };
+            let size = rec.bytes.len();
+            let updated_by = rec.updated_by.clone();
+            s.vaults.get_mut(&account).unwrap().records.insert(key.clone(), rec);
+            (
+                StatusCode::OK,
+                [
+                    ("etag", format!("\"{}\"", revision)),
+                    ("x-papyrus-record-updated-ms", now.to_string()),
+                ],
+                Json(json!({
+                    "key": key,
+                    "revision": revision,
+                    "kind": kind_str,
+                    "size": size,
+                    "updated_ms": now,
+                    "updated_by": updated_by,
+                })),
+            )
+                .into_response()
+        }
+        ("DELETE", r) if r.starts_with("records/") => {
+            let key = r.trim_start_matches("records/").to_string();
+            if papyrus_core::sync::SyncRecordKind::from_key(&key).is_none() {
+                return error(StatusCode::BAD_REQUEST, "bad_request");
+            }
+            let if_match = headers
+                .get("if-match")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.trim().trim_matches('"').to_string());
+            let Some(existing) = s.vaults[&account].records.get(&key).cloned() else {
+                return error(StatusCode::NOT_FOUND, "not_found");
+            };
+            if existing.deleted {
+                return error(StatusCode::NOT_FOUND, "not_found");
+            }
+            if let Some(m) = if_match.as_deref() {
+                if m != "*" && m != existing.revision {
+                    return (
+                        StatusCode::PRECONDITION_FAILED,
+                        Json(json!({
+                            "error": "precondition_failed",
+                            "current_revision": existing.revision,
+                            "updated_ms": existing.updated_ms,
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            s.now_ms += 1;
+            let now = s.now_ms;
+            let revision = random();
+            if let Some(rec) = s.vaults.get_mut(&account).unwrap().records.get_mut(&key) {
+                rec.revision = revision.clone();
+                rec.bytes.clear();
+                rec.updated_ms = now;
+                rec.updated_by = session_device;
+                rec.deleted = true;
+            }
+            Json(json!({ "key": key, "deleted": true, "revision": revision, "updated_ms": now })).into_response()
         }
         _ => error(StatusCode::NOT_FOUND, "not_found"),
     }

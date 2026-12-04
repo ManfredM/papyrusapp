@@ -14,10 +14,13 @@ pub use catalogue::{
     read_report_tool_spec, screenshot_document_tool_spec, tool_specs, unique_tool_specs,
     upload_tool_spec, view_image_tool_spec, website_tool_specs,
 };
+#[cfg(test)]
+pub(crate) use execution::run_cut_and_paste;
 pub(crate) use execution::{
     arg_str, await_symlink_consent, file_read_range, normalize_handle, outline_part,
-    run_apply_design, run_cut_and_paste, run_generate_illustration, run_insert_image,
-    run_insert_image_from_url, run_rename_document, run_set_document_state, search_request,
+    run_apply_design, run_cut_and_paste_guarded, run_generate_illustration_guarded,
+    run_insert_image, run_insert_image_from_url_guarded, run_rename_document,
+    run_set_document_state, search_request,
 };
 pub use execution::{dispatch, dispatch_with_images, ToolOutcome};
 #[cfg(test)]

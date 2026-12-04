@@ -25,7 +25,7 @@ target_link_options(Papyrus PRIVATE /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCO
 target_include_directories(Papyrus PRIVATE "${WEBVIEW2_SDK_DIR}/build/native/include")
 target_link_libraries(Papyrus PRIVATE papyrus_host_contract
   "${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2LoaderStatic.lib"
-  comctl32 ole32 shell32 user32 advapi32 version windowscodecs winhttp)
+  comctl32 ole32 runtimeobject shell32 user32 advapi32 version windowscodecs winhttp)
 
 enable_testing()
 add_executable(papyrus_host_contract_tests host_contract_tests.cpp)
@@ -37,3 +37,4 @@ add_test(NAME UT-PAP-370 COMMAND papyrus_host_contract_tests)
 add_test(NAME IT-PAP-358
   COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/windows_thumbnail_smoke.py" "$<TARGET_FILE:Papyrus>")
 add_test(NAME UT-PAP-1049 COMMAND papyrus_host_contract_tests)
+add_test(NAME UT-PAP-1163 COMMAND papyrus_host_contract_tests)

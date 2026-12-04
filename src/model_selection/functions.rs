@@ -196,6 +196,9 @@ pub(crate) fn listing(
             continue;
         }
         if entry.provider == "ollama-cloud" {
+            if !models.ollama_cloud_configured() {
+                continue;
+            }
             let discovered = models.is_discovered(entry);
             let included = match &cloud {
                 None => !discovered,

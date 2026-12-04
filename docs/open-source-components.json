@@ -4,7 +4,7 @@
     "name": "Papyrus",
     "purpose": "The app you are using. Its source code is open under the GNU Affero General Public License.",
     "license": "AGPL-3.0-only",
-    "url": null,
+    "url": "https://github.com/ManfredM/papyrusapp",
     "textFile": "LICENSES/AGPL-3.0-only.txt"
   },
   "components": [

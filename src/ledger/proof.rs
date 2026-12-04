@@ -257,6 +257,151 @@ mod tests {
         let newline_res = verify_presented(newline_art.as_bytes());
         assert_eq!(newline_res.verdict, Verdict::Malformed);
         assert!(newline_res.entry.is_none());
+
+        // Step 9 (issue #1992): relocated proof block, oversized proof JSON,
+        // non-canonical JSON whitespace, and canonical-only <title> scanning.
+        // CONFORMANCE: REQ-PAP-054 / UT-PAP-034
+        // COUNTEREXAMPLE: a genuinely signed proof block relocated into <script>,
+        // <style>, a tag attribute, <title>, before an earlier </body>, or with
+        // trailing bytes after EOF verifies as Verified, or title_of reads proof bytes.
+        let proof_start = artifact.find(PROOF_OPEN).unwrap();
+        let proof_end = proof_start
+            + PROOF_OPEN.len()
+            + artifact[proof_start + PROOF_OPEN.len()..]
+                .find(PROOF_CLOSE)
+                .unwrap()
+            + PROOF_CLOSE.len();
+        let proof_block = &artifact[proof_start..proof_end];
+        let body_with_extras = canonical(
+            "<title>Signed &amp; Safe</title>\
+             <script>const msg = \"safe\";</script>\
+             <style>.secret{display:none}</style>\
+             <del>revoked</del>\
+             <p>Main body</p>",
+        );
+        let (_d_reloc, l_reloc, id_reloc) = setup();
+        let e_reloc = l_reloc
+            .record(
+                &id_reloc,
+                "doc-reloc",
+                body_with_extras.as_bytes(),
+                "2026-12-03T00:00:00Z".into(),
+            )
+            .unwrap();
+        let valid_reloc = embed(&body_with_extras, &e_reloc).unwrap();
+        assert_eq!(
+            verify_presented(valid_reloc.as_bytes()).verdict,
+            Verdict::Verified
+        );
+        let r_start = valid_reloc.find(PROOF_OPEN).unwrap();
+        let r_end = valid_reloc.rfind(BODY_CLOSE).unwrap();
+        let r_block = &valid_reloc[r_start..r_end];
+        let mut relocated_cases: Vec<(&str, String)> = vec![
+            (
+                "into_script",
+                body_with_extras.replacen("\"safe\"", &format!("\";{r_block}\""), 1),
+            ),
+            (
+                "into_style",
+                body_with_extras.replacen("display:none", &format!("dis{r_block}play:none"), 1),
+            ),
+            (
+                "into_tag_attr",
+                body_with_extras.replacen("<del>", &format!("<del {r_block}>"), 1),
+            ),
+            (
+                "into_title",
+                body_with_extras.replacen("Safe", &format!("Safe{r_block}"), 1),
+            ),
+            (
+                "non_final_body_close",
+                body_with_extras.replacen(
+                    "<p>Main body</p>",
+                    &format!("<p>{r_block}</body></p>"),
+                    1,
+                ),
+            ),
+            (
+                "before_body_with_extra",
+                body_with_extras.replacen(
+                    "<p>Main body</p>",
+                    &format!("{r_block}<p>Main body</p>"),
+                    1,
+                ),
+            ),
+        ];
+        // Proof at EOF when </body> IS present must also fail closed:
+        relocated_cases.push((
+            "eof_with_body_close",
+            format!("{body_with_extras}{r_block}"),
+        ));
+        // No </body> in canonical, but trailing bytes after proof block:
+        let no_body_canon = "<p>hello</p>";
+        let e_nobody = l_reloc
+            .record(
+                &id_reloc,
+                "doc-nobody",
+                no_body_canon.as_bytes(),
+                "2026-12-03T00:00:00Z".into(),
+            )
+            .unwrap();
+        let valid_nobody = embed(no_body_canon, &e_nobody).unwrap();
+        assert_eq!(
+            verify_presented(valid_nobody.as_bytes()).verdict,
+            Verdict::Verified
+        );
+        relocated_cases.push(("no_body_trailing", format!("{valid_nobody}<p>after</p>")));
+        // Proof inside <title> without closing tag before </body> cannot forge or poison title:
+        assert_eq!(title_of(&relocated_cases[3].1), "Signed & Safe");
+        let _ = proof_block;
+
+        for (label, mutated) in &relocated_cases {
+            assert!(
+                matches!(extract(mutated), Err(ProofError::Json(_))),
+                "{label}: extract must reject with ProofError::Json"
+            );
+            let res = verify_presented(mutated.as_bytes());
+            assert_eq!(
+                res.verdict,
+                Verdict::Malformed,
+                "{label}: verify_presented must be Malformed"
+            );
+            assert!(res.entry.is_none(), "{label}: Malformed carries no entry");
+            let mut stream = StreamingVerifier::new();
+            for chunk in mutated.as_bytes().chunks(3) {
+                stream.feed(chunk);
+            }
+            let (s_res, s_title) = stream.finish();
+            assert_eq!(
+                s_res.verdict,
+                Verdict::Malformed,
+                "{label}: StreamingVerifier must be Malformed"
+            );
+            assert!(
+                s_res.entry.is_none(),
+                "{label}: StreamingVerifier Malformed carries no entry"
+            );
+            assert_eq!(
+                s_title,
+                title_of(mutated),
+                "{label}: title_of matches StreamingVerifier"
+            );
+            if *label == "into_title" {
+                assert_eq!(s_title, "Signed & Safe");
+            }
+        }
+        // Oversized (>64 KiB) proof JSON must fail both verify_presented and StreamingVerifier identically.
+        let huge_doc_id = "d".repeat(65 * 1024);
+        let huge_json = json.replace("\"doc-1\"", &format!("\"{huge_doc_id}\""));
+        let huge_art = artifact.replace(&json, &huge_json);
+        assert!(matches!(strip(&huge_art), Err(ProofError::Json(_))));
+        assert_eq!(
+            verify_presented(huge_art.as_bytes()).verdict,
+            Verdict::Malformed
+        );
+        let mut huge_stream = StreamingVerifier::new();
+        huge_stream.feed(huge_art.as_bytes());
+        assert_eq!(huge_stream.finish().0.verdict, Verdict::Malformed);
     }
 
     /// UT-PAP-035 (DET-PAP-027): five verdicts; signature is checked before the
@@ -344,14 +489,15 @@ mod tests {
     /// path; every run checks the committed corpus against `expected.json` with the
     /// shared `papyrus_proof` code, and `store/tests/verifier.test.mjs` checks the
     /// WebAssembly module against the same file.
+    // CONFORMANCE: REQ-PAP-054 / UT-PAP-1039
     // CONFORMANCE: REQ-PAP-416 / UT-PAP-1039
-    // COUNTEREXAMPLE: an artifact is verified by one side and refused by the other, or a mutation the app calls tampered, forged, unsigned or malformed is called anything else.
+    // COUNTEREXAMPLE: an artifact is verified by one side and refused by the other, or a mutation the app calls tampered, forged, unsigned, malformed, or relocated is called anything else.
     #[test]
     fn ut_pap_1039_shared_verifier_corpus() {
         use std::collections::BTreeMap;
         // Run-time path from the package root (DD-094: no compile-time repo paths).
         let dir = std::path::Path::new("crates/papyrus-proof/tests/corpus");
-        let expected_verdicts: [(&str, &str); 13] = [
+        let expected_verdicts: [(&str, &str); 14] = [
             ("verified", "verified"),
             ("body-flipped", "tampered"),
             ("banner-flipped", "tampered"),
@@ -363,6 +509,7 @@ mod tests {
             ("unparseable", "malformed"),
             ("script-breakout", "malformed"),
             ("unknown-field", "malformed"),
+            ("relocated", "malformed"),
             ("empty", "unsigned"),
             ("not-utf8", "malformed"),
         ];
@@ -461,6 +608,12 @@ mod tests {
                     "unknown-field",
                     artifact
                         .replacen("\"}</script>", "\",\"extra\":\"unhashed\"}</script>", 1)
+                        .into_bytes(),
+                ),
+                (
+                    "relocated",
+                    canon
+                        .replacen("</p>", &format!("{block}</p>"), 1)
                         .into_bytes(),
                 ),
                 ("empty", Vec::new()),

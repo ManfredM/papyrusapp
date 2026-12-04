@@ -892,6 +892,7 @@ mod model_registry_tests {
         // the pre-compose token and is refused as changed-elsewhere.
         let meta = crate::store::DocumentMeta {
             handovers: Vec::new(),
+            inherited_locks: Vec::new(),
             id: "doc".into(),
             node: "node".into(),
             title: "Homeoffice".into(),

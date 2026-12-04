@@ -141,6 +141,19 @@ fn encoded(value: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+fn decoded_hex(hex_str: &str) -> Option<String> {
+    if !hex_str.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(hex_str.len() / 2);
+    let raw = hex_str.as_bytes();
+    for pair in raw.as_chunks::<2>().0 {
+        let s = std::str::from_utf8(pair).ok()?;
+        let byte = u8::from_str_radix(s, 16).ok()?;
+        bytes.push(byte);
+    }
+    String::from_utf8(bytes).ok()
+}
 fn key(kind: &str, id: &str) -> String {
     format!("{kind}/{}", encoded(id))
 }
@@ -580,6 +593,53 @@ impl FolderIndex {
                 (membership(document, &folder), None),
             ])?;
         }
+        Ok(())
+    }
+    pub fn export_snapshot(
+        &self,
+    ) -> Result<(Vec<FolderRecord>, BTreeMap<String, String>), FolderError> {
+        let index = self.lock();
+        let folders: Vec<FolderRecord> = rows(&index, "f/")?;
+        let assign_rows: Vec<(String, String)> =
+            index.range("a/", &prefix_end("a/"), usize::MAX)?;
+        let mut assignments = BTreeMap::new();
+        for (raw_key, folder_id) in assign_rows {
+            if let Some(doc_id) = raw_key.strip_prefix("a/").and_then(decoded_hex) {
+                assignments.insert(doc_id, folder_id);
+            }
+        }
+        Ok((folders, assignments))
+    }
+    pub fn apply_synced(
+        &self,
+        folders: &[FolderRecord],
+        assignments: &BTreeMap<String, String>,
+    ) -> Result<(), FolderError> {
+        let valid_ids: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+        let filtered_assignments: BTreeMap<String, String> = assignments
+            .iter()
+            .filter(|(_, fid)| valid_ids.contains(fid.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let file = FolderIndexFile {
+            schema: SCHEMA,
+            folders: folders.to_vec(),
+            assignments: filtered_assignments.clone(),
+        };
+        validate(&file)?;
+        let mut records = BTreeMap::new();
+        for folder in folders {
+            records.extend(folder_entries(folder)?);
+        }
+        for (doc, folder) in filtered_assignments {
+            records.insert(key("a", &doc), serde_json::to_value(&folder)?);
+            records.insert(membership(&doc, &folder), serde_json::to_value(&doc)?);
+        }
+        let mut index = self.lock();
+        let memory_only = fs::ensure_write(&self.path).is_err();
+        index.replace_all(records, memory_only)?;
+        search::ensure(&mut index, &self.path)?;
+        *self.paths.lock().unwrap_or_else(PoisonError::into_inner) = None;
         Ok(())
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, RecordIndex> {

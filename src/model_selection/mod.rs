@@ -18,7 +18,7 @@ pub mod resolve;
 mod tests;
 
 pub use choice::ModelChoice;
-pub(crate) use functions::listing;
+pub(crate) use functions::{hidden_providers, listing};
 pub use functions::{Function, ModelListing, ProviderGroup, RowStatus};
 pub use providers::{display_name, provider_group, ProviderGroupInfo};
 pub use reference::{

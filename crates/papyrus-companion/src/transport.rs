@@ -36,6 +36,9 @@ pub const STREAM_STALL: Duration = Duration::from_secs(30);
 /// The desktop's 60-second library read plus margin for the header frame.
 const STREAM_HEADER: Duration = Duration::from_secs(75);
 const STREAM_CHUNK: usize = 64 * 1024;
+/// Issue #2014 / REQ-PAP-449: maximum length (in bytes) of a single NDJSON
+/// event line read by companion event consumers (`0x02` streams).
+pub const MAX_EVENT_LINE_BYTES: usize = 16 * 1024;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, Semaphore};
 
@@ -883,6 +886,31 @@ pub struct Client {
     capabilities: Vec<String>,
     stream_stall: Duration,
 }
+pub(crate) async fn validate_companion_relay_resolved(relay: &str) -> Result<iroh::RelayUrl> {
+    let url = validate_companion_relay(relay)?;
+    let parsed = url::Url::parse(relay).map_err(|_| Error("Invalid relay address"))?;
+    let host = parsed.host_str().ok_or(Error("Invalid relay address"))?;
+    let bare = host.trim_matches(['[', ']']).to_string();
+    if bare.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(url);
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let ips = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || -> std::result::Result<Vec<std::net::IpAddr>, ()> {
+            use std::net::ToSocketAddrs;
+            let addrs = (bare.as_str(), port).to_socket_addrs().map_err(|_| ())?;
+            Ok(addrs.map(|addr| addr.ip()).collect())
+        }),
+    )
+    .await
+    .map_err(|_| Error("Relay lookup timed out"))?
+    .map_err(|_| Error("Invalid relay address"))?
+    .map_err(|()| Error("Invalid relay address"))?;
+    validate_companion_resolved_ips(&ips)?;
+    Ok(url)
+}
+
 impl Client {
     pub fn endpoint(&self) -> Endpoint {
         self.endpoint.clone()
@@ -930,13 +958,14 @@ impl Client {
     }
     pub async fn connect(&mut self, host: &Host) -> Result<()> {
         self.disconnect();
-        let conn = tokio::time::timeout(
-            Duration::from_secs(15),
-            self.endpoint.connect(host.address()?, ALPN),
-        )
-        .await
-        .map_err(|_| Error("Desktop connection timed out"))?
-        .map_err(|_| Error("Desktop is disconnected or unreachable"))?;
+        let addr = host.address()?;
+        if let Some(relay) = &host.relay {
+            validate_companion_relay_resolved(relay).await?;
+        }
+        let conn = tokio::time::timeout(Duration::from_secs(15), self.endpoint.connect(addr, ALPN))
+            .await
+            .map_err(|_| Error("Desktop connection timed out"))?
+            .map_err(|_| Error("Desktop is disconnected or unreachable"))?;
         self.connection = Some(conn.clone());
         if let Ok(mut shared) = self.shared_connection.lock() {
             *shared = Some(conn);
@@ -1300,6 +1329,47 @@ impl Client {
             .as_ref()
             .is_some_and(|c| c.close_reason().is_none())
     }
+    /// REQ-PAP-448 / REQ-PAP-449 (issue #2014): read a single LF-delimited
+    /// NDJSON line bounded strictly by `limit` bytes before unbounded allocation.
+    pub async fn read_bounded_event_line<R: tokio::io::AsyncBufRead + Unpin>(
+        reader: &mut R,
+        limit: usize,
+    ) -> Result<Option<String>> {
+        use tokio::io::AsyncBufReadExt;
+        let mut buf = Vec::new();
+        loop {
+            let available = reader
+                .fill_buf()
+                .await
+                .map_err(|_| Error("Desktop connection ended"))?;
+            if available.is_empty() {
+                if buf.is_empty() {
+                    return Ok(None);
+                }
+                let text =
+                    String::from_utf8(buf).map_err(|_| Error("Invalid document watch frame"))?;
+                return Ok(Some(text));
+            }
+            if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if buf.len() + take > limit {
+                    return Err(Error("Document watch frame too large"));
+                }
+                buf.extend_from_slice(&available[..take]);
+                reader.consume(take);
+                let text =
+                    String::from_utf8(buf).map_err(|_| Error("Invalid document watch frame"))?;
+                return Ok(Some(text));
+            }
+            if buf.len() + available.len() > limit {
+                return Err(Error("Document watch frame too large"));
+            }
+            let len = available.len();
+            buf.extend_from_slice(available);
+            reader.consume(len);
+        }
+    }
+
     /// REQ-PAP-448 / REQ-PAP-449 (issue #1959): open an idle `0x02` push stream
     /// for document change notifications without blocking request RPCs.
     pub async fn open_document_events(
@@ -1309,7 +1379,7 @@ impl Client {
         iroh::endpoint::SendStream,
         tokio::io::BufReader<iroh::endpoint::RecvStream>,
     )> {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         let body = encode(request, MAX_REQUEST)?;
         let (mut send, recv) = tokio::time::timeout(Duration::from_secs(15), conn.open_bi())
             .await
@@ -1326,14 +1396,16 @@ impl Client {
             .await
             .map_err(|_| Error("Cannot reach desktop"))?;
         let mut reader = tokio::io::BufReader::new(recv);
-        let mut line = String::new();
-        let read_res =
-            tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await;
-        match read_res {
-            Ok(Ok(0)) | Err(_) => return Err(Error("Document watch subscription timed out")),
-            Ok(Err(_)) => return Err(Error("Desktop connection ended")),
-            Ok(Ok(_)) => {}
-        }
+        let read_res = tokio::time::timeout(
+            Duration::from_secs(10),
+            Self::read_bounded_event_line(&mut reader, MAX_EVENT_LINE_BYTES),
+        )
+        .await;
+        let line = match read_res {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) | Err(_) => return Err(Error("Document watch subscription timed out")),
+            Ok(Err(err)) => return Err(err),
+        };
         let frame: DocumentEventFrame =
             serde_json::from_str(line.trim()).map_err(|_| Error("Invalid watch stream header"))?;
         if frame.event == "refused" {
@@ -2802,5 +2874,80 @@ mod write_state_tests {
         drop(active);
         phone.close().await;
         srv.close().await;
+    }
+
+    #[tokio::test]
+    async fn ut_pap_500_companion_connect_rejects_private_relay_before_dial() {
+        let mut client = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        let host = Host {
+            endpoint: client.endpoint.id().to_string(),
+            ips: vec!["127.0.0.1:4433".parse().unwrap()],
+            relay: Some("https://127.0.0.1:3340".into()),
+        };
+        assert!(client.connect(&host).await.is_err());
+        assert!(
+            validate_companion_relay_resolved("https://169.254.169.254:443")
+                .await
+                .is_err()
+        );
+        client.close().await;
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1156_bounded_event_line_rejects_oversized_frame() {
+        // CONFORMANCE: REQ-PAP-449 / UT-PAP-1156
+        // COUNTEREXAMPLE: open_document_events buffers an unbounded NDJSON line above MAX_EVENT_LINE_BYTES (16 KiB).
+        let srv = Endpoint::builder(presets::Minimal)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let addr = srv.addr();
+        let srv_task = tokio::spawn(async move {
+            let incoming = srv.accept().await.unwrap();
+            let conn = incoming.await.unwrap();
+            let (_send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut prefix = [0u8; 1];
+            recv.read_exact(&mut prefix).await.unwrap();
+            let mut len_buf = [0u8; 4];
+            recv.read_exact(&mut len_buf).await.unwrap();
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut body = vec![0u8; len];
+            recv.read_exact(&mut body).await.unwrap();
+            let oversized = serde_json::json!({
+                "event": "subscribed",
+                "identity": "id-a",
+                "source": "local",
+                "document_id": "doc-1",
+                "sha256": "a".repeat(17 * 1024),
+            });
+            let mut line = serde_json::to_vec(&oversized).unwrap();
+            line.push(b'\n');
+            let mut send = _send;
+            send.write_all(&line).await.unwrap();
+            let _ = send.finish();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            conn.close(0u32.into(), b"done");
+            srv.close().await;
+        });
+
+        let mut client = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        let conn = client.endpoint.connect(addr, ALPN).await.unwrap();
+        let res = Client::open_document_events(
+            &conn,
+            &SubscribeDocumentRequest {
+                identity: "id-a".into(),
+                source: Source::Local,
+                document_id: "doc-1".into(),
+                known_sha256: None,
+            },
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "open_document_events must reject NDJSON header lines larger than 16 KiB"
+        );
+        client.close().await;
+        let _ = srv_task.await;
     }
 }

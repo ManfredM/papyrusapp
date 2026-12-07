@@ -2651,3 +2651,119 @@ fn ut_pap_916_a_referenced_library_folder_reads_five_levels_deep() {
         read.result_text
     );
 }
+
+#[test]
+fn ut_pap_870_source_reads_reject_oversized_and_non_regular_files() {
+    // CONFORMANCE: REQ-PAP-083 / UT-PAP-870
+    // COUNTEREXAMPLE: read_for_insertion or prepare_upload loads a >64 MiB sparse file or follows an unapproved symlink.
+    let (temp, store, document_id) = fixture();
+    let folder = temp.path().join("attached");
+    fs::create_dir_all(&folder).unwrap();
+    let oversized = folder.join("sparse.bin");
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    let limits = crate::local_search::SearchLimits::shipped();
+    let pending = store
+        .begin_folder_selection(&document_id, &folder, &limits)
+        .unwrap();
+    let state = store
+        .decide_folder_selection(
+            &document_id,
+            &pending.request_id,
+            FolderSelectionDecision::Allow,
+        )
+        .unwrap();
+    let source_id = &state.sources[0].id;
+
+    let (bytes, access) = store.read_for_insertion(&document_id, source_id, "sparse.bin");
+    assert!(
+        bytes.is_none(),
+        "oversized file must refuse read_for_insertion"
+    );
+    assert_eq!(access.disclosure.status, "refused");
+    assert!(
+        store
+            .prepare_upload(
+                &document_id,
+                source_id,
+                "sparse.bin",
+                &["application/octet-stream".into()],
+                false,
+                false,
+            )
+            .is_err(),
+        "oversized file must refuse prepare_upload"
+    );
+
+    // Valid regular file succeeds through descriptor-safe bounded reads.
+    fs::write(folder.join("ok.txt"), "hello").unwrap();
+    let (ok_bytes, ok_access) = store.read_for_insertion(&document_id, source_id, "ok.txt");
+    assert_eq!(ok_bytes.as_deref(), Some(b"hello".as_slice()));
+    assert_eq!(ok_access.disclosure.status, "success");
+
+    // Non-regular target (directory) refuses read_for_insertion and prepare_upload.
+    fs::create_dir_all(folder.join("subdir")).unwrap();
+    let (dir_bytes, dir_access) = store.read_for_insertion(&document_id, source_id, "subdir");
+    assert!(dir_bytes.is_none());
+    assert_eq!(dir_access.disclosure.status, "refused");
+    assert!(store
+        .prepare_upload(
+            &document_id,
+            source_id,
+            "subdir",
+            &["text/plain".into()],
+            false,
+            false,
+        )
+        .is_err());
+
+    // Unix O_NOFOLLOW blocks disk_file replaced by a symlink without consent.
+    #[cfg(unix)]
+    {
+        let target_file = temp.path().join("outside.txt");
+        fs::write(&target_file, "secret").unwrap();
+        let linked = temp.path().join("disk-item.txt");
+        fs::write(&linked, "initial").unwrap();
+        let file_sel = store
+            .begin_source_selection(
+                &document_id,
+                &[ChosenItem {
+                    path: linked.clone(),
+                    kind: ChosenKind::File,
+                }],
+                &limits,
+            )
+            .unwrap();
+        let updated = store
+            .decide_folder_selection(
+                &document_id,
+                &file_sel.request_id,
+                FolderSelectionDecision::Allow,
+            )
+            .unwrap();
+        let disk_source_id = updated
+            .sources
+            .iter()
+            .find(|s| s.kind == "disk_file")
+            .unwrap()
+            .id
+            .clone();
+        fs::remove_file(&linked).unwrap();
+        std::os::unix::fs::symlink(&target_file, &linked).unwrap();
+        let (sym_bytes, sym_access) = store.read_for_insertion(&document_id, &disk_source_id, "");
+        assert!(sym_bytes.is_none());
+        assert_eq!(sym_access.disclosure.status, "refused");
+        assert!(store
+            .prepare_upload(
+                &document_id,
+                &disk_source_id,
+                "",
+                &["text/plain".into()],
+                false,
+                false,
+            )
+            .is_err());
+    }
+}

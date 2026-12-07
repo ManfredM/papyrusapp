@@ -17,7 +17,7 @@ pub const HELPER_NAME: &str = "Papyrus-llama";
 
 /// Reviewed `third_party/llama.cpp` revision (DET-PAP-217). The build script
 /// must refuse any other HEAD.
-pub const REVIEWED_SOURCE_SHA: &str = "690b87d88151dbd775bb6eff5581663688785928";
+pub const REVIEWED_SOURCE_SHA: &str = "a105b192467c08611c1a00aec4f322bb947275ee";
 
 /// REQ-PAP-341 / DET-PAP-336: separate executable, shared transport and residency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1165,6 +1165,47 @@ mod tests {
                 "inkling2_loop must read {key} so the model runs its declared passes"
             );
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ut_pap_1183_pinned_llamacpp_provides_qwen4_35b() {
+        // CONFORMANCE: REQ-PAP-234 / UT-PAP-1183
+        // COUNTEREXAMPLE: every pin record agrees on b12611 (UT-PAP-717 and
+        // UT-PAP-1011 pass), but that source lacks LLM_TYPE_35B_A3B,
+        // tokenizer_pre == "qwen4", "<|im_start|>tool\n" and Qwen4-35B-A3B.jinja.
+        let root = PathBuf::from("third_party/llama.cpp");
+        let arch = crate::library_fs::read_to_string(root.join("src/llama-arch.cpp"))
+            .expect("the pinned llama.cpp source is checked out");
+        assert!(
+            arch.contains("\"qwen4exp\""),
+            "the pinned llama.cpp must name the qwen4exp architecture"
+        );
+        let model = crate::library_fs::read_to_string(root.join("src/models/qwen4exp.cpp"))
+            .expect("the pinned llama.cpp has the qwen4exp model");
+        assert!(
+            model.contains("LLM_TYPE_35B_A3B"),
+            "qwen4exp must define the 35B-A3B variant"
+        );
+        let vocab = crate::library_fs::read_to_string(root.join("src/llama-vocab.cpp"))
+            .expect("the pinned llama.cpp has llama-vocab.cpp");
+        assert!(
+            vocab.contains("tokenizer_pre == \"qwen4\""),
+            "llama-vocab must recognize the qwen4 pre-tokenizer"
+        );
+        let parser = crate::library_fs::read_to_string(root.join("common/parsers/qwen3-coder.cpp"))
+            .expect("the pinned llama.cpp has the qwen3-coder parser");
+        assert!(
+            parser.contains("\"<|im_start|>tool\\n\""),
+            "qwen3-coder parser must recognize Qwen 4 tool messages"
+        );
+        let template =
+            crate::library_fs::read_to_string(root.join("models/templates/Qwen4-35B-A3B.jinja"))
+                .expect("the pinned llama.cpp ships Qwen4-35B-A3B.jinja");
+        assert!(
+            !template.trim().is_empty(),
+            "Qwen4-35B-A3B.jinja must be non-empty"
+        );
     }
 
     #[test]

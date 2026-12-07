@@ -15,12 +15,18 @@
   let sharingIdentityDisplayName = t('identity.unnamed');
   let sharingProjection = { inbox: [], reviews: [], shared: [] };
   let sharingRecordActions = { inbox: new Map(), review: new Map() };
+  let sentDrops = [];
+  let dropAiModels = [];
+  let dropStoreConnected = false;
+  let dropSenderName = null;
+  let dropPollBusy = false;
 
   function sharingCopy() {
     return {
       title: t('header.communications'),
       inbox: t('peer.tabInbox'), reviews: t('peer.tabReviews'), sent: t('share.tabSent'),
       send: t('share.sendCurrentTo'), publish: t('peer.publishCurrent'),
+      sendFillIn: t('drop.sendToFillIn'),
       open: t('action.open'), openReview: t('share.openReview'), reject: t('action.reject'),
       olderVersions: t('share.olderVersions'),
       inboxEmptyTitle: t('share.inboxEmpty'), inboxEmptySupporting: t('share.inboxEmptyDetail'),
@@ -32,10 +38,28 @@
     };
   }
 
+  function sharingHeaderActions() {
+    const actions = [
+      { action: 'poll-drops', label: dropPollBusy ? t('drop.checkingReturns') : t('drop.checkReturns'), variant: 'secondary', disabled: dropPollBusy },
+    ];
+    if (current) {
+      actions.unshift({ action: 'send-fill-in', label: t('drop.sendToFillIn'), variant: 'primary' });
+    }
+    return actions;
+  }
+
   function sharingDialogActions() {
     const record = (type, action, dataset) => sharingRecordActions[type].get(dataset[`${type}Id`])?.[action]?.();
     return {
       'send-current': () => openSendRecipientDialog('send'),
+      'send-fill-in': () => openFillReturnDropDialog(),
+      'poll-drops': () => pollDrops(),
+      'revoke-drop': ({ dataset }) => revokeDropById(dataset.dropId),
+      'open-drop-doc': async ({ dataset }) => {
+        if (!dataset.documentId) return;
+        leaveSharing();
+        await openDoc(dataset.documentId).catch(error => peerStatus(error.message, 'error'));
+      },
       'publish-current': () => publishCurrentDocument(),
       'open-inbox': ({ dataset }) => record('inbox', 'open', dataset),
       'reject-inbox': ({ dataset }) => record('inbox', 'reject', dataset),
@@ -81,6 +105,7 @@
         caption: t('share.workingAs', { identity: sharingIdentityName }),
         inbox: sharingProjection.inbox, reviews: sharingProjection.reviews,
         shared: sharingProjection.shared,
+        actions: sharingHeaderActions(),
         feedback: peerFeedback, copy: sharingCopy(),
       },
       actions: sharingDialogActions(),
@@ -281,23 +306,31 @@
   // document and nothing else. The cross-document groupings it replaces moved
   // onto the person (REQ-PAP-160), which is where "what have we exchanged"
   // is actually asked.
+  function dropStatusPresentation(status) {
+    switch (status) {
+      case 'opened': return [t('drop.status.opened'), 'info'];
+      case 'returned': return [t('drop.status.returned'), 'info'];
+      case 'picked_up': return [t('drop.status.pickedUp'), 'success'];
+      case 'revoked': return [t('drop.status.revoked'), 'outline'];
+      case 'expired': return [t('drop.status.expired'), 'warning'];
+      case 'locked': return [t('drop.status.locked'), 'warning'];
+      default: return [t('drop.status.waiting'), 'outline'];
+    }
+  }
   function projectSharedRecords(peersByIdentity) {
     const info = shareInfoForCurrent;
-    if (!current) return [];
     const peerName = identity => {
       const known = peersByIdentity.get(identity);
       return (known && known.label.trim()) || shortIdentity(identity);
     };
-    const deliveries = info?.deliveries ?? [];
-    const recipients = info?.peers ?? [];
+    const deliveries = current ? (info?.deliveries ?? []) : [];
+    const recipients = current ? (info?.peers ?? []) : [];
     const records = [];
     // One entry per recipient, carrying the version that peer actually holds.
     for (const received of recipients) {
       const name = peerName(received.identity);
       const stale = Number.isInteger(info?.current_version)
         && Number.isInteger(received.version) && received.version < info.current_version;
-      // The pill says what this person holds, not merely a version number, and
-      // the same sentence reaches assistive technology (REQ-PAP-119).
       const description = stale
         ? t('share.peerOutOfDateAria', {
           peer: name, title: current.title, version: received.version, current: info.current_version,
@@ -313,8 +346,6 @@
         attributes: { title: description },
       });
     }
-    // Downloads and prepared emails are the document's other departures. An
-    // email says prepared, never sent, because that is all this node knows.
     for (const delivery of deliveries) {
       if (delivery.channel === 'peer') continue;
       records.push({
@@ -324,13 +355,46 @@
         detail: fmtDateTime(new Date(delivery.at)),
         status: t('verify.version', { version: delivery.version }),
         variant: 'info',
-        // The channel stays announced (REQ-PAP-176 evidence): each departure's
-        // row is named for what happened, with the destination beside it.
         attributes: {
           'aria-label': delivery.channel === 'download'
             ? `${t('share.eventDownloadAria')} — ${delivery.directory}`
             : t('share.eventEmailAria'),
         },
+      });
+    }
+    for (const drop of sentDrops) {
+      const [statusText, statusVariant] = dropStatusPresentation(drop.status);
+      const modeLabel = drop.edit_mode === 'fill_open_parts' ? t('drop.modeFillOpen') : t('drop.modeFullEdit');
+      const aiDetail = drop.ai_enabled
+        ? t('drop.aiTurnsSummary', { used: drop.ai_turns_used || 0, max: drop.ai_max_turns || 0, model: drop.ai_model || '' })
+        : null;
+      const canRevoke = drop.status === 'waiting' || drop.status === 'opened';
+      const trailing = [];
+      if (drop.document_id) {
+        trailing.push(Signal.button({
+          document,
+          text: t('action.open'),
+          variant: 'quiet',
+          attributes: { 'data-dialog-action': 'open-drop-doc', 'data-document-id': drop.document_id },
+        }));
+      }
+      if (canRevoke) {
+        trailing.push(Signal.button({
+          document,
+          text: t('drop.revoke'),
+          variant: 'quiet',
+          attributes: { 'data-dialog-action': 'revoke-drop', 'data-drop-id': drop.drop_id },
+        }));
+      }
+      records.push({
+        id: `drop-${drop.drop_id}`,
+        at: drop.created_at,
+        title: [drop.title, drop.recipient_label].filter(Boolean).join(' · '),
+        detail: [modeLabel, aiDetail, drop.created_at ? fmtDateTime(new Date(drop.created_at)) : ''].filter(Boolean).join(' · '),
+        status: statusText,
+        variant: statusVariant,
+        trailing: trailing.length ? trailing : null,
+        listAttributes: { 'data-drop-id': drop.drop_id, 'data-drop-status': drop.status },
       });
     }
     records.sort((a, b) => (b.at ? Date.parse(b.at) : 0) - (a.at ? Date.parse(a.at) : 0));
@@ -568,10 +632,19 @@
     // The identity list feeds only the Blocked section's per-identity scope note
     // (REQ-PAP-143); it rides the same parallel batch, and its failure must
     // cost the note, never the dialog — hence the caught fallback to null.
-    const [peers, inbox, inboxGroups, reviews, blocked, identityList] = await Promise.all([
+    const [peers, inbox, inboxGroups, reviews, blocked, identityList, dropData] = await Promise.all([
       api('/peers'), api('/inbox'), api('/inbox/grouped'), api('/reviews'), api('/blocklist'),
       api('/identities').then(data => data.identities).catch(() => null),
+      pollResource('/drops'),
     ]);
+    if (dropData) {
+      sentDrops = Array.isArray(dropData.drops) ? dropData.drops : [];
+      dropAiModels = Array.isArray(dropData.ai_models) ? dropData.ai_models : [];
+      dropStoreConnected = Boolean(dropData.store_connected);
+      dropSenderName = typeof dropData.sender_name === 'string' && dropData.sender_name.trim()
+        ? dropData.sender_name.trim()
+        : null;
+    }
     // Loaded before the peer rows render, because each row states whether that
     // identity may send to the user.
     try { await refreshConnections(); } catch (error) { peerStatus(error.message, 'error'); }
@@ -665,9 +738,19 @@
       const origin = originName || shortIdentity(group.author);
       const versions = group.versions || [group.latest];
       for (const version of versions) {
+        const ret = version.drop_return || group.latest?.drop_return;
         inboxActions.set(version.name, {
           open: async () => {
             try {
+              if (ret && ret.target_document_id) {
+                const targetId = ret.target_document_id;
+                await api('/inbox/' + encodeURIComponent(version.name), { method: 'DELETE' });
+                leaveSharing();
+                await refreshList().catch(() => {});
+                await openDoc(targetId);
+                await refreshPeers().catch(() => {});
+                return;
+              }
               // REQ-PAP-400 / DET-PAP-400 (issue #1574): the author chooses the
               // Library folder first; cancelling leaves the document waiting.
               const folder = await chooseImportFolder({ name: title });
@@ -685,21 +768,42 @@
           reject: async () => {
             try {
               await api('/inbox/' + encodeURIComponent(version.name), { method: 'DELETE' });
-              peerStatus(t('share.inboxRejected'), 'info');
+              peerStatus(t(ret ? 'drop.notificationDismissed' : 'share.inboxRejected'), 'info');
               await refreshPeers();
             } catch (error) { peerStatus(error.message, 'error'); }
           },
         });
       }
-      const record = (version) => ({
-        id: version.name,
-        title,
-        origin: t('share.fromOrigin', { origin }),
-        detail: t('verify.version', { version: version.version }),
-        size: formatFileSize(version.bytes),
-        signature: inboxIdentitySignature(group.author, knownAuthor?.label),
-        version: version.version,
-      });
+      const record = (version) => {
+        const ret = version.drop_return || group.latest?.drop_return;
+        if (ret) {
+          const ver = ret.upgraded_version ?? version.version ?? 1;
+          return {
+            id: version.name,
+            title,
+            origin: t('drop.returnedFrom', { recipient: ret.recipient_label }),
+            detail: [
+              t('verify.version', { version: ver }),
+              t('drop.entriesCount', { count: ret.entries_count || 0 }),
+              ret.note ? t('drop.noteSummary', { note: ret.note }) : null,
+            ].filter(Boolean).join(' · '),
+            size: formatFileSize(version.bytes),
+            signature: `${ret.recipient_label} · ${t('drop.noAuthorSignature')}`,
+            version: ver,
+            openLabel: t('action.open'),
+            rejectLabel: t('drop.dismissNotification'),
+          };
+        }
+        return {
+          id: version.name,
+          title,
+          origin: t('share.fromOrigin', { origin }),
+          detail: t('verify.version', { version: version.version }),
+          size: formatFileSize(version.bytes),
+          signature: inboxIdentitySignature(group.author, knownAuthor?.label),
+          version: version.version,
+        };
+      };
       projectedInbox.push({ ...record(group.latest), versions: versions.map(record) });
     }
 
@@ -1230,6 +1334,7 @@
         selection: selected.map(candidate => candidate.peer.identity),
         filter: sendFilter,
         purpose: sendPurpose,
+        allowFillIn: Boolean(current),
         busy: sendBusy,
         feedback: sendFeedback,
         confirmLabel,
@@ -1237,6 +1342,7 @@
         copy: {
           sendToName: name => t('share.sendToOne', { name }),
           noMatch: t('share.noRecipientMatches'),
+          sendFillIn: t('drop.sendToFillIn'),
         },
       },
       actions: {
@@ -1252,6 +1358,7 @@
           else sendSelection.delete(dataset.recipientIdentity);
           renderSendDialog();
         },
+        'send-fill-in'() { sendDialog.close(); openFillReturnDropDialog(); },
         'finish-connection'() { sendDialog.close(); openPeopleDialog(); },
         'manage-people'() { sendDialog.close(); openPeopleDialog(); },
         confirm() { return confirmSendSelection(); },
@@ -1363,8 +1470,508 @@
     // SREQ-PAP-048: sharing is identity-sensitive — always show which
     // identity will introduce, sign, and send before the user acts.
     refreshIdentities().catch(() => {});
-    try { await refreshPeers(); } catch (error) { peerStatus(error.message, 'error'); }
+    try {
+      await refreshPeers();
+      if (dropStoreConnected && sentDrops.some(d => ['waiting', 'opened', 'returned'].includes(d.status))) {
+        await pollDrops({ quiet: true });
+      }
+    } catch (error) { peerStatus(error.message, 'error'); }
   };
+
+  async function pollDrops({ quiet = false } = {}) {
+    if (dropPollBusy) return;
+    dropPollBusy = true;
+    if (!quiet) peerStatus(t('drop.checkingReturns'), 'live');
+    renderPeersDialog();
+    try {
+      const result = await api('/drops/poll', { method: 'POST', body: '{}' });
+      const pickedUp = Array.isArray(result?.picked_up) ? result.picked_up : [];
+      const count = pickedUp.length;
+      await refreshPeers();
+      await refreshList().catch(() => {});
+      if (current && (
+        current.waiting_drop
+        || pickedUp.some(item => item.drop_return?.target_document_id === current.id || item.document_id === current.id)
+      )) {
+        await openDoc(current.id).catch(() => {});
+      }
+      if (!quiet || count > 0) {
+        peerStatus(
+          count > 0 ? t('drop.returnedCount', { count }) : t('drop.noReturnsYet'),
+          count > 0 ? 'success' : 'info',
+        );
+      }
+    } catch (error) {
+      if (!quiet) peerStatus(error.message, 'error');
+    } finally {
+      dropPollBusy = false;
+      if (sharingVisible) renderPeersDialog();
+    }
+  }
+
+  async function revokeDropById(dropId) {
+    if (!dropId) return;
+    try {
+      const result = await api('/drops/' + encodeURIComponent(dropId) + '/revoke', { method: 'POST', body: '{}' });
+      await refreshPeers();
+      await refreshList().catch(() => {});
+      if (current && (current.id === result?.drop?.document_id || current.waiting_drop?.drop_id === dropId)) {
+        await openDoc(current.id).catch(() => {});
+      }
+      peerStatus(t('drop.revoked'), 'info');
+    } catch (error) {
+      peerStatus(error.message, 'error');
+    }
+  }
+
+  async function openFillReturnDropDialog() {
+    if (!current) {
+      peerStatus(t('share.openBeforeSending'), 'error');
+      return;
+    }
+    if (current.waiting_drop) {
+      peerStatus(t('drop.waitingLockedError'), 'error');
+      return;
+    }
+    const [dropsMeta] = await Promise.all([
+      api('/drops').catch(() => null),
+      !modelListings?.writing?.providers?.length && typeof loadModelListing === 'function'
+        ? loadModelListing('writing').catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (dropsMeta) {
+      dropStoreConnected = Boolean(dropsMeta.store_connected);
+      dropAiModels = Array.isArray(dropsMeta.ai_models) ? dropsMeta.ai_models : [];
+      dropSenderName = typeof dropsMeta.sender_name === 'string' && dropsMeta.sender_name.trim()
+        ? dropsMeta.sender_name.trim()
+        : null;
+    }
+    const hasSenderName = Boolean(dropSenderName && !/^[0-9a-f]{64}$/i.test(dropSenderName));
+    const existing = document.getElementById('drop-send-dialog');
+    if (existing) existing.remove();
+
+    const docId = current.id;
+    const docTitle = current.title || t('docactions.untitled');
+    const bodySnapshot = typeof currentBody === 'string' ? currentBody : '';
+    const hasMarks = bodySnapshot.includes('data-papyrus-open') || bodySnapshot.includes('data-papyrus-locked');
+
+    const close = () => {
+      if (dialog?.open) dialog.close();
+      dialog?.remove();
+    };
+
+    const recipientInput = Signal.field({
+      document,
+      label: t('drop.recipientLabel'),
+      placeholder: t('drop.recipientPlaceholder'),
+      attributes: { id: 'drop-recipient-label', maxlength: '120', autocomplete: 'off' },
+    });
+    const modeSelect = Signal.field({
+      document,
+      tagName: 'select',
+      label: t('drop.editModeLabel'),
+      attributes: { id: 'drop-edit-mode' },
+      content: [
+        Object.assign(document.createElement('option'), { value: 'fill_open_parts', textContent: t('drop.modeFillOpen'), selected: hasMarks }),
+        Object.assign(document.createElement('option'), { value: 'full_edit', textContent: t('drop.modeFullEdit'), selected: !hasMarks }),
+      ],
+    });
+    const expirySelect = Signal.field({
+      document,
+      tagName: 'select',
+      label: t('drop.expiryLabel'),
+      attributes: { id: 'drop-expiry-days' },
+      content: [7, 14, 30].map((days) =>
+        Object.assign(document.createElement('option'), {
+          value: String(days),
+          textContent: t('drop.expiryDays', { days }),
+          selected: days === 14,
+        })
+      ),
+    });
+
+    const HOSTED_DROP_PROVIDERS = new Set(['openai', 'anthropic', 'gemini', 'google', 'xai', 'moonshot', 'deepseek', 'ollama-cloud']);
+    const Providers = window.PapyrusModelProviders;
+    const canonicalDropProvider = (raw) => {
+      const p = String(raw || '').trim().toLowerCase();
+      return p === 'google' ? 'gemini' : p;
+    };
+    const isConcreteDropModelRef = (ref, row) => {
+      if (!ref || !ref.includes('/')) return false;
+      if (row?.automatic) return false;
+      const tail = ref.slice(ref.indexOf('/') + 1);
+      return Boolean(tail) && tail !== 'auto' && !tail.endsWith('-auto-router') && !tail.endsWith('-catalogue');
+    };
+    const configuredByProvider = new Map();
+    for (const item of dropAiModels) {
+      const prov = canonicalDropProvider(item?.provider);
+      if (!HOSTED_DROP_PROVIDERS.has(prov)) continue;
+      if (!configuredByProvider.has(prov)) configuredByProvider.set(prov, []);
+      configuredByProvider.get(prov).push(item);
+    }
+    const hostedGroupsByProvider = new Map();
+    for (const group of (modelListings?.writing?.providers || [])) {
+      const rawProv = String(group?.provider || '').trim().toLowerCase();
+      if (!HOSTED_DROP_PROVIDERS.has(rawProv) && !HOSTED_DROP_PROVIDERS.has(canonicalDropProvider(rawProv))) continue;
+      if (Providers?.isLocalRuns?.(group.runs)) continue;
+      const prov = canonicalDropProvider(rawProv);
+      if (!configuredByProvider.has(prov)) continue;
+      const concrete = (Array.isArray(group.models) ? group.models : [])
+        .filter((row) => row?.status === 'ready' && isConcreteDropModelRef(row.ref, row))
+        .map((row) => ({
+          ref: row.ref,
+          label: row.label || row.ref.slice(row.ref.indexOf('/') + 1),
+          status: 'ready',
+          automatic: false,
+        }));
+      if (concrete.length > 0) {
+        hostedGroupsByProvider.set(prov, {
+          provider: prov,
+          name: group.name || Providers?.displayName?.(prov) || prov,
+          runs: 'online',
+          models: concrete,
+        });
+      }
+    }
+    for (const [prov, items] of configuredByProvider.entries()) {
+      if (hostedGroupsByProvider.has(prov)) continue;
+      const fallbackRows = items
+        .filter((item) => item?.model)
+        .map((item) => ({
+          ref: `${prov}/${item.model}`,
+          label: item.label || item.model,
+          status: 'ready',
+          automatic: false,
+        }));
+      if (fallbackRows.length > 0) {
+        hostedGroupsByProvider.set(prov, {
+          provider: prov,
+          name: Providers?.displayName?.(prov) || prov,
+          runs: 'online',
+          models: fallbackRows,
+        });
+      }
+    }
+    const hostedProviders = Array.from(hostedGroupsByProvider.values())
+      .sort((a, b) => (Providers?.orderIndex?.(a.provider) ?? 99) - (Providers?.orderIndex?.(b.provider) ?? 99));
+    const hasAiModels = hostedProviders.some((group) => group.models.length > 0);
+    const hostedListing = {
+      function: 'drop_lease',
+      catalogue_loading: false,
+      providers: hostedProviders,
+    };
+    const activeChoice = typeof conversationChoice === 'function' ? conversationChoice() : null;
+    const pickInitialAiChoice = () => {
+      if (!hasAiModels) return null;
+      const allRefs = hostedProviders.flatMap((g) => g.models.map((m) => m.ref));
+      const activeRef = activeChoice?.model || '';
+      if (activeRef && allRefs.includes(activeRef)) return { model: activeRef };
+      if (activeRef.includes('/')) {
+        const activeProv = canonicalDropProvider(activeRef.slice(0, activeRef.indexOf('/')));
+        const matchGroup = hostedProviders.find((g) => canonicalDropProvider(g.provider) === activeProv);
+        if (matchGroup?.models[0]?.ref) return { model: matchGroup.models[0].ref };
+      }
+      return allRefs[0] ? { model: allRefs[0] } : null;
+    };
+    let selectedAiChoice = pickInitialAiChoice();
+    const aiToggle = Signal.switchControl({
+      document,
+      label: t('drop.aiLeaseToggle'),
+      labelClassName: 'caption visually-hidden',
+      checked: false,
+      disabled: !hasAiModels,
+      attributes: { id: 'drop-ai-enabled' },
+    });
+    const aiModelPicker = Signal.modelPicker({
+      document,
+      function: 'drop_lease',
+      listing: hostedListing,
+      choice: selectedAiChoice,
+      layout: 'settings',
+      idPrefix: 'drop-ai',
+      labels: typeof modelPickerLabels === 'function' ? modelPickerLabels() : {},
+      disabled: !hasAiModels,
+    }, {
+      choose: (choice) => {
+        if (choice && choice.model) selectedAiChoice = { model: choice.model };
+      },
+      fix: (row) => {
+        if (row?.status === 'needs_key') headerHooks.settingsPage?.('api');
+      },
+    });
+    const aiTurnsInput = Signal.field({
+      document,
+      label: t('drop.aiTurnsLabel'),
+      type: 'number',
+      value: '10',
+      attributes: { id: 'drop-ai-max-turns', min: '1', max: '1000' },
+    });
+    // Codex/Issue #2083, #2085: conditional sections and multi-field dialog forms use
+    // Signal.dialogBody({ rhythm: 'sections' }) and canonical Signal.modelPicker so
+    // inter-section spacing stays aligned and leased AI matches Papyrus model selection.
+    const aiConfigWrap = Signal.dialogBody({
+      document,
+      rhythm: 'sections',
+      attributes: { id: 'drop-ai-config' },
+      content: [
+        aiModelPicker.element,
+        Signal.fieldGroup({ document, label: t('drop.aiTurnsLabel'), labelFor: 'drop-ai-max-turns', control: aiTurnsInput }),
+        Signal.card({
+          document,
+          framed: false,
+          title: t('drop.aiRelayTitle'),
+          supporting: t('drop.aiRelayNotice'),
+          attributes: { role: 'note' },
+        }),
+      ],
+    });
+    aiConfigWrap.hidden = true;
+
+    const progressHost = Signal.node('div', { document, attributes: { id: 'drop-create-progress' } });
+    progressHost.hidden = true;
+    const handoffHost = Signal.dialogBody({
+      document,
+      rhythm: 'sections',
+      attributes: { id: 'drop-handoff-panel' },
+    });
+    handoffHost.hidden = true;
+
+    const titlebar = Signal.dialogTitlebar({
+      document,
+      title: t('drop.dialogTitle', { title: docTitle }),
+      titleId: 'drop-send-title',
+      caption: t('drop.dialogCaption'),
+      onClose: close,
+      closeLabel: t('action.close'),
+    });
+    const setFeedback = (kind, message) => {
+      Signal.dialogTitlebar.configure(titlebar, {
+        feedback: message ? { kind: kind || 'info', title: message } : null,
+      });
+    };
+
+    const createBtn = Signal.button({
+      document,
+      text: t('drop.createButton'),
+      variant: 'primary',
+      disabled: !dropStoreConnected || !hasSenderName,
+      attributes: { id: 'drop-create-submit' },
+    });
+    const cancelBtn = Signal.button({ document, text: t('action.cancel'), variant: 'quiet', onClick: close });
+
+    if (!dropStoreConnected) {
+      setFeedback('error', t('drop.storeNotConnected'));
+    } else if (!hasSenderName) {
+      setFeedback('error', t('drop.missingSenderName'));
+    }
+
+    const inputEl = (node) => (node?.matches?.('input, select, textarea') ? node : node?.querySelector?.('input, select, textarea'));
+    const aiToggleEl = inputEl(aiToggle);
+    aiToggleEl?.addEventListener('change', () => {
+      aiConfigWrap.hidden = !aiToggleEl.checked;
+    });
+
+    const aiLeaseRow = Signal.list({
+      document,
+      embedded: true,
+      items: [
+        Signal.listItem({
+          document,
+          id: 'drop-ai-lease-row',
+          tile: Signal.listTile({
+            document,
+            title: t('drop.aiLeaseToggle'),
+            detail: hasAiModels ? t('drop.aiLeaseSupporting') : t('drop.aiNoModels'),
+            control: aiToggle,
+            setting: true,
+          }),
+        }),
+      ],
+    });
+
+    const formWrap = Signal.dialogBody({
+      document,
+      rhythm: 'sections',
+      attributes: { id: 'drop-create-form' },
+      content: [
+        Signal.fieldGroup({
+          document,
+          label: t('drop.recipientLabel'),
+          labelFor: 'drop-recipient-label',
+          control: recipientInput,
+          supporting: t('drop.recipientSupporting'),
+        }),
+        Signal.fieldGroup({ document, label: t('drop.editModeLabel'), labelFor: 'drop-edit-mode', control: modeSelect }),
+        Signal.fieldGroup({ document, label: t('drop.expiryLabel'), labelFor: 'drop-expiry-days', control: expirySelect }),
+        aiLeaseRow,
+        aiConfigWrap,
+      ],
+    });
+
+    let dialog = null;
+    createBtn.addEventListener('click', async () => {
+      if (!hasSenderName) {
+        setFeedback('error', t('drop.missingSenderName'));
+        return;
+      }
+      const label = (inputEl(recipientInput)?.value || '').trim();
+      if (!label) {
+        setFeedback('error', t('drop.recipientSupporting'));
+        inputEl(recipientInput)?.focus();
+        return;
+      }
+      setFeedback(null, '');
+      createBtn.disabled = true;
+      cancelBtn.disabled = true;
+      progressHost.replaceChildren(Signal.progress({ document, label: t('drop.creatingProgress') }));
+      progressHost.hidden = false;
+      try {
+        const aiEnabled = Boolean(aiToggleEl?.checked);
+        const selectedRef = String(selectedAiChoice?.model || '');
+        const slashIdx = selectedRef.indexOf('/');
+        const chosenProvider = slashIdx > 0 ? canonicalDropProvider(selectedRef.slice(0, slashIdx)) : '';
+        const chosenBareModel = slashIdx > 0 ? selectedRef.slice(slashIdx + 1) : '';
+        const maxTurns = Math.max(1, Math.min(1000, Number(inputEl(aiTurnsInput)?.value || 10) || 10));
+        const payload = {
+          recipient_label: label,
+          edit_mode: inputEl(modeSelect)?.value || 'fill_open_parts',
+          expiry_days: Number(inputEl(expirySelect)?.value || 14) || 14,
+          ai: aiEnabled && chosenProvider && chosenBareModel
+            ? {
+              enabled: true,
+              model_id: `${chosenProvider}/${chosenBareModel}`,
+              provider: chosenProvider,
+              model: chosenBareModel,
+              max_turns: maxTurns,
+            }
+            : { enabled: false, max_turns: 0 },
+        };
+        const created = await api('/documents/' + encodeURIComponent(docId) + '/drops', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        progressHost.hidden = true;
+        formWrap.hidden = true;
+        const dropId = created.drop?.drop_id || '';
+        const linkValue = Signal.field({
+          document,
+          label: t('drop.linkLabel'),
+          value: created.drop_url || '',
+          readOnly: true,
+          attributes: { id: 'drop-handoff-url', readonly: 'readonly' },
+        });
+        const codeValue = Signal.field({
+          document,
+          label: t('drop.codeLabel'),
+          value: created.unlock_code || '',
+          readOnly: true,
+          attributes: { id: 'drop-handoff-code', readonly: 'readonly' },
+        });
+        const draft1Btn = Signal.button({
+          document,
+          text: t('drop.draftEmailLink'),
+          variant: 'primary',
+          attributes: { id: 'drop-draft-email-1' },
+          onClick: async () => {
+            await api('/drops/' + encodeURIComponent(dropId) + '/email-draft', {
+              method: 'POST',
+              body: JSON.stringify(created.email_link_draft),
+            });
+            setFeedback('success', t('drop.draftOpened'));
+          },
+        });
+        const draft2Btn = Signal.button({
+          document,
+          text: t('drop.draftEmailCode'),
+          variant: 'secondary',
+          attributes: { id: 'drop-draft-email-2' },
+          onClick: async () => {
+            await api('/drops/' + encodeURIComponent(dropId) + '/email-draft', {
+              method: 'POST',
+              body: JSON.stringify(created.email_code_draft),
+            });
+            setFeedback('success', t('drop.draftOpened'));
+          },
+        });
+        const copyLinkBtn = Signal.button({
+          document,
+          text: t('drop.copyLink'),
+          variant: 'quiet',
+          attributes: { id: 'drop-copy-link' },
+          onClick: async () => {
+            await navigator.clipboard?.writeText?.(created.drop_url || '');
+            setFeedback('success', t('drop.copied'));
+          },
+        });
+        const copyCodeBtn = Signal.button({
+          document,
+          text: t('drop.copyCode'),
+          variant: 'quiet',
+          attributes: { id: 'drop-copy-code' },
+          onClick: async () => {
+            await navigator.clipboard?.writeText?.(created.unlock_code || '');
+            setFeedback('success', t('drop.copied'));
+          },
+        });
+        handoffHost.replaceChildren(
+          Signal.card({
+            document,
+            framed: false,
+            title: t('drop.handoffTitle'),
+            supporting: t('drop.handoffSupporting'),
+          }),
+          Signal.dialogBody({
+            document,
+            content: [
+              Signal.fieldGroup({ document, label: t('drop.linkLabel'), labelFor: 'drop-handoff-url', control: linkValue }),
+              Signal.actionGroup({ document, actions: [draft1Btn, copyLinkBtn] }),
+            ],
+          }),
+          Signal.dialogBody({
+            document,
+            content: [
+              Signal.fieldGroup({ document, label: t('drop.codeLabel'), labelFor: 'drop-handoff-code', control: codeValue }),
+              Signal.actionGroup({ document, actions: [draft2Btn, copyCodeBtn] }),
+            ],
+          }),
+        );
+        handoffHost.hidden = false;
+        createBtn.hidden = true;
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = t('action.close');
+        await Promise.all([
+          refreshPeers().catch(() => {}),
+          refreshList().catch(() => {}),
+          current && current.id === docId && typeof refreshDocumentVersion === 'function'
+            ? refreshDocumentVersion().catch(() => {})
+            : Promise.resolve(),
+        ]);
+      } catch (error) {
+        progressHost.hidden = true;
+        createBtn.disabled = false;
+        cancelBtn.disabled = false;
+        setFeedback('error', error.message);
+      }
+    });
+
+    dialog = Signal.dialogShell({
+      document,
+      id: 'drop-send-dialog',
+      titleId: 'drop-send-title',
+      titlebar,
+      body: [progressHost, formWrap, handoffHost],
+      actions: Signal.actionGroup({ document, actions: [cancelBtn, createBtn] }),
+    });
+    dialog.addEventListener('close', () => {
+      aiModelPicker.destroy?.();
+      dialog.remove();
+    });
+    document.body.append(dialog);
+    enhanceSelect(inputEl(modeSelect));
+    enhanceSelect(inputEl(expirySelect));
+    dialog.showModal();
+    inputEl(recipientInput)?.focus();
+  }
   function peerArtifactTitle(file, bytes) {
     try {
       const text = new TextDecoder().decode(bytes);

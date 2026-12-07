@@ -21,7 +21,7 @@ use ring::{
     rand::SystemRandom,
 };
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::keys::VaultKey;
@@ -77,13 +77,39 @@ pub fn web_app_base() -> String {
     )
 }
 
-pub fn normalize_short_code(raw: &str) -> Result<String, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPairingInput {
+    pub short_code: String,
+    pub pk_commit: Option<String>,
+}
+
+fn is_b64url_43(s: &str) -> bool {
+    s.len() == 43
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub fn parse_pairing_input(raw: &str) -> Result<ParsedPairingInput, String> {
     let trimmed = raw.trim();
-    let without_scheme =
+    let (without_scheme, pk_commit) =
         if trimmed.len() >= 18 && trimmed[..18].eq_ignore_ascii_case("papyrus-pair://v1/") {
-            &trimmed[18..]
+            let rest = &trimmed[18..];
+            if let Some((left, frag)) = rest.split_once('#') {
+                let Some(pk) = frag.trim().strip_prefix("pk=") else {
+                    return Err("Invalid Vault pairing QR code.".into());
+                };
+                if !is_b64url_43(pk) {
+                    return Err("Invalid Vault pairing QR code.".into());
+                }
+                (left, Some(pk.to_string()))
+            } else {
+                (rest, None)
+            }
         } else {
-            trimmed
+            if trimmed.contains('#') {
+                return Err("Invalid Vault pairing QR code.".into());
+            }
+            (trimmed, None)
         };
     let compact: String = without_scheme
         .to_uppercase()
@@ -95,7 +121,74 @@ pub fn normalize_short_code(raw: &str) -> Result<String, String> {
             "Enter the 8-character pairing code shown in the other browser or device.".into(),
         );
     }
-    Ok(format!("{}-{}", &compact[..4], &compact[4..]))
+    Ok(ParsedPairingInput {
+        short_code: format!("{}-{}", &compact[..4], &compact[4..]),
+        pk_commit,
+    })
+}
+
+pub fn normalize_short_code(raw: &str) -> Result<String, String> {
+    parse_pairing_input(raw).map(|parsed| parsed.short_code)
+}
+
+pub fn pk_commitment(pub_key_b64u: &str) -> Result<String, String> {
+    let raw = URL_SAFE_NO_PAD
+        .decode(pub_key_b64u.trim())
+        .map_err(|_| "Requester pairing key is invalid.".to_string())?;
+    Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(&raw)))
+}
+
+fn constant_time_eq_str(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn verify_pk_commitment(pub_key_b64u: &str, expected_commit: &str) -> Result<(), String> {
+    let actual = pk_commitment(pub_key_b64u)?;
+    if !constant_time_eq_str(&actual, expected_commit.trim()) {
+        return Err(
+            "Pairing public key did not match the QR code. Possible tampering — pairing cancelled."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn compute_sas_commit(
+    pair_id: &str,
+    short_code: &str,
+    requester_pub_b64u: &str,
+    approver_pub_b64u: &str,
+    approver_nonce_b64u: &str,
+) -> String {
+    let msg = format!(
+        "papyrus-pair-sas-commit-v1\0{pair_id}\0{short_code}\0{requester_pub_b64u}\0{approver_pub_b64u}\0{approver_nonce_b64u}"
+    );
+    URL_SAFE_NO_PAD.encode(Sha256::digest(msg.as_bytes()))
+}
+
+pub fn compute_sas_code(
+    pair_id: &str,
+    short_code: &str,
+    requester_pub_b64u: &str,
+    approver_pub_b64u: &str,
+    requester_nonce_b64u: &str,
+    approver_nonce_b64u: &str,
+) -> String {
+    let msg = format!(
+        "papyrus-pair-sas-v1\0{pair_id}\0{short_code}\0{requester_pub_b64u}\0{approver_pub_b64u}\0{requester_nonce_b64u}\0{approver_nonce_b64u}"
+    );
+    let digest = Sha256::digest(msg.as_bytes());
+    let num = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
+    format!("{:03}-{:03}", num / 1000, num % 1000)
 }
 
 pub fn build_secret_bundle(
@@ -122,15 +215,7 @@ pub fn build_secret_bundle(
         .map_err(|e| format!("Cannot serialize pairing bundle: {e}"))
 }
 
-pub fn seal_ecdh_pairing(
-    pair_id: &str,
-    short_code: &str,
-    requester_pub_b64u: &str,
-    payload_json: &[u8],
-) -> Result<(String, String), String> {
-    let req_pub_bytes = URL_SAFE_NO_PAD
-        .decode(requester_pub_b64u.trim())
-        .map_err(|_| "Requester pairing key is invalid.".to_string())?;
+pub fn generate_sas_approver_keypair() -> Result<(EphemeralPrivateKey, String, String), String> {
     let rng = SystemRandom::new();
     let priv_key = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
         .map_err(|_| "Failed to generate pairing key.".to_string())?;
@@ -138,7 +223,22 @@ pub fn seal_ecdh_pairing(
         .compute_public_key()
         .map_err(|_| "Failed to derive pairing public key.".to_string())?;
     let approver_pub_b64u = URL_SAFE_NO_PAD.encode(pub_key.as_ref());
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|e| format!("Random generator failed: {e}"))?;
+    let approver_nonce_b64u = URL_SAFE_NO_PAD.encode(nonce);
+    Ok((priv_key, approver_pub_b64u, approver_nonce_b64u))
+}
 
+pub fn seal_ecdh_pairing_with_key(
+    priv_key: EphemeralPrivateKey,
+    pair_id: &str,
+    short_code: &str,
+    requester_pub_b64u: &str,
+    payload_json: &[u8],
+) -> Result<String, String> {
+    let req_pub_bytes = URL_SAFE_NO_PAD
+        .decode(requester_pub_b64u.trim())
+        .map_err(|_| "Requester pairing key is invalid.".to_string())?;
     let peer_pub = UnparsedPublicKey::new(&ECDH_P256, &req_pub_bytes);
     let aes_key_bytes = agreement::agree_ephemeral(priv_key, &peer_pub, |shared| {
         let salt = format!("papyrus-device-pair-v1\0{pair_id}");
@@ -163,42 +263,48 @@ pub fn seal_ecdh_pairing(
             },
         )
         .map_err(|_| "Failed to encrypt pairing bundle.".to_string())?;
-    let envelope = serde_json::to_string(&PairingEnvelope {
+    serde_json::to_string(&PairingEnvelope {
         v: 1,
         iv: URL_SAFE_NO_PAD.encode(iv),
         ct: URL_SAFE_NO_PAD.encode(ct),
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())
+}
+
+pub fn seal_ecdh_pairing(
+    pair_id: &str,
+    short_code: &str,
+    requester_pub_b64u: &str,
+    payload_json: &[u8],
+) -> Result<(String, String), String> {
+    let (priv_key, approver_pub_b64u, _) = generate_sas_approver_keypair()?;
+    let envelope = seal_ecdh_pairing_with_key(
+        priv_key,
+        pair_id,
+        short_code,
+        requester_pub_b64u,
+        payload_json,
+    )?;
     Ok((approver_pub_b64u, envelope))
 }
 
-pub fn seal_handoff_payload(payload_json: &[u8]) -> Result<(String, String), String> {
-    let mut key = Zeroizing::new([0u8; 32]);
-    let mut iv = [0u8; 12];
-    getrandom::fill(&mut *key).map_err(|e| format!("Random generator failed: {e}"))?;
-    getrandom::fill(&mut iv).map_err(|e| format!("Random generator failed: {e}"))?;
-    let cipher = Aes256Gcm::new_from_slice(&*key).expect("AES-256 key size");
-    let ct = cipher
-        .encrypt(
-            &Nonce::from(iv),
-            Payload {
-                msg: payload_json,
-                aad: b"papyrus-pair-handoff-v1",
-            },
-        )
-        .map_err(|_| "Failed to encrypt browser handoff bundle.".to_string())?;
-    let envelope = serde_json::to_string(&PairingEnvelope {
-        v: 1,
-        iv: URL_SAFE_NO_PAD.encode(iv),
-        ct: URL_SAFE_NO_PAD.encode(ct),
-    })
-    .map_err(|e| e.to_string())?;
-    Ok((URL_SAFE_NO_PAD.encode(*key), envelope))
+pub fn browser_launch_url(
+    web_url_env: Option<&str>,
+    store_test_key_env: Option<&str>,
+    development: bool,
+) -> String {
+    let mut url = web_base_from(web_url_env, development);
+    if let Some(test_key) = crate::store_client::test_key_from(store_test_key_env, development) {
+        url.push_str("#preview_key=");
+        url.push_str(&test_key);
+    }
+    url
 }
 
 pub async fn open_browser_url(url: &str) -> Result<(), String> {
     const FAILED: &str = "Cannot open the system browser";
     let valid = (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.to_ascii_lowercase().contains("#connect=")
         && !url.chars().any(|c| c == '\0' || c.is_control());
     if !valid {
         return Err(FAILED.into());
@@ -334,30 +440,86 @@ mod tests {
             )
             .is_err());
 
-        // Handoff round-trip
-        let (key_b64u, handoff_env) = seal_handoff_payload(&bundle).unwrap();
-        let h_key: [u8; 32] = URL_SAFE_NO_PAD
-            .decode(&key_b64u)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let h_parsed: PairingEnvelope = serde_json::from_str(&handoff_env).unwrap();
-        let h_iv: [u8; 12] = URL_SAFE_NO_PAD
-            .decode(&h_parsed.iv)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let h_ct = URL_SAFE_NO_PAD.decode(&h_parsed.ct).unwrap();
-        let h_plain = Aes256Gcm::new_from_slice(&h_key)
-            .unwrap()
-            .decrypt(
-                &Nonce::from(h_iv),
-                Payload {
-                    msg: &h_ct,
-                    aad: b"papyrus-pair-handoff-v1",
-                },
-            )
-            .unwrap();
-        assert_eq!(&h_plain, &*bundle);
+        // Browser launch URL retires #connect= secrets and gates PAPYRUS_STORE_TEST_KEY on development builds (issue #2019).
+        assert_eq!(
+            browser_launch_url(
+                Some("http://127.0.0.1:8787"),
+                Some("secret-preview-key"),
+                false,
+            ),
+            PRODUCTION_WEB_ORIGIN
+        );
+        let dev_url = browser_launch_url(
+            Some("http://127.0.0.1:8787"),
+            Some("secret-preview-key"),
+            true,
+        );
+        assert_eq!(
+            dev_url,
+            "http://127.0.0.1:8787#preview_key=secret-preview-key"
+        );
+        assert!(!dev_url.contains("#connect="));
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1154_open_browser_url_rejects_connect_fragment_secrets() {
+        // CONFORMANCE: REQ-PAP-446 / UT-PAP-1154
+        // COUNTEREXAMPLE: open_browser_url passes #connect= bearer secret fragments to the OS launcher.
+        assert!(
+            open_browser_url("https://app.papyrusapp.net/#connect=pair.claim.key")
+                .await
+                .is_err()
+        );
+        assert!(
+            open_browser_url("https://app.papyrusapp.net/#CONNECT=pair.claim.key")
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ut_pap_1154_pk_commitment_and_vaudenay_sas_reject_substitution() {
+        // CONFORMANCE: REQ-PAP-446 / UT-PAP-1154
+        // COUNTEREXAMPLE: substituted requester_public_key passes QR #pk= commitment
+        // verification or derives an identical 6-digit SAS code.
+        let rng = SystemRandom::new();
+        let req_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+        let req_pub = URL_SAFE_NO_PAD.encode(req_priv.compute_public_key().unwrap().as_ref());
+        let att_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+        let att_pub = URL_SAFE_NO_PAD.encode(att_priv.compute_public_key().unwrap().as_ref());
+
+        let commit = pk_commitment(&req_pub).unwrap();
+        assert_eq!(commit.len(), 43);
+        let parsed =
+            parse_pairing_input(&format!("papyrus-pair://v1/abcd-efgh#pk={commit}")).unwrap();
+        assert_eq!(parsed.short_code, "ABCD-EFGH");
+        assert_eq!(parsed.pk_commit.as_deref(), Some(commit.as_str()));
+        assert!(verify_pk_commitment(&req_pub, &commit).is_ok());
+        assert!(verify_pk_commitment(&att_pub, &commit).is_err());
+        assert!(parse_pairing_input("papyrus-pair://v1/abcd-efgh#pk=short").is_err());
+        assert!(parse_pairing_input("abcd-efgh#pk=anything").is_err());
+
+        let sas_commit =
+            compute_sas_commit("pair-1", "ABCD-EFGH", &req_pub, &att_pub, "nonceA-12345678");
+        assert_eq!(sas_commit.len(), 43);
+        let code_honest = compute_sas_code(
+            "pair-1",
+            "ABCD-EFGH",
+            &req_pub,
+            &att_pub,
+            "nonceR-12345678",
+            "nonceA-12345678",
+        );
+        assert_eq!(code_honest.len(), 7);
+        assert_eq!(code_honest.as_bytes()[3], b'-');
+        let code_mitm = compute_sas_code(
+            "pair-1",
+            "ABCD-EFGH",
+            &att_pub,
+            &att_pub,
+            "nonceR-12345678",
+            "nonceA-12345678",
+        );
+        assert_ne!(code_honest, code_mitm);
     }
 }

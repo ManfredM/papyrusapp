@@ -188,8 +188,15 @@ async fn it_pap_369_memory_and_broken_helper() {
                 }
                 other => panic!("{name}: not a failure: {other:?}"),
             }
-            assert!(outcome.tool_text().starts_with("error: the script helper stopped unexpectedly\n"));
-            assert!(gone(pid.unwrap()).await, "{name}: the helper is still there");
+            assert!(
+                outcome
+                    .tool_text()
+                    .starts_with("error: the script helper stopped unexpectedly\n")
+            );
+            assert!(
+                gone(pid.unwrap()).await,
+                "{name}: the helper is still there"
+            );
         }
         for pid in pids {
             assert!(
@@ -198,6 +205,143 @@ async fn it_pap_369_memory_and_broken_helper() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn it_pap_369_parent_compute_watchdog_and_seatbelt_confinement() {
+    // CONFORMANCE: REQ-PAP-430 / IT-PAP-369
+    // COUNTEREXAMPLE: a stalled helper hangs the runner indefinitely past cpu_seconds + grace,
+    // a slow host call is killed by a wall-clock timeout, or papyrus-script runs with (allow default).
+    let bin_src = include_str!("../bin/papyrus-script.rs");
+    assert!(
+        bin_src.contains("(deny default)"),
+        "papyrus-script macOS Seatbelt profile must start with (deny default)"
+    );
+    assert!(
+        !bin_src.contains("(allow default)"),
+        "papyrus-script macOS Seatbelt profile must never use (allow default)"
+    );
+    assert!(
+        bin_src.contains("SetProcessMitigationPolicy"),
+        "papyrus-script Windows entry must harden the process with SetProcessMitigationPolicy"
+    );
+    let runner_src = include_str!("runner.rs");
+    assert!(
+        runner_src.contains("CreateJobObjectW")
+            && runner_src.contains("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE"),
+        "script_tool::runner must confine Windows helpers inside a kill-on-close Job Object"
+    );
+
+    // 1. Real papyrus-script binary under strict (deny default) macOS Seatbelt:
+    // executes Python + host calls cleanly, ignores slow host wait in watchdog,
+    // and rejects host file/OS access.
+    let exe = helper();
+    struct SlowHost {
+        calls: usize,
+        delay: Duration,
+    }
+    #[async_trait::async_trait]
+    impl ScriptHost for SlowHost {
+        async fn call(&mut self, _: &str, _: Map<String, Value>) -> Result<String, String> {
+            self.calls += 1;
+            tokio::time::sleep(self.delay).await;
+            Ok(format!("ans-{}", self.calls))
+        }
+    }
+    let mut slow_host = SlowHost {
+        calls: 0,
+        delay: Duration::from_millis(300),
+    };
+    let ok = super::runner::run_observed_with_grace(
+        &exe,
+        "a = get_outline()\nb = get_outline()\na + ':' + b",
+        &["get_outline".to_string()],
+        Limits {
+            cpu_seconds: 1,
+            ..LIMITS
+        },
+        Duration::from_millis(250),
+        &mut slow_host,
+        |_| {},
+    )
+    .await;
+    // Wait: set cpu_seconds: 1 so Monty runs Python; use total host sleep (2 * 300ms = 600ms) > watchdog_grace (250ms),
+    // and verify even larger host delay (> cpu_seconds + grace = 1250ms) succeeds below!
+    assert_eq!(
+        ok,
+        ScriptOutcome::Finished {
+            value: serde_json::json!("ans-1:ans-2"),
+            output: String::new(),
+        }
+    );
+
+    let mut very_slow_host = SlowHost {
+        calls: 0,
+        delay: Duration::from_millis(750),
+    };
+    let ok_slow = super::runner::run_observed_with_grace(
+        &exe,
+        "a = get_outline()\nb = get_outline()\na + ':' + b",
+        &["get_outline".to_string()],
+        Limits {
+            cpu_seconds: 1,
+            ..LIMITS
+        },
+        Duration::from_millis(200),
+        &mut very_slow_host,
+        |_| {},
+    )
+    .await;
+    assert_eq!(
+        ok_slow,
+        ScriptOutcome::Finished {
+            value: serde_json::json!("ans-1:ans-2"),
+            output: String::new(),
+        },
+        "host wait exceeding cpu_seconds + watchdog_grace (1500ms > 1200ms) must succeed"
+    );
+
+    let denied_fs =
+        run_observed(&exe, "open('/etc/hosts')", &[], LIMITS, &mut Nobody, |_| {}).await;
+    match &denied_fs {
+        ScriptOutcome::Failed { kind, .. } => assert_eq!(*kind, FailureKind::Exception),
+        other => panic!("expected Exception opening /etc/hosts, got {other:?}"),
+    }
+
+    // 2. Stalled helper is terminated by the parent compute-only watchdog even if it never exits or replies.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let stall_path = dir.path().join("stalls");
+    std::fs::write(&stall_path, "#!/bin/sh\nread start\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&stall_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut stalled_pid = None;
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        super::runner::run_observed_with_grace(
+            &stall_path,
+            "1 + 1",
+            &[],
+            Limits {
+                cpu_seconds: 0,
+                ..LIMITS
+            },
+            Duration::from_millis(200),
+            &mut Nobody,
+            |pid| stalled_pid = Some(pid),
+        ),
+    )
+    .await
+    .expect("parent compute-only watchdog must terminate a stalled helper within grace");
+    match &outcome {
+        ScriptOutcome::Failed { kind, .. } => {
+            assert_eq!(*kind, FailureKind::Time, "{outcome:?}");
+        }
+        other => panic!("expected Time failure for stalled helper, got {other:?}"),
+    }
+    assert!(
+        gone(stalled_pid.unwrap()).await,
+        "stalled helper pid must be gone after watchdog kill"
+    );
 }
 
 #[test]

@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "repo": "openbmb/MiniCPM-V-4.7-35B-A3B-gguf",
+  "revision": "adc779c0f3c4936016d7124395ccf260ec696567",
+  "files": [
+    { "name": "MiniCPM-V-4_7-35B-A3B-Q4_K_M.gguf", "bytes": 21166255008, "sha256": "9ecf91e814d7e9adc64325b1b65f8628a9b1bb8da4f61a92869ca7489bfd888e" },
+    { "name": "mmproj-model-f16.gguf", "bytes": 1119575840, "sha256": "bff3b688e14c300eca273092c37c50a0ddfcc2054e079af1a0480edeed5d20f1" }
+  ],
+  "total_bytes": 22285830848,
+  "separate_slots": { "min_bytes": 68719476736, "parallel": 2 },
+  "cache_type": "q8_0"
+}

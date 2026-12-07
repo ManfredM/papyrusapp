@@ -927,27 +927,7 @@ where
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), ConsentError> {
     let bytes = serde_json::to_vec_pretty(value)?;
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut nonce = [0u8; 8];
-    let _ = random_fill(&mut nonce);
-    let stem = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("consent");
-    let tmp = parent.join(format!(".{stem}.{:016x}.tmp", u64::from_le_bytes(nonce)));
-    fs::write(&tmp, &bytes)?;
-    if let Err(err) = crate::private_fs::owner_only_file(&tmp) {
-        let _ = fs::remove_file(&tmp);
-        return Err(ConsentError::Io(err));
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(ConsentError::Io(err));
-    }
-    Ok(())
+    crate::private_fs::write_owner_only_atomic(path, &bytes).map_err(ConsentError::Io)
 }
 
 #[cfg(test)]

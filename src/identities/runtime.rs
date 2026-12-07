@@ -57,6 +57,8 @@ pub struct IdentityRuntime {
     pub deliveries: Arc<crate::deliveries::DeliveryStore>,
     /// What this identity entered into received documents (REQ-PAP-382).
     pub reader_entries: Arc<crate::reader_entries::ReaderEntries>,
+    /// Fill-and-return drops owned by this identity (REQ-PAP-453).
+    pub drops: Arc<crate::drops::DropStore>,
     /// This profile's directory root — the one folder that is the identity.
     pub profile_dir: PathBuf,
     /// Identity-local style workspace journal (SYS-PAP-181/185).
@@ -489,6 +491,7 @@ pub(super) async fn build_runtime_admitted(
         exports: Arc::new(crate::exports::ExportStore::new(profile_dir)),
         deliveries: Arc::new(crate::deliveries::DeliveryStore::new(profile_dir)),
         reader_entries: Arc::new(crate::reader_entries::ReaderEntries::new(profile_dir)),
+        drops: Arc::new(crate::drops::DropStore::open(profile_dir)),
         profile_dir: profile_dir.to_path_buf(),
         style_workspaces: Arc::new(
             StyleWorkspaceStore::new(profile_dir)

@@ -1,6 +1,6 @@
 {
-  "cargo_lock_sha256": "7c900a0355ec64a375248a652f8b257d2fe0fcf33f8d46a333f50c1bdfc24a69",
-  "package_count": 921,
+  "cargo_lock_sha256": "daa65ed3eb2d7b70bbc974e153e947ae53795e0cb900bb44d0e9489396ebad5e",
+  "package_count": 920,
   "packages": [
     {
       "license": "BSD-2-Clause",
@@ -2423,55 +2423,55 @@
     {
       "license": "MIT",
       "name": "mistralrs",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
       "license": "MIT",
       "name": "mistralrs-audio",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
       "license": "MIT",
       "name": "mistralrs-code-exec",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
       "license": "MIT",
       "name": "mistralrs-core",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
       "license": "MIT",
       "name": "mistralrs-macros",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
       "license": "MIT",
       "name": "mistralrs-mcp",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
       "license": "MIT",
       "name": "mistralrs-quant",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
       "license": "MIT",
       "name": "mistralrs-sandbox",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
       "license": "MIT",
       "name": "mistralrs-vision",
-      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=6f874695d5614c3ac3d974488598118a2e9b3e22#6f874695d5614c3ac3d974488598118a2e9b3e22",
+      "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
     },
     {
@@ -3186,7 +3186,7 @@
       "license": "Apache-2.0 OR MIT",
       "name": "process-wrap",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "10.0.2"
+      "version": "11.0.0"
     },
     {
       "license": "MIT OR Apache-2.0",
@@ -3540,13 +3540,7 @@
       "license": "Apache-2.0",
       "name": "rmcp",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "3.11.0"
-    },
-    {
-      "license": "Apache-2.0",
-      "name": "rmcp-macros",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "3.11.0"
+      "version": "3.12.1"
     },
     {
       "license": "MIT OR Apache-2.0",

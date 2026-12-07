@@ -248,8 +248,8 @@ pub(super) fn keep_package(
         progress::advance_by(1);
     }
     if manifest.schema == INDEX_SCHEMA {
-        let local = std::env::temp_dir().join(format!("papyrus-index-{}", manifest.library_id));
-        let mut index = index_store::IndexStore::new(package, &local)?;
+        let ephemeral = super::ephemeral_index_cache(Some(&directory))?;
+        let mut index = index_store::IndexStore::new(package, ephemeral.path())?;
         path_index::PathIndex::new(&mut index).entries(manifest.index_root.as_deref())?;
         for (digest, source) in &index.visited {
             copy_atomic(source, &staging.join("index").join(digest)).map_err(|e| e.to_string())?;

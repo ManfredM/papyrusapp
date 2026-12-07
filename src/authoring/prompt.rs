@@ -59,7 +59,9 @@ pub(crate) const LAYOUT_INSPECTION_RULE: &str =
 across the affected content; with screenshot_document, capture a screenshot to \
 check visuals. Fix measurable clipping, overlap, unreadable text, broken alignment, \
 and non-responsive sizing before finishing. Do not claim the layout was checked \
-unless you used these tools.";
+unless you used these tools. `inspect_viewport` also reports `script_diagnostics` \
+(JavaScript syntax/runtime errors, unhandled rejections, and console warnings/errors) \
+from the live canvas; inspect and fix errors in edited <script> code before finishing.";
 
 /// REQ-PAP-028 / DET-PAP-007: style source stays pull-based and scoped to the
 /// effective saved style of the document being edited. Both provider prompt

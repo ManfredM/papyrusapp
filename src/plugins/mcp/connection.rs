@@ -384,15 +384,63 @@ pub(crate) fn build_command(
     template: &LaunchTemplate,
     environment: &LaunchEnvironment,
 ) -> Result<tokio::process::Command, RuntimeFailure> {
+    let cwd_base = if template.cwd.starts_with(&template.plugin_data) {
+        &template.plugin_data
+    } else {
+        &template.plugin_root
+    };
+    let canonical_base =
+        super::confinement::canonicalize_allowing_absent_tail(cwd_base).map_err(|error| {
+            RuntimeFailure::new(
+                RuntimeStage::Spawn,
+                format!("cannot resolve MCP base directory: {error}"),
+            )
+        })?;
+    let canonical_cwd = super::confinement::canonicalize_allowing_absent_tail(&template.cwd)
+        .map_err(|error| {
+            RuntimeFailure::new(
+                RuntimeStage::Spawn,
+                format!("cannot resolve MCP working directory: {error}"),
+            )
+        })?;
+    if !canonical_cwd.starts_with(&canonical_base) {
+        return Err(RuntimeFailure::new(
+            RuntimeStage::Spawn,
+            "MCP server working directory escapes its allowed plugin directory",
+        ));
+    }
     let executable = match &template.executable {
-        ExecutableToken::PluginRelative(path) => path.clone(),
+        ExecutableToken::PluginRelative(path) => {
+            let canonical_root =
+                super::confinement::canonicalize_allowing_absent_tail(&template.plugin_root)
+                    .map_err(|error| {
+                        RuntimeFailure::new(
+                            RuntimeStage::Spawn,
+                            format!("cannot resolve MCP plugin root: {error}"),
+                        )
+                    })?;
+            let canonical_exe = super::confinement::canonicalize_allowing_absent_tail(path)
+                .map_err(|error| {
+                    RuntimeFailure::new(
+                        RuntimeStage::Spawn,
+                        format!("cannot resolve MCP executable path: {error}"),
+                    )
+                })?;
+            if !canonical_exe.starts_with(&canonical_root) {
+                return Err(RuntimeFailure::new(
+                    RuntimeStage::Spawn,
+                    "MCP server executable escapes its plugin directory",
+                ));
+            }
+            canonical_exe
+        }
         ExecutableToken::SearchPath(name) => {
             resolve_fixed_executable(name, environment.executable_search_directories())?
         }
     };
     let mut command = tokio::process::Command::new(executable);
     command.args(&template.args);
-    command.current_dir(&template.cwd);
+    command.current_dir(&canonical_cwd);
     command.env_clear();
     command.envs(environment.iter());
     super::confinement::apply(&mut command, &template.plugin_root, &template.plugin_data).map_err(
@@ -493,4 +541,109 @@ fn optional_json<T: Serialize>(value: Option<&T>) -> Result<Option<Value>, Runti
                 format!("cannot project MCP tool metadata: {error}"),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::credentials::{
+        build_launch_environment_for_account, CredentialIdentity, CredentialVault, VaultError,
+    };
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct EmptyVault;
+    impl CredentialVault for EmptyVault {
+        fn set(&self, _identity: &CredentialIdentity, _value: &[u8]) -> Result<(), VaultError> {
+            Ok(())
+        }
+        fn delete(&self, _identity: &CredentialIdentity) -> Result<(), VaultError> {
+            Ok(())
+        }
+        fn configured(&self, _identity: &CredentialIdentity) -> Result<bool, VaultError> {
+            Ok(false)
+        }
+        fn read_for_launch(
+            &self,
+            _identity: &CredentialIdentity,
+        ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, VaultError> {
+            Ok(None)
+        }
+    }
+
+    // CONFORMANCE: REQ-PAP-221 / UT-PAP-241
+    // COUNTEREXAMPLE: build_command accepts a symlink inside ${PLUGIN_DATA} or
+    // ${PLUGIN_ROOT} that points outside its allowed plugin root/data base.
+    #[test]
+    fn ut_pap_241_build_command_enforces_canonical_cwd_and_executable_containment() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let plugin_root = dir.path().join("plugin-root");
+        let plugin_data = dir.path().join("plugin-data");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(plugin_root.join("bin")).unwrap();
+        std::fs::create_dir_all(plugin_data.join("valid-subdir")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let make_env =
+            |cwd: PathBuf, exe: ExecutableToken| -> (LaunchTemplate, LaunchEnvironment) {
+                let tpl = LaunchTemplate {
+                    command: "demo".into(),
+                    executable: exe,
+                    args: vec![],
+                    env: BTreeMap::new(),
+                    cwd,
+                    plugin_root: plugin_root.clone(),
+                    plugin_data: plugin_data.clone(),
+                };
+                let env = build_launch_environment_for_account(
+                    &tpl,
+                    "inst",
+                    "srv",
+                    &[],
+                    &EmptyVault,
+                    Some(dir.path()),
+                )
+                .unwrap();
+                (tpl, env)
+            };
+
+        let bin_real = plugin_root.join("bin").join("server");
+        std::fs::write(&bin_real, b"#!/bin/sh\n").unwrap();
+
+        // Valid subdirectory inside plugin_data succeeds.
+        let (tpl_ok, env_ok) = make_env(
+            plugin_data.join("valid-subdir"),
+            ExecutableToken::PluginRelative(bin_real.clone()),
+        );
+        assert!(build_command(&tpl_ok, &env_ok).is_ok());
+
+        #[cfg(unix)]
+        {
+            // Symlink cwd inside plugin_data pointing outside must be refused.
+            let escaping_cwd = plugin_data.join("escape-cwd");
+            std::os::unix::fs::symlink(&outside, &escaping_cwd).unwrap();
+            let (tpl_bad_cwd, env_bad_cwd) = make_env(
+                escaping_cwd,
+                ExecutableToken::PluginRelative(bin_real.clone()),
+            );
+            assert!(
+                build_command(&tpl_bad_cwd, &env_bad_cwd).is_err(),
+                "symlinked cwd escaping plugin_data must be refused"
+            );
+
+            // Symlink PluginRelative executable inside plugin_root pointing outside must be refused.
+            let outside_bin = outside.join("evil-bin");
+            std::fs::write(&outside_bin, b"#!/bin/sh\n").unwrap();
+            let escaping_bin = plugin_root.join("bin").join("escape-bin");
+            std::os::unix::fs::symlink(&outside_bin, &escaping_bin).unwrap();
+            let (tpl_bad_bin, env_bad_bin) = make_env(
+                plugin_data.join("valid-subdir"),
+                ExecutableToken::PluginRelative(escaping_bin),
+            );
+            assert!(
+                build_command(&tpl_bad_bin, &env_bad_bin).is_err(),
+                "symlinked PluginRelative executable escaping plugin_root must be refused"
+            );
+        }
+    }
 }

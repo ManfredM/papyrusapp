@@ -87,8 +87,8 @@ fn artifact(
     text: &str,
 ) -> String {
     let canonical = format!(
-            "<!doctype html><html><head><title>{id} &amp; shared</title></head><body><p>{text}</p></body></html>"
-        );
+        "<!doctype html><html><head><title>{id} &amp; shared</title></head><body><p>{text}</p></body></html>"
+    );
     let ledger = Ledger::new(dir.join(format!("{id}.jsonl")));
     let entry = ledger
         .record_with_peer(
@@ -129,6 +129,7 @@ fn ut_pap_133_inbox_groups_received_versions_by_document() {
         timestamp: "2026-07-15T10:00:00Z".into(),
         received_at: received_at.to_string(),
         bytes: 10 + index as usize,
+        drop_return: None,
     };
 
     // Names are content hashes, one per stored version.
@@ -230,6 +231,7 @@ fn ut_pap_054_remove_imported_inbox_item() {
         timestamp: "2026-07-15T10:00:00Z".into(),
         received_at: "2026-07-15T10:00:01Z".into(),
         bytes: 4,
+        drop_return: None,
     };
     fs::write(root.path().join("inbox").join(&first_name), b"one").unwrap();
     fs::write(root.path().join("inbox").join(&second_name), b"two").unwrap();
@@ -1865,5 +1867,63 @@ fn ut_pap_939_inbox_groups_a_later_maintainers_versions_with_the_line() {
             .filter(|r| r.line.as_deref() == Some(&x.fingerprint()[..]))
             .count(),
         1
+    );
+}
+
+#[tokio::test]
+async fn ut_pap_147_corrupt_blocklist_fails_closed() {
+    // CONFORMANCE: REQ-PAP-146 / UT-PAP-147
+    // COUNTEREXAMPLE: when blocklist.json is corrupt or unreadable, handle_connect
+    // calls store.is_blocked(remote) which returns false on error, letting a
+    // connection request succeed and queue an entry when accept_requests is enabled.
+    let a_dir = TempDir::new().unwrap();
+    let b_dir = TempDir::new().unwrap();
+    let a_id = NodeIdentity::load_or_generate(&a_dir.path().join("node.key")).unwrap();
+    let b_id = NodeIdentity::load_or_generate(&b_dir.path().join("node.key")).unwrap();
+    let a = P2pNode::bind_local(&a_id, a_dir.path()).await.unwrap();
+    let b = P2pNode::bind_local(&b_id, b_dir.path()).await.unwrap();
+
+    a.set_accept_requests(true);
+    let invitation = a
+        .consent()
+        .issue_invitation(&a_id, &a.endpoint_id(), 7, "", &[])
+        .unwrap();
+    std::fs::write(a_dir.path().join("blocklist.json"), "{corrupt-json").unwrap();
+
+    let ack = b
+        .send_connect(
+            a.endpoint_addr(),
+            &ConnectRequest::Request {
+                endpoint: b.endpoint_id(),
+                note: "hello".into(),
+            },
+        )
+        .await
+        .expect("the channel answers");
+    assert!(
+        !ack.ok && ack.detail == "refused",
+        "corrupt blocklist must fail closed with constant refused ack, got {ack:?}"
+    );
+    assert!(
+        a.consent().list_requests().unwrap().is_empty(),
+        "corrupt blocklist must queue zero connection requests"
+    );
+
+    let redeem_ack = b
+        .send_connect(
+            a.endpoint_addr(),
+            &ConnectRequest::Redeem {
+                token: invitation.encode().unwrap(),
+            },
+        )
+        .await
+        .expect("the channel answers");
+    assert!(
+        !redeem_ack.ok && redeem_ack.detail == "refused",
+        "corrupt blocklist must refuse invitation redemption fail-closed"
+    );
+    assert_eq!(
+        a.consent().admit(&b_id.fingerprint()).unwrap(),
+        Admission::Unknown
     );
 }

@@ -13,6 +13,7 @@
 namespace papyrus {
 bool trusted_origin(std::wstring_view uri, std::uint16_t session_port);
 bool external_uri(std::wstring_view uri);
+bool should_open_externally(std::wstring_view uri, bool user_initiated);
 // `fallback` replaces a fact that is empty once cleaned (DET-PAP-426: the
 // host passes its localized "could not start" text).
 std::wstring sanitize_recovery_fact(std::wstring_view fact,
@@ -24,6 +25,7 @@ struct RuntimeRecord {
   std::wstring token;
 };
 std::optional<RuntimeRecord> parse_runtime_record(std::string_view json);
+bool valid_node_identity_response(std::string_view json);
 // Issue #1159: the reason the server recorded in logs\startup-error.json,
 // only when the record names the server this host launched.
 std::optional<std::wstring> startup_failure_fact(std::string_view json, std::uint32_t launched_pid);

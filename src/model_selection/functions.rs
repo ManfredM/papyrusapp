@@ -111,7 +111,7 @@ pub struct ListingRow {
     pub status_detail: Option<serde_json::Value>,
 }
 
-fn hidden_providers(prefs: &UiPreferenceStore) -> HashSet<String> {
+pub(crate) fn hidden_providers(prefs: &UiPreferenceStore) -> HashSet<String> {
     let raw = prefs
         .all()
         .ok()

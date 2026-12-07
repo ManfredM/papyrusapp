@@ -22,9 +22,19 @@ use tokio::sync::oneshot;
 /// turn.
 pub const INSPECT_TIMEOUT_SECS: u64 = 20;
 
+/// DET-PAP-478 (issue #2115): shorter timeout for finish-time runtime error
+/// verification so an unresponsive canvas degrades cleanly without stalling.
+pub const SCRIPT_VERIFY_TIMEOUT_SECS: u64 = 5;
+
 /// Upper bound on reported elements (DET-PAP-072). A long document is inspected
 /// incrementally rather than in one unbounded payload.
 pub const MAX_ELEMENTS: usize = 40;
+
+/// DET-PAP-478 (issue #2115): upper bounds on captured live canvas JavaScript
+/// diagnostics.
+pub const MAX_SCRIPT_DIAGNOSTICS: usize = 30;
+pub const MAX_DIAGNOSTIC_MESSAGE_CHARS: usize = 500;
+pub const MAX_DIAGNOSTIC_STACK_CHARS: usize = 800;
 
 /// What the model asked the canvas to do.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -80,6 +90,49 @@ pub struct FontFacts {
     pub color: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagnosticLevel {
+    Error,
+    Warn,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagnosticKind {
+    Exception,
+    #[serde(rename = "unhandledrejection")]
+    UnhandledRejection,
+    Console,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScriptDiagnostic {
+    pub level: DiagnosticLevel,
+    pub kind: DiagnosticKind,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    #[serde(default = "default_diagnostic_count")]
+    pub count: u32,
+}
+
+fn default_diagnostic_count() -> u32 {
+    1
+}
+
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The frame's reply. `viewport` is the visible rectangle in document
 /// coordinates; `elements` are the blocks intersecting it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -102,6 +155,16 @@ pub struct InspectReport {
     /// reaching new content as progress rather than as another stale read.
     #[serde(default, skip_serializing)]
     pub moved: bool,
+    /// DET-PAP-478 (issue #2115): captured authored-JavaScript diagnostics from
+    /// the live canvas, omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_diagnostics: Vec<ScriptDiagnostic>,
+    /// Total captured diagnostic occurrences before deduplication/capping.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub script_diagnostics_total: usize,
+    /// True when distinct diagnostics exceeded [`MAX_SCRIPT_DIAGNOSTICS`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub script_diagnostics_truncated: bool,
 }
 
 /// Why an inspection could not be answered. The model is told plainly rather
@@ -305,7 +368,20 @@ pub fn resolve_ids(report: &mut InspectReport, pids: &[String]) {
     }
 }
 
-/// Bound a report before it reaches the model (DET-PAP-072).
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let char_count = text.chars().count();
+    if char_count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars < 3 {
+        return text.chars().take(max_chars).collect();
+    }
+    let mut out: String = text.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+/// Bound a report before it reaches the model (DET-PAP-072 / DET-PAP-478).
 pub fn bound_report(mut report: InspectReport) -> InspectReport {
     let total = report.elements.len();
     if total > MAX_ELEMENTS {
@@ -315,7 +391,88 @@ pub fn bound_report(mut report: InspectReport) -> InspectReport {
     // The frame reports what it saw; the server is the authority on the count
     // actually returned, so a frame cannot understate truncation.
     report.total = total.max(report.total);
+
+    let diag_len = report.script_diagnostics.len();
+    if diag_len > MAX_SCRIPT_DIAGNOSTICS {
+        report.script_diagnostics.truncate(MAX_SCRIPT_DIAGNOSTICS);
+        report.script_diagnostics_truncated = true;
+    }
+    for diag in &mut report.script_diagnostics {
+        diag.message = truncate_chars(&diag.message, MAX_DIAGNOSTIC_MESSAGE_CHARS);
+        diag.stack = diag
+            .stack
+            .take()
+            .map(|stack| stack.trim().to_string())
+            .filter(|stack| !stack.is_empty())
+            .map(|stack| truncate_chars(&stack, MAX_DIAGNOSTIC_STACK_CHARS));
+        if diag.count == 0 {
+            diag.count = 1;
+        }
+    }
+    let sum_counts: usize = report
+        .script_diagnostics
+        .iter()
+        .map(|diag| diag.count as usize)
+        .sum();
+    report.script_diagnostics_total = report
+        .script_diagnostics_total
+        .max(diag_len)
+        .max(sum_counts);
     report
+}
+
+/// DET-PAP-478: true when at least one error-level JavaScript diagnostic was captured.
+pub fn has_script_errors(report: &InspectReport) -> bool {
+    report
+        .script_diagnostics
+        .iter()
+        .any(|diag| diag.level == DiagnosticLevel::Error)
+}
+
+/// DET-PAP-478: format captured diagnostics for finish-time repair prompts,
+/// listing error-level items before accompanying warnings.
+pub fn format_script_diagnostics_summary(report: &InspectReport) -> String {
+    let mut ordered: Vec<&ScriptDiagnostic> = report.script_diagnostics.iter().collect();
+    ordered.sort_by_key(|diag| match diag.level {
+        DiagnosticLevel::Error => 0u8,
+        DiagnosticLevel::Warn => 1u8,
+    });
+    let mut lines = Vec::new();
+    for diag in ordered {
+        let level = match diag.level {
+            DiagnosticLevel::Error => "error",
+            DiagnosticLevel::Warn => "warn",
+        };
+        let kind = match diag.kind {
+            DiagnosticKind::Exception => "exception",
+            DiagnosticKind::UnhandledRejection => "unhandledrejection",
+            DiagnosticKind::Console => "console",
+        };
+        let mut loc = String::new();
+        if let Some(line) = diag.line {
+            loc.push_str(&format!(" line {line}"));
+            if let Some(col) = diag.column {
+                loc.push_str(&format!(", col {col}"));
+            }
+        }
+        let repeat = if diag.count > 1 {
+            format!(" (x{})", diag.count)
+        } else {
+            String::new()
+        };
+        lines.push(format!("- [{level} {kind}]{loc}{repeat}: {}", diag.message));
+        if let Some(stack) = &diag.stack {
+            let compact = truncate_chars(stack, 300).replace(['\r', '\n'], " | ");
+            lines.push(format!("  stack: {compact}"));
+        }
+    }
+    if report.script_diagnostics_truncated {
+        lines.push(format!(
+            "- (... additional diagnostics omitted; total observed: {})",
+            report.script_diagnostics_total
+        ));
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -356,6 +513,9 @@ mod tests {
             total: n,
             clamped: false,
             moved: false,
+            script_diagnostics: Vec::new(),
+            script_diagnostics_total: 0,
+            script_diagnostics_truncated: false,
         }
     }
 
@@ -578,5 +738,93 @@ mod tests {
             !edited.contains("Beta"),
             "the measured element was the second p"
         );
+    }
+
+    /// UT-PAP-1188: diagnostic bounds, JSON omission when empty, error vs warn
+    /// classification, UTF-8-safe truncation, and summary formatting.
+    #[test]
+    fn ut_pap_1188_bounds_formats_and_omits_empty_script_diagnostics() {
+        // CONFORMANCE: REQ-PAP-454 / UT-PAP-1188
+        // COUNTEREXAMPLE: empty script_diagnostics pollutes InspectReport JSON,
+        // has_script_errors treats warn as fatal, or multi-byte UTF-8 truncation panics.
+        let empty = bound_report(report(1));
+        let empty_json = serde_json::to_string(&empty).unwrap();
+        assert!(
+            !empty_json.contains("script_diagnostics"),
+            "empty diagnostics must be omitted from JSON: {empty_json}"
+        );
+        assert!(!has_script_errors(&empty));
+
+        let mut warn_only = report(1);
+        warn_only.script_diagnostics = vec![ScriptDiagnostic {
+            level: DiagnosticLevel::Warn,
+            kind: DiagnosticKind::Console,
+            message: "just a warning".into(),
+            line: None,
+            column: None,
+            stack: None,
+            count: 2,
+        }];
+        let warn_bounded = bound_report(warn_only);
+        assert!(!has_script_errors(&warn_bounded));
+        assert_eq!(warn_bounded.script_diagnostics_total, 2);
+
+        let mut overflow = report(1);
+        let long_utf8 = "é".repeat(MAX_DIAGNOSTIC_MESSAGE_CHARS + 50);
+        let long_stack = "λ".repeat(MAX_DIAGNOSTIC_STACK_CHARS + 50);
+        overflow.script_diagnostics = (0..(MAX_SCRIPT_DIAGNOSTICS + 5))
+            .map(|i| ScriptDiagnostic {
+                level: if i == 0 {
+                    DiagnosticLevel::Warn
+                } else {
+                    DiagnosticLevel::Error
+                },
+                kind: if i == 1 {
+                    DiagnosticKind::UnhandledRejection
+                } else {
+                    DiagnosticKind::Exception
+                },
+                message: if i == 1 {
+                    long_utf8.clone()
+                } else {
+                    format!("msg {i}")
+                },
+                line: Some(i as u32 + 1),
+                column: Some(4),
+                stack: if i == 1 {
+                    Some(long_stack.clone())
+                } else {
+                    Some("   ".into())
+                },
+                count: if i == 2 { 0 } else { 1 },
+            })
+            .collect();
+        let bounded = bound_report(overflow);
+        assert!(has_script_errors(&bounded));
+        assert_eq!(bounded.script_diagnostics.len(), MAX_SCRIPT_DIAGNOSTICS);
+        assert!(bounded.script_diagnostics_truncated);
+        assert_eq!(bounded.script_diagnostics_total, MAX_SCRIPT_DIAGNOSTICS + 5);
+        assert_eq!(
+            bounded.script_diagnostics[1].message.chars().count(),
+            MAX_DIAGNOSTIC_MESSAGE_CHARS
+        );
+        assert!(bounded.script_diagnostics[1].message.ends_with("..."));
+        assert_eq!(
+            bounded.script_diagnostics[1]
+                .stack
+                .as_ref()
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_DIAGNOSTIC_STACK_CHARS
+        );
+        assert_eq!(bounded.script_diagnostics[0].stack, None);
+        assert_eq!(bounded.script_diagnostics[2].count, 1);
+
+        let summary = format_script_diagnostics_summary(&bounded);
+        let err_pos = summary.find("[error unhandledrejection]").unwrap();
+        let warn_pos = summary.find("[warn exception]").unwrap();
+        assert!(err_pos < warn_pos, "errors must appear before warnings");
+        assert!(summary.contains("additional diagnostics omitted"));
     }
 }

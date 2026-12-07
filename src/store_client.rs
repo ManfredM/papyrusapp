@@ -65,7 +65,7 @@ pub fn base_from(value: Option<&str>, development: bool) -> Result<String, Strin
     Ok(url.origin().ascii_serialization())
 }
 
-fn development_build() -> bool {
+pub(crate) fn development_build() -> bool {
     // REQ-PAP-370 / REQ-PAP-376 / DET-PAP-369 (issue #1845): strictly
     // compile-time; runtime environment variables never enable Store URL or
     // test-key overrides in a shipping release binary.
@@ -90,18 +90,108 @@ pub fn get_message(origin: &str, fingerprint: &str, item_id: &str, code: &str) -
 }
 
 /// A listing id as one path segment: the Store's 22 URL-safe characters only.
-fn path_part(item_id: &str) -> StoreResult<&str> {
-    if item_id.len() == 22
-        && item_id
+fn is_id22(value: &str) -> bool {
+    value.len() == 22
+        && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    {
+}
+
+fn path_part(item_id: &str) -> StoreResult<&str> {
+    if is_id22(item_id) {
         Ok(item_id)
     } else {
         Err(StoreError::new(
             "not_found",
             "the Store has no such document",
         ))
+    }
+}
+
+fn vault_id_part<'a>(value: &'a str, label: &str) -> StoreResult<&'a str> {
+    if is_id22(value) {
+        Ok(value)
+    } else {
+        Err(StoreError::new("bad_request", format!("invalid {label}")))
+    }
+}
+
+fn chunk_id_part(id: &str) -> StoreResult<&str> {
+    if id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(id)
+    } else {
+        Err(StoreError::new("bad_request", "invalid chunk_id"))
+    }
+}
+
+fn device_id_part(id: &str) -> StoreResult<&str> {
+    if id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(id)
+    } else {
+        Err(StoreError::new("bad_request", "invalid device_id"))
+    }
+}
+
+fn short_code_part(code: &str) -> StoreResult<String> {
+    let normalized = code.trim().to_ascii_uppercase();
+    let bytes = normalized.as_bytes();
+    let valid_char = |b: u8| matches!(b, b'2'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P'..=b'Z');
+    if bytes.len() == 9
+        && bytes[4] == b'-'
+        && bytes[..4].iter().all(|&b| valid_char(b))
+        && bytes[5..].iter().all(|&b| valid_char(b))
+    {
+        Ok(normalized)
+    } else {
+        Err(StoreError::new("bad_request", "invalid short_code"))
+    }
+}
+
+fn record_key_part(key: &str) -> StoreResult<&str> {
+    let bad = || StoreError::new("bad_request", "invalid record_key");
+    if matches!(
+        key,
+        "index" | "preferences" | "folders" | "shield" | "provider-keys"
+    ) {
+        return Ok(key);
+    }
+    let Some(rest) = key.strip_prefix("doc/") else {
+        return Err(bad());
+    };
+    let (doc_id, tail) = match rest.split_once('/') {
+        Some((doc_id, tail)) => (doc_id, Some(tail)),
+        None => (rest, None),
+    };
+    if doc_id.is_empty()
+        || doc_id.len() > 64
+        || !doc_id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(bad());
+    }
+    match tail {
+        None | Some("meta" | "body" | "search" | "chat") => Ok(key),
+        Some(sub) => {
+            let Some(asset) = sub.strip_prefix("asset/") else {
+                return Err(bad());
+            };
+            if asset.is_empty()
+                || asset.len() > 64
+                || asset == "."
+                || asset == ".."
+                || !asset
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+            {
+                return Err(bad());
+            }
+            Ok(key)
+        }
     }
 }
 
@@ -118,6 +208,57 @@ pub fn shared() -> Option<StoreClient> {
 }
 
 /// What an identity may do at the Store (DET-PAP-420).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct DropAiLeaseSpec {
+    pub lease_source: String,
+    pub provider: String,
+    pub model: String,
+    pub api_key: String,
+    pub max_turns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CreateDropRequest {
+    pub drop_id: String,
+    pub unlock_verifier_hash: String,
+    pub outbound_b64: String,
+    pub expires_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<DropAiLeaseSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct RemoteDropInfo {
+    pub drop_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub created_ms: u64,
+    #[serde(default)]
+    pub expires_ms: u64,
+    #[serde(default)]
+    pub opened_ms: Option<u64>,
+    #[serde(default)]
+    pub returned_ms: Option<u64>,
+    #[serde(default)]
+    pub revoked_ms: Option<u64>,
+    #[serde(default)]
+    pub outbound_bytes: u64,
+    #[serde(default)]
+    pub return_bytes: u64,
+    #[serde(default)]
+    pub ai_enabled: bool,
+    #[serde(default)]
+    pub ai_provider: Option<String>,
+    #[serde(default)]
+    pub ai_model: Option<String>,
+    #[serde(default)]
+    pub ai_max_turns: u32,
+    #[serde(default)]
+    pub ai_turns_used: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct StoreRole {
     pub fingerprint: String,
@@ -158,6 +299,16 @@ pub struct PairingLookup {
     pub short_code: String,
     pub requester_public_key: String,
     pub requester_label: String,
+    pub expires_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct PairingSasStatus {
+    pub status: String,
+    pub pair_id: String,
+    pub short_code: String,
+    pub requester_nonce: Option<String>,
+    pub approver_nonce: Option<String>,
     pub expires_ms: u64,
 }
 
@@ -394,6 +545,7 @@ impl StoreClient {
 
     pub fn with_origin(origin: &str) -> Self {
         let http = crate::http_client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
             .build()
@@ -662,30 +814,25 @@ impl StoreClient {
 
     // ---- Vault, ledger side -----------------------------------------------
 
-    fn vault_url(&self, account_id: &str, rest: &str) -> String {
+    fn vault_url(&self, account_id: &str, rest: &str) -> StoreResult<String> {
+        let account_id = vault_id_part(account_id, "account_id")?;
         if rest.is_empty() {
-            self.url(&format!("/v1/vaults/{account_id}"))
+            Ok(self.url(&format!("/v1/vaults/{account_id}")))
         } else {
-            self.url(&format!("/v1/vaults/{account_id}/{rest}"))
+            Ok(self.url(&format!("/v1/vaults/{account_id}/{rest}")))
         }
     }
 
     pub async fn status(&self, session: &VaultSession) -> StoreResult<VaultStatus> {
-        self.json(
-            self.http
-                .get(self.vault_url(&session.account_id, ""))
-                .bearer_auth(&session.token),
-        )
-        .await
+        let url = self.vault_url(&session.account_id, "")?;
+        self.json(self.http.get(url).bearer_auth(&session.token))
+            .await
     }
 
     pub async fn claim_writer(&self, session: &VaultSession) -> StoreResult<()> {
-        self.send(
-            self.http
-                .post(self.vault_url(&session.account_id, "writer"))
-                .bearer_auth(&session.token),
-        )
-        .await?;
+        let url = self.vault_url(&session.account_id, "writer")?;
+        self.send(self.http.post(url).bearer_auth(&session.token))
+            .await?;
         Ok(())
     }
 
@@ -698,12 +845,13 @@ impl StoreClient {
         struct Missing {
             missing: Vec<String>,
         }
+        let url = self.vault_url(&session.account_id, "chunks/missing")?;
         let mut out = Vec::new();
         for batch in ids.chunks(1000) {
             let answer: Missing = self
                 .json(
                     self.http
-                        .post(self.vault_url(&session.account_id, "chunks/missing"))
+                        .post(url.as_str())
                         .bearer_auth(&session.token)
                         .json(&json!({"ids": batch})),
                 )
@@ -719,9 +867,11 @@ impl StoreClient {
         id: &str,
         object: Vec<u8>,
     ) -> StoreResult<()> {
+        let id = chunk_id_part(id)?;
+        let url = self.vault_url(&session.account_id, &format!("chunks/{id}"))?;
         self.send(
             self.http
-                .put(self.vault_url(&session.account_id, &format!("chunks/{id}")))
+                .put(url)
                 .bearer_auth(&session.token)
                 .header("content-type", "application/octet-stream")
                 .body(object),
@@ -737,9 +887,10 @@ impl StoreClient {
         manifest: &[u8],
         chunk_ids: &[String],
     ) -> StoreResult<()> {
+        let url = self.vault_url(&session.account_id, "generations")?;
         self.send(
             self.http
-                .post(self.vault_url(&session.account_id, "generations"))
+                .post(url)
                 .bearer_auth(&session.token)
                 .json(&json!({
                     "generation_id": generation_id,
@@ -757,9 +908,10 @@ impl StoreClient {
         access_public_key: &str,
         wrapped_key: &str,
     ) -> StoreResult<()> {
+        let url = self.vault_url(&session.account_id, "recovery")?;
         self.send(
             self.http
-                .put(self.vault_url(&session.account_id, "recovery"))
+                .put(url)
                 .bearer_auth(&session.token)
                 .json(&json!({"access_public_key": access_public_key, "wrapped_key": wrapped_key})),
         )
@@ -768,12 +920,9 @@ impl StoreClient {
     }
 
     pub async fn delete_vault(&self, session: &VaultSession) -> StoreResult<()> {
-        self.send(
-            self.http
-                .delete(self.vault_url(&session.account_id, ""))
-                .bearer_auth(&session.token),
-        )
-        .await?;
+        let url = self.vault_url(&session.account_id, "")?;
+        self.send(self.http.delete(url).bearer_auth(&session.token))
+            .await?;
         Ok(())
     }
 
@@ -782,6 +931,7 @@ impl StoreClient {
         fingerprint: &str,
         short_code: &str,
     ) -> StoreResult<PairingLookup> {
+        let short_code = short_code_part(short_code)?;
         let token = self.token(fingerprint)?;
         self.json(
             self.http
@@ -789,6 +939,67 @@ impl StoreClient {
                 .bearer_auth(&token),
         )
         .await
+    }
+
+    pub async fn commit_pairing_sas(
+        &self,
+        fingerprint: &str,
+        pair_id: &str,
+        short_code: &str,
+        approver_public_key: &str,
+        sas_commit: &str,
+    ) -> StoreResult<()> {
+        let token = self.token(fingerprint)?;
+        self.send(
+            self.http
+                .post(self.url("/v1/vaults/pair/sas-commit"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "pair_id": pair_id,
+                    "short_code": short_code,
+                    "approver_public_key": approver_public_key,
+                    "sas_commit": sas_commit,
+                })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_pairing_sas_status(
+        &self,
+        fingerprint: &str,
+        pair_id: &str,
+    ) -> StoreResult<PairingSasStatus> {
+        let pair_id = vault_id_part(pair_id, "pair_id")?;
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .get(self.url(&format!("/v1/vaults/pair/sas/{pair_id}")))
+                .bearer_auth(&token),
+        )
+        .await
+    }
+
+    pub async fn reveal_pairing_sas(
+        &self,
+        fingerprint: &str,
+        pair_id: &str,
+        short_code: &str,
+        approver_nonce: &str,
+    ) -> StoreResult<()> {
+        let token = self.token(fingerprint)?;
+        self.send(
+            self.http
+                .post(self.url("/v1/vaults/pair/sas-reveal"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "pair_id": pair_id,
+                    "short_code": short_code,
+                    "approver_nonce": approver_nonce,
+                })),
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn approve_pairing(
@@ -851,6 +1062,7 @@ impl StoreClient {
     }
 
     pub async fn revoke_vault_device(&self, fingerprint: &str, device_id: &str) -> StoreResult<()> {
+        let device_id = device_id_part(device_id)?;
         let token = self.token(fingerprint)?;
         self.send(
             self.http
@@ -871,7 +1083,7 @@ impl StoreClient {
         struct RecordsList {
             records: Vec<papyrus_core::sync::SyncRecordDescriptor>,
         }
-        let mut url = reqwest::Url::parse(&self.vault_url(&session.account_id, "records"))
+        let mut url = reqwest::Url::parse(&self.vault_url(&session.account_id, "records")?)
             .map_err(|e| StoreError::new("unexpected", e.to_string()))?;
         if since > 0 || prefix.is_some_and(|p| !p.is_empty()) {
             let mut qp = url.query_pairs_mut();
@@ -893,7 +1105,8 @@ impl StoreClient {
         session: &VaultSession,
         record_key: &str,
     ) -> StoreResult<Option<(Vec<u8>, String, u64)>> {
-        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"));
+        let record_key = record_key_part(record_key)?;
+        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"))?;
         let response = match self
             .send(self.http.get(url).bearer_auth(&session.token))
             .await
@@ -925,7 +1138,8 @@ impl StoreClient {
         body: Vec<u8>,
         expected_revision: Option<&str>,
     ) -> StoreResult<RecordPutResult> {
-        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"));
+        let record_key = record_key_part(record_key)?;
+        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"))?;
         let mut req = self
             .http
             .put(url)
@@ -965,7 +1179,7 @@ impl StoreClient {
                 .and_then(|raw| serde_json::from_slice::<ErrorBody>(&raw).ok())
             {
                 Some(b) => {
-                    return Err(StoreError::new(&b.error, b.message).with_retry_after(retry_after))
+                    return Err(StoreError::new(&b.error, b.message).with_retry_after(retry_after));
                 }
                 None => {
                     return Err(StoreError::new(
@@ -976,7 +1190,7 @@ impl StoreClient {
                         },
                         format!("the Papyrus Store answered {status}"),
                     )
-                    .with_retry_after(retry_after))
+                    .with_retry_after(retry_after));
                 }
             }
         }
@@ -1004,7 +1218,8 @@ impl StoreClient {
         record_key: &str,
         expected_revision: Option<&str>,
     ) -> StoreResult<()> {
-        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"));
+        let record_key = record_key_part(record_key)?;
+        let url = self.vault_url(&session.account_id, &format!("records/{record_key}"))?;
         let mut req = self.http.delete(url).bearer_auth(&session.token);
         if let Some(rev) = expected_revision.filter(|r| !r.is_empty()) {
             req = req.header("if-match", format!("\"{}\"", rev.trim_matches('"')));
@@ -1021,13 +1236,9 @@ impl StoreClient {
         fingerprint: &str,
         account_id: &str,
     ) -> StoreResult<DeletionStatus> {
+        let url = self.vault_url(account_id, "deletion")?;
         let token = self.token(fingerprint)?;
-        self.json(
-            self.http
-                .get(self.vault_url(account_id, "deletion"))
-                .bearer_auth(&token),
-        )
-        .await
+        self.json(self.http.get(url).bearer_auth(&token)).await
     }
 
     pub async fn restore_complete(
@@ -1041,10 +1252,11 @@ impl StoreClient {
             session: String,
             expires_ms: u64,
         }
+        let url = self.vault_url(account_id, "restore/complete")?;
         let opened: Opened = self
             .json(
                 self.http
-                    .post(self.vault_url(account_id, "restore/complete"))
+                    .post(url)
                     .json(&json!({"nonce": nonce, "signature": signature})),
             )
             .await?;
@@ -1060,14 +1272,11 @@ impl StoreClient {
         struct Key {
             wrapped_key: String,
         }
+        let url = self.vault_url(&session.account_id, "key")?;
         let key: Key = self
             .retry_read(|| async {
-                self.json(
-                    self.http
-                        .get(self.vault_url(&session.account_id, "key"))
-                        .bearer_auth(&session.token),
-                )
-                .await
+                self.json(self.http.get(url.as_str()).bearer_auth(&session.token))
+                    .await
             })
             .await?;
         Ok(key.wrapped_key)
@@ -1080,14 +1289,11 @@ impl StoreClient {
             created_ms: u64,
             manifest: String,
         }
+        let url = self.vault_url(&session.account_id, "manifest/latest")?;
         let latest: Latest = self
             .retry_read(|| async {
-                self.json(
-                    self.http
-                        .get(self.vault_url(&session.account_id, "manifest/latest"))
-                        .bearer_auth(&session.token),
-                )
-                .await
+                self.json(self.http.get(url.as_str()).bearer_auth(&session.token))
+                    .await
             })
             .await?;
         let manifest = URL_SAFE_NO_PAD.decode(&latest.manifest).map_err(|_| {
@@ -1101,13 +1307,11 @@ impl StoreClient {
     }
 
     pub async fn get_chunk(&self, session: &VaultSession, id: &str) -> StoreResult<Vec<u8>> {
+        let id = chunk_id_part(id)?;
+        let url = self.vault_url(&session.account_id, &format!("chunks/{id}"))?;
         self.retry_read(|| async {
             let response = self
-                .send(
-                    self.http
-                        .get(self.vault_url(&session.account_id, &format!("chunks/{id}")))
-                        .bearer_auth(&session.token),
-                )
+                .send(self.http.get(url.as_str()).bearer_auth(&session.token))
                 .await?;
             read_bounded_bytes(response, MAX_CHUNK_RESPONSE_BYTES).await
         })
@@ -1438,6 +1642,81 @@ impl StoreClient {
         let response = self.send(request).await?;
         read_bounded_bytes(response, max_bytes).await
     }
+
+    // ---- Fill-and-return drops (REQ-PAP-451 / REQ-PAP-453, issue #2055) ----
+
+    pub async fn create_drop(
+        &self,
+        fingerprint: &str,
+        request: &CreateDropRequest,
+    ) -> StoreResult<RemoteDropInfo> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .post(self.url("/v1/drops"))
+                .bearer_auth(&token)
+                .json(request),
+        )
+        .await
+    }
+
+    pub async fn list_drops(&self, fingerprint: &str) -> StoreResult<Vec<RemoteDropInfo>> {
+        #[derive(Deserialize)]
+        struct DropsList {
+            drops: Vec<RemoteDropInfo>,
+        }
+        let token = self.token(fingerprint)?;
+        let list: DropsList = self
+            .retry_read(|| async {
+                self.json(self.http.get(self.url("/v1/drops")).bearer_auth(&token))
+                    .await
+            })
+            .await?;
+        Ok(list.drops)
+    }
+
+    pub async fn fetch_drop_return(
+        &self,
+        fingerprint: &str,
+        drop_id: &str,
+    ) -> StoreResult<Vec<u8>> {
+        let id = path_part(drop_id)?;
+        let token = self.token(fingerprint)?;
+        self.retry_read(|| async {
+            self.bytes(
+                self.http
+                    .get(self.url(&format!("/v1/drops/{id}/return")))
+                    .bearer_auth(&token),
+                MAX_ARTIFACT_RESPONSE_BYTES,
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn revoke_drop(&self, fingerprint: &str, drop_id: &str) -> StoreResult<()> {
+        let id = path_part(drop_id)?;
+        let token = self.token(fingerprint)?;
+        self.send(
+            self.http
+                .post(self.url(&format!("/v1/drops/{id}/revoke")))
+                .bearer_auth(&token),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_drop(&self, fingerprint: &str, drop_id: &str) -> StoreResult<()> {
+        let id = path_part(drop_id)?;
+        let token = self.token(fingerprint)?;
+        self.send(
+            self.http
+                .delete(self.url(&format!("/v1/drops/{id}")))
+                .bearer_auth(&token),
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1641,7 +1920,9 @@ mod tests {
     /// A published artifact of `identity`, made by the app's own ledger.
     fn published(dir: &std::path::Path, identity: &NodeIdentity, body: &str) -> Vec<u8> {
         let ledger = crate::ledger::Ledger::new(dir.join("ledger.jsonl"));
-        let canonical = format!("<!doctype html><html><head><title>Offer &amp; terms</title></head>\n<body data-papyrus-body><div data-papyrus-share-banner>Drafted with Papyrus</div>{body}</body>\n</html>\n");
+        let canonical = format!(
+            "<!doctype html><html><head><title>Offer &amp; terms</title></head>\n<body data-papyrus-body><div data-papyrus-share-banner>Drafted with Papyrus</div>{body}</body>\n</html>\n"
+        );
         let entry = ledger
             .record(
                 identity,
@@ -1660,8 +1941,16 @@ mod tests {
         // CONFORMANCE: REQ-PAP-418 / UT-PAP-1040
         // COUNTEREXAMPLE: the app signs a get message the Store does not rebuild byte for byte, or a listing id with a slash or dot reaches a Store path.
         assert_eq!(
-            get_message("https://store.papyrusapp.net", &"ab".repeat(32), "abcdefghijklmnopqrstuv", "nonce.123.mac"),
-            format!("papyrus-store-get-v1\nhttps://store.papyrusapp.net\n{}\nabcdefghijklmnopqrstuv\nnonce.123.mac", "ab".repeat(32))
+            get_message(
+                "https://store.papyrusapp.net",
+                &"ab".repeat(32),
+                "abcdefghijklmnopqrstuv",
+                "nonce.123.mac"
+            ),
+            format!(
+                "papyrus-store-get-v1\nhttps://store.papyrusapp.net\n{}\nabcdefghijklmnopqrstuv\nnonce.123.mac",
+                "ab".repeat(32)
+            )
         );
         assert_eq!(
             path_part("abcdefghijklmnopqrstu_").unwrap(),
@@ -2028,6 +2317,275 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ut_pap_1040_vault_and_pairing_path_args_are_validated_before_request() {
+        // CONFORMANCE: REQ-PAP-370 / UT-PAP-1040
+        // CONFORMANCE: REQ-PAP-446 / UT-PAP-1040
+        // COUNTEREXAMPLE: malformed account_id, chunk id, record_key, short_code, pair_id, or device_id injects path segments, query strings, or traversal sequences into StoreClient URLs and issues a request instead of failing client-side with bad_request and zero TCP connections.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepts_bg = accepts.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                accepts_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = tokio::io::AsyncWriteExt::write_all(
+                    &mut sock,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+                )
+                .await;
+            }
+        });
+        let client = StoreClient::with_origin(&format!("http://{addr}"));
+        let good_id = "acct000000000000000001";
+        let good_session = VaultSession::restore(good_id.into(), "tok".into(), u64::MAX);
+        let good_chunk = "a".repeat(64);
+        let bad_fp = "f".repeat(64);
+
+        for bad_account in [
+            "../admin",
+            "short",
+            "acct?x=1",
+            "acct#frag",
+            "acct00000000000000000!",
+        ] {
+            let bad_session = VaultSession::restore(bad_account.into(), "tok".into(), u64::MAX);
+            for (label, err) in [
+                ("status", client.status(&bad_session).await.unwrap_err()),
+                (
+                    "claim_writer",
+                    client.claim_writer(&bad_session).await.unwrap_err(),
+                ),
+                (
+                    "missing",
+                    client
+                        .missing(&bad_session, std::slice::from_ref(&good_chunk))
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "put_chunk",
+                    client
+                        .put_chunk(&bad_session, &good_chunk, vec![1])
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "commit",
+                    client
+                        .commit(
+                            &bad_session,
+                            good_id,
+                            b"{}",
+                            std::slice::from_ref(&good_chunk),
+                        )
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "change_recovery",
+                    client
+                        .change_recovery(&bad_session, "pk", "wk")
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "delete_vault",
+                    client.delete_vault(&bad_session).await.unwrap_err(),
+                ),
+                (
+                    "list_vault_records",
+                    client
+                        .list_vault_records(&bad_session, 0, None)
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "get_vault_record",
+                    client
+                        .get_vault_record(&bad_session, "index")
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "put_vault_record",
+                    client
+                        .put_vault_record(&bad_session, "index", vec![1], None)
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "delete_vault_record",
+                    client
+                        .delete_vault_record(&bad_session, "index", None)
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "deletion",
+                    client.deletion(&bad_fp, bad_account).await.unwrap_err(),
+                ),
+                (
+                    "restore_complete",
+                    client
+                        .restore_complete(bad_account, "nonce", "sig")
+                        .await
+                        .unwrap_err(),
+                ),
+                ("get_key", client.get_key(&bad_session).await.unwrap_err()),
+                (
+                    "latest_manifest",
+                    client.latest_manifest(&bad_session).await.unwrap_err(),
+                ),
+                (
+                    "get_chunk",
+                    client
+                        .get_chunk(&bad_session, &good_chunk)
+                        .await
+                        .unwrap_err(),
+                ),
+            ] {
+                assert_eq!(
+                    err.code, "bad_request",
+                    "{label} accepted malformed account_id {bad_account:?}: {err:?}"
+                );
+            }
+        }
+
+        for bad_chunk in [
+            "../evil",
+            &"A".repeat(64),
+            &"a".repeat(63),
+            &"g".repeat(64),
+            "a?x=1",
+        ] {
+            assert_eq!(
+                client
+                    .put_chunk(&good_session, bad_chunk, vec![1])
+                    .await
+                    .unwrap_err()
+                    .code,
+                "bad_request",
+                "put_chunk {bad_chunk:?}"
+            );
+            assert_eq!(
+                client
+                    .get_chunk(&good_session, bad_chunk)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "bad_request",
+                "get_chunk {bad_chunk:?}"
+            );
+        }
+
+        for bad_key in [
+            "../secret",
+            "doc/../x",
+            "doc/doc-1/asset/.",
+            "doc/doc-1/asset/..",
+            "unknown",
+            "doc/DOC/body",
+            "doc/doc-1/body?x=1",
+        ] {
+            assert_eq!(
+                client
+                    .get_vault_record(&good_session, bad_key)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "bad_request",
+                "get_vault_record {bad_key:?}"
+            );
+            assert_eq!(
+                client
+                    .put_vault_record(&good_session, bad_key, vec![1], None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "bad_request",
+                "put_vault_record {bad_key:?}"
+            );
+            assert_eq!(
+                client
+                    .delete_vault_record(&good_session, bad_key, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "bad_request",
+                "delete_vault_record {bad_key:?}"
+            );
+        }
+
+        for bad_code in ["../evil", "ABCD-123", "01OI-2345", "ABCD1234", "AB?C-2345"] {
+            assert_eq!(
+                client
+                    .lookup_pairing_by_code(&bad_fp, bad_code)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "bad_request",
+                "lookup_pairing_by_code {bad_code:?}"
+            );
+        }
+
+        for bad_pair in ["../evil", "short", "pair00000000000000000?", "pair#1"] {
+            assert_eq!(
+                client
+                    .get_pairing_sas_status(&bad_fp, bad_pair)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "bad_request",
+                "get_pairing_sas_status {bad_pair:?}"
+            );
+        }
+
+        for bad_device in [
+            "../evil",
+            "0123456789abcdef0",
+            "0123456789abcdeg",
+            "0123456789abcde",
+        ] {
+            assert_eq!(
+                client
+                    .revoke_vault_device(&bad_fp, bad_device)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "bad_request",
+                "revoke_vault_device {bad_device:?}"
+            );
+        }
+
+        assert_eq!(
+            accepts.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "malformed path arguments must never trigger an HTTP/TCP request"
+        );
+        for key in [
+            "index",
+            "folders",
+            "doc/0123456789abcdef/meta",
+            "doc/doc-1/asset/cover.png",
+        ] {
+            assert_eq!(record_key_part(key).unwrap(), key);
+        }
+        assert_eq!(vault_id_part(good_id, "account_id").unwrap(), good_id);
+        assert_eq!(chunk_id_part(&good_chunk).unwrap(), good_chunk);
+        assert_eq!(
+            device_id_part("0123456789abcdef").unwrap(),
+            "0123456789abcdef"
+        );
+        assert_eq!(short_code_part(" ab34-cd56 ").unwrap(), "AB34-CD56");
+        assert_eq!(
+            client.get_chunk(&good_session, &good_chunk).await.unwrap(),
+            b"{}"
+        );
+        assert_eq!(accepts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn ut_pap_1040_retries_429_and_503_on_store_and_restore_reads() {
         // CONFORMANCE: REQ-PAP-376 / UT-PAP-1040
         // CONFORMANCE: REQ-PAP-418 / UT-PAP-1040
@@ -2092,10 +2650,66 @@ mod tests {
         assert_eq!(cat["items"], json!([]));
         assert_eq!(calls.swap(0, std::sync::atomic::Ordering::SeqCst), 3);
 
-        let session = VaultSession::restore("acct".into(), "tok".into(), u64::MAX);
+        let session =
+            VaultSession::restore("acct000000000000000001".into(), "tok".into(), u64::MAX);
         let chunk = client.get_chunk(&session, &"00".repeat(32)).await.unwrap();
         assert_eq!(chunk, vec![1, 2, 3, 4]);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1040_store_client_refuses_redirects_without_forwarding_test_key() {
+        // CONFORMANCE: REQ-PAP-417 / UT-PAP-1040
+        // COUNTEREXAMPLE: StoreClient follows a 302 redirect from the Store origin,
+        // forwarding x-papyrus-test-key or connecting to an unintended target host.
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_addr = trap_listener.local_addr().unwrap();
+        let trap_hits = Arc::new(AtomicUsize::new(0));
+        let trap_hits_srv = trap_hits.clone();
+        let trap_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = trap_listener.accept().await {
+                trap_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .await;
+            }
+        });
+
+        let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let redirect_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = redirect_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/steal\r\nContent-Length: 0\r\n\r\n"
+                );
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let client = StoreClient::with_origin(&format!("http://{redirect_addr}"))
+            .with_test_key(Some("secret-test-key".into()));
+        let result = client.catalogue(None, None, None).await;
+        assert!(
+            result.is_err(),
+            "StoreClient must refuse HTTP 302 redirects: {result:?}"
+        );
+        assert_eq!(
+            trap_hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must never be contacted"
+        );
+        redirect_task.abort();
+        trap_task.abort();
     }
 }

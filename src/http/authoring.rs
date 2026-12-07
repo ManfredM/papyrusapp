@@ -24,6 +24,10 @@ pub(crate) struct ChatDialogRequest {
     /// live canvas screenshot capability before this turn began.
     #[serde(default)]
     native_document_screenshot: Option<String>,
+    /// DET-PAP-478 (issue #2115): true when the request comes from an editor
+    /// session with a live `#canvas` iframe attached.
+    #[serde(default)]
+    live_canvas: bool,
     /// REQ-PAP-402 / DET-PAP-404: Try again names the timestamp of the
     /// failure it replaces; that failed attempt leaves the history when this
     /// instruction is recorded.
@@ -1091,6 +1095,7 @@ async fn run_helper_fill(
                     screenshot: native_document_screenshot.then_some(document_screenshot.as_ref()),
                     document_id: document_id.as_str(),
                     turn_id: helper_turn_id.as_str(),
+                    auto_verify_scripts: false,
                 }),
                 browser.map(|capability| authoring::BrowserContext {
                     store: source_store.website_browser(),
@@ -1401,6 +1406,7 @@ async fn run_compose(
                 screenshot: native_document_screenshot.then_some(document_screenshot.as_ref()),
                 document_id: document_id.as_str(),
                 turn_id: compose_turn_id.as_str(),
+                auto_verify_scripts: false,
             }),
             browser.map(|capability| authoring::BrowserContext {
                 store: source_store.website_browser(),
@@ -2256,8 +2262,8 @@ fn stale_turn_message(error: StoreError) -> String {
 }
 
 enum ReviewScopedCommit {
-    Committed(DocumentMeta),
-    Conflict(ReviewActionProposal),
+    Committed(Box<DocumentMeta>),
+    Conflict(Box<ReviewActionProposal>),
 }
 
 enum ConversationCommit {
@@ -2376,7 +2382,7 @@ fn commit_review_scoped(
                     affected,
                 })
                 .map_err(|error| error.to_string())?;
-            return Ok(ReviewScopedCommit::Conflict(proposal));
+            return Ok(ReviewScopedCommit::Conflict(Box::new(proposal)));
         }
         let after_body = review_after_body(&doc.body_html, proposed_body);
         let after_design = proposed_design.unwrap_or(&doc.meta.design).to_string();
@@ -2445,7 +2451,7 @@ fn commit_review_scoped(
             .clear_journal()
             .map_err(|error| error.to_string())?;
     }
-    Ok(ReviewScopedCommit::Committed(meta))
+    Ok(ReviewScopedCommit::Committed(Box::new(meta)))
 }
 
 fn parse_workspace_choice(value: &serde_json::Value) -> Option<crate::model_selection::ModelChoice> {
@@ -2647,6 +2653,9 @@ async fn chat_document_stream(
     };
     if doc.meta.immutable {
         return Err(ApiError::Store(StoreError::Immutable(id)));
+    }
+    if doc.meta.waiting_drop.is_some() {
+        return Err(ApiError::Store(StoreError::WaitingForDrop(id)));
     }
     // DET-PAP-068: the turn is built from *these* bytes, so this is the state
     // its commit may assume. Captured once here and held for the whole turn;
@@ -3460,7 +3469,11 @@ async fn chat_with_tools_stream(
         if shield_available {
             match crate::shield::for_turn(&routing_ctx.profile_dir, &routing_document_id, &provider).await {
                 Ok(crate::shield::TurnShield::On(session)) => {
-                    llm = crate::shield::ShieldClient::wrap(llm, session);
+                    llm = crate::shield::ShieldClient::wrap_with_excluded_mcp(
+                        llm,
+                        session,
+                        plugins.shield_excluded_mcp_tools(),
+                    );
                 }
                 Ok(crate::shield::TurnShield::Off) => {}
                 Err(message) => {
@@ -3866,6 +3879,7 @@ async fn chat_with_tools_stream(
                 screenshot: native_document_screenshot.then_some(document_screenshot.as_ref()),
                 document_id: document_id.as_str(),
                 turn_id: turn_id.as_str(),
+                auto_verify_scripts: req.live_canvas,
             }),
             file_upload.as_ref().filter(|capability| {
                 native_website_browser
@@ -4390,7 +4404,7 @@ async fn chat_with_tools_stream(
                 outcome.body.clone(), outcome.design.clone(), turn_token.clone().expect("document version"), req.review_action.clone()).await
                 .map(|result| match result {
                     ReviewScopedCommit::Committed(meta) => ConversationCommit::Committed(json!({"meta": meta})),
-                    ReviewScopedCommit::Conflict(proposal) => ConversationCommit::Conflict(Box::new(proposal)),
+                    ReviewScopedCommit::Conflict(proposal) => ConversationCommit::Conflict(proposal),
                 })
         };
         // Issue #1443 / DET-PAP-367 (DD-174): the turn's rename is its own
@@ -4688,6 +4702,7 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             skill: None,
             native_website_browser: None,
             native_document_screenshot: None,
+            live_canvas: false,
             replaces_failure: None,
             continue_plan: false,
             several_helpers: None,
@@ -4721,6 +4736,10 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             Err(ApiError::Store(StoreError::Immutable(_))) => Ok(refuse(
                 "received-document",
                 "Signed received documents cannot be changed by a conversation.",
+            )),
+            Err(ApiError::Store(StoreError::WaitingForDrop(_))) => Ok(refuse(
+                "waiting-for-drop",
+                "This document is locked while waiting for a fill-in response. Revoke the fill-in link first.",
             )),
             Err(ApiError::Llm(err)) => Ok(refuse("not-sent", &err.to_string())),
             Err(ApiError::BadRequest(msg)) => Ok(refuse("not-sent", &msg)),

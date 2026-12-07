@@ -1,6 +1,6 @@
 //! The bundled white paper set: table and folder seeding.
 //!
-//! REQ-PAP-403 / DET-PAP-405 (issue #1614): ten ordinary documents, seeded
+//! REQ-PAP-403 / DET-PAP-405 (issue #1614, issue #2092): eleven ordinary documents, seeded
 //! once each into one top-level Library folder, upgraded in place, never
 //! recreated. Seeding follows the tutorials (DET-PAP-401) with its own
 //! markers, records and folder, and no group folders (DD-195).
@@ -47,7 +47,7 @@ macro_rules! white_paper {
 
 /// In the reading order of REQ-PAP-403. The stored document is the source
 /// unchanged: diagrams are inline SVG and there are no pictures to embed.
-pub(crate) static WHITE_PAPERS: [WhitePaper; 10] = [
+pub(crate) static WHITE_PAPERS: [WhitePaper; 11] = [
     white_paper!(
         "local-first",
         "Local-first by design",
@@ -77,6 +77,11 @@ pub(crate) static WHITE_PAPERS: [WhitePaper; 10] = [
         "ai-you-control",
         "AI you control",
         include_str!("../../docs/white-papers/ai-you-control.html")
+    ),
+    white_paper!(
+        "model-comparison",
+        "Choosing a model: local and cloud comparison",
+        include_str!("../../docs/white-papers/model-comparison.html")
     ),
     white_paper!(
         "peer-to-peer",

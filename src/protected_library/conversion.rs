@@ -29,7 +29,7 @@ pub(super) fn convert(
         }
         complete.insert(entry.path.clone(), entry.clone());
     }
-    let local = index_cache(cache, &previous.library_id);
+    let local = index_cache(cache, &previous.library_id)?;
     let mut store = index_store::IndexStore::new(package, &local)?;
     let root = path_index::PathIndex::new(&mut store).build(complete.into_values().collect())?;
     // Only index nodes are new; legacy payload objects remain untouched.

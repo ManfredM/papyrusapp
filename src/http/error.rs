@@ -145,6 +145,11 @@ impl IntoResponse for ApiError {
                 "immutable_document",
                 format!("document '{id}' is immutable — clone it before editing"),
             ),
+            ApiError::Store(StoreError::WaitingForDrop(_)) => (
+                StatusCode::CONFLICT,
+                "waiting_for_drop",
+                "This document is locked while waiting for a fill-in response. Revoke the fill-in link first.".to_string(),
+            ),
             ApiError::Store(StoreError::LockedContent(reason)) => {
                 (StatusCode::CONFLICT, "locked_content", reason)
             }

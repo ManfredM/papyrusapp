@@ -62,6 +62,10 @@ bool external_uri(std::wstring_view uri) {
   return true;
 }
 
+bool should_open_externally(std::wstring_view uri, bool user_initiated) {
+  return user_initiated && external_uri(uri);
+}
+
 std::wstring sanitize_recovery_fact(std::wstring_view fact, std::wstring_view fallback) {
   std::wstring clean;
   clean.reserve(std::min<std::size_t>(fact.size(), 240));
@@ -440,6 +444,32 @@ std::string json_quoted(std::string_view value) {
 }  // namespace
 
 namespace papyrus {
+bool valid_node_identity_response(std::string_view json) {
+  JsonReader reader(json);
+  if (!reader.take('{')) return false;
+  std::optional<std::string> algorithm;
+  std::optional<std::string> fingerprint;
+  if (!reader.peek('}')) {
+    do {
+      const auto key = reader.string();
+      if (!key || !reader.take(':')) return false;
+      if (*key == "algorithm") {
+        if (algorithm) return false;
+        algorithm = reader.string();
+        if (!algorithm) return false;
+      } else if (*key == "fingerprint") {
+        if (fingerprint) return false;
+        fingerprint = reader.string();
+        if (!fingerprint) return false;
+      } else {
+        if (!reader.capture_value()) return false;
+      }
+    } while (reader.take(','));
+  }
+  if (!reader.take('}') || !reader.done()) return false;
+  return algorithm && *algorithm == "ed25519" && fingerprint && !fingerprint->empty();
+}
+
 std::optional<std::string> parse_thumbnail_request(std::string_view json) {
   JsonReader reader(json);
   if (!reader.take('{')) return std::nullopt;

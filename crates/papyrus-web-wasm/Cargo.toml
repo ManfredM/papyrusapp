@@ -5,6 +5,8 @@ edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
 description = "Papyrus Web Core Worker WebAssembly module built over papyrus-core with zero wasm-bindgen (REQ-PAP-444)."
+# DET-PAP-066: explicit inputs avoid Cargo's legacy Git worktree enumeration.
+include = ["Cargo.toml", "Cargo.lock", "build.rs", "src/**"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

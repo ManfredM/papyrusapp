@@ -359,6 +359,293 @@ mod model_registry_tests {
         std::env::remove_var("HF_ENDPOINT");
     }
 
+    #[tokio::test]
+    async fn it_pap_397_preparing_minicpm_v47_uses_its_pin() {
+        // CONFORMANCE: REQ-PAP-233 / IT-PAP-397
+        // COUNTEREXAMPLE: choosing MiniCPM-V 4.7 starts or completes the Gemma GGUF download.
+        use crate::native_engine::NativeEngineKind;
+        let _hub = HUB_LOCK.lock().expect("hub lock");
+        crate::native_engine::install(NativeEngineKind::LlamaCpp);
+        let hub = tempfile::tempdir().unwrap();
+        std::env::set_var("HUGGINGFACE_HUB_CACHE", hub.path());
+        std::env::set_var("HF_ENDPOINT", "http://127.0.0.1:1");
+        let gemma_pin = crate::llm::gguf_pin::GgufPin::shipped().unwrap();
+        let minicpm_pin = crate::llm::gguf_pin::GgufPin::minicpm_v47().unwrap();
+        let mut gemma = config("mistralrs", None);
+        gemma.model = "mistralrs-community/gemma-4-31B-it-UQFF".into();
+        let mut minicpm = config("mistralrs", None);
+        minicpm.model = "openbmb/MiniCPM-V-4.7-35B-A3B-gguf".into();
+        let scripted: Arc<dyn crate::llm::LlmClient> =
+            Arc::new(crate::llm::ScriptedClient::from_text("ok"));
+        let entry = |id: &str, label: &str, tool_loop| ModelEntry {
+            id: id.into(),
+            label: label.into(),
+            client: Some(scripted.clone()),
+            unavailable_reason: None,
+            tool_loop,
+            file_upload: None,
+            provider: "mistralrs".into(),
+            web_search: false,
+            blurb: None,
+        };
+        let registry = ModelRegistry::configured(
+            vec![
+                entry("m0", "Gemma 4 31B", gemma.tool_loop),
+                entry("m1", "MiniCPM-V 4.7 35B-A3B", minicpm.tool_loop),
+            ],
+            vec![gemma, minicpm],
+        );
+        let gemma_prep = registry.preparation(0);
+        let minicpm_prep = registry.preparation(1);
+        assert_eq!(minicpm_prep["ready"], false);
+        assert_eq!(minicpm_prep["download_bytes"], 22_285_830_848_u64);
+        assert_eq!(minicpm_prep["download_bytes"], minicpm_pin.total_bytes);
+        assert_ne!(minicpm_pin.total_bytes, gemma_pin.total_bytes);
+        assert_eq!(gemma_prep["download_bytes"], gemma_pin.total_bytes);
+        let minicpm_path = minicpm_prep["cache_path"].as_str().unwrap();
+        assert!(
+            minicpm_path.contains("models--openbmb--MiniCPM-V-4.7-35B-A3B-gguf"),
+            "{minicpm_path}"
+        );
+        for other in ["gemma-4", "Muse-Glimmer", "Qwen3.8", "Inkling", "Bonsai"] {
+            assert!(!minicpm_path.contains(other), "{minicpm_path}");
+        }
+        assert_eq!(registry.start_native_prepare("m1").unwrap(), "started");
+        let running = registry.preparation(1);
+        assert_eq!(running["preparing"], true);
+        assert_eq!(running["download_bytes"], minicpm_pin.total_bytes);
+        assert_eq!(registry.preparation(0)["ready"], false);
+        assert_eq!(
+            registry.preparation(0)["download_bytes"],
+            gemma_pin.total_bytes
+        );
+        crate::native_engine::install(NativeEngineKind::MistralRs);
+        std::env::remove_var("HUGGINGFACE_HUB_CACHE");
+        std::env::remove_var("HF_ENDPOINT");
+    }
+
+    #[tokio::test]
+    async fn it_pap_398_preparing_medgemma2_uses_its_pin() {
+        // CONFORMANCE: REQ-PAP-233 / IT-PAP-398
+        // COUNTEREXAMPLE: choosing MedGemma 2 starts or completes the Gemma GGUF download.
+        use crate::native_engine::NativeEngineKind;
+        let _hub = HUB_LOCK.lock().expect("hub lock");
+        crate::native_engine::install(NativeEngineKind::LlamaCpp);
+        let hub = tempfile::tempdir().unwrap();
+        std::env::set_var("HUGGINGFACE_HUB_CACHE", hub.path());
+        std::env::set_var("HF_ENDPOINT", "http://127.0.0.1:1");
+        let gemma_pin = crate::llm::gguf_pin::GgufPin::shipped().unwrap();
+        let medgemma_pin = crate::llm::gguf_pin::GgufPin::medgemma2().unwrap();
+        let mut gemma = config("mistralrs", None);
+        gemma.model = "mistralrs-community/gemma-4-31B-it-UQFF".into();
+        let mut medgemma = config("mistralrs", None);
+        medgemma.model = "ggml-org/medgemma-2-26B-A4B-it-GGUF".into();
+        let scripted: Arc<dyn crate::llm::LlmClient> =
+            Arc::new(crate::llm::ScriptedClient::from_text("ok"));
+        let entry = |id: &str, label: &str, tool_loop| ModelEntry {
+            id: id.into(),
+            label: label.into(),
+            client: Some(scripted.clone()),
+            unavailable_reason: None,
+            tool_loop,
+            file_upload: None,
+            provider: "mistralrs".into(),
+            web_search: false,
+            blurb: None,
+        };
+        let registry = ModelRegistry::configured(
+            vec![
+                entry("m0", "Gemma 4 31B", gemma.tool_loop),
+                entry("m1", "MedGemma 2 26B A4B", medgemma.tool_loop),
+            ],
+            vec![gemma, medgemma],
+        );
+        let gemma_prep = registry.preparation(0);
+        let medgemma_prep = registry.preparation(1);
+        assert_eq!(medgemma_prep["ready"], false);
+        assert_eq!(medgemma_prep["download_bytes"], 18_352_293_088_u64);
+        assert_eq!(medgemma_prep["download_bytes"], medgemma_pin.total_bytes);
+        assert_ne!(medgemma_pin.total_bytes, gemma_pin.total_bytes);
+        assert_eq!(gemma_prep["download_bytes"], gemma_pin.total_bytes);
+        let medgemma_path = medgemma_prep["cache_path"].as_str().unwrap();
+        assert!(
+            medgemma_path.contains("models--ggml-org--medgemma-2-26B-A4B-it-GGUF"),
+            "{medgemma_path}"
+        );
+        for other in ["gemma-4", "Muse-Glimmer", "Qwen3.8", "Inkling", "Bonsai"] {
+            assert!(!medgemma_path.contains(other), "{medgemma_path}");
+        }
+        assert_eq!(registry.start_native_prepare("m1").unwrap(), "started");
+        let running = registry.preparation(1);
+        assert_eq!(running["preparing"], true);
+        assert_eq!(running["download_bytes"], medgemma_pin.total_bytes);
+        assert_eq!(registry.preparation(0)["ready"], false);
+        assert_eq!(
+            registry.preparation(0)["download_bytes"],
+            gemma_pin.total_bytes
+        );
+        crate::native_engine::install(NativeEngineKind::MistralRs);
+        std::env::remove_var("HUGGINGFACE_HUB_CACHE");
+        std::env::remove_var("HF_ENDPOINT");
+    }
+
+    #[tokio::test]
+    async fn it_pap_402_preparing_qwen4_uses_its_pin() {
+        // CONFORMANCE: REQ-PAP-233 / IT-PAP-402
+        // COUNTEREXAMPLE: choosing Qwen 4 35B starts or completes the Gemma GGUF download.
+        use crate::native_engine::NativeEngineKind;
+        let _hub = HUB_LOCK.lock().expect("hub lock");
+        crate::native_engine::install(NativeEngineKind::LlamaCpp);
+        let hub = tempfile::tempdir().unwrap();
+        std::env::set_var("HUGGINGFACE_HUB_CACHE", hub.path());
+        std::env::set_var("HF_ENDPOINT", "http://127.0.0.1:1");
+        let gemma_pin = crate::llm::gguf_pin::GgufPin::shipped().unwrap();
+        let qwen4_pin = crate::llm::gguf_pin::GgufPin::qwen4().unwrap();
+        let mut gemma = config("mistralrs", None);
+        gemma.model = "mistralrs-community/gemma-4-31B-it-UQFF".into();
+        let mut qwen4 = config("mistralrs", None);
+        qwen4.model = "ggml-org/Qwen4-35B-A3B-GGUF".into();
+        let scripted: Arc<dyn crate::llm::LlmClient> =
+            Arc::new(crate::llm::ScriptedClient::from_text("ok"));
+        let entry = |id: &str, label: &str, tool_loop| ModelEntry {
+            id: id.into(),
+            label: label.into(),
+            client: Some(scripted.clone()),
+            unavailable_reason: None,
+            tool_loop,
+            file_upload: None,
+            provider: "mistralrs".into(),
+            web_search: false,
+            blurb: None,
+        };
+        let registry = ModelRegistry::configured(
+            vec![
+                entry("m0", "Gemma 4 31B", gemma.tool_loop),
+                entry("m1", "Qwen 4 35B", qwen4.tool_loop),
+            ],
+            vec![gemma, qwen4],
+        );
+        let gemma_prep = registry.preparation(0);
+        let qwen4_prep = registry.preparation(1);
+        assert_eq!(qwen4_prep["ready"], false);
+        assert_eq!(qwen4_prep["download_bytes"], 33_512_032_704_u64);
+        assert_eq!(qwen4_prep["download_bytes"], qwen4_pin.total_bytes);
+        assert_ne!(qwen4_pin.total_bytes, gemma_pin.total_bytes);
+        assert_eq!(gemma_prep["download_bytes"], gemma_pin.total_bytes);
+        let qwen4_path = qwen4_prep["cache_path"].as_str().unwrap();
+        assert!(
+            qwen4_path.contains("models--ggml-org--Qwen4-35B-A3B-GGUF"),
+            "{qwen4_path}"
+        );
+        for other in [
+            "gemma-4",
+            "Muse-Glimmer",
+            "Qwen3.8",
+            "Inkling",
+            "MiniCPM",
+            "Bonsai",
+        ] {
+            assert!(!qwen4_path.contains(other), "{qwen4_path}");
+        }
+        assert_eq!(registry.start_native_prepare("m1").unwrap(), "started");
+        let running = registry.preparation(1);
+        assert_eq!(running["preparing"], true);
+        assert_eq!(running["download_bytes"], qwen4_pin.total_bytes);
+        assert_eq!(registry.preparation(0)["ready"], false);
+        assert_eq!(
+            registry.preparation(0)["download_bytes"],
+            gemma_pin.total_bytes
+        );
+        crate::native_engine::install(NativeEngineKind::MistralRs);
+        std::env::remove_var("HUGGINGFACE_HUB_CACHE");
+        std::env::remove_var("HF_ENDPOINT");
+    }
+
+    #[tokio::test]
+    async fn it_pap_403_preparing_qwen4_uncensored_uses_its_pin() {
+        // CONFORMANCE: REQ-PAP-233 / IT-PAP-403
+        // COUNTEREXAMPLE: choosing Qwen 4 35B Uncensored starts or completes the
+        // Gemma or standard Qwen 4 35B GGUF download.
+        use crate::native_engine::NativeEngineKind;
+        let _hub = HUB_LOCK.lock().expect("hub lock");
+        crate::native_engine::install(NativeEngineKind::LlamaCpp);
+        let hub = tempfile::tempdir().unwrap();
+        std::env::set_var("HUGGINGFACE_HUB_CACHE", hub.path());
+        std::env::set_var("HF_ENDPOINT", "http://127.0.0.1:1");
+        let gemma_pin = crate::llm::gguf_pin::GgufPin::shipped().unwrap();
+        let qwen4_pin = crate::llm::gguf_pin::GgufPin::qwen4().unwrap();
+        let qwen4_u_pin = crate::llm::gguf_pin::GgufPin::qwen4_uncensored().unwrap();
+        let mut gemma = config("mistralrs", None);
+        gemma.model = "mistralrs-community/gemma-4-31B-it-UQFF".into();
+        let mut qwen4 = config("mistralrs", None);
+        qwen4.model = "ggml-org/Qwen4-35B-A3B-GGUF".into();
+        let mut qwen4_u = config("mistralrs", None);
+        qwen4_u.model = "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF".into();
+        let scripted: Arc<dyn crate::llm::LlmClient> =
+            Arc::new(crate::llm::ScriptedClient::from_text("ok"));
+        let entry = |id: &str, label: &str, tool_loop| ModelEntry {
+            id: id.into(),
+            label: label.into(),
+            client: Some(scripted.clone()),
+            unavailable_reason: None,
+            tool_loop,
+            file_upload: None,
+            provider: "mistralrs".into(),
+            web_search: false,
+            blurb: None,
+        };
+        let registry = ModelRegistry::configured(
+            vec![
+                entry("m0", "Gemma 4 31B", gemma.tool_loop),
+                entry("m1", "Qwen 4 35B", qwen4.tool_loop),
+                entry("m2", "Qwen 4 35B Uncensored", qwen4_u.tool_loop),
+            ],
+            vec![gemma, qwen4, qwen4_u],
+        );
+        let gemma_prep = registry.preparation(0);
+        let qwen4_prep = registry.preparation(1);
+        let uncensored_prep = registry.preparation(2);
+        assert_eq!(uncensored_prep["ready"], false);
+        assert_eq!(uncensored_prep["download_bytes"], 39_475_997_120_u64);
+        assert_eq!(uncensored_prep["download_bytes"], qwen4_u_pin.total_bytes);
+        assert_ne!(qwen4_u_pin.total_bytes, gemma_pin.total_bytes);
+        assert_ne!(qwen4_u_pin.total_bytes, qwen4_pin.total_bytes);
+        assert_eq!(gemma_prep["download_bytes"], gemma_pin.total_bytes);
+        assert_eq!(qwen4_prep["download_bytes"], qwen4_pin.total_bytes);
+        let uncensored_path = uncensored_prep["cache_path"].as_str().unwrap();
+        assert!(
+            uncensored_path.contains("models--AtomicChat--Qwen4-35B-A3B-Uncensored-GGUF"),
+            "{uncensored_path}"
+        );
+        for other in [
+            "models--ggml-org--Qwen4-35B-A3B-GGUF",
+            "gemma-4",
+            "Muse-Glimmer",
+            "Qwen3.8",
+            "Inkling",
+            "MiniCPM",
+            "Bonsai",
+        ] {
+            assert!(!uncensored_path.contains(other), "{uncensored_path}");
+        }
+        assert_eq!(registry.start_native_prepare("m2").unwrap(), "started");
+        let running = registry.preparation(2);
+        assert_eq!(running["preparing"], true);
+        assert_eq!(running["download_bytes"], qwen4_u_pin.total_bytes);
+        assert_eq!(registry.preparation(0)["ready"], false);
+        assert_eq!(
+            registry.preparation(0)["download_bytes"],
+            gemma_pin.total_bytes
+        );
+        assert_eq!(registry.preparation(1)["ready"], false);
+        assert_eq!(
+            registry.preparation(1)["download_bytes"],
+            qwen4_pin.total_bytes
+        );
+        crate::native_engine::install(NativeEngineKind::MistralRs);
+        std::env::remove_var("HUGGINGFACE_HUB_CACHE");
+        std::env::remove_var("HF_ENDPOINT");
+    }
     /// REQ-PAP-064 regression: changing xAI availability must not reconstruct
     /// or replace a client belonging to any other provider.
     #[test]
@@ -423,6 +710,97 @@ mod model_registry_tests {
         assert_eq!(
             missing[1].unavailable_reason.as_deref(),
             Some("API key missing: PAPYRUS_XAI_API_KEY")
+        );
+    }
+
+    // CONFORMANCE: REQ-PAP-354 / UT-PAP-1190
+    // COUNTEREXAMPLE: saving a Gemini API key aborts on a retained below-floor Gemini row
+    // with "Gemini authoring models require Gemini 4 or newer." and skips rebuilding eligible rows.
+    #[test]
+    fn ut_pap_1190_gemini_key_refresh_retains_below_floor_and_activates_eligible() {
+        let untouched: Arc<dyn crate::llm::LlmClient> =
+            Arc::new(crate::llm::ScriptedClient::from_text("untouched"));
+        let mut old_cfg = config("gemini", Some("PAPYRUS_GEMINI_API_KEY"));
+        old_cfg.model = "gemini-3.1-pro-preview".into();
+        let mut auto_cfg = config("gemini", Some("PAPYRUS_GEMINI_API_KEY"));
+        auto_cfg.model = "gemini-auto-router".into();
+        let mut current_cfg = config("gemini", Some("PAPYRUS_GEMINI_API_KEY"));
+        current_cfg.model = "gemini-4-hydrogen".into();
+
+        let missing_row = |id: &str, label: &str, cfg: &crate::config::LlmConfig| ModelEntry {
+            id: id.into(),
+            label: label.into(),
+            client: None,
+            unavailable_reason: Some("API key missing: PAPYRUS_GEMINI_API_KEY".into()),
+            tool_loop: cfg.tool_loop,
+            file_upload: None,
+            provider: "gemini".into(),
+            web_search: false,
+            blurb: None,
+        };
+        let registry = ModelRegistry::configured(
+            vec![
+                ModelEntry {
+                    id: "m0".into(),
+                    label: "Local".into(),
+                    client: Some(untouched.clone()),
+                    unavailable_reason: None,
+                    tool_loop: config("ollama", None).tool_loop,
+                    file_upload: None,
+                    provider: "ollama".into(),
+                    web_search: false,
+                    blurb: None,
+                },
+                ModelEntry {
+                    unavailable_reason: Some(crate::config::GEMINI_AUTHORING_MINIMUM_ERROR.into()),
+                    ..missing_row("gemini/gemini-3.1-pro-preview", "Gemini 3.1 Pro", &old_cfg)
+                },
+                missing_row("gemini/auto", "Google Gemini", &auto_cfg),
+                missing_row("gemini/gemini-4-hydrogen", "Gemini 4 Hydrogen", &current_cfg),
+            ],
+            vec![config("ollama", None), old_cfg, auto_cfg, current_cfg],
+        );
+
+        registry
+            .refresh_provider_with_key("gemini", Some("test-gemini-key".into()))
+            .expect("saving Gemini key succeeds despite retained below-floor model");
+
+        let after_save = registry.snapshot();
+        assert!(Arc::ptr_eq(
+            after_save[0].client.as_ref().unwrap(),
+            &untouched
+        ));
+        assert!(after_save[1].client.is_none());
+        assert_eq!(
+            after_save[1].unavailable_reason.as_deref(),
+            Some(crate::config::GEMINI_AUTHORING_MINIMUM_ERROR)
+        );
+        assert!(after_save[2]
+            .unavailable_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("catalogue has not loaded")));
+        assert!(after_save[3]
+            .unavailable_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("catalogue has not loaded")));
+
+        registry
+            .refresh_provider_with_key("gemini", None)
+            .expect("clearing Gemini key succeeds");
+        let after_clear = registry.snapshot();
+        assert!(Arc::ptr_eq(
+            after_clear[0].client.as_ref().unwrap(),
+            &untouched
+        ));
+        assert!(after_clear[2].client.is_none());
+        assert_eq!(
+            after_clear[2].unavailable_reason.as_deref(),
+            Some("API key missing: PAPYRUS_GEMINI_API_KEY")
+        );
+        assert!(after_clear[3].client.is_none());
+        assert_eq!(
+            after_clear[3].unavailable_reason.as_deref(),
+            Some("API key missing: PAPYRUS_GEMINI_API_KEY")
         );
     }
 
@@ -902,6 +1280,8 @@ mod model_registry_tests {
             archived: false,
             immutable: false,
             pedigree: None,
+            waiting_drop: None,
+            returned_drop: None,
         };
         let etag = crate::store::VersionToken::derive(&meta, "<p>composed</p>").encode();
         let event = super::composed_event(

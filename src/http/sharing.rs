@@ -917,10 +917,34 @@ async fn import_inbox_document(
         .p2p
         .as_ref()
         .ok_or_else(|| ApiError::BadRequest("P2P is unavailable".into()))?;
+    let inbox_entry = p2p
+        .store()
+        .list_inbox()
+        .map_err(ApiError::P2p)?
+        .into_iter()
+        .find(|item| item.name == name);
     let artifact = p2p.store().read_inbox(&name).map_err(ApiError::P2p)?;
     let design = state.designs.default_design();
     let css = state.designs.css(design)?;
-    let imported = ctx.store.import_received(&artifact, design, css)?;
+    let imported = if let Some(summary) = inbox_entry.as_ref().and_then(|item| item.drop_return.as_ref()) {
+        if let Some(target_id) = summary.target_document_id.as_deref() {
+            ctx.store.read_meta(target_id)?
+        } else {
+            let html_str = std::str::from_utf8(&artifact)
+                .map_err(|_| ApiError::BadRequest("returned drop artifact is not UTF-8".into()))?;
+            let body_html = crate::document_store::render::extract_body(html_str).unwrap_or(html_str);
+            let title = inbox_entry
+                .as_ref()
+                .map(|item| item.title.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Returned document");
+            let meta = ctx.store.create(title, design, css)?;
+            ctx.store
+                .update(&meta.id, Some(title), Some(body_html), css, None)?
+        }
+    } else {
+        ctx.store.import_received(&artifact, design, css)?
+    };
     ctx.document_search.schedule_upsert(imported.id.clone());
     p2p.store().remove_inbox(&name).map_err(ApiError::P2p)?;
     Ok(Json(imported).into_response())

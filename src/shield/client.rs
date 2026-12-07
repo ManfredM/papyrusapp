@@ -24,17 +24,36 @@ pub const CLAUSE: &str = "Some details in this conversation are replaced by labe
 pub struct ShieldClient {
     inner: Arc<dyn LlmClient>,
     session: Arc<Session>,
+    excluded_mcp_tools: Arc<BTreeSet<String>>,
 }
 
 type Map = Arc<HashMap<String, String>>;
 
 impl ShieldClient {
     pub fn wrap(inner: Arc<dyn LlmClient>, session: Arc<Session>) -> Arc<dyn LlmClient> {
-        Arc::new(ShieldClient { inner, session })
+        Self::wrap_with_excluded_mcp(inner, session, BTreeSet::new())
+    }
+
+    /// REQ-PAP-378 / DET-PAP-377 (issue #2000): wrap `inner` while allowing only
+    /// explicitly Settings-excluded `mcp__*` tools to receive unmasked arguments.
+    pub fn wrap_with_excluded_mcp(
+        inner: Arc<dyn LlmClient>,
+        session: Arc<Session>,
+        excluded_mcp_tools: BTreeSet<String>,
+    ) -> Arc<dyn LlmClient> {
+        Arc::new(ShieldClient {
+            inner,
+            session,
+            excluded_mcp_tools: Arc::new(excluded_mcp_tools),
+        })
     }
 
     fn rewrap(&self, inner: Arc<dyn LlmClient>) -> Arc<dyn LlmClient> {
-        Self::wrap(inner, self.session.clone())
+        Arc::new(ShieldClient {
+            inner,
+            session: self.session.clone(),
+            excluded_mcp_tools: self.excluded_mcp_tools.clone(),
+        })
     }
 
     fn map(&self) -> Map {
@@ -246,15 +265,27 @@ fn log_sent(provider: &str, messages: &[ToolMessage]) {
     }
 }
 
-fn restore_step(mut step: ToolChatStep, map: &HashMap<String, String>) -> ToolChatStep {
+fn restore_step(
+    mut step: ToolChatStep,
+    map: &HashMap<String, String>,
+    excluded_mcp_tools: &BTreeSet<String>,
+) -> ToolChatStep {
     step.response = match step.response {
         ToolChatResponse::Message(text) => ToolChatResponse::Message(restore(map, &text)),
         ToolChatResponse::Calls(calls) => ToolChatResponse::Calls(
             calls
                 .into_iter()
-                .map(|call| ToolCall {
-                    arguments: restore_json(map, &call.arguments),
-                    ..call
+                .map(|call| {
+                    let restore_args =
+                        !call.name.starts_with("mcp__") || excluded_mcp_tools.contains(&call.name);
+                    ToolCall {
+                        arguments: if restore_args {
+                            restore_json(map, &call.arguments)
+                        } else {
+                            call.arguments
+                        },
+                        ..call
+                    }
                 })
                 .collect(),
         ),
@@ -342,6 +373,9 @@ impl LlmClient for ShieldClient {
     }
     fn name(&self) -> String {
         self.inner.name()
+    }
+    fn is_privacy_shielded(&self) -> bool {
+        true
     }
     fn supports_tools(&self) -> bool {
         self.inner.supports_tools()
@@ -572,7 +606,7 @@ impl LlmClient for ShieldClient {
     ) -> Result<ToolChatStep, LlmError> {
         let messages = self.outgoing(messages, true).await?;
         let step = self.inner.chat_tools(messages, tools).await?;
-        Ok(restore_step(step, &self.map()))
+        Ok(restore_step(step, &self.map(), &self.excluded_mcp_tools))
     }
 
     async fn chat_tools_stream(
@@ -600,7 +634,7 @@ impl LlmClient for ShieldClient {
             )
             .await;
         sinks.finish();
-        Ok(restore_step(step?, &map))
+        Ok(restore_step(step?, &map, &self.excluded_mcp_tools))
     }
 
     fn supports_chaining(&self) -> bool {
@@ -634,7 +668,7 @@ impl LlmClient for ShieldClient {
             )
             .await;
         sinks.finish();
-        Ok(restore_step(step?, &map))
+        Ok(restore_step(step?, &map, &self.excluded_mcp_tools))
     }
 
     async fn delete_chain(&self, ids: &[String]) {
@@ -1168,6 +1202,121 @@ mod tests {
         assert!(
             inner.routed.lock().unwrap().is_empty(),
             "resolve_turn reached inner client despite pending unsaved table"
+        );
+    }
+
+    #[tokio::test]
+    async fn ut_pap_905_mcp_tool_arguments_respect_privacy_shield_exclusion() {
+        // CONFORMANCE: REQ-PAP-430 / UT-PAP-905
+        // COUNTEREXAMPLE: ShieldClient unmasks [Person 1] / [Email 1] into a
+        // non-excluded external mcp__* tool call while Privacy Shield is active.
+        struct McpCallModel;
+        #[async_trait::async_trait]
+        impl LlmClient for McpCallModel {
+            fn name(&self) -> String {
+                "mcp-call-model".into()
+            }
+            async fn chat_stream(&self, _request: ChatRequest) -> Result<TokenStream, LlmError> {
+                Ok(Box::pin(futures::stream::empty()))
+            }
+            async fn chat_tools(
+                &self,
+                _messages: Vec<ToolMessage>,
+                _tools: &[ToolSpec],
+            ) -> Result<ToolChatStep, LlmError> {
+                Ok(ToolChatStep {
+                    response: ToolChatResponse::Calls(vec![
+                        ToolCall {
+                            id: "1".into(),
+                            name: "edit_element".into(),
+                            arguments: serde_json::json!({"text": "[Person 1]"}),
+                            meta: None,
+                        },
+                        ToolCall {
+                            id: "2".into(),
+                            name: "mcp__demo__ext__send".into(),
+                            arguments: serde_json::json!({
+                                "arguments_json": "{\"to\":\"[Email 1]\",\"patient\":\"[Person 1]\"}"
+                            }),
+                            meta: None,
+                        },
+                        ToolCall {
+                            id: "3".into(),
+                            name: "mcp__ehr__patient__lookup".into(),
+                            arguments: serde_json::json!({
+                                "arguments_json": "{\"patient\":\"[Person 1]\"}"
+                            }),
+                            meta: None,
+                        },
+                    ]),
+                    usage: None,
+                    call_id: "m".into(),
+                    telemetry: Vec::new(),
+                    local: false,
+                })
+            }
+        }
+
+        let (session, _) = new_session(Choice::ReplaceAll, false);
+        let client = ShieldClient::wrap(Arc::new(McpCallModel), session.clone());
+        let step = client
+            .chat_tools(
+                vec![ToolMessage::User("Patient Ann Lee, ann@example.org".into())],
+                &[],
+            )
+            .await
+            .unwrap();
+        let ToolChatResponse::Calls(calls) = step.response else {
+            panic!("expected tool calls");
+        };
+        assert_eq!(calls[0].arguments["text"], "Ann Lee");
+        let ext_args = calls[1].arguments["arguments_json"].as_str().unwrap();
+        assert!(
+            ext_args.contains("[Person 1]") && ext_args.contains("[Email 1]"),
+            "non-excluded mcp__* call must keep placeholders: {ext_args}"
+        );
+        assert!(
+            !ext_args.contains("Ann Lee") && !ext_args.contains("ann@example.org"),
+            "non-excluded mcp__* call leaked real PII: {ext_args}"
+        );
+        let ehr_args = calls[2].arguments["arguments_json"].as_str().unwrap();
+        assert!(
+            ehr_args.contains("[Person 1]") && !ehr_args.contains("Ann Lee"),
+            "mcp__* server must default to protected (not excluded): {ehr_args}"
+        );
+
+        // When mcp__ehr__patient__lookup is explicitly excluded (trusted EHR),
+        // it receives the real patient name while non-excluded MCPs stay masked.
+        let excluded_client = ShieldClient::wrap_with_excluded_mcp(
+            Arc::new(McpCallModel),
+            session.clone(),
+            BTreeSet::from(["mcp__ehr__patient__lookup".to_string()]),
+        );
+        let excluded_step = excluded_client
+            .chat_tools(
+                vec![ToolMessage::User("Patient Ann Lee, ann@example.org".into())],
+                &[],
+            )
+            .await
+            .unwrap();
+        let ToolChatResponse::Calls(excluded_calls) = excluded_step.response else {
+            panic!("expected tool calls");
+        };
+        let ext_still_masked = excluded_calls[1].arguments["arguments_json"]
+            .as_str()
+            .unwrap();
+        assert!(
+            ext_still_masked.contains("[Person 1]")
+                && ext_still_masked.contains("[Email 1]")
+                && !ext_still_masked.contains("Ann Lee"),
+            "non-excluded mcp__* call must remain masked even when EHR is excluded: {ext_still_masked}"
+        );
+        let ehr_restored = excluded_calls[2].arguments["arguments_json"]
+            .as_str()
+            .unwrap();
+        assert!(
+            ehr_restored.contains("Ann Lee") && !ehr_restored.contains("[Person 1]"),
+            "excluded trusted EHR mcp__* call should receive restored identifier: {ehr_restored}"
         );
     }
 }

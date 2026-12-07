@@ -14,6 +14,11 @@ const PRISM_PIN: &str = include_str!("../../../../docs/prism-bonsai2-checkpoint.
 
 const QWEN_PIN: &str = include_str!("../../../../docs/qwen38-27b-checkpoint.json");
 const INKLING_PIN: &str = include_str!("../../../../docs/inkling2-mini-checkpoint.json");
+const MINICPM_V47_PIN: &str = include_str!("../../../../docs/minicpm-v-4-7-checkpoint.json");
+const QWEN4_PIN: &str = include_str!("../../../../docs/qwen4-35b-checkpoint.json");
+const QWEN4_UNCENSORED_PIN: &str =
+    include_str!("../../../../docs/qwen4-35b-uncensored-checkpoint.json");
+const MEDGEMMA2_PIN: &str = include_str!("../../../../docs/medgemma2-26b-checkpoint.json");
 
 const GEMMA_MODELS: &[&str] = &[
     "mistralrs-community/gemma-4-31B-it-UQFF",
@@ -22,6 +27,10 @@ const GEMMA_MODELS: &[&str] = &[
 const MUSE_MODELS: &[&str] = &["meta-models/Muse-Glimmer-30B-GGUF"];
 const QWEN_MODELS: &[&str] = &["ggml-org/Qwen3.8-27B-GGUF"];
 const INKLING_MODELS: &[&str] = &["ggml-org/Inkling-2-Mini-GGUF"];
+const MINICPM_V47_MODELS: &[&str] = &["openbmb/MiniCPM-V-4.7-35B-A3B-gguf"];
+const QWEN4_MODELS: &[&str] = &["ggml-org/Qwen4-35B-A3B-GGUF"];
+const QWEN4_UNCENSORED_MODELS: &[&str] = &["AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"];
+const MEDGEMMA2_MODELS: &[&str] = &["ggml-org/medgemma-2-26B-A4B-it-GGUF"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -211,6 +220,22 @@ impl GgufPin {
         Self::parse(INKLING_PIN)
     }
 
+    pub fn minicpm_v47() -> Result<Self, String> {
+        Self::parse(MINICPM_V47_PIN)
+    }
+
+    pub fn qwen4() -> Result<Self, String> {
+        Self::parse(QWEN4_PIN)
+    }
+
+    pub fn qwen4_uncensored() -> Result<Self, String> {
+        Self::parse(QWEN4_UNCENSORED_PIN)
+    }
+
+    pub fn medgemma2() -> Result<Self, String> {
+        Self::parse(MEDGEMMA2_PIN)
+    }
+
     /// DET-PAP-215 / DET-PAP-216: helper arguments from the launch profile
     /// for this computer's memory; empty for a pin without one.
     pub fn launch_args(&self) -> Vec<String> {
@@ -272,6 +297,18 @@ impl GgufPin {
         if INKLING_MODELS.contains(&model) {
             return Self::inkling();
         }
+        if MINICPM_V47_MODELS.contains(&model) {
+            return Self::minicpm_v47();
+        }
+        if QWEN4_MODELS.contains(&model) {
+            return Self::qwen4();
+        }
+        if QWEN4_UNCENSORED_MODELS.contains(&model) {
+            return Self::qwen4_uncensored();
+        }
+        if MEDGEMMA2_MODELS.contains(&model) {
+            return Self::medgemma2();
+        }
         if GEMMA_MODELS.contains(&model) {
             return Self::shipped();
         }
@@ -283,6 +320,10 @@ impl GgufPin {
         MUSE_MODELS.contains(&model)
             || QWEN_MODELS.contains(&model)
             || INKLING_MODELS.contains(&model)
+            || MINICPM_V47_MODELS.contains(&model)
+            || QWEN4_MODELS.contains(&model)
+            || QWEN4_UNCENSORED_MODELS.contains(&model)
+            || MEDGEMMA2_MODELS.contains(&model)
     }
 
     pub fn hardware_guidance(&self) -> &'static str {
@@ -290,7 +331,16 @@ impl GgufPin {
             "Weights and vision projector need about 7.8 GB of disk space. Runtime memory qualification is pending; allow additional memory for context, images and speech."
         } else if self.repo.contains("Inkling-2-Mini") {
             "Allow about 32 GB of available memory for this model, and about 47 GB to keep the longest documents in view, plus room for the speech model. 64 GB of unified memory is recommended."
-        } else if self.repo.contains("Muse-Glimmer") || self.repo.contains("Qwen3.8") {
+        } else if self.repo.contains("MiniCPM-V-4.7") {
+            "Allow about 26 GB of available memory for this model, plus room for the speech model."
+        } else if self.repo.contains("Qwen4-35B-A3B-Uncensored") {
+            "Weights and vision projector need about 39.5 GB of disk space (with the per-layer embedding table read lazily from disk). Runtime memory qualification is pending; allow at least 32 GB of available memory plus room for the speech model, and 64 GB of unified memory is recommended."
+        } else if self.repo.contains("Qwen4-35B") {
+            "Weights and vision projector need about 33.5 GB of disk space (with the n-gram table read lazily from disk). Runtime memory qualification is pending; allow at least 32 GB of available memory plus room for the speech model, and 64 GB of unified memory is recommended."
+        } else if self.repo.contains("Muse-Glimmer")
+            || self.repo.contains("Qwen3.8")
+            || self.repo.contains("medgemma-2-26B")
+        {
             "Allow about 24 GB of available memory for this model, plus room for the speech model."
         } else {
             "This is a separate download from the usual local model. Allow room for the speech model as well; 64 GB of unified memory is recommended."
@@ -1017,6 +1067,123 @@ mod tests {
         );
     }
 
+    // CONFORMANCE: REQ-PAP-233 / UT-PAP-1175
+    // COUNTEREXAMPLE: selecting MedGemma 2 26B A4B returns the Gemma pin, omits
+    // q8_0 KV cache / 64 GiB separate slots, or drops the thinking vocabulary.
+    #[test]
+    fn ut_pap_1175_catalog_resolves_medgemma2_26b_pin() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let medgemma = GgufPin::medgemma2().expect("MedGemma 2 26B A4B GGUF pin");
+        assert_eq!(medgemma.schema, 1);
+        assert_eq!(medgemma.repo, "ggml-org/medgemma-2-26B-A4B-it-GGUF");
+        assert_eq!(
+            medgemma.revision,
+            "45b0d6b03715c0b5616e54c66ea91f3aa46830ee"
+        );
+        assert_eq!(
+            medgemma.files,
+            vec![
+                PinnedFile {
+                    name: "medgemma-2-26B-A4B-it-Q4_K_M.gguf".into(),
+                    bytes: 17_545_884_832,
+                    sha256: Some(
+                        "ea0cc30939ea64910a74dcf191fcde9fb4ce84c352d907a05e9f1b95ec7cd17d".into()
+                    ),
+                },
+                PinnedFile {
+                    name: "mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf".into(),
+                    bytes: 806_408_256,
+                    sha256: Some(
+                        "251a354550621f4f24eda36fdc5dea35f9fd475f8bfde35433228d6d5fc3e592".into()
+                    ),
+                },
+            ]
+        );
+        assert_eq!(medgemma.total_bytes, 18_352_293_088);
+        assert_eq!(
+            medgemma.text_gguf(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/medgemma-2-26B-A4B-it-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            medgemma.mmproj(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf")
+        );
+        assert_eq!(medgemma.launch, None);
+        assert_eq!(
+            medgemma.separate_slots,
+            Some(SeparateSlots {
+                min_bytes: 64 * GIB,
+                parallel: 2
+            })
+        );
+        assert_eq!(medgemma.cache_type.as_deref(), Some("q8_0"));
+        assert_eq!(
+            medgemma.launch_args_for(64 * GIB),
+            ["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
+        );
+        assert_eq!(
+            medgemma.launch_args_for(32 * GIB),
+            ["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
+        );
+
+        assert_eq!(
+            GgufPin::for_model("ggml-org/medgemma-2-26B-A4B-it-GGUF").unwrap(),
+            medgemma
+        );
+        assert!(GgufPin::gguf_only("ggml-org/medgemma-2-26B-A4B-it-GGUF"));
+        for other in [
+            "mistralrs-community/gemma-4-31B-it-UQFF",
+            "ggml-org/gemma-4-31B-it-GGUF",
+            "meta-models/Muse-Glimmer-30B-GGUF",
+            "ggml-org/Qwen3.8-27B-GGUF",
+            "ggml-org/Inkling-2-Mini-GGUF",
+        ] {
+            let pin = GgufPin::for_model(other).unwrap();
+            assert_ne!(pin, medgemma, "{other}");
+        }
+        assert_eq!(
+            crate::llm::LlamaCppClient::thinking_vocabulary("ggml-org/medgemma-2-26B-A4B-it-GGUF"),
+            Some(&crate::llm::thinking::LOCAL)
+        );
+
+        let yaml: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../../papyrus.yaml")).expect("shipped YAML");
+        let entry = yaml["llm"]["alternatives"]
+            .as_sequence()
+            .expect("alts")
+            .iter()
+            .find(|entry| entry["model"].as_str() == Some("ggml-org/medgemma-2-26B-A4B-it-GGUF"))
+            .expect("MedGemma 2 26B A4B alternative");
+        assert_eq!(entry["label"].as_str(), Some("MedGemma 2 26B A4B"));
+        assert_eq!(entry["provider"].as_str(), Some("mistralrs"));
+        assert_eq!(
+            entry["revision"].as_str(),
+            Some("45b0d6b03715c0b5616e54c66ea91f3aa46830ee")
+        );
+        assert!(entry.get("uqff").is_none(), "{entry:?}");
+        assert!(entry.get("context_window").is_none(), "{entry:?}");
+        let mimes: Vec<&str> = entry["capabilities"]["file_upload"]["mime_types"]
+            .as_sequence()
+            .expect("image upload types")
+            .iter()
+            .filter_map(|mime| mime.as_str())
+            .collect();
+        assert_eq!(
+            mimes,
+            ["image/png", "image/jpeg", "image/webp", "image/gif"]
+        );
+        let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
+        assert!(shipped.iter().any(|row| {
+            row["provider"].as_str() == Some("mistralrs")
+                && row["model"].as_str() == Some("ggml-org/medgemma-2-26B-A4B-it-GGUF")
+        }));
+        assert_eq!(
+            yaml["llm"]["model"].as_str(),
+            Some("mistralrs-community/gemma-4-31B-it-UQFF"),
+            "Gemma stays the default native entry"
+        );
+    }
+
     // CONFORMANCE: REQ-PAP-354 / UT-PAP-791
     // COUNTEREXAMPLE: the model list reads a whole model file to answer, so a
     // cold start holds every request for as long as the digest takes (#996).
@@ -1063,5 +1230,372 @@ mod tests {
             "wrong size"
         );
         assert_eq!(files_resident_known(tmp.path(), &[]), Some(false));
+    }
+
+    // CONFORMANCE: REQ-PAP-233 / UT-PAP-1174
+    // COUNTEREXAMPLE: selecting MiniCPM-V 4.7 returns the Gemma pin, omits separate_slots
+    // or cache_type, or drops the llm.shipped ledger row.
+    #[test]
+    fn ut_pap_1174_catalog_resolves_minicpm_v47() {
+        let minicpm = GgufPin::minicpm_v47().expect("MiniCPM-V 4.7 35B-A3B GGUF pin");
+        assert_eq!(minicpm.schema, 1);
+        assert_eq!(minicpm.repo, "openbmb/MiniCPM-V-4.7-35B-A3B-gguf");
+        assert_eq!(minicpm.revision, "adc779c0f3c4936016d7124395ccf260ec696567");
+        assert_eq!(
+            minicpm.files,
+            vec![
+                PinnedFile {
+                    name: "MiniCPM-V-4_7-35B-A3B-Q4_K_M.gguf".into(),
+                    bytes: 21_166_255_008,
+                    sha256: Some(
+                        "9ecf91e814d7e9adc64325b1b65f8628a9b1bb8da4f61a92869ca7489bfd888e".into()
+                    ),
+                },
+                PinnedFile {
+                    name: "mmproj-model-f16.gguf".into(),
+                    bytes: 1_119_575_840,
+                    sha256: Some(
+                        "bff3b688e14c300eca273092c37c50a0ddfcc2054e079af1a0480edeed5d20f1".into()
+                    ),
+                },
+            ]
+        );
+        assert_eq!(minicpm.total_bytes, 22_285_830_848);
+        assert_eq!(minicpm.launch, None);
+        assert_eq!(
+            minicpm.separate_slots,
+            Some(SeparateSlots {
+                min_bytes: 68_719_476_736,
+                parallel: 2,
+            })
+        );
+        assert_eq!(minicpm.cache_type.as_deref(), Some("q8_0"));
+        assert_eq!(
+            minicpm.text_gguf(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/MiniCPM-V-4_7-35B-A3B-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            minicpm.mmproj(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/mmproj-model-f16.gguf")
+        );
+        assert_eq!(minicpm.dflash(Path::new("/cache")), None);
+        assert_eq!(
+            minicpm.launch_args_for(32_u64 * 1024 * 1024 * 1024),
+            vec!["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
+        );
+        assert_eq!(
+            minicpm.launch_args_for(64_u64 * 1024 * 1024 * 1024),
+            vec!["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
+        );
+
+        assert_eq!(
+            GgufPin::for_model("openbmb/MiniCPM-V-4.7-35B-A3B-gguf").unwrap(),
+            minicpm
+        );
+        assert!(GgufPin::gguf_only("openbmb/MiniCPM-V-4.7-35B-A3B-gguf"));
+        for other in [
+            "mistralrs-community/gemma-4-31B-it-UQFF",
+            "ggml-org/gemma-4-31B-it-GGUF",
+            "meta-models/Muse-Glimmer-30B-GGUF",
+            "ggml-org/Qwen3.8-27B-GGUF",
+            "ggml-org/Inkling-2-Mini-GGUF",
+        ] {
+            assert_ne!(GgufPin::for_model(other).unwrap(), minicpm, "{other}");
+        }
+
+        let yaml: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../../papyrus.yaml")).expect("shipped YAML");
+        let entry = yaml["llm"]["alternatives"]
+            .as_sequence()
+            .expect("alts")
+            .iter()
+            .find(|entry| entry["model"].as_str() == Some("openbmb/MiniCPM-V-4.7-35B-A3B-gguf"))
+            .expect("MiniCPM-V 4.7 35B-A3B alternative");
+        assert_eq!(entry["label"].as_str(), Some("MiniCPM-V 4.7 35B-A3B"));
+        assert_eq!(entry["provider"].as_str(), Some("mistralrs"));
+        assert_eq!(
+            entry["revision"].as_str(),
+            Some("adc779c0f3c4936016d7124395ccf260ec696567")
+        );
+        assert!(entry.get("uqff").is_none(), "{entry:?}");
+        assert!(entry.get("context_window").is_none(), "{entry:?}");
+        let mimes: Vec<&str> = entry["capabilities"]["file_upload"]["mime_types"]
+            .as_sequence()
+            .expect("image upload types")
+            .iter()
+            .filter_map(|mime| mime.as_str())
+            .collect();
+        assert_eq!(
+            mimes,
+            ["image/png", "image/jpeg", "image/webp", "image/gif"]
+        );
+        assert_eq!(
+            entry["tool_loop"]["max_request_chars"].as_u64(),
+            Some(100_000)
+        );
+        let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
+        assert!(shipped.iter().any(|row| {
+            row["provider"].as_str() == Some("mistralrs")
+                && row["model"].as_str() == Some("openbmb/MiniCPM-V-4.7-35B-A3B-gguf")
+        }));
+        assert_eq!(
+            yaml["llm"]["model"].as_str(),
+            Some("mistralrs-community/gemma-4-31B-it-UQFF"),
+            "Gemma stays the default native entry"
+        );
+    }
+
+    // CONFORMANCE: REQ-PAP-233 / UT-PAP-1184
+    // COUNTEREXAMPLE: selecting Qwen 4 35B returns the Gemma or Qwen 3.8 pin,
+    // text_gguf picks a later shard or projector, or llm.shipped drops the row.
+    #[test]
+    fn ut_pap_1184_catalog_resolves_qwen4_35b() {
+        let qwen4 = GgufPin::qwen4().expect("Qwen 4 35B GGUF pin");
+        assert_eq!(qwen4.schema, 1);
+        assert_eq!(qwen4.repo, "ggml-org/Qwen4-35B-A3B-GGUF");
+        assert_eq!(qwen4.revision, "d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e");
+        assert_eq!(
+            qwen4.files,
+            vec![
+                PinnedFile {
+                    name: "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf".into(),
+                    bytes: 10_948_032,
+                    sha256: Some(
+                        "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c".into()
+                    ),
+                },
+                PinnedFile {
+                    name: "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf".into(),
+                    bytes: 27_989_660_224,
+                    sha256: Some(
+                        "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634".into()
+                    ),
+                },
+                PinnedFile {
+                    name: "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf".into(),
+                    bytes: 4_897_230_240,
+                    sha256: Some(
+                        "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7".into()
+                    ),
+                },
+                PinnedFile {
+                    name: "mmproj-Qwen4-35B-A3B-Q8_0.gguf".into(),
+                    bytes: 614_194_208,
+                    sha256: Some(
+                        "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491".into()
+                    ),
+                },
+            ]
+        );
+        assert_eq!(qwen4.total_bytes, 33_512_032_704);
+        assert_eq!(qwen4.launch, None);
+        assert_eq!(qwen4.separate_slots, None);
+        assert_eq!(qwen4.cache_type, None);
+        assert_eq!(
+            qwen4.text_gguf(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf")
+        );
+        assert_eq!(
+            qwen4.mmproj(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/mmproj-Qwen4-35B-A3B-Q8_0.gguf")
+        );
+        assert_eq!(qwen4.dflash(Path::new("/cache")), None);
+        assert!(qwen4
+            .launch_args_for(64_u64 * 1024 * 1024 * 1024)
+            .is_empty());
+
+        assert_eq!(
+            GgufPin::for_model("ggml-org/Qwen4-35B-A3B-GGUF").unwrap(),
+            qwen4
+        );
+        assert!(GgufPin::gguf_only("ggml-org/Qwen4-35B-A3B-GGUF"));
+        for other in [
+            "mistralrs-community/gemma-4-31B-it-UQFF",
+            "ggml-org/gemma-4-31B-it-GGUF",
+            "meta-models/Muse-Glimmer-30B-GGUF",
+            "ggml-org/Qwen3.8-27B-GGUF",
+            "ggml-org/Inkling-2-Mini-GGUF",
+            "openbmb/MiniCPM-V-4.7-35B-A3B-gguf",
+        ] {
+            assert_ne!(GgufPin::for_model(other).unwrap(), qwen4, "{other}");
+        }
+
+        let yaml: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../../papyrus.yaml")).expect("shipped YAML");
+        let alts = yaml["llm"]["alternatives"].as_sequence().expect("alts");
+        let qwen4_pos = alts
+            .iter()
+            .position(|entry| entry["model"].as_str() == Some("ggml-org/Qwen4-35B-A3B-GGUF"))
+            .expect("Qwen 4 35B alternative");
+        let qwen38_pos = alts
+            .iter()
+            .position(|entry| entry["model"].as_str() == Some("ggml-org/Qwen3.8-27B-GGUF"))
+            .expect("Qwen 3.8 27B alternative");
+        assert!(qwen4_pos < qwen38_pos, "Qwen 4 35B precedes Qwen 3.8 27B");
+        let entry = &alts[qwen4_pos];
+        assert_eq!(entry["label"].as_str(), Some("Qwen 4 35B"));
+        assert_eq!(entry["provider"].as_str(), Some("mistralrs"));
+        assert_eq!(
+            entry["revision"].as_str(),
+            Some("d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e")
+        );
+        assert!(entry.get("uqff").is_none(), "{entry:?}");
+        assert!(entry.get("context_window").is_none(), "{entry:?}");
+        let mimes: Vec<&str> = entry["capabilities"]["file_upload"]["mime_types"]
+            .as_sequence()
+            .expect("image upload types")
+            .iter()
+            .filter_map(|mime| mime.as_str())
+            .collect();
+        assert_eq!(
+            mimes,
+            ["image/png", "image/jpeg", "image/webp", "image/gif"]
+        );
+        assert_eq!(
+            entry["tool_loop"]["max_request_chars"].as_u64(),
+            Some(100_000)
+        );
+        let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
+        assert!(shipped.iter().any(|row| {
+            row["provider"].as_str() == Some("mistralrs")
+                && row["model"].as_str() == Some("ggml-org/Qwen4-35B-A3B-GGUF")
+        }));
+        assert_eq!(
+            yaml["llm"]["model"].as_str(),
+            Some("mistralrs-community/gemma-4-31B-it-UQFF"),
+            "Gemma stays the default native entry"
+        );
+    }
+
+    // CONFORMANCE: REQ-PAP-233 / UT-PAP-1185
+    // COUNTEREXAMPLE: selecting Qwen 4 35B Uncensored returns the Gemma or standard
+    // Qwen 4 35B pin, hardware_guidance falls through to 33.5 GB, or llm.shipped drops the row.
+    #[test]
+    fn ut_pap_1185_catalog_resolves_qwen4_35b_uncensored() {
+        let qwen4_u = GgufPin::qwen4_uncensored().expect("Qwen 4 35B Uncensored GGUF pin");
+        assert_eq!(qwen4_u.schema, 1);
+        assert_eq!(qwen4_u.repo, "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF");
+        assert_eq!(qwen4_u.revision, "cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681");
+        assert_eq!(
+            qwen4_u.files,
+            vec![
+                PinnedFile {
+                    name: "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf".into(),
+                    bytes: 38_576_714_016,
+                    sha256: Some(
+                        "3081f7e216cc65e1d07073a7df90917a175cc1d36a00b6f2aac5676d2d3ec683".into()
+                    ),
+                },
+                PinnedFile {
+                    name: "mmproj-Qwen4-35B-A3B-F16.gguf".into(),
+                    bytes: 899_283_104,
+                    sha256: Some(
+                        "2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855".into()
+                    ),
+                },
+            ]
+        );
+        assert_eq!(qwen4_u.total_bytes, 39_475_997_120);
+        assert_eq!(qwen4_u.launch, None);
+        assert_eq!(qwen4_u.separate_slots, None);
+        assert_eq!(qwen4_u.cache_type, None);
+        assert_eq!(
+            qwen4_u.text_gguf(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            qwen4_u.mmproj(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/mmproj-Qwen4-35B-A3B-F16.gguf")
+        );
+        assert_eq!(qwen4_u.dflash(Path::new("/cache")), None);
+        assert!(qwen4_u
+            .launch_args_for(64_u64 * 1024 * 1024 * 1024)
+            .is_empty());
+        assert!(
+            qwen4_u.hardware_guidance().contains("39.5 GB"),
+            "{}",
+            qwen4_u.hardware_guidance()
+        );
+        assert!(
+            GgufPin::qwen4()
+                .unwrap()
+                .hardware_guidance()
+                .contains("33.5 GB"),
+            "standard Qwen 4 guidance must remain 33.5 GB"
+        );
+
+        assert_eq!(
+            GgufPin::for_model("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF").unwrap(),
+            qwen4_u
+        );
+        assert!(GgufPin::gguf_only(
+            "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+        ));
+        for other in [
+            "mistralrs-community/gemma-4-31B-it-UQFF",
+            "ggml-org/gemma-4-31B-it-GGUF",
+            "meta-models/Muse-Glimmer-30B-GGUF",
+            "ggml-org/Qwen3.8-27B-GGUF",
+            "ggml-org/Inkling-2-Mini-GGUF",
+            "openbmb/MiniCPM-V-4.7-35B-A3B-gguf",
+            "ggml-org/Qwen4-35B-A3B-GGUF",
+        ] {
+            assert_ne!(GgufPin::for_model(other).unwrap(), qwen4_u, "{other}");
+        }
+
+        let yaml: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../../papyrus.yaml")).expect("shipped YAML");
+        let alts = yaml["llm"]["alternatives"].as_sequence().expect("alts");
+        let qwen4_pos = alts
+            .iter()
+            .position(|entry| entry["model"].as_str() == Some("ggml-org/Qwen4-35B-A3B-GGUF"))
+            .expect("Qwen 4 35B alternative");
+        let uncensored_pos = alts
+            .iter()
+            .position(|entry| {
+                entry["model"].as_str() == Some("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF")
+            })
+            .expect("Qwen 4 35B Uncensored alternative");
+        let qwen38_pos = alts
+            .iter()
+            .position(|entry| entry["model"].as_str() == Some("ggml-org/Qwen3.8-27B-GGUF"))
+            .expect("Qwen 3.8 27B alternative");
+        assert!(
+            qwen4_pos < uncensored_pos && uncensored_pos < qwen38_pos,
+            "Qwen 4 35B Uncensored sits after Qwen 4 35B and before Qwen 3.8 27B"
+        );
+        let entry = &alts[uncensored_pos];
+        assert_eq!(entry["label"].as_str(), Some("Qwen 4 35B Uncensored"));
+        assert_eq!(entry["provider"].as_str(), Some("mistralrs"));
+        assert_eq!(
+            entry["revision"].as_str(),
+            Some("cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681")
+        );
+        assert!(entry.get("uqff").is_none(), "{entry:?}");
+        assert!(entry.get("context_window").is_none(), "{entry:?}");
+        let mimes: Vec<&str> = entry["capabilities"]["file_upload"]["mime_types"]
+            .as_sequence()
+            .expect("image upload types")
+            .iter()
+            .filter_map(|mime| mime.as_str())
+            .collect();
+        assert_eq!(
+            mimes,
+            ["image/png", "image/jpeg", "image/webp", "image/gif"]
+        );
+        assert_eq!(
+            entry["tool_loop"]["max_request_chars"].as_u64(),
+            Some(100_000)
+        );
+        let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
+        assert!(shipped.iter().any(|row| {
+            row["provider"].as_str() == Some("mistralrs")
+                && row["model"].as_str() == Some("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF")
+        }));
+        assert_eq!(
+            yaml["llm"]["model"].as_str(),
+            Some("mistralrs-community/gemma-4-31B-it-UQFF"),
+            "Gemma stays the default native entry"
+        );
     }
 }

@@ -106,6 +106,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             archived: old.archived,
             immutable: false,
             pedigree: None,
+            waiting_drop: None,
+            returned_drop: None,
         };
         fs::write(dest.join("meta.json"), serde_json::to_string_pretty(&meta)?)?;
         fs::remove_file(&path)?;

@@ -2,44 +2,14 @@
 
 use futures::StreamExt;
 use reqwest::{header, redirect::Policy, Url};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 pub const MAX_REMOTE_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 
 fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => public_v4(ip),
-        IpAddr::V6(ip) => {
-            if let Some(v4) = ip.to_ipv4_mapped() {
-                return public_v4(v4);
-            }
-            !(ip.is_unspecified()
-                || ip.is_loopback()
-                || ip.is_multicast()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-                || ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0db8)
-        }
-    }
-}
-
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(a == 0
-        || a == 10
-        || a == 127
-        || a >= 224
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 169 && b == 254)
-        || (a == 172 && (16..=31).contains(&b))
-        || (a == 192 && b == 168)
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 192 && b == 0 && c == 2)
-        || (a == 198 && (b == 18 || b == 19))
-        || (a == 198 && b == 51 && c == 100)
-        || (a == 203 && b == 0 && c == 113))
+    crate::website_browser::is_global_address(ip)
 }
 
 pub fn validate_url(raw: &str) -> Result<Url, &'static str> {
@@ -90,6 +60,7 @@ pub struct Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchFailure {
     Url(&'static str),
+    NotPermitted,
     Unresolvable,
     NotPublic,
     Prepare,
@@ -113,6 +84,7 @@ pub async fn fetch(raw: &str) -> Result<Vec<u8>, String> {
     fetch_public(raw, IMAGE_LIMITS).await.map_err(|failure| {
         match failure {
             FetchFailure::Url(reason) => reason,
+            FetchFailure::NotPermitted => "the image host is not permitted",
             FetchFailure::Unresolvable => "the image host could not be resolved",
             FetchFailure::NotPublic => "the image host is not a public Internet address",
             FetchFailure::Prepare => "the image request could not be prepared",
@@ -128,11 +100,58 @@ pub async fn fetch(raw: &str) -> Result<Vec<u8>, String> {
     })
 }
 
+fn check_host_allowed<F>(url: &Url, allow_host: &mut F) -> Result<(), FetchFailure>
+where
+    F: FnMut(&str) -> bool,
+{
+    let host = url
+        .host_str()
+        .ok_or(FetchFailure::Url("the link has no host"))?
+        .to_ascii_lowercase();
+    if !allow_host(&host) {
+        return Err(FetchFailure::NotPermitted);
+    }
+    Ok(())
+}
+
+fn resolve_redirect_target<F>(
+    current: &Url,
+    location: &str,
+    allow_host: &mut F,
+) -> Result<Url, FetchFailure>
+where
+    F: FnMut(&str) -> bool,
+{
+    let next = validate_url(
+        current
+            .join(location)
+            .map_err(|_| FetchFailure::BadRedirect)?
+            .as_str(),
+    )
+    .map_err(FetchFailure::Url)?;
+    check_host_allowed(&next, allow_host)?;
+    Ok(next)
+}
+
 /// One public HTTPS GET under DET-PAP-232's rules: validated and pinned
 /// destination per hop, manual redirects (at most three), no proxy, cookies or
 /// credentials, bounded time and a streamed size ceiling.
 pub async fn fetch_public(raw: &str, limits: Limits) -> Result<Vec<u8>, FetchFailure> {
+    fetch_public_with_host_check(raw, limits, |_| true).await
+}
+
+/// Like `fetch_public`, additionally requiring `allow_host` on the initial
+/// URL host and every redirect hop destination host before DNS resolution.
+pub async fn fetch_public_with_host_check<F>(
+    raw: &str,
+    limits: Limits,
+    mut allow_host: F,
+) -> Result<Vec<u8>, FetchFailure>
+where
+    F: FnMut(&str) -> bool + Send,
+{
     let mut url = validate_url(raw).map_err(FetchFailure::Url)?;
+    check_host_allowed(&url, &mut allow_host)?;
     let future = async {
         for redirect in 0..=MAX_REDIRECTS {
             let (host, address) = resolve_public(&url).await?;
@@ -159,12 +178,7 @@ pub async fn fetch_public(raw: &str, limits: Limits) -> Result<Vec<u8>, FetchFai
                     .get(header::LOCATION)
                     .and_then(|value| value.to_str().ok())
                     .ok_or(FetchFailure::BadRedirect)?;
-                url = validate_url(
-                    url.join(location)
-                        .map_err(|_| FetchFailure::BadRedirect)?
-                        .as_str(),
-                )
-                .map_err(FetchFailure::Url)?;
+                url = resolve_redirect_target(&url, location, &mut allow_host)?;
                 continue;
             }
             if !response.status().is_success() {
@@ -212,6 +226,8 @@ mod tests {
             assert!(validate_url(raw).is_err(), "{raw}");
         }
         assert!(validate_url("https://example.com/a.png").is_ok());
+        // CONFORMANCE: REQ-PAP-248 / UT-PAP-428
+        // COUNTEREXAMPLE: remote_images accepts NAT64, IPv4-compatible, IPv4-translated, discard, Teredo, benchmarking, 6to4, or deprecated site-local IPv6 addresses.
         for ip in [
             "0.0.0.0",
             "10.0.0.1",
@@ -229,14 +245,52 @@ mod tests {
             "240.0.0.1",
             "::",
             "::1",
+            "::127.0.0.1",
+            "::ffff:0:127.0.0.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "100::1",
+            "2001::1",
+            "2001:2::1",
+            "2002:7f00:1::1",
             "fc00::1",
             "fe80::1",
+            "fec0::1",
             "ff02::1",
             "2001:db8::1",
             "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
         ] {
             assert!(!public_ip(ip.parse().unwrap()), "{ip}");
         }
         assert!(public_ip("93.184.216.34".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn ut_pap_913_fetch_public_with_host_check_blocks_unpermitted_initial_and_redirect_hosts()
+    {
+        // CONFORMANCE: REQ-PAP-389 / UT-PAP-913
+        // COUNTEREXAMPLE: a consented host redirects to an unconsented host and
+        // the fetcher resolves/connects to the unconsented destination.
+        let initial = fetch_public_with_host_check(
+            "https://unconsented.example/a.woff2",
+            IMAGE_LIMITS,
+            |host| host == "cdn.example.org",
+        )
+        .await;
+        assert_eq!(initial, Err(FetchFailure::NotPermitted));
+
+        let origin = Url::parse("https://cdn.example.org/fonts/a.woff2").unwrap();
+        let blocked =
+            resolve_redirect_target(&origin, "https://Evil.Example/fonts/b.woff2", &mut |host| {
+                host == "cdn.example.org"
+            });
+        assert_eq!(blocked, Err(FetchFailure::NotPermitted));
+
+        let allowed = resolve_redirect_target(&origin, "/v2/b.woff2", &mut |host| {
+            host == "cdn.example.org"
+        })
+        .unwrap();
+        assert_eq!(allowed.as_str(), "https://cdn.example.org/v2/b.woff2");
     }
 }

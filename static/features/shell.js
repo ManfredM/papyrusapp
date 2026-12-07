@@ -935,7 +935,7 @@
     const generation = conversationGeneration;
     const presentation = typeof documentPresentation === 'undefined' ? null : documentPresentation;
     return {kind,id,identity,generation,apiBase:id ? (workspace ? '/design-workspaces/' : library ? '/library/workspaces/' : '/documents/')+id : null,
-      editable:workspace || library ? true : Boolean(current && !current.immutable),
+      editable:workspace || library ? true : Boolean(current && !current.immutable && !current.waiting_drop),
       ownsView:()=>{
         const active = typeof designWorkspaceOpen === 'function' && designWorkspaceOpen() ? designWorkspaceView : null;
         const activeLibrary = typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible ? libraryConversationView : null;
@@ -1026,8 +1026,12 @@
     const entries = workspaceState.entries.map(entry => ({ ...entry,
       activity: documentTurn(entry.documentId) ? 'busy' : entry.activity,
       version: workspaceVersions.get(entry.documentId),
-      readOnly: Boolean(workspaceMetadata.get(entry.documentId)?.immutable),
-      renameTooltip: workspaceMetadata.get(entry.documentId)?.immutable ? t('docactions.immutableNameLocked') : undefined,
+      readOnly: Boolean(workspaceMetadata.get(entry.documentId)?.immutable || workspaceMetadata.get(entry.documentId)?.waiting_drop),
+      renameTooltip: workspaceMetadata.get(entry.documentId)?.waiting_drop
+        ? t('drop.waitingNameLocked')
+        : workspaceMetadata.get(entry.documentId)?.immutable
+          ? t('docactions.immutableNameLocked')
+          : undefined,
     }));
     // DET-PAP-282 (issue #1185): the header shows the current identity only.
     const projection = { document, entries, activeDocumentId: workspaceState.activeDocumentId,

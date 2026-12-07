@@ -343,22 +343,8 @@ impl std::error::Error for ShareError {}
 pub async fn open_in_mail(path: &Path, subject: &str) -> Result<Opened, ShareError> {
     let path_str = path.to_string_lossy().to_string();
     if cfg!(target_os = "macos") {
-        // AppleScript: a visible Mail compose window with the file attached.
-        let subj = applescript_escape(subject);
-        let p = applescript_escape(&path_str);
-        let script = format!(
-            "tell application \"Mail\"\n\
-             set m to make new outgoing message with properties {{subject:\"{subj}\", visible:true}}\n\
-             tell m to make new attachment with properties {{file name:(POSIX file \"{p}\")}}\n\
-             activate\n\
-             end tell"
-        );
-        run_mail(
-            tokio::process::Command::new("osascript")
-                .arg("-e")
-                .arg(script),
-        )
-        .await?;
+        let (bin, args) = macos_mail_attachment_argv(subject, &path_str);
+        run_mail(tokio::process::Command::new(bin).args(args)).await?;
         Ok(Opened::Mail("mail"))
     } else if cfg!(target_os = "linux") {
         run_mail(
@@ -377,6 +363,66 @@ pub async fn open_in_mail(path: &Path, subject: &str) -> Result<Opened, ShareErr
     }
 }
 
+pub const TEST_MAIL_SINK_ENV: &str = "PAPYRUS_TEST_MAIL_SINK";
+
+fn append_test_mail_sink(subject: &str, body: &str) -> Result<Option<Opened>, ShareError> {
+    if !crate::secrets::test_overrides_permitted() {
+        return Ok(None);
+    }
+    let Ok(sink) = std::env::var(TEST_MAIL_SINK_ENV) else {
+        return Ok(None);
+    };
+    let trimmed = sink.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let path = Path::new(trimmed);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| ShareError::Launch(e.to_string()))?;
+        }
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| ShareError::Launch(e.to_string()))?;
+    let line = serde_json::json!({
+        "subject": subject,
+        "body": body,
+    })
+    .to_string();
+    writeln!(file, "{line}").map_err(|e| ShareError::Launch(e.to_string()))?;
+    Ok(Some(Opened::Mail("test-sink")))
+}
+
+pub async fn open_email_draft(subject: &str, body: &str) -> Result<Opened, ShareError> {
+    if let Some(opened) = append_test_mail_sink(subject, body)? {
+        return Ok(opened);
+    }
+    if cfg!(target_os = "macos") {
+        let (bin, args) = macos_mail_draft_argv(subject, body);
+        run_mail(tokio::process::Command::new(bin).args(args)).await?;
+        Ok(Opened::Mail("mail"))
+    } else if cfg!(target_os = "linux") {
+        run_mail(
+            tokio::process::Command::new("xdg-email")
+                .arg("--subject")
+                .arg(subject)
+                .arg("--body")
+                .arg(body),
+        )
+        .await?;
+        Ok(Opened::Mail("mail"))
+    } else {
+        Err(ShareError::Unsupported(
+            "opening a draft email is not automated on this platform — copy the message manually"
+                .into(),
+        ))
+    }
+}
+
 async fn run_mail(cmd: &mut tokio::process::Command) -> Result<(), ShareError> {
     let status = cmd
         .status()
@@ -391,8 +437,46 @@ async fn run_mail(cmd: &mut tokio::process::Command) -> Result<(), ShareError> {
     }
 }
 
-fn applescript_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+pub(crate) fn macos_mail_attachment_argv(
+    subject: &str,
+    attachment_path: &str,
+) -> (&'static str, Vec<String>) {
+    const SCRIPT: &str = "on run argv\n\
+        tell application \"Mail\"\n\
+        set m to make new outgoing message with properties {subject:(item 1 of argv), visible:true}\n\
+        tell m to make new attachment with properties {file name:(POSIX file (item 2 of argv))}\n\
+        activate\n\
+        end tell\n\
+        end run";
+    (
+        "/usr/bin/osascript",
+        vec![
+            "-e".into(),
+            SCRIPT.into(),
+            "--".into(),
+            subject.into(),
+            attachment_path.into(),
+        ],
+    )
+}
+
+pub(crate) fn macos_mail_draft_argv(subject: &str, body: &str) -> (&'static str, Vec<String>) {
+    const SCRIPT: &str = "on run argv\n\
+        tell application \"Mail\"\n\
+        set m to make new outgoing message with properties {subject:(item 1 of argv), content:(item 2 of argv), visible:true}\n\
+        activate\n\
+        end tell\n\
+        end run";
+    (
+        "/usr/bin/osascript",
+        vec![
+            "-e".into(),
+            SCRIPT.into(),
+            "--".into(),
+            subject.into(),
+            body.into(),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -603,9 +687,6 @@ mod tests {
             "banner prepended when no marker"
         );
         assert!(out3.contains("<p>loose</p>"), "content kept");
-
-        // AppleScript escaping guards quotes/backslashes.
-        assert_eq!(applescript_escape("a\"b\\c"), "a\\\"b\\\\c");
     }
 
     #[test]
@@ -793,5 +874,35 @@ var state=papyrus.state.get();document.querySelector('#long').onclick=function()
             !out.contains(crate::ledger::proof::PROOF_OPEN),
             "unsigned copy has no proof block"
         );
+    }
+
+    // CONFORMANCE: REQ-PAP-045 / UT-PAP-036
+    // COUNTEREXAMPLE: mail invocation resolves osascript from PATH or
+    // interpolates attacker quotes/newlines into AppleScript source.
+    #[test]
+    fn ut_pap_036_macos_mail_uses_static_osascript_argv() {
+        let hostile_subject = "Hello\"\ndo shell script \"id";
+        let hostile_path = "/tmp/evil\"\n/file.html";
+        let hostile_body = "Body\"\nend tell";
+
+        let (bin, args) = macos_mail_attachment_argv(hostile_subject, hostile_path);
+        assert_eq!(bin, "/usr/bin/osascript");
+        assert_eq!(args.len(), 5);
+        assert_eq!(args[0], "-e");
+        assert!(args[1].contains("on run argv"), "{}", args[1]);
+        assert!(!args[1].contains("do shell script"), "{}", args[1]);
+        assert_eq!(args[2], "--");
+        assert_eq!(args[3], hostile_subject);
+        assert_eq!(args[4], hostile_path);
+
+        let (dbin, dargs) = macos_mail_draft_argv(hostile_subject, hostile_body);
+        assert_eq!(dbin, "/usr/bin/osascript");
+        assert_eq!(dargs.len(), 5);
+        assert_eq!(dargs[0], "-e");
+        assert!(dargs[1].contains("on run argv"), "{}", dargs[1]);
+        assert!(!dargs[1].contains("do shell script"), "{}", dargs[1]);
+        assert_eq!(dargs[2], "--");
+        assert_eq!(dargs[3], hostile_subject);
+        assert_eq!(dargs[4], hostile_body);
     }
 }

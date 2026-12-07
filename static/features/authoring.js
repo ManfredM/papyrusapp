@@ -2106,6 +2106,9 @@
           ...(typeof nativeDocumentScreenshotHost === 'function' && nativeDocumentScreenshotHost()
             ? { native_document_screenshot: nativeDocumentScreenshotHost() }
             : {}),
+          ...(!contentOwner && typeof canvasEl !== 'undefined' && canvasEl && canvasEl.contentWindow
+            ? { live_canvas: true }
+            : {}),
           // REQ-PAP-402: Try again replaces the failed attempt it names.
           ...(turnSession.replacesFailure ? { replaces_failure: turnSession.replacesFailure } : {}),
           // REQ-PAP-423: Continue on a paused or stopped plan.

@@ -578,18 +578,20 @@ impl ModelRegistry {
                     Some("Provider catalogue declaration; choose a discovered model.".into()),
                 )
             } else if resolved.api_key.is_some() {
-                (Some(crate::llm::client_from_config(&resolved)?), None)
+                // REQ-PAP-354: a retained/ineligible row (such as a concrete
+                // Gemini < 4 declaration) stays visibly unavailable instead of
+                // blocking credential saves for the provider.
+                match crate::llm::client_from_config(&resolved) {
+                    Ok(client) => (Some(client), None),
+                    Err(error) => (None, Some(error)),
+                }
             } else {
-                (
-                    None,
-                    Some(format!(
-                        "API key missing: {}",
-                        resolved
-                            .api_key_env
-                            .as_deref()
-                            .ok_or_else(|| "cloud key name is unavailable".to_string())?
-                    )),
-                )
+                let key_name = resolved
+                    .api_key_env
+                    .as_deref()
+                    .or(account)
+                    .ok_or_else(|| "cloud key name is unavailable".to_string())?;
+                (None, Some(format!("API key missing: {key_name}")))
             };
             replacements.push((index, client, unavailable_reason));
         }

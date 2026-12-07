@@ -9,10 +9,12 @@
 
   const LOCK_NAME = 'papyrus-web-core-owner';
   const CHANNEL_NAME = 'papyrus-web-core-rpc';
+  const ALLOWED_REMOTE_OPS = new Set(['http', 'health']);
 
   function create({
     workerUrl = './core-worker.js',
     wasmUrl = './dist/papyrus_web_wasm.wasm',
+    wasmIntegrity = '',
     lockName = LOCK_NAME,
     channelName = CHANNEL_NAME,
     mode = 'persistent',
@@ -53,13 +55,27 @@
           else reject(Object.assign(new Error(ev.data.error?.message || 'Worker error'), ev.data.error));
         };
         leaderWorker.addEventListener('message', onMessage);
-        leaderWorker.postMessage({ id, op, wasmUrl, mode, ...extra });
+        leaderWorker.postMessage({ id, op, wasmUrl, wasmIntegrity, mode, ...extra });
       });
     }
 
     channel?.addEventListener('message', async (event) => {
       const msg = event.data || {};
       if (msg.type === 'rpc_request' && role === 'leader' && !closed) {
+        if (typeof msg.rpcId !== 'string' || !msg.rpcId) return;
+        if (typeof msg.op !== 'string' || !ALLOWED_REMOTE_OPS.has(msg.op)) {
+          channel.postMessage({
+            type: 'rpc_reply',
+            rpcId: msg.rpcId,
+            from: tabId,
+            ok: false,
+            error: {
+              code: 'forbidden_rpc_op',
+              message: `Remote RPC op '${String(msg.op)}' is not permitted.`,
+            },
+          });
+          return;
+        }
         try {
           const data = await sendWorkerRpc(msg.op, { request: msg.request });
           channel.postMessage({

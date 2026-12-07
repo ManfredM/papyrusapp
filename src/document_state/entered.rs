@@ -152,13 +152,9 @@ pub(crate) fn save_file(dir: &Path, doc_key: &str, record: &EntryTimes) -> io::R
     fs::create_dir_all(dir)?;
     let _ = crate::private_fs::owner_only_directory(dir);
     let path = file_path(dir, doc_key);
-    let tmp = path.with_extension("tmp");
     let bytes = serde_json::to_vec(record)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    fs::write(&tmp, bytes)?;
-    crate::private_fs::owner_only_file(&tmp)?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
+    crate::private_fs::write_owner_only_atomic(&path, &bytes)
 }
 
 pub(crate) fn remove_file(dir: &Path, doc_key: &str) -> io::Result<()> {

@@ -96,6 +96,7 @@ env \
     -Xlinker -rpath \
     -Xlinker @executable_path/../Frameworks \
     packaging/macos/PapyrusApp.swift \
+    packaging/macos/PapyrusServerEnvironment.swift \
     packaging/macos/PapyrusEditorWindow.swift \
     packaging/macos/PapyrusDocumentScreenshot.swift \
   packaging/macos/PapyrusFolderChooser.swift \

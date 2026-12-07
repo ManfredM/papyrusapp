@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "repo": "ggml-org/medgemma-2-26B-A4B-it-GGUF",
+  "revision": "45b0d6b03715c0b5616e54c66ea91f3aa46830ee",
+  "files": [
+    { "name": "medgemma-2-26B-A4B-it-Q4_K_M.gguf", "bytes": 17545884832, "sha256": "ea0cc30939ea64910a74dcf191fcde9fb4ce84c352d907a05e9f1b95ec7cd17d" },
+    { "name": "mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf", "bytes": 806408256, "sha256": "251a354550621f4f24eda36fdc5dea35f9fd475f8bfde35433228d6d5fc3e592" }
+  ],
+  "total_bytes": 18352293088,
+  "separate_slots": { "min_bytes": 68719476736, "parallel": 2 },
+  "cache_type": "q8_0"
+}

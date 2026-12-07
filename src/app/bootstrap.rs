@@ -606,7 +606,10 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         open_browser_url(&launch_url)?;
     }
 
-    println!("Papyrus running: {launch_url}");
+    println!(
+        "{}",
+        startup_log_line(bound_port, state.token.as_str(), launched_as_app)
+    );
     println!("Documents: {}", documents_dir.display());
     println!(
         "Native engine: {}",
@@ -640,7 +643,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             eprintln!("[papyrus] Grok cleanup remains pending; ownership and credentials retained");
         }
     });
-    axum::serve(listener, api::router(state))
+    axum::serve(listener, api::router_with_port(state, Some(bound_port)))
         .with_graceful_shutdown(shutdown)
         .await
         .context("server terminated unexpectedly")?;
@@ -1034,6 +1037,14 @@ pub(crate) fn support_directory_name() -> String {
     resolved_support_directory_name(std::env::var("PAPYRUS_SUPPORT_DIRECTORY").ok().as_deref())
 }
 
+pub(crate) fn startup_log_line(bound_port: u16, token: &str, launched_as_app: bool) -> String {
+    if launched_as_app {
+        format!("Papyrus running: http://127.0.0.1:{bound_port}/")
+    } else {
+        format!("Papyrus running: http://127.0.0.1:{bound_port}/#token={token}")
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn resolved_support_directory_name(declared: Option<&str>) -> String {
     match declared {
@@ -1060,10 +1071,22 @@ pub(crate) fn report_app_startup_error(error: &anyhow::Error) {
             .join("Application Support")
             .join(support_directory_name());
         let _ = std::fs::create_dir_all(&support);
-        let _ = std::fs::write(
-            support.join("Papyrus.log"),
-            format!("Papyrus could not start:\n{message}\n"),
-        );
+        let log_path = support.join("Papyrus.log");
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut options = std::fs::OpenOptions::new();
+            options
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW);
+            if let Ok(mut file) = options.open(&log_path) {
+                let _ = papyrus::private_fs::owner_only_file(&log_path);
+                let _ = file.write_all(format!("Papyrus could not start:\n{message}\n").as_bytes());
+            }
+        }
     }
 
     let arguments: Vec<String> = std::env::args().collect();
@@ -1071,13 +1094,12 @@ pub(crate) fn report_app_startup_error(error: &anyhow::Error) {
         return;
     }
 
-    let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
-    let script = format!(
-        "display alert \"Papyrus could not start\" message \"{escaped}\" as critical buttons {{\"OK\"}} default button \"OK\""
-    );
+    let script = "on run argv\ndisplay alert \"Papyrus could not start\" message (item 1 of argv) as critical buttons {\"OK\"} default button \"OK\"\nend run";
     let _ = std::process::Command::new("/usr/bin/osascript")
         .arg("-e")
         .arg(script)
+        .arg("--")
+        .arg(&message)
         .status();
 }
 
@@ -1105,13 +1127,9 @@ pub(crate) fn write_startup_error(
     pid: u32,
     message: &str,
 ) -> std::io::Result<()> {
-    std::fs::create_dir_all(logs)?;
     let reason: String = message.chars().take(240).collect();
     let bytes = serde_json::to_vec(&serde_json::json!({"pid": pid, "reason": reason}))?;
-    let temporary = logs.join("startup-error.json.tmp");
-    std::fs::write(&temporary, bytes)?;
-    papyrus::private_fs::owner_only_file(&temporary)?;
-    std::fs::rename(&temporary, logs.join("startup-error.json"))
+    papyrus::private_fs::write_owner_only_atomic(&logs.join("startup-error.json"), &bytes)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]

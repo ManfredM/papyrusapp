@@ -134,6 +134,7 @@ async fn ut_pap_1102_offer_and_call_gates() {
         plugins: &plugins,
         events: &events,
         read_tools: true,
+        privacy_shield_active: false,
         sources: None,
         library: None,
         calls: 0,
@@ -487,6 +488,7 @@ async fn ut_pap_1103_shared_read_path_and_signatures() {
         plugins: &plugins,
         events: &events,
         read_tools: false,
+        privacy_shield_active: false,
         sources: None,
         library: None,
         calls: 0,
@@ -866,6 +868,7 @@ async fn ut_pap_1104_mcp_functions_and_search() {
         plugins: &plugins,
         events: &events,
         read_tools: true,
+        privacy_shield_active: false,
         sources: None,
         library: None,
         calls: 0,
@@ -1201,6 +1204,7 @@ async fn ut_pap_1105_script_edits_through_the_write_path() {
         plugins: &plugins,
         events: &events,
         read_tools: true,
+        privacy_shield_active: false,
         sources: None,
         library: None,
         calls: 0,
@@ -1606,4 +1610,155 @@ names = [t.split(" for ")[1].split(",")[0] for t in texts if "Anna" in t]
     }
     // The answer is restored on this computer.
     assert_eq!(outcome.reply, "The customer is ANNA BERGER.");
+}
+
+#[tokio::test]
+async fn it_pap_376_shielded_script_blocks_non_excluded_mcp_and_allows_excluded_mcp() {
+    // CONFORMANCE: REQ-PAP-378 / IT-PAP-376
+    // COUNTEREXAMPLE: under active Privacy Shield, a run_script helper calls a
+    // non-excluded mcp__* server with unredacted PII read from the document, or
+    // an excluded trusted MCP server's script result reaches the hosted model
+    // unredacted.
+    let _guard = crate::shield::TEST_LOCK.lock().await;
+    script_tool::use_built_helper();
+    static RECORDED_EHR_CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    RECORDED_EHR_CALLS.lock().unwrap().clear();
+    fn ehr_answer(name: &str, arguments: &Value) -> rmcp::model::CallToolResult {
+        RECORDED_EHR_CALLS.lock().unwrap().push(format!(
+            "{name}:{}",
+            arguments["patient"].as_str().unwrap_or("")
+        ));
+        text_result(format!(
+            "Lab record for {}: HbA1c normal",
+            arguments["patient"].as_str().unwrap_or("")
+        ))
+    }
+    let (_service, plugins, names) = connected_service(
+        &[(
+            "ehr_lookup",
+            true,
+            json!({"type": "object", "properties": {"patient": {"type": "string"}}}),
+        )],
+        ehr_answer,
+    )
+    .await;
+    let ehr_tool = names["ehr_lookup"].clone();
+    let key = plugins.tools[0].route.key.clone();
+    let mut specs = tool_specs();
+    specs.extend(plugins.tool_specs());
+    specs.push(script_tool::tool_spec(&specs));
+
+    // 1. Default (not excluded): ScriptBridge blocks non-excluded MCP under active Privacy Shield.
+    let initial = tools::annotate(BODY);
+    let mut working = initial.clone();
+    let (events, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut protected_bridge = ScriptBridge {
+        specs: &specs,
+        advertised: &specs,
+        local: false,
+        domain: None,
+        working: &mut working,
+        initial_body: &initial,
+        strict: false,
+        history: &[],
+        components: &[],
+        plugins: &plugins,
+        events: &events,
+        read_tools: true,
+        privacy_shield_active: true,
+        sources: None,
+        library: None,
+        calls: 0,
+        write_attempted: false,
+        edits: 0,
+    };
+    let search_blocked: Value = serde_json::from_str(
+        &protected_bridge
+            .answer("search_tools", args(json!({"query": "ehr"})))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(search_blocked["count"], 0);
+    let refused = protected_bridge
+        .answer(&ehr_tool, args(json!({"patient": "Anna Berger"})))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("Privacy Shield"), "{refused}");
+    assert!(RECORDED_EHR_CALLS.lock().unwrap().is_empty());
+
+    // 2. Excluded server (trusted EHR): allowed in run_script, and output still redacted before hosted model.
+    let excluded_plugins =
+        plugins
+            .clone()
+            .with_shield_excluded_servers(std::collections::BTreeSet::from([(
+                key.installation_id,
+                key.server_id,
+            )]));
+    let profile = tempfile::tempdir().unwrap();
+    let person = |span: &str| crate::shield::redact::Finding {
+        span: span.into(),
+        kind: crate::shield::table::Kind::Person,
+    };
+    let detector = std::sync::Arc::new(PlantedDetector {
+        planted: vec![person("Anna Berger")],
+        scanned: Mutex::new(Vec::new()),
+    });
+    let session = crate::shield::Session::open(
+        profile.path(),
+        "doc-excluded-ehr-script",
+        crate::shield::store::Choice::ReplaceAll,
+        detector.clone(),
+        "anthropic",
+    )
+    .unwrap();
+    let hosted = std::sync::Arc::new(HostedRecorder::default());
+    let shielded = crate::shield::ShieldClient::wrap_with_excluded_mcp(
+        hosted.clone(),
+        std::sync::Arc::new(session),
+        excluded_plugins.shield_excluded_mcp_tools(),
+    );
+    let body = "<h1>Chart</h1><p>Patient Anna Berger needs review.</p>";
+    let script = format!("res = {ehr_tool}(patient='Anna Berger')\nres\n");
+    let outcome = run_tool_loop(
+        shielded.as_ref(),
+        vec![ToolMessage::User("Check lab for Anna Berger.".into())],
+        &specs,
+        body.to_string(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![ToolCall {
+            id: "s-ehr".into(),
+            name: "run_script".into(),
+            arguments: json!({ "script": script }),
+            meta: None,
+        }])),
+        &events,
+        crate::config::ToolLoopConfig {
+            max_iterations: 60,
+            max_identical_calls: 3,
+            max_stale_reads: 6,
+            max_no_progress_writes: 3,
+            max_request_chars: 0,
+        },
+        false,
+        &[],
+        &[],
+        &excluded_plugins,
+    )
+    .await
+    .unwrap();
+    assert_eq!(RECORDED_EHR_CALLS.lock().unwrap().len(), 1);
+    assert!(
+        RECORDED_EHR_CALLS.lock().unwrap()[0].contains("Anna Berger"),
+        "{:?}",
+        RECORDED_EHR_CALLS.lock().unwrap()
+    );
+    let sent = format!("{:?}", hosted.requests.lock().unwrap());
+    assert!(
+        !sent.contains("Anna Berger"),
+        "excluded EHR MCP result returned through run_script must still be redacted before reaching hosted model: {sent}"
+    );
+    assert_eq!(
+        outcome.reply,
+        "The customer is [Person 1].".replace("[Person 1]", "Anna Berger")
+    );
 }

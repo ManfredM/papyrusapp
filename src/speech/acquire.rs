@@ -622,18 +622,31 @@ pub fn currently_servable(
 /// origin — the space gate, the fetch, verification, the ledger, removal —
 /// is the production code path either way, and an unreadable override is a
 /// fact, never a fallback to the real 8.9 GB download inside a test.
-pub fn pin_from_env_or_shipped() -> Result<SpeechPin, String> {
-    match std::env::var_os("PAPYRUS_SPEECH_TEST_PIN") {
-        Some(path) => crate::library_fs::read_to_string(&path)
+fn pin_from_env_or_shipped_with(
+    allow_test_overrides: bool,
+    override_path: Option<&std::ffi::OsStr>,
+) -> Result<SpeechPin, String> {
+    if !allow_test_overrides {
+        return SpeechPin::shipped();
+    }
+    match override_path {
+        Some(path) => crate::library_fs::read_to_string(path)
             .map_err(|error| {
                 format!(
                     "cannot read PAPYRUS_SPEECH_TEST_PIN at {}: {error}",
-                    std::path::Path::new(&path).display()
+                    std::path::Path::new(path).display()
                 )
             })
             .and_then(|raw| SpeechPin::parse(&raw)),
         None => SpeechPin::shipped(),
     }
+}
+
+pub fn pin_from_env_or_shipped() -> Result<SpeechPin, String> {
+    pin_from_env_or_shipped_with(
+        crate::secrets::test_overrides_permitted(),
+        std::env::var_os("PAPYRUS_SPEECH_TEST_PIN").as_deref(),
+    )
 }
 
 /// The real-seams pass over an explicit pin — the shipped one in
@@ -1065,5 +1078,21 @@ mod tests {
         let rows = ledger::read(data.path()).unwrap();
         assert_eq!(rows.len(), 1, "the removed revision's row is forgotten");
         assert_eq!(rows[0].revision, pin_b.revision);
+    }
+
+    #[test]
+    fn ut_pap_886_speech_test_pin_ignored_without_test_overrides_permission() {
+        // CONFORMANCE: REQ-PAP-064 / UT-PAP-192
+        // COUNTEREXAMPLE: an unguarded release binary reads PAPYRUS_SPEECH_TEST_PIN
+        // from ambient environment instead of using the shipped pin.
+        let tmp = tempfile::tempdir().unwrap();
+        let bad_pin = tmp.path().join("bad-pin.json");
+        std::fs::write(&bad_pin, "not-valid-pin-json").unwrap();
+        let got = pin_from_env_or_shipped_with(false, Some(bad_pin.as_os_str())).unwrap();
+        let shipped = SpeechPin::shipped().unwrap();
+        assert_eq!(got.repo, shipped.repo);
+        assert_eq!(got.revision, shipped.revision);
+        assert_eq!(got.total_bytes, shipped.total_bytes);
+        assert!(pin_from_env_or_shipped_with(true, Some(bad_pin.as_os_str())).is_err());
     }
 }

@@ -46,6 +46,77 @@ pub const KNOWN_CONVERSATION_ENTRY_KINDS: [&str; 14] = [
     "received_notice",
 ];
 
+pub fn is_public_relay_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_unspecified()
+                && !ip.is_multicast()
+                && !ip.is_broadcast()
+                && !ip.is_documentation()
+                && ip.octets()[0] != 0
+                && ip.octets()[0] < 224
+                && !(ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+                && !(ip.octets()[0] == 198 && (18..=19).contains(&ip.octets()[1]))
+                && !(ip.octets()[0] == 192 && ip.octets()[1] == 0 && ip.octets()[2] == 0)
+                && !(ip.octets()[0] == 192 && ip.octets()[1] == 88 && ip.octets()[2] == 99)
+        }
+        std::net::IpAddr::V6(ip) => ip
+            .to_ipv4_mapped()
+            .map(|v| is_public_relay_ip(std::net::IpAddr::V4(v)))
+            .unwrap_or(
+                (0x2000..0x4000).contains(&ip.segments()[0])
+                    && !(ip.segments()[0] == 0x2001
+                        && (ip.segments()[1] < 0x0200 || ip.segments()[1] == 0x0db8))
+                    && ip.segments()[0] != 0x2002
+                    && !(ip.segments()[0] == 0x3fff && ip.segments()[1] < 0x1000)
+                    && !ip.is_loopback()
+                    && !ip.is_unspecified()
+                    && !ip.is_multicast()
+                    && !ip.is_unique_local()
+                    && !ip.is_unicast_link_local(),
+            ),
+    }
+}
+
+pub fn validate_companion_relay(url: &str) -> Result<RelayUrl> {
+    if url.len() > 2048 {
+        return Err(Error("Invalid relay address"));
+    }
+    let parsed = url::Url::parse(url).map_err(|_| Error("Invalid relay address"))?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error("Invalid relay address"));
+    }
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or(Error("Invalid relay address"))?;
+    let bare = host.trim_matches(['[', ']']);
+    let lower = bare.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return Err(Error("Invalid relay address"));
+    }
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        if !is_public_relay_ip(ip) {
+            return Err(Error("Invalid relay address"));
+        }
+    }
+    RelayUrl::from_str(url).map_err(|_| Error("Invalid relay address"))
+}
+
+pub(crate) fn validate_companion_resolved_ips(ips: &[std::net::IpAddr]) -> Result<()> {
+    if ips.is_empty() || ips.iter().any(|ip| !is_public_relay_ip(*ip)) {
+        return Err(Error("Invalid relay address"));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
@@ -72,12 +143,7 @@ impl Host {
             addr = addr.with_ip_addr(*ip);
         }
         if let Some(relay) = &self.relay {
-            if !relay.starts_with("https://") || relay.len() > 2048 {
-                return Err(Error("Invalid relay address"));
-            }
-            addr = addr.with_relay_url(
-                RelayUrl::from_str(relay).map_err(|_| Error("Invalid relay address"))?,
-            );
+            addr = addr.with_relay_url(validate_companion_relay(relay)?);
         }
         Ok(addr)
     }
@@ -1148,6 +1214,29 @@ mod tests {
         let mut bad = host.clone();
         bad.relay = Some("http://relay.invalid".into());
         assert!(bad.address().is_err());
+        for forbidden_relay in [
+            "https://127.0.0.1:443",
+            "https://10.0.0.1:443",
+            "https://169.254.169.254/latest",
+            "https://100.64.0.1:443",
+            "https://[::1]:443",
+            "https://[fc00::1]:443",
+            "https://localhost:443",
+            "https://sub.localhost:443",
+            "https://relay.local:443",
+            "https://relay.internal:443",
+            "https://user:pass@relay.example",
+        ] {
+            let mut private_host = host.clone();
+            private_host.relay = Some(forbidden_relay.into());
+            assert!(
+                private_host.address().is_err(),
+                "companion Host::address must reject private/loopback/internal relay {forbidden_relay}"
+            );
+        }
+        let mut good_relay = host.clone();
+        good_relay.relay = Some("https://relay.example:443".into());
+        assert!(good_relay.address().is_ok());
         let populated = Document {
             identity: "identity".into(),
             source: Source::Publication,
@@ -1720,5 +1809,25 @@ mod tests {
             decode_conversation_send_body(b"Continue").unwrap(),
             "Continue"
         );
+    }
+
+    #[test]
+    fn ut_pap_500_companion_relay_resolved_ip_validation() {
+        use std::net::IpAddr;
+        assert!(validate_companion_resolved_ips(&[]).is_err());
+        assert!(validate_companion_resolved_ips(&[
+            "8.8.8.8".parse::<IpAddr>().unwrap(),
+            "127.0.0.1".parse::<IpAddr>().unwrap(),
+        ])
+        .is_err());
+        assert!(
+            validate_companion_resolved_ips(&["169.254.169.254".parse::<IpAddr>().unwrap(),])
+                .is_err()
+        );
+        assert!(validate_companion_resolved_ips(&[
+            "8.8.8.8".parse::<IpAddr>().unwrap(),
+            "1.1.1.1".parse::<IpAddr>().unwrap(),
+        ])
+        .is_ok());
     }
 }

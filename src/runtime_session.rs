@@ -83,20 +83,6 @@ fn valid_token(token: &str) -> bool {
 /// token authenticates. Liveness/authentication remains a separate probe.
 pub fn read(data_dir: &Path) -> Option<RuntimeSession> {
     let path = runtime_path(data_dir);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if crate::library_fs::metadata(&path)
-            .ok()?
-            .permissions()
-            .mode()
-            & 0o077
-            != 0
-        {
-            return None;
-        }
-    }
-    #[cfg(windows)]
     if !crate::private_fs::is_owner_only(&path).ok()? {
         return None;
     }
@@ -125,34 +111,45 @@ pub fn write(data_dir: &Path, port: u16, token: &str) -> std::io::Result<()> {
     }
     crate::library_fs::create_dir_all(data_dir)?;
     let target = runtime_path(data_dir);
-    let temporary = data_dir.join(format!("{RUNTIME_FILE}.tmp"));
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|error| std::io::Error::other(error.to_string()))?;
+    let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let temporary = data_dir.join(format!(".runtime-session.{hex}.tmp"));
     let bytes = serde_json::to_vec(&RuntimeRecord {
         port,
         token: token.to_string(),
         pid: std::process::id(),
     })?;
 
+    crate::library_fs::ensure_write(&temporary)?;
     let mut options = crate::library_fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(&temporary)?;
-    #[cfg(windows)]
-    crate::private_fs::owner_only_file(&temporary)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    crate::library_fs::set_permissions(&temporary, {
-        use std::os::unix::fs::PermissionsExt;
-        crate::library_fs::Permissions::from_mode(0o600)
-    })?;
+    let write_outcome = (|| -> std::io::Result<()> {
+        #[cfg(windows)]
+        crate::private_fs::owner_only_file(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = write_outcome {
+        let _ = crate::library_fs::remove_file(&temporary);
+        return Err(error);
+    }
     if target.exists() {
         crate::library_fs::remove_file(&target)?;
     }
-    crate::library_fs::rename(temporary, target)
+    if let Err(error) = crate::library_fs::rename(&temporary, &target) {
+        let _ = crate::library_fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -221,6 +218,30 @@ mod tests {
         }
         crate::library_fs::remove_file(runtime_path(temp.path())).unwrap();
         assert!(read(temp.path()).is_none());
+
+        // CONFORMANCE: REQ-PAP-004 / UT-PAP-048
+        // COUNTEREXAMPLE: runtime_session::read follows a symlinked .runtime-session.json
+        // pointing at an owner-only target, trusting an indirection outside the profile.
+        #[cfg(unix)]
+        {
+            let real_target = temp.path().join("elsewhere-runtime.json");
+            std::fs::write(
+                &real_target,
+                serde_json::to_vec(&serde_json::json!({
+                    "port": 7407,
+                    "token": "ab".repeat(32),
+                    "pid": std::process::id(),
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            crate::private_fs::owner_only_file(&real_target).unwrap();
+            std::os::unix::fs::symlink(&real_target, runtime_path(temp.path())).unwrap();
+            assert!(
+                read(temp.path()).is_none(),
+                "symlinked runtime session record must be rejected"
+            );
+        }
     }
 
     /// UT-PAP-048: a structurally valid record still needs a successful bearer

@@ -440,36 +440,22 @@ final class PapyrusApplication: NSObject, NSApplicationDelegate {
         // launch path, unlike the host's own environment across a Sparkle
         // relaunch. Never carries secrets — it is one bundle-declared folder
         // name.
-        var environment = ProcessInfo.processInfo.environment
-        environment["PAPYRUS_SUPPORT_DIRECTORY"] = supportDirectoryName
-        environment["PAPYRUS_STARTUP_ID"] = startupID
-        environment["PAPYRUS_CHOOSER_ENDPOINT"] = chooserEndpointURL?.path
-        environment["PAPYRUS_DEVICE_NAME"] = Host.current().localizedName ?? "This Mac"
+        var environment = PapyrusServerEnvironment.sanitized(
+            baseEnvironment: ProcessInfo.processInfo.environment,
+            supportDirectoryName: supportDirectoryName,
+            startupID: startupID,
+            chooserEndpointPath: chooserEndpointURL?.path,
+            deviceName: Host.current().localizedName ?? "This Mac",
+            developmentEnvironmentSecretsEnabled: developmentEnvironmentSecretsEnabled,
+            candidateAutomationEnabled: candidateAutomationEnabled
+        )
         if let protectedLibraryPackageURL {
             environment["PAPYRUS_PROTECTED_LIBRARY_PACKAGE"] = protectedLibraryPackageURL.path
             environment["PAPYRUS_STORAGE_COORDINATOR"] = bundleMacOSURL
                 .appendingPathComponent("PapyrusStorageCoordinator", isDirectory: false).path
         } else {
             environment.removeValue(forKey: "PAPYRUS_PROTECTED_LIBRARY_PACKAGE")
-        }
-        if developmentEnvironmentSecretsEnabled {
-            environment["PAPYRUS_DEVELOPMENT_ENV_SECRETS"] = "1"
-        } else if !candidateAutomationEnabled {
-            // REQ-PAP-064 / DET-PAP-038 (issue #1845): scrub ambient test/dev
-            // overrides before spawning PapyrusServer in production launches.
-            for forbidden in [
-                "PAPYRUS_DEVELOPMENT_ENV_SECRETS",
-                "PAPYRUS_STORE_URL",
-                "PAPYRUS_STORE_TEST_KEY",
-                "PAPYRUS_TEST_KEYCHAIN",
-                "PAPYRUS_SCRIPT_HELPER",
-                "PAPYRUS_LLAMA_SERVER",
-                "PAPYRUS_PRISM_SERVER",
-                "PAPYRUS_SHIELD_SERVER",
-                "PAPYRUS_SHIELD_TEST_PIN",
-            ] {
-                environment.removeValue(forKey: forbidden)
-            }
+            environment.removeValue(forKey: "PAPYRUS_STORAGE_COORDINATOR")
         }
         if developmentDiagnosticsEnabled {
             guard let supportDirectoryURL else {
@@ -480,13 +466,21 @@ final class PapyrusApplication: NSObject, NSApplicationDelegate {
                 withIntermediateDirectories: true
             )
             let logURL = supportDirectoryURL.appendingPathComponent("Papyrus.log", isDirectory: false)
-            if !FileManager.default.fileExists(atPath: logURL.path) {
-                guard FileManager.default.createFile(atPath: logURL.path, contents: nil) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
+            let fd = open(logURL.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, mode_t(0o600))
+            guard fd >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+            }
+            var logStat = stat()
+            guard fstat(fd, &logStat) == 0,
+                  (logStat.st_mode & S_IFMT) == S_IFREG,
+                  logStat.st_uid == getuid(),
+                  fchmod(fd, mode_t(0o600)) == 0
+            else {
+                close(fd)
+                throw CocoaError(.fileWriteNoPermission)
             }
             try serverLogHandle?.close()
-            let logHandle = try FileHandle(forWritingTo: logURL)
+            let logHandle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try logHandle.seekToEnd()
             let separator = "\n=== Papyrus Dev server launch \(Date().formatted(.iso8601)) ===\n"
             try logHandle.write(contentsOf: Data(separator.utf8))
@@ -625,6 +619,7 @@ final class PapyrusApplication: NSObject, NSApplicationDelegate {
         guard lstat(runtimeRecordURL.path, &metadata) == 0,
               metadata.st_mode & S_IFMT == S_IFREG,
               metadata.st_mode & 0o777 == 0o600,
+              metadata.st_uid == getuid(),
               let data = try? Data(contentsOf: runtimeRecordURL),
               let record = try? JSONDecoder().decode(RuntimeRecord.self, from: data),
               record.pid > 0,

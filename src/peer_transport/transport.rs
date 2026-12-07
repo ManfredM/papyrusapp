@@ -23,6 +23,15 @@ use super::protocol::{
     PROTOCOL, REFUSED_CODE, REFUSED_DETAIL, REFUSED_REASON,
 };
 
+/// Maximum concurrent inbound P2P connection tasks (issue #2013).
+const MAX_INBOUND_CONNECTIONS: usize = 64;
+/// Maximum time allowed for an inbound iroh handshake + ALPN negotiation (issue #2013).
+const INBOUND_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum time allowed to receive a connection-control request on `CONNECT_ALPN` (issue #2013).
+const CONNECT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum time allowed to resolve a peer relay hostname before dialing (issue #2013).
+const RELAY_DNS_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// REQ-PAP-011 / issue #1004: a loopback relay for the offline system suite.
 /// Set once by bootstrap only under `--test-provider-environment`; a normal
 /// launch never sets it and keeps the public n0 relay and discovery.
@@ -271,8 +280,13 @@ impl P2pNode {
         let accept_requests = self.accept_requests.clone();
         let notify = self.notify.clone();
         let local_identity = self.endpoint.id().to_string();
+        let inbound_slots = Arc::new(tokio::sync::Semaphore::new(MAX_INBOUND_CONNECTIONS));
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
+                let Ok(permit) = inbound_slots.clone().try_acquire_owned() else {
+                    drop(incoming);
+                    continue;
+                };
                 let store = store.clone();
                 let reviews = reviews.clone();
                 let consent = consent.clone();
@@ -280,17 +294,20 @@ impl P2pNode {
                 let notify = notify.clone();
                 let local_identity = local_identity.clone();
                 tokio::spawn(async move {
-                    let mut connecting = match incoming.accept() {
-                        Ok(value) => value,
-                        Err(_) => return,
+                    let _permit = permit;
+                    let accept_fut = async {
+                        let mut connecting = incoming.accept().ok()?;
+                        let alpn = connecting.alpn().await.ok()?;
+                        let connection = connecting.await.ok()?;
+                        Some((alpn, connection))
                     };
-                    let alpn = match connecting.alpn().await {
-                        Ok(value) => value,
-                        Err(_) => return,
-                    };
-                    let connection = match connecting.await {
-                        Ok(value) => value,
-                        Err(_) => return,
+                    let Some((alpn, connection)) =
+                        tokio::time::timeout(INBOUND_HANDSHAKE_TIMEOUT, accept_fut)
+                            .await
+                            .ok()
+                            .flatten()
+                    else {
+                        return;
                     };
                     let remote = connection.remote_id();
 
@@ -441,9 +458,11 @@ impl P2pNode {
                 "artifact exceeds the 64 MiB limit".into(),
             ));
         }
+        let addr = with_test_relay(addr);
+        validate_endpoint_relays(&addr).await?;
         let connection = self
             .endpoint
-            .connect(with_test_relay(addr), ALPN)
+            .connect(addr, ALPN)
             .await
             .map_err(|e| P2pError::Network(e.to_string()))?;
         let (mut send, mut recv) = connection
@@ -499,9 +518,11 @@ impl P2pNode {
                 "review envelope exceeds the 1 MiB limit".into(),
             ));
         }
+        let addr = with_test_relay(addr);
+        validate_endpoint_relays(&addr).await?;
         let connection = self
             .endpoint
-            .connect(with_test_relay(addr), REVIEW_ALPN)
+            .connect(addr, REVIEW_ALPN)
             .await
             .map_err(|error| P2pError::Network(error.to_string()))?;
         let (mut send, mut recv) = connection
@@ -731,9 +752,11 @@ impl P2pNode {
         if bytes.len() > MAX_CONNECT_BYTES {
             return Err(P2pError::Invalid("connection message is too large".into()));
         }
+        let addr = with_test_relay(addr);
+        validate_endpoint_relays(&addr).await?;
         let connection = self
             .endpoint
-            .connect(with_test_relay(addr), CONNECT_ALPN)
+            .connect(addr, CONNECT_ALPN)
             .await
             .map_err(|e| P2pError::Network(e.to_string()))?;
         let (mut send, mut recv) = connection
@@ -885,16 +908,24 @@ pub(crate) fn validate_peer_relay(url: &str) -> Result<RelayUrl, P2pError> {
     if parsed.scheme() != "https" {
         return Err(P2pError::Invalid("peer relay URL must use HTTPS".into()));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(P2pError::Invalid(
+            "peer relay URL must not contain credentials".into(),
+        ));
+    }
     let host = parsed
         .host_str()
         .filter(|h| !h.is_empty())
         .ok_or_else(|| P2pError::Invalid("peer relay URL has no host".into()))?;
     let bare_host = host.trim_matches(['[', ']']);
-    if bare_host.eq_ignore_ascii_case("localhost")
-        || bare_host.to_ascii_lowercase().ends_with(".localhost")
+    let lower_host = bare_host.to_ascii_lowercase();
+    if lower_host == "localhost"
+        || lower_host.ends_with(".localhost")
+        || lower_host.ends_with(".local")
+        || lower_host.ends_with(".internal")
     {
         return Err(P2pError::Invalid(
-            "peer relay URL must not target localhost".into(),
+            "peer relay URL must not target localhost or internal hostnames".into(),
         ));
     }
     if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
@@ -905,6 +936,54 @@ pub(crate) fn validate_peer_relay(url: &str) -> Result<RelayUrl, P2pError> {
         }
     }
     Ok(relay)
+}
+
+fn validate_resolved_relay_ips(ips: &[std::net::IpAddr]) -> Result<(), P2pError> {
+    if ips.is_empty() {
+        return Err(P2pError::Invalid(
+            "peer relay host did not resolve to any address".into(),
+        ));
+    }
+    if ips.iter().any(|ip| !is_public_relay_ip(*ip)) {
+        return Err(P2pError::Invalid(
+            "peer relay host resolved to a private or non-routable IP".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn validate_peer_relay_resolved(url: &str) -> Result<RelayUrl, P2pError> {
+    let relay = validate_peer_relay(url)?;
+    if TEST_RELAY.get().is_some_and(|test_url| test_url == &relay) {
+        return Ok(relay);
+    }
+    let parsed = reqwest::Url::parse(&relay.to_string())
+        .map_err(|e| P2pError::Invalid(format!("invitation relay URL is invalid: {e}")))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| P2pError::Invalid("peer relay URL has no host".into()))?;
+    let bare_host = host.trim_matches(['[', ']']).to_string();
+    if bare_host.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(relay);
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved = tokio::time::timeout(
+        RELAY_DNS_TIMEOUT,
+        tokio::net::lookup_host((bare_host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| P2pError::Network("peer relay DNS resolution timed out".into()))?
+    .map_err(|e| P2pError::Network(format!("peer relay DNS resolution failed: {e}")))?;
+    let ips: Vec<std::net::IpAddr> = resolved.map(|addr| addr.ip()).collect();
+    validate_resolved_relay_ips(&ips)?;
+    Ok(relay)
+}
+
+async fn validate_endpoint_relays(addr: &EndpointAddr) -> Result<(), P2pError> {
+    for relay_url in addr.relay_urls() {
+        validate_peer_relay_resolved(&relay_url.to_string()).await?;
+    }
+    Ok(())
 }
 
 fn addr_from_endpoint_and_paths(
@@ -948,16 +1027,48 @@ async fn handle_connect(
     remote: &str,
     accept_requests: bool,
 ) {
+    handle_connect_with_timeout(
+        connection,
+        consent,
+        store,
+        local_identity,
+        remote,
+        accept_requests,
+        CONNECT_REQUEST_TIMEOUT,
+    )
+    .await;
+}
+
+async fn handle_connect_with_timeout(
+    connection: iroh::endpoint::Connection,
+    consent: &ConsentStore,
+    store: &PeerStore,
+    local_identity: &str,
+    remote: &str,
+    accept_requests: bool,
+    request_timeout: Duration,
+) {
     // Blocked identities reach here so their refusal is the handler's constant
     // acknowledgement rather than a transport close (they would otherwise be
-    // distinguishable). Nothing is granted: this refuses before either path.
-    let blocked = store.is_blocked(remote);
-    let Ok((mut send, mut recv)) = connection.accept_bi().await else {
+    // distinguishable). Fail closed if blocklist storage cannot be read (issue #2013).
+    let blocked = match store.is_blocked_checked(remote) {
+        Ok(blocked) => blocked,
+        Err(error) => {
+            eprintln!("[papyrus] p2p blocklist check failed for {remote}: {error}; failing closed");
+            true
+        }
+    };
+    let Ok(Ok((mut send, mut recv))) =
+        tokio::time::timeout(request_timeout, connection.accept_bi()).await
+    else {
+        refuse(&connection);
         return;
     };
-    // An overrun is a refusal, with nothing partially stored.
-    let ok = match recv.read_to_end(MAX_CONNECT_BYTES + 1).await {
-        Ok(bytes) if bytes.len() <= MAX_CONNECT_BYTES => {
+    // An overrun or stalled stream is refused/closed cleanly without holding a slot.
+    let ok = match tokio::time::timeout(request_timeout, recv.read_to_end(MAX_CONNECT_BYTES + 1))
+        .await
+    {
+        Ok(Ok(bytes)) if bytes.len() <= MAX_CONNECT_BYTES => {
             match serde_json::from_slice::<ConnectRequest>(&bytes) {
                 Ok(_) if blocked => false,
                 Ok(ConnectRequest::Redeem { token }) => SignedInvitation::decode(&token)
@@ -1082,5 +1193,97 @@ mod test_relay_tests {
                 .is_none(),
             "the product adds nothing"
         );
+    }
+
+    #[tokio::test]
+    async fn ut_pap_143_relay_dns_and_accept_bounds() {
+        // CONFORMANCE: REQ-PAP-144 / UT-PAP-143
+        // COUNTEREXAMPLE: an attacker opens >64 stalled handshakes or silent
+        // CONNECT_ALPN streams exhausting accept slots indefinitely, or a relay
+        // hostname resolving to 127.0.0.1/10.0.0.1 or paired with userinfo/.local is dialed.
+        for bad_relay in [
+            "http://relay.example",
+            "https://user:pass@relay.example",
+            "https://localhost:443",
+            "https://sub.localhost:443",
+            "https://relay.local:443",
+            "https://relay.internal:443",
+            "https://127.0.0.1:443",
+            "https://10.0.0.1:443",
+            "https://169.254.169.254:443",
+            "https://100.64.0.1:443",
+            "https://[::1]:443",
+            "https://[fc00::1]:443",
+            "https://[::ffff:127.0.0.1]:443",
+        ] {
+            assert!(
+                validate_peer_relay(bad_relay).is_err(),
+                "validate_peer_relay must reject {bad_relay}"
+            );
+        }
+        assert!(validate_peer_relay("https://8.8.8.8:443").is_ok());
+
+        use std::net::IpAddr;
+        assert!(validate_resolved_relay_ips(&[]).is_err());
+        assert!(validate_resolved_relay_ips(&[
+            "8.8.8.8".parse::<IpAddr>().unwrap(),
+            "127.0.0.1".parse::<IpAddr>().unwrap(),
+        ])
+        .is_err());
+        assert!(validate_resolved_relay_ips(&[
+            "1.1.1.1".parse::<IpAddr>().unwrap(),
+            "8.8.8.8".parse::<IpAddr>().unwrap(),
+        ])
+        .is_ok());
+        assert!(validate_peer_relay_resolved("https://10.0.0.1:443")
+            .await
+            .is_err());
+
+        // Inbound connection semaphore caps active slots at MAX_INBOUND_CONNECTIONS.
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_INBOUND_CONNECTIONS));
+        let mut held = Vec::new();
+        for _ in 0..MAX_INBOUND_CONNECTIONS {
+            held.push(sem.clone().try_acquire_owned().unwrap());
+        }
+        assert!(
+            sem.clone().try_acquire_owned().is_err(),
+            "slot 65 must be dropped immediately when saturated"
+        );
+        drop(held.pop());
+        assert!(sem.clone().try_acquire_owned().is_ok());
+
+        // Silent CONNECT_ALPN peer times out cleanly under handle_connect_with_timeout.
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = PeerStore::new(dir.path().to_path_buf()).unwrap();
+        let consent = ConsentStore::new(dir.path().to_path_buf()).unwrap();
+        let srv_ep = Endpoint::builder(presets::Minimal)
+            .alpns(vec![CONNECT_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let cli_ep = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let srv_addr = srv_ep.addr();
+        let accept_task = tokio::spawn(async move {
+            let incoming = srv_ep.accept().await.unwrap();
+            let conn = incoming.accept().unwrap().await.unwrap();
+            let remote = conn.remote_id().to_string();
+            handle_connect_with_timeout(
+                conn,
+                &consent,
+                &store,
+                "local-id",
+                &remote,
+                false,
+                Duration::from_millis(120),
+            )
+            .await;
+        });
+        let cli_conn = cli_ep.connect(srv_addr, CONNECT_ALPN).await.unwrap();
+        let (_send, _recv) = cli_conn.open_bi().await.unwrap();
+        // Peer writes nothing: handler must close within the short timeout.
+        tokio::time::timeout(Duration::from_secs(3), accept_task)
+            .await
+            .expect("silent CONNECT_ALPN handler must time out")
+            .unwrap();
     }
 }

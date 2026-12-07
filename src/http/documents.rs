@@ -1626,7 +1626,7 @@ async fn apply_inline_edit(
 ) -> Result<Response, ApiError> {
     let ctx = state.identity_runtime();
     let current = ctx.store.read(&id)?;
-    ctx.store.ensure_mutable(&id)?;
+    ctx.store.ensure_editable(&id)?;
     let expected = required_expectation(&headers, &ctx.store, &id)?;
     let body = crate::inline_edit::apply(
         &current.body_html,
@@ -1685,7 +1685,7 @@ async fn apply_reader_access(
 ) -> Result<Response, ApiError> {
     let ctx = state.identity_runtime();
     let current = ctx.store.read(&id)?;
-    ctx.store.ensure_mutable(&id)?;
+    ctx.store.ensure_editable(&id)?;
     let expected = required_expectation(&headers, &ctx.store, &id)?;
     let token = VersionToken::derive(&current.meta, &current.body_html);
     if expected != token {
@@ -1750,7 +1750,7 @@ async fn read_parallel_passages(
 ) -> Result<Response, ApiError> {
     let ctx = state.identity_runtime();
     let document = ctx.store.read(&id)?;
-    ctx.store.ensure_mutable(&id)?;
+    ctx.store.ensure_editable(&id)?;
     let expected = required_expectation(&headers, &ctx.store, &id)?;
     let current = VersionToken::derive(&document.meta, &document.body_html);
     if expected != current {
@@ -2438,7 +2438,10 @@ async fn delete_document_cleanup(
         }
     }
     match ctx.store.read_meta(id) {
-        Ok(_) => {
+        Ok(meta) => {
+            if meta.waiting_drop.is_some() {
+                return Err(StoreError::WaitingForDrop(id.to_string()).into());
+            }
             // Cleanup is attempted before the archive gate. An unresolved
             // cleanup is that failure; the archive conflict is the answer
             // only once cleanup can finish. REQ-PAP-034 / REQ-PAP-275.

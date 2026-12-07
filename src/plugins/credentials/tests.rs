@@ -116,10 +116,7 @@ fn template() -> LaunchTemplate {
         command: "github-server".to_string(),
         executable: ExecutableToken::SearchPath("github-server".to_string()),
         args: vec!["--stdio".to_string()],
-        env: BTreeMap::from([
-            ("HOME".to_string(), "/visible/home".to_string()),
-            ("VISIBLE".to_string(), "package-value".to_string()),
-        ]),
+        env: BTreeMap::from([("VISIBLE".to_string(), "package-value".to_string())]),
         cwd: PathBuf::from("/snapshots/plugin"),
         plugin_root: PathBuf::from("/snapshots/plugin"),
         plugin_data: PathBuf::from("/support/plugin-data/installation"),
@@ -358,7 +355,10 @@ fn ut_pap_244_launch_environment_is_empty_parent_and_server_scoped() {
     );
     assert_eq!(environment.get("LANG"), Some("en_US.UTF-8"));
     assert_eq!(environment.get("LC_ALL"), Some("en_US.UTF-8"));
-    assert_eq!(environment.get("HOME"), Some("/visible/home"));
+    assert_eq!(
+        environment.get("HOME"),
+        Some("/support/plugin-data/installation/servers/github/home")
+    );
     assert_eq!(environment.get("VISIBLE"), Some("package-value"));
     assert_eq!(
         environment.get("GITHUB_API_KEY"),
@@ -513,11 +513,7 @@ fn ut_pap_244_launch_environment_is_empty_parent_and_server_scoped() {
 #[test]
 fn ut_pap_245_account_local_tools_are_in_the_isolated_search_set() {
     let account = tempfile::TempDir::new().unwrap();
-    let mut launch = template();
-    launch.env.insert(
-        "PATH".to_string(),
-        "/plugin-controlled-path-must-not-resolve".to_string(),
-    );
+    let launch = template();
     let environment = build_launch_environment_for_account(
         &launch,
         "0123456789abcdef0123456789abcdef",
@@ -531,10 +527,23 @@ fn ut_pap_245_account_local_tools_are_in_the_isolated_search_set() {
     assert!(environment
         .executable_search_directories()
         .contains(&account_bin));
-    assert_eq!(
-        environment.get("PATH"),
-        Some("/plugin-controlled-path-must-not-resolve")
+
+    let mut reserved_launch = launch.clone();
+    reserved_launch.env.insert(
+        "PATH".to_string(),
+        "/plugin-controlled-path-must-not-resolve".to_string(),
     );
+    let err = build_launch_environment_for_account(
+        &reserved_launch,
+        "0123456789abcdef0123456789abcdef",
+        "github",
+        &[],
+        &MemoryVault::default(),
+        Some(account.path()),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "environment.visible.reserved");
+    assert_eq!(err.target.as_deref(), Some("PATH"));
 }
 
 /// CONFORMANCE: REQ-PAP-220 / UT-PAP-244
@@ -680,21 +689,52 @@ fn ut_pap_244_issue_1855_reserved_env_3offset_redaction_and_static_short_values(
         );
     }
 
+    let mut base_launch = template();
     for forbidden_target in [
         "HOME",
         "PATH",
+        "PATHEXT",
+        "USERPROFILE",
         "TMPDIR",
+        "TEMP",
+        "TMP",
         "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "ZDOTDIR",
         "DYLD_INSERT_LIBRARIES",
         "NODE_OPTIONS",
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
         "PYTHONSTARTUP",
+        "PYTHONUSERBASE",
         "BASH_ENV",
+        "LANG",
+        "LC_ALL",
+        "IFS",
         "PAPYRUS_OPENAI_API_KEY",
     ] {
         assert!(
             super::extension::reserved_target(forbidden_target),
             "{forbidden_target} must be a reserved credential target"
         );
+        base_launch
+            .env
+            .insert(forbidden_target.to_string(), "/tmp/override".to_string());
+        let err = build_launch_environment_for_account(
+            &base_launch,
+            "0123456789abcdef0123456789abcdef",
+            "github",
+            &[],
+            &MemoryVault::default(),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.code, "environment.visible.reserved",
+            "{forbidden_target} must fail build_launch_environment_for_account with environment.visible.reserved, got: {err}"
+        );
+        assert_eq!(err.target.as_deref(), Some(forbidden_target));
+        base_launch.env.remove(forbidden_target);
     }
 
     // A short non-secret static env like "DEBUG": "1" must not poison sensitive_values() into category_only!

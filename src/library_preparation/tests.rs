@@ -2174,3 +2174,263 @@ async fn it_pap_349_summary_request_carries_a_bounded_excerpt() {
         }
     }
 }
+
+#[tokio::test]
+async fn ut_pap_653_privacy_shield_excludes_hosted_preparation_and_allows_local() {
+    // CONFORMANCE: REQ-PAP-378 / UT-PAP-653
+    // COUNTEREXAMPLE: a Privacy-Shielded document (ReplaceAll or KeepNames) is
+    // sent to a hosted preparation model, corrupt choices.json fails open, a late
+    // privacy choice allows pending/in-flight hosted publication, or a local model
+    // is wrongly blocked from summarizing shielded documents.
+    use crate::shield::store::{set_document_choice, Choice};
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    std::fs::create_dir(&profile).unwrap();
+    let store =
+        Arc::new(DocumentStore::new(profile.join("documents"), "abcdef12".repeat(8)).unwrap());
+    let service = LibraryPreparation::open(
+        profile.clone(),
+        root.path().join("derived"),
+        "identity".into(),
+        store.clone(),
+        Arc::new(crate::library_folders::FolderIndex::new(&profile).unwrap()),
+    )
+    .unwrap();
+
+    let doc_replace = store
+        .create("Confidential Patient", "plain", "")
+        .unwrap()
+        .id;
+    let doc_keep = store.create("Partner Contact", "plain", "").unwrap().id;
+    let doc_plain = store.create("Public Roadmap", "plain", "").unwrap().id;
+    store
+        .update(
+            &doc_replace,
+            Some("Confidential Patient"),
+            Some("<p>Patient Ruth Keller phone +41 79 555 01 23.</p>"),
+            "",
+            None,
+        )
+        .unwrap();
+    store
+        .update(
+            &doc_keep,
+            Some("Partner Contact"),
+            Some("<p>Reach Hans Meier at hans@example.ch for billing.</p>"),
+            "",
+            None,
+        )
+        .unwrap();
+    store
+        .update(
+            &doc_plain,
+            Some("Public Roadmap"),
+            Some("<p>Quarterly roadmap milestones and release dates.</p>"),
+            "",
+            None,
+        )
+        .unwrap();
+
+    set_document_choice(&profile, &doc_replace, Some(Choice::ReplaceAll)).unwrap();
+    set_document_choice(&profile, &doc_keep, Some(Choice::KeepNames)).unwrap();
+
+    let hosted_client = Arc::new(ScriptedClient::with_responder(|_, user| {
+        format!("Hosted summary for payload len {}", user.len())
+    }));
+    let local_client = Arc::new(ScriptedClient::with_responder(|_, user| {
+        format!("Local summary for payload len {}", user.len())
+    }));
+
+    let mut hosted_entry = registry("gemini").snapshot().remove(0);
+    hosted_entry.client = Some(hosted_client.clone());
+    let mut local_entry = registry("ollama").snapshot().remove(0);
+    local_entry.client = Some(local_client.clone());
+    let models = ModelRegistry::fixed(vec![hosted_entry, local_entry]);
+
+    // 1. Hosted preparation: only doc_plain is eligible/summarized; doc_replace & doc_keep excluded.
+    service
+        .configure(
+            Configuration {
+                enabled: true,
+                model: Some(test_model_parts("gemini", "chosen")),
+                ..Default::default()
+            },
+            &models,
+        )
+        .unwrap();
+    for _ in 0..4 {
+        service.step(&models).await.unwrap();
+    }
+    let hosted_sent = hosted_client.received_users();
+    assert_eq!(
+        hosted_sent.len(),
+        1,
+        "only the single unshielded document may reach the hosted model"
+    );
+    assert!(hosted_sent[0].contains("Public Roadmap"));
+    let all_hosted = hosted_sent.join("\n");
+    assert!(!all_hosted.contains("Ruth Keller"));
+    assert!(!all_hosted.contains("+41 79 555 01 23"));
+    assert!(!all_hosted.contains("Hans Meier"));
+    assert!(!all_hosted.contains("hans@example.ch"));
+
+    let st = service.status();
+    assert_eq!(st.eligible, Some(1));
+    assert_eq!(st.completed, 1);
+    assert_eq!(st.queued, 0);
+    assert_eq!(st.failed, 0);
+    assert_eq!(st.excluded, 2);
+
+    for shielded_id in [&doc_replace, &doc_keep] {
+        let meta = store.read_meta(shielded_id).unwrap();
+        let meta_proj = service.summary_metadata(&meta);
+        assert_eq!(
+            meta_proj,
+            serde_json::json!({
+                "document_id": shielded_id,
+                "revision": meta_proj["revision"],
+                "state": "ineligible",
+                "record": serde_json::Value::Null,
+            })
+        );
+        let full_proj = service.summary(shielded_id).unwrap();
+        assert_eq!(
+            full_proj,
+            serde_json::json!({
+                "document_id": shielded_id,
+                "revision": full_proj["revision"],
+                "state": "ineligible",
+                "record": serde_json::Value::Null,
+            })
+        );
+    }
+    assert_eq!(service.summary(&doc_plain).unwrap()["state"], "current");
+
+    // 2. Pre-send race: enroll doc_late unshielded, then turn on Privacy Shield
+    // without running discovery first; step() must exclude before calling hosted LLM.
+    let doc_late = store.create("Late Shielded", "plain", "").unwrap().id;
+    store
+        .update(
+            &doc_late,
+            Some("Late Shielded"),
+            Some("<p>Secret late patient Eva Braun.</p>"),
+            "",
+            None,
+        )
+        .unwrap();
+    service.enroll(&doc_late, true).unwrap();
+    set_document_choice(&profile, &doc_late, Some(Choice::ReplaceAll)).unwrap();
+    service.step(&models).await.unwrap();
+    assert_eq!(hosted_client.received_users().len(), 1);
+    assert!(!service
+        .state
+        .lock()
+        .unwrap()
+        .pending
+        .contains_key(&doc_late));
+    assert_eq!(service.summary(&doc_late).unwrap()["state"], "ineligible");
+
+    // 3. publish() and on_privacy_shield_changed() refuse/cancel late shield changes.
+    let doc_pub = store.create("Publish Race", "plain", "").unwrap().id;
+    store
+        .update(
+            &doc_pub,
+            Some("Publish Race"),
+            Some("<p>Publish race content.</p>"),
+            "",
+            None,
+        )
+        .unwrap();
+    service.enroll(&doc_pub, true).unwrap();
+    let cfg = service.status().configuration.unwrap();
+    let source_pub = store.read(&doc_pub).unwrap();
+    let rev_pub = crate::store::VersionToken::derive(&source_pub.meta, &source_pub.body_html).body;
+    let tok_pub = service.state.lock().unwrap().pending[&doc_pub]
+        .token
+        .clone();
+    set_document_choice(&profile, &doc_pub, Some(Choice::KeepNames)).unwrap();
+    let fake_summary = Summary {
+        schema: 2,
+        identity: "identity".into(),
+        document_id: doc_pub.clone(),
+        revision: rev_pub,
+        source_modified: source_pub.meta.modified.clone(),
+        provider: "gemini".into(),
+        model: "gemini/chosen".into(),
+        generation: cfg.generation,
+        prompt_version: DOCUMENT_PROMPT_VERSION,
+        language: cfg.language.clone(),
+        summary: "Race summary".into(),
+        completed_at: crate::store::now_rfc3339(),
+        usage: None,
+    };
+    assert!(!service
+        .publish(&doc_pub, &tok_pub, &cfg, fake_summary)
+        .unwrap());
+    let seq_before = service.status().sequence;
+    service.on_privacy_shield_changed(&doc_pub);
+    {
+        let state_after = service.state.lock().unwrap();
+        assert!(!state_after.pending.contains_key(&doc_pub));
+        assert!(state_after.discovering);
+        assert!(state_after.sequence > seq_before);
+    }
+
+    // 4. Fail-closed on corrupt choices.json under hosted model.
+    let choices_file = profile.join("privacy-shield").join("choices.json");
+    let valid_choices_bytes = std::fs::read(&choices_file).unwrap();
+    std::fs::write(&choices_file, b"{corrupt json").unwrap();
+    let err = service.step(&models).await.unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(hosted_client.received_users().len(), 1);
+    assert_eq!(service.summary(&doc_plain).unwrap()["state"], "ineligible");
+    assert_eq!(
+        service.summary_metadata(&store.read_meta(&doc_plain).unwrap())["state"],
+        "ineligible"
+    );
+    assert!(service.summary_metadata(&store.read_meta(&doc_plain).unwrap())["record"].is_null());
+
+    // 5. Local ollama model parity: restore choices.json, configure local ollama/chosen -> summarizes all!
+    std::fs::write(&choices_file, valid_choices_bytes).unwrap();
+    // Clean doc_late / doc_pub back to only our main 3 + clear or keep all 5.
+    service
+        .configure(
+            Configuration {
+                enabled: true,
+                model: Some(test_model_parts("ollama", "chosen")),
+                ..Default::default()
+            },
+            &models,
+        )
+        .unwrap();
+    for _ in 0..8 {
+        service.step(&models).await.unwrap();
+    }
+    let st_local = service.status();
+    assert_eq!(st_local.excluded, 0);
+    assert_eq!(st_local.eligible, Some(5));
+    assert_eq!(st_local.completed, 5);
+    assert_eq!(service.summary(&doc_replace).unwrap()["state"], "current");
+    assert_eq!(service.summary(&doc_keep).unwrap()["state"], "current");
+
+    // 6. Switch back to hosted gemini: shielded docs immediately project ineligible/null again.
+    service
+        .configure(
+            Configuration {
+                enabled: true,
+                model: Some(test_model_parts("gemini", "chosen")),
+                ..Default::default()
+            },
+            &models,
+        )
+        .unwrap();
+    assert_eq!(
+        service.summary(&doc_replace).unwrap()["state"],
+        "ineligible"
+    );
+    assert!(service.summary(&doc_replace).unwrap()["record"].is_null());
+    assert_eq!(service.summary(&doc_keep).unwrap()["state"], "ineligible");
+    assert!(service.summary(&doc_keep).unwrap()["record"].is_null());
+    service.step(&models).await.unwrap();
+    assert_eq!(service.status().excluded, 4);
+}

@@ -20,9 +20,12 @@
     sessionMode = sessionStorage.getItem('papyrus-web-session-mode') || 'persistent';
   } catch (_) {}
 
+  const wasmIntegrity =
+    document.querySelector('meta[name="papyrus-wasm-integrity"]')?.getAttribute('content')?.trim() || '';
   const coordinator = window.PapyrusWebCoordinator.create({
     workerUrl,
     wasmUrl,
+    wasmIntegrity,
     mode: sessionMode,
     onRoleChange(role) {
       const badge = document.getElementById('worker-role-badge');
@@ -75,6 +78,7 @@
         adapter: webFetch,
         vaultSync: window.PapyrusWebVaultSync,
         custody,
+        coordinator,
         getConfig: loadWebConfig,
       });
     }
@@ -87,9 +91,7 @@
   window.PapyrusWebShell = {
     mode: sessionMode,
     coordinator,
-    custody,
     webFetch: window.__PAPYRUS_WEB_FETCH__,
-    adapter: webFetch,
     get cloudUi() {
       return cloudUi;
     },

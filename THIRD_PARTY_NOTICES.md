@@ -92,6 +92,31 @@ Inkling 2 Mini (Thinking Machines Lab) runs in the bundled `Papyrus-llama`.
 - Model licence: Apache 2.0, retained in [Apache-2.0](LICENSES/Apache-2.0.txt).
 - Use is also subject to the publisher's [Model Acceptable Use Policy](https://thinkingmachines.ai/model-acceptable-use-policy/).
 
+## Qwen 4 35B
+
+Qwen 4 35B (Qwen/Qwen4-35B-A3B) runs in the bundled `Papyrus-llama`.
+
+- Its weights are a separate, explicitly approved download, not bundled software.
+- Model repository: <https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF>, converted from <https://huggingface.co/Qwen/Qwen4-35B-A3B>
+- Model licence: Apache 2.0, retained in [Apache-2.0](LICENSES/Apache-2.0.txt).
+
+## Qwen 4 35B Uncensored
+
+Qwen 4 35B Uncensored (AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF, based on Qwen/Qwen4-35B-A3B) runs in the bundled `Papyrus-llama`.
+
+- Its weights are a separate, explicitly approved download, not bundled software.
+- Model repository: <https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF>, based on <https://huggingface.co/Qwen/Qwen4-35B-A3B>
+- Model licence: Apache 2.0, retained in [Apache-2.0](LICENSES/Apache-2.0.txt).
+
+## MedGemma 2 26B A4B
+
+MedGemma 2 26B A4B (Google) runs in the bundled `Papyrus-llama`.
+
+- Its weights are a separate, explicitly approved download, not bundled software.
+- Model repository: <https://huggingface.co/ggml-org/medgemma-2-26B-A4B-it-GGUF>, converted from <https://huggingface.co/google/medgemma-2-26B-A4B-it>
+- Model licence: Google Health AI Developer Foundations Terms of Use, retained in [HAI-DEF-Terms-of-Use](LICENSES/HAI-DEF-Terms-of-Use.txt).
+- Use is also subject to the [HAI-DEF Prohibited Use Policy](https://developers.google.com/health-ai-developer-foundations/prohibited-use-policy). Not intended for clinical diagnosis, treatment, or patient-care decisions without independent professional verification.
+
 ## Silero VAD speech detection
 
 The Papyrus server includes the Silero VAD 6.2.0 speech-detection model (Silero

@@ -2,32 +2,52 @@
   "schema": 1,
   "assets": {
     "boot.js": {
-      "bytes": 3358,
-      "integrity": "sha384-llJ+47OZQEq9EKYavZXEKrVaJMlHqLPAWXOV/4pM/Mjbbeiiivd4EuBopVJ04h8I"
+      "bytes": 3492,
+      "integrity": "sha384-8JvA8Ivs/uKLNPeogmFBmgpe3PfViGgzlqKzN87i+zMWCeYhd0DrmB1l5HZFR2hz"
     },
     "browser-media.js": {
       "bytes": 2898,
       "integrity": "sha384-TMPDvBVTssfbJRZlijimkLabjorKXScpWAO0NI73KpPLUJvt2JV6+wDPQDyYvjMf"
     },
     "canvas-script-runner.js": {
-      "bytes": 3520,
-      "integrity": "sha384-1iuV0TVOgZSvgV/upy4VaFJ1Hd3X4kQnc1iLCSBsYpZd43ag6ImCaKbEPAPEdZsc"
+      "bytes": 3603,
+      "integrity": "sha384-4kOCh2L7ayzutvD+wIzaFEFu2zOttZv+XezXHI7PijVexX8/MIbntCVc0xJmGEy5"
     },
     "core-worker.js": {
-      "bytes": 13237,
-      "integrity": "sha384-egPNPF79Qh1lpaPenb1igiRaWzmAzXlDwcSLidEIYEDpfI9vBNu3lSLQDrDXDwZH"
+      "bytes": 17231,
+      "integrity": "sha384-JmP/fUSV8kKG8cas07Fgr8dszNVlniN2goZ87xlhhJyvuqqXAaRFNxfg9lKots5G"
+    },
+    "drop-crypto.js": {
+      "bytes": 14683,
+      "integrity": "sha384-GE0ndaJot9Gpuc0LW1kbGNHCNIkTJU1kBhp2aKTGygPK+naCXJeGdsPjd+TMpyP8"
+    },
+    "drop-frame-host.js": {
+      "bytes": 26204,
+      "integrity": "sha384-OaGeAvdU9O24PRnmWZc1+3+D9mbrYMMVYW6ZXGmmPJi4uAnkhPcMYUPtcga70P3J"
+    },
+    "drop-frame.html": {
+      "bytes": 399,
+      "integrity": "sha384-FzuaTTNXHPAFIwsRYkZ9PnYvI8AUIgTZVkJQkhC6+ImVsvwBQgRUJx3Al0dF/l1r"
+    },
+    "drop-guest.js": {
+      "bytes": 85303,
+      "integrity": "sha384-KfDOAqCU016WcX6Hywl/sLMewB5T0cVUao5ZjFfZKDGxhLjT2BV80WyQneBG8R3E"
+    },
+    "drop.html": {
+      "bytes": 4824,
+      "integrity": "sha384-V/IKOYTT9YmOrccTnowQHivGS796WaFzshchEgerN38+BDkBMbO/cuYpU0tv1Bmm"
     },
     "index.html": {
-      "bytes": 1390,
-      "integrity": "sha384-9/0juJkLLBQx5XlhpfMJ5n5ZDN4prf6wyM58m1mWV1JMpX2RGqe1l+4qMGrl5Y4o"
+      "bytes": 1881,
+      "integrity": "sha384-XuRIR0SKn6SKXPs6ER5MjkbPW8+kal/91cEMsRXHyINSxjKlh7XkvrAZ+Fma0euc"
     },
     "key-custody.js": {
-      "bytes": 9932,
-      "integrity": "sha384-tc8lzbGMQVO8YhEoV2n+86wrzzSywZhHGiPpxL9uh060X0BCPXPgmHN+287Bzxkz"
+      "bytes": 13027,
+      "integrity": "sha384-OJpyxKTpeZahE4hVij7ThD1tAq4z6vJ98fUAqzcMzyFMGidbcPk1QRaIcfWPyoDp"
     },
     "llm-driver.js": {
-      "bytes": 16214,
-      "integrity": "sha384-gEl+JrFTmqybTnfdXjwW1lMrWJwy18OocsG7Y8tgADmMpX49iOx7GBlF7240/dAT"
+      "bytes": 16889,
+      "integrity": "sha384-/4akmT3jhRN15Ox0VhUsaOmEK9hxdo+m7x4qwbQkBLj7zBhH1xwvVRBUchbqYK33"
     },
     "qr-svg.js": {
       "bytes": 12247,
@@ -42,20 +62,20 @@
       "integrity": "sha384-Fh+ICxk+QJ1RH3maGZpAfgv6L5jDvGpDGGWUJnGilepU/GfBQ/1c3cZvuAs4fMO7"
     },
     "tab-coordinator.js": {
-      "bytes": 7535,
-      "integrity": "sha384-TN3EkQnutNXNNiKwx5WV0M+ox0gx7nPxiMXAAiZqpRBXDkFlYYiJlGfnImJn4jWl"
+      "bytes": 8111,
+      "integrity": "sha384-DRmDTgEioJP2jJRTNTgVy4wyoKXWgfRC8ysfD8OrcrlB4qr0ODCo9JWXDq/bnTS9"
     },
     "vault-sync.js": {
-      "bytes": 44531,
-      "integrity": "sha384-jzqCABx9XGktFf4+/PyfbZ/4VjfZ+UPoJoJCUa/xgBWBtxIzl8+6vnJaKU8YtC2b"
+      "bytes": 65428,
+      "integrity": "sha384-o3oBDuUbltWqTSFgY53nNRU3PpkwL6gW67Vc4CcSqz36W1hQ9hb6yf2SqbBQe7am"
     },
     "web-app-adapter.js": {
-      "bytes": 187216,
-      "integrity": "sha384-aY4bENKlDtz+/+cXSEpZ6Kh4yeYvtX4BmIZWIJuZExpJjouL7YgXHqty6/sbXLE3"
+      "bytes": 199518,
+      "integrity": "sha384-HeMNZHl8i5uUjqtHhwbcYYFSE2b73+7CorACIF09AklvHqDN3lDtBg2KDlbnbRmn"
     },
     "web-cloud-ui.js": {
-      "bytes": 30778,
-      "integrity": "sha384-OhMOmMKsWt6I7H0r9IaJcTGZj0oEbSZhc+NvClpqcIFi/gmIOWTeOyqm69HA/DoI"
+      "bytes": 38261,
+      "integrity": "sha384-/LvL/nyUpvPzP73L2JoZmOZp//SjDVkChvth7pPibV9ZVyWfK6YkA9fyBOYbTD64"
     },
     "web-transport.js": {
       "bytes": 2827,

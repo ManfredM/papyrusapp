@@ -349,26 +349,8 @@
 </style>
 <!-- REQ-PAP-322 / DET-PAP-317: source cache is inert; authored CSS belongs in frames. -->
 <script id="design-style" type="text/plain"></script>
-<script>
-  // Apply the persisted light/dark mode before first paint. No stored value =
-  // follow the OS (tokens.css handles prefers-color-scheme).
-  var m = localStorage.getItem('papyrus-mode');
-  if (m === 'light' || m === 'dark') document.documentElement.dataset.mode = m;
-</script>
+<script src="/boot.js"></script>
 <link rel="stylesheet" href="/library-tree-workspace.css"><link rel="stylesheet" href="/library-palette.css">
-<script>
-// REQ-PAP-359 / UT-PAP-660: resolve native preference before content paints.
-(function(){
-  const query=new URLSearchParams(location.search);
-  let selected=query.get('palette');
-  if(!query.has('palette'))try{selected=localStorage.getItem('papyrus-library-palette');}catch{/* Grey remains usable when storage is unavailable. */}
-  // Issue #1564: Blue is the third scheme; anything else keeps the grey fallback.
-  document.documentElement.dataset.libraryPalette=['classic','blue'].includes(selected)?selected:'grey';
-  // Issue #1764: the tab icon follows the scheme; Blue has its own colours.
-  const icon=document.querySelector('link[rel="icon"]');
-  if(icon)icon.href=document.documentElement.dataset.libraryPalette==='blue'?'/favicon-blue.svg':'/favicon.svg';
-})();
-</script>
 </head>
 <body class="app-frame">
 <section id="startup-waiting" aria-live="polite"><div id="startup"></div></section>
@@ -402,8 +384,9 @@
            safe. Never granted to any frame: same-origin, top navigation, forms. -->
       <!-- REQ-PAP-388 / DET-PAP-385: asks before a document's web fonts load. -->
       <div id="web-font-consent" class="document-viewport__banner" hidden></div>
+      <div id="drop-status-banner" class="document-viewport__banner" hidden></div>
       <div id="canvas-stage" class="document-viewport__stage">
-        <iframe id="canvas" class="document-viewport__canvas" sandbox="allow-scripts allow-popups allow-downloads allow-pointer-lock"></iframe>
+        <iframe id="canvas" class="document-viewport__canvas" sandbox="allow-scripts allow-downloads allow-pointer-lock"></iframe>
       </div>
     </section>
     <section id="design-workspace" class="design-workspace" hidden></section>

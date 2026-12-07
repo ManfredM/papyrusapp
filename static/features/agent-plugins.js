@@ -158,6 +158,7 @@
       connectionTest: t('plugins.connectionTest'), connectionBlocked: t('plugins.connectionBlocked'), connectionEditing: t('plugins.connectionEditing'), connectionReady: t('plugins.connectionReady'),
       toolsBlocked: t('plugins.toolsBlocked'), toolsBlockedSupporting: t('plugins.toolsBlockedSupporting'),
       startServer: t('plugins.startServer'), stopServer: t('plugins.stopServer'),
+      privacyShieldExclude: t('plugins.privacyShieldExclude'), privacyShieldExcludeDetail: t('plugins.privacyShieldExcludeDetail'), privacyShieldExcluded: t('plugins.privacyShieldExcluded'), privacyShieldProtected: t('plugins.privacyShieldProtected'),
       nativeTitle: t('plugins.nativeTitle'), nativeBody: t('plugins.nativeBody'), installSummary: t('plugins.installSummary'), technicalPackageDetails: t('plugins.technicalPackageDetails'), none: t('plugins.none'),
       removeTitle: t('plugins.removeTitle'), removeBody: t('plugins.removeBody'),
     };
@@ -248,7 +249,7 @@
     const credentialEditing = credentials.some(credential => credential.editing);
     return {
       id: server.server_id, name: server.server_id, stateTitle: t('plugins.serverStateTitle.' + state), stateSupporting: server.unavailable_on_platform ? t('plugins.serverState.localUnavailableOnPlatform') : (server.diagnostic?.message || t('plugins.serverState.' + state)),
-      enabled: control.checked, enableDisabled: !control.enabled, ...statusModel(state), feedback,
+      enabled: control.checked, enableDisabled: !control.enabled, excludeFromPrivacyShield: Boolean(server.exclude_from_privacy_shield), ...statusModel(state), feedback,
       canSignIn: server.can_sign_in, signedIn: server.signed_in,
       signingIn: pluginsState.signingIn === server.installation_id + '/' + server.server_id,
       missingRequired, testDisabled: !server.actions.can_test || feedback?.kind === 'live' || missingRequired || credentialEditing,
@@ -327,6 +328,7 @@
         if (action === 'view-server') return goPlugins({ screen: 'server', installationId: pluginsState.detail.summary.installation_id, serverId: context.dataset.serverId });
         if (action === 'toggle-enabled') return model.onEnabledChange?.(context.checked);
         if (action === 'toggle-server-enabled') return updateServerEnabled(activePluginServer(), context.checked == null ? context.dataset.enabled === 'true' : context.checked);
+        if (action === 'toggle-server-shield-exclusion') return updateServerShieldExclusion(activePluginServer(), Boolean(context.checked));
         if (action === 'review-replacement') return selectPluginReplacement();
         if (action === 'remove') return goPlugins({ screen: 'remove', installationId: pluginsState.detail.summary.installation_id });
         if (action === 'test') return probePluginServer();
@@ -340,7 +342,7 @@
         if (action === 'remove-confirm') return removePlugin();
       } catch (error) { renderPluginError(error); }
     };
-    return Object.fromEntries(['install', 'view-plugin', 'view-skill', 'view-server', 'toggle-enabled', 'toggle-server-enabled', 'review-replacement', 'remove', 'test', 'sign-in', 'disconnect', 'credential-edit', 'credential-cancel', 'credential-save', 'credential-remove', 'install-confirm', 'remove-confirm'].map(action => [action, run(action)]));
+    return Object.fromEntries(['install', 'view-plugin', 'view-skill', 'view-server', 'toggle-enabled', 'toggle-server-enabled', 'toggle-server-shield-exclusion', 'review-replacement', 'remove', 'test', 'sign-in', 'disconnect', 'credential-edit', 'credential-cancel', 'credential-save', 'credential-remove', 'install-confirm', 'remove-confirm'].map(action => [action, run(action)]));
   }
 
   function renderAgentPluginComposition() {
@@ -393,6 +395,11 @@
 
   async function updateServerEnabled(server, enabled) {
     pluginsState.detail = await api('/plugins/' + encodeURIComponent(server.installation_id) + '/servers/' + encodeURIComponent(server.server_id) + '/enabled', { method: 'PUT', body: JSON.stringify({ revision: pluginsState.collection.revision, enabled }) });
+    await refreshPluginCollection(); renderAgentPluginComposition();
+  }
+
+  async function updateServerShieldExclusion(server, exclude) {
+    pluginsState.detail = await api('/plugins/' + encodeURIComponent(server.installation_id) + '/servers/' + encodeURIComponent(server.server_id) + '/privacy-shield-exclusion', { method: 'PUT', body: JSON.stringify({ revision: pluginsState.collection.revision, exclude: Boolean(exclude) }) });
     await refreshPluginCollection(); renderAgentPluginComposition();
   }
 

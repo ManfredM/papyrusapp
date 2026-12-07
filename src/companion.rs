@@ -2486,6 +2486,7 @@ mod tests {
             timestamp: rx_entry.timestamp.clone(),
             received_at: "2026-11-20T10:05:00Z".into(),
             bytes: rx_artifact.len(),
+            drop_return: None,
         };
         std::fs::write(
             first.profile_dir.join("inbox").join(&inbox_name),

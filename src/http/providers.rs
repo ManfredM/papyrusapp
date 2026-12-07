@@ -100,6 +100,7 @@ async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQu
     }
     let entries = state.models.snapshot();
     let catalogue_loading = state.models.start_due_refresh(&entries);
+    let hidden = crate::model_selection::hidden_providers(&state.identities.ui_preferences);
     let mut list = Vec::with_capacity(entries.len());
     for (i, model) in entries.iter().enumerate() {
         let mut available = model.client.is_some();
@@ -155,7 +156,13 @@ async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQu
         let mut value = json!({
             "id": model.id,
             "provider": model.provider,
-            "catalogue_error": if model.provider == "ollama-cloud" { state.models.cloud_error() } else { state.models.hosted_entry_error(&model.id, &model.provider) },
+            "catalogue_error": if hidden.contains(&model.provider) {
+                None
+            } else if model.provider == "ollama-cloud" {
+                state.models.cloud_error()
+            } else {
+                state.models.hosted_entry_error(&model.id, &model.provider)
+            },
             "label": model.label,
             "default": i == 0,
             "available": available,
@@ -210,14 +217,24 @@ async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQu
     Json(json!(list)).into_response()
 }
 
-// REQ-PAP-354 / DET-PAP-347: force independent catalogues without cross-provider failure.
+// REQ-PAP-354 / DET-PAP-347: force independent catalogues without cross-provider failure;
+// skip unselected (hidden) cloud providers and unconfigured Ollama Cloud.
 async fn refresh_catalogues(State(state): State<AppState>) -> Response {
-    state.models.refresh_catalogues(true).await;
+    let hidden = crate::model_selection::hidden_providers(&state.identities.ui_preferences);
+    state
+        .models
+        .refresh_selected_catalogues(&hidden, true)
+        .await;
     state.models.refresh_routed().await;
     let errors: Vec<_> = crate::model_registry::hosted_catalogue::PROVIDERS
         .iter()
+        .filter(|p| !hidden.contains(**p))
         .filter_map(|p| state.models.hosted_error(p))
-        .chain(state.models.cloud_error())
+        .chain(
+            (!hidden.contains("ollama-cloud") && state.models.ollama_cloud_configured())
+                .then(|| state.models.cloud_error())
+                .flatten(),
+        )
         .collect();
     Json(json!({ "error": if errors.is_empty() { None } else { Some(errors.join("\n")) } }))
         .into_response()
@@ -255,12 +272,6 @@ async fn set_local_model(
         .set_local_enabled(&id, request.enabled)
         .map_err(ApiError::BadRequest)?;
     Ok(Json(json!({ "enabled": request.enabled })).into_response())
-}
-
-/// Public provider routes are composed independently from authenticated API
-/// routes because model readiness is needed while the editor initializes.
-pub(crate) fn public_router() -> Router<AppState> {
-    Router::new().route("/api/models", get(list_models))
 }
 
 /// Provider-key metadata only. Secret values never cross the HTTP boundary.
@@ -334,6 +345,7 @@ async fn remove_provider_key(
 /// translation while the root router owns only security-layer composition.
 pub(crate) fn authenticated_router() -> Router<AppState> {
     Router::new()
+        .route("/models", get(list_models))
         .route("/models/{id}/prepare", post(prepare_model))
         .route("/models/{id}/enabled", post(set_local_model))
         .route("/models/ollama-cloud/refresh", post(refresh_cloud))

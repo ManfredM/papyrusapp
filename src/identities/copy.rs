@@ -263,6 +263,8 @@ fn staged_authored_copy(
             root,
             recorded_at: now,
         }),
+        waiting_drop: None,
+        returned_drop: None,
     };
     store.write_document(&meta, &body, design_css)?;
     Ok(meta)

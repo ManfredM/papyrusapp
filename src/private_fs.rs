@@ -64,6 +64,49 @@ pub fn owner_only_file(path: &Path) -> io::Result<()> {
     imp::restrict(path, false)
 }
 
+/// Atomically create and persist a private file with owner-only permissions
+/// from creation (Unix `create_new` + mode `0600` + `O_NOFOLLOW`; Windows
+/// protected owner-only ACL applied before writing bytes) (REQ-PAP-252, issue #2022).
+pub fn write_owner_only_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(windows_fs_path(parent).as_ref())?;
+    }
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
+    let hex: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    let temporary = parent.join(format!(".{hex}.tmp"));
+    let temp_fs = windows_fs_path(&temporary);
+    let target_fs = windows_fs_path(path);
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(temp_fs.as_ref())?;
+    let write_outcome = (|| -> io::Result<()> {
+        #[cfg(windows)]
+        owner_only_file(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = write_outcome {
+        let _ = std::fs::remove_file(temp_fs.as_ref());
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(temp_fs.as_ref(), target_fs.as_ref()) {
+        let _ = std::fs::remove_file(temp_fs.as_ref());
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Make an existing folder usable by the current user only; on Windows its
 /// entries are inherited by everything later created inside it.
 pub fn owner_only_directory(path: &Path) -> io::Result<()> {
@@ -95,7 +138,7 @@ pub fn is_owner_only(path: &Path) -> io::Result<bool> {
 #[cfg(unix)]
 mod imp {
     use std::io;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::Path;
 
     pub(super) fn restrict(path: &Path, directory: bool) -> io::Result<()> {
@@ -104,7 +147,13 @@ mod imp {
     }
 
     pub(super) fn is_owner_only(path: &Path) -> io::Result<bool> {
-        Ok(std::fs::metadata(path)?.permissions().mode() & 0o077 == 0)
+        let metadata = std::fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() {
+            return Ok(false);
+        }
+        // SAFETY: geteuid takes no pointers and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        Ok(metadata.uid() == euid && (metadata.permissions().mode() & 0o077) == 0)
     }
 }
 
@@ -124,8 +173,8 @@ mod imp {
         AclSizeInformation, CreateWellKnownSid, EqualSid, GetAce, GetAclInformation,
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation, TokenUser,
         WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
-        DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-        SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -314,6 +363,12 @@ mod imp {
         const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
         const ACCESS_DENIED_ACE_TYPE: u8 = 1;
         const INHERITED_ACE: u8 = 0x10;
+        if std::fs::symlink_metadata(super::windows_fs_path(path).as_ref())?
+            .file_type()
+            .is_symlink()
+        {
+            return Ok(false);
+        }
         let buffer = token_user()?;
         // SAFETY: `token_user` filled a TOKEN_USER at the start of the buffer.
         let user = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
@@ -334,6 +389,7 @@ mod imp {
         let system_sid: PSID = system.as_mut_ptr().cast::<c_void>();
 
         let name = wide_path(path);
+        let mut owner: PSID = std::ptr::null_mut();
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: `name` is NUL-terminated; the descriptor is freed below.
@@ -341,8 +397,8 @@ mod imp {
             GetNamedSecurityInfoW(
                 name.as_ptr(),
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
                 std::ptr::null_mut(),
                 &mut dacl,
                 std::ptr::null_mut(),
@@ -353,6 +409,11 @@ mod imp {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
         let verdict = (|| {
+            if owner.is_null()
+                || unsafe { EqualSid(owner, user) == 0 && EqualSid(owner, system_sid) == 0 }
+            {
+                return Ok(false);
+            }
             let mut control = 0u16;
             let mut revision = 0u32;
             // SAFETY: `descriptor` is valid until LocalFree below.
@@ -481,6 +542,27 @@ mod tests {
             assert!(
                 !is_owner_only(&file).unwrap(),
                 "a world-readable file is refused"
+            );
+
+            // Issue #2022 (D-20): write_owner_only_atomic creates 0600 files and
+            // is_owner_only rejects symlinks even when pointing at a 0600 file.
+            let atomic_target = folder.join("atomic.json");
+            write_owner_only_atomic(&atomic_target, b"{\"secret\":1}").unwrap();
+            assert_eq!(std::fs::read(&atomic_target).unwrap(), b"{\"secret\":1}");
+            assert_eq!(
+                std::fs::symlink_metadata(&atomic_target)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+            assert!(is_owner_only(&atomic_target).unwrap());
+            let link = folder.join("atomic-link.json");
+            std::os::unix::fs::symlink(&atomic_target, &link).unwrap();
+            assert!(
+                !is_owner_only(&link).unwrap(),
+                "symlink to a 0600 target must be rejected"
             );
         }
 

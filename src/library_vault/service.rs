@@ -68,6 +68,29 @@ pub struct PageState {
     pub devices: Option<Vec<VaultDevice>>,
 }
 
+struct PendingSasApproval {
+    priv_key: ring::agreement::EphemeralPrivateKey,
+    pair_id: String,
+    short_code: String,
+    requester_public_key: String,
+    requester_label: String,
+    approver_public_key: String,
+    include_keys: bool,
+    fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairingApprovalOutcome {
+    Approved {
+        label: String,
+    },
+    SasPending {
+        pair_id: String,
+        label: String,
+        sas_code: String,
+    },
+}
+
 pub struct VaultService {
     root: PathBuf,
     support: PathBuf,
@@ -88,6 +111,7 @@ pub struct VaultService {
     not_open: Mutex<std::collections::HashSet<String>>,
     inspected: Mutex<Option<(Inspected, Instant)>>,
     pending_restore: Mutex<Option<Inspected>>,
+    pending_sas: Mutex<Option<PendingSasApproval>>,
     restore_committed: std::sync::atomic::AtomicBool,
     state_lock: Mutex<()>,
     lock: tokio::sync::Mutex<()>,
@@ -151,6 +175,7 @@ impl VaultService {
             not_open: Mutex::new(std::collections::HashSet::new()),
             inspected: Mutex::new(None),
             pending_restore: Mutex::new(None),
+            pending_sas: Mutex::new(None),
             restore_committed: std::sync::atomic::AtomicBool::new(false),
             state_lock: Mutex::new(()),
             lock: tokio::sync::Mutex::new(()),
@@ -699,6 +724,7 @@ impl VaultService {
                 Outcome::Committed {
                     backup, signature, ..
                 } => {
+                    value.note_generation(&account_id, backup.generation_seq, backup.created_ms);
                     value.last_backup = Some(backup.clone());
                     value.committed_signature = Some(signature.clone());
                     value.last_failure = None;
@@ -839,7 +865,7 @@ impl VaultService {
     // ---- restore ----------------------------------------------------------
 
     pub async fn inspect(&self, code: &str) -> Result<Summary, Refusal> {
-        let inspected = restore::inspect(&self.client, code)
+        let inspected = restore::inspect_with_floor(&self.client, code, Some(&self.support))
             .await
             .map_err(|message| {
                 let code = match message.as_str() {
@@ -942,72 +968,185 @@ impl VaultService {
         &self,
         raw_code: &str,
         include_keys: bool,
-    ) -> Result<String, Refusal> {
+    ) -> Result<PairingApprovalOutcome, Refusal> {
         let _guard = self.lock.lock().await;
-        let short_code =
-            pairing::normalize_short_code(raw_code).map_err(|m| Refusal::new("bad_request", m))?;
+        let parsed =
+            pairing::parse_pairing_input(raw_code).map_err(|m| Refusal::new("bad_request", m))?;
         let (fingerprint, _account_id, vault_key) = self.active_vault()?;
         let _ = self.sync_records_now().await;
         let lookup = self
             .client
-            .lookup_pairing_by_code(&fingerprint, &short_code)
+            .lookup_pairing_by_code(&fingerprint, &parsed.short_code)
             .await
             .map_err(from_store)?;
-        let bundle = pairing::build_secret_bundle(&vault_key, include_keys)
-            .map_err(|m| Refusal::new("failed", m))?;
-        let (approver_pub, sealed) = pairing::seal_ecdh_pairing(
+
+        if let Some(expected_pk) = parsed.pk_commit {
+            pairing::verify_pk_commitment(&lookup.requester_public_key, &expected_pk)
+                .map_err(|m| Refusal::new("pk_mismatch", m))?;
+            let bundle = pairing::build_secret_bundle(&vault_key, include_keys)
+                .map_err(|m| Refusal::new("failed", m))?;
+            let (approver_pub, sealed) = pairing::seal_ecdh_pairing(
+                &lookup.pair_id,
+                &lookup.short_code,
+                &lookup.requester_public_key,
+                &bundle,
+            )
+            .map_err(|m| Refusal::new("bad_request", m))?;
+            self.client
+                .approve_pairing(
+                    &fingerprint,
+                    &lookup.pair_id,
+                    &lookup.short_code,
+                    &approver_pub,
+                    &sealed,
+                )
+                .await
+                .map_err(from_store)?;
+            self.refresh_devices(&fingerprint).await;
+            return Ok(PairingApprovalOutcome::Approved {
+                label: lookup.requester_label,
+            });
+        }
+
+        // Manual 8-character code path (issue #1996): 2-step Vaudenay Commitment-SAS.
+        let (priv_key, approver_pub, approver_nonce) =
+            pairing::generate_sas_approver_keypair().map_err(|m| Refusal::new("failed", m))?;
+        let sas_commit = pairing::compute_sas_commit(
             &lookup.pair_id,
             &lookup.short_code,
             &lookup.requester_public_key,
+            &approver_pub,
+            &approver_nonce,
+        );
+        self.client
+            .commit_pairing_sas(
+                &fingerprint,
+                &lookup.pair_id,
+                &lookup.short_code,
+                &approver_pub,
+                &sas_commit,
+            )
+            .await
+            .map_err(from_store)?;
+
+        let mut req_nonce = None;
+        for _ in 0..150 {
+            let status = self
+                .client
+                .get_pairing_sas_status(&fingerprint, &lookup.pair_id)
+                .await
+                .map_err(from_store)?;
+            if let Some(nonce) = status.requester_nonce {
+                req_nonce = Some(nonce);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let Some(requester_nonce) = req_nonce else {
+            return Err(Refusal::new(
+                "pairing_timeout",
+                "The other device did not respond to the verification handshake in time. Try again.",
+            ));
+        };
+
+        self.client
+            .reveal_pairing_sas(
+                &fingerprint,
+                &lookup.pair_id,
+                &lookup.short_code,
+                &approver_nonce,
+            )
+            .await
+            .map_err(from_store)?;
+
+        let sas_code = pairing::compute_sas_code(
+            &lookup.pair_id,
+            &lookup.short_code,
+            &lookup.requester_public_key,
+            &approver_pub,
+            &requester_nonce,
+            &approver_nonce,
+        );
+        let pair_id = lookup.pair_id.clone();
+        let label = lookup.requester_label.clone();
+        *self.pending_sas.lock().unwrap() = Some(PendingSasApproval {
+            priv_key,
+            pair_id: lookup.pair_id,
+            short_code: lookup.short_code,
+            requester_public_key: lookup.requester_public_key,
+            requester_label: lookup.requester_label,
+            approver_public_key: approver_pub,
+            include_keys,
+            fingerprint,
+        });
+        Ok(PairingApprovalOutcome::SasPending {
+            pair_id,
+            label,
+            sas_code,
+        })
+    }
+
+    pub async fn confirm_browser_pairing_sas(&self, pair_id: &str) -> Result<String, Refusal> {
+        let _guard = self.lock.lock().await;
+        let pending = {
+            let mut slot = self.pending_sas.lock().unwrap();
+            match slot.take() {
+                Some(p) if p.pair_id == pair_id => p,
+                Some(other) => {
+                    *slot = Some(other);
+                    return Err(Refusal::new(
+                        "bad_request",
+                        "No matching pending verification matches that pairing request.",
+                    ));
+                }
+                None => {
+                    return Err(Refusal::new(
+                        "bad_request",
+                        "No pairing verification is currently waiting for confirmation.",
+                    ));
+                }
+            }
+        };
+        let (_fp, _account_id, vault_key) = self.active_vault()?;
+        let bundle = pairing::build_secret_bundle(&vault_key, pending.include_keys)
+            .map_err(|m| Refusal::new("failed", m))?;
+        let sealed = pairing::seal_ecdh_pairing_with_key(
+            pending.priv_key,
+            &pending.pair_id,
+            &pending.short_code,
+            &pending.requester_public_key,
             &bundle,
         )
         .map_err(|m| Refusal::new("bad_request", m))?;
         self.client
             .approve_pairing(
-                &fingerprint,
-                &lookup.pair_id,
-                &lookup.short_code,
-                &approver_pub,
+                &pending.fingerprint,
+                &pending.pair_id,
+                &pending.short_code,
+                &pending.approver_public_key,
                 &sealed,
             )
             .await
             .map_err(from_store)?;
-        self.refresh_devices(&fingerprint).await;
-        Ok(lookup.requester_label)
+        self.refresh_devices(&pending.fingerprint).await;
+        Ok(pending.requester_label)
     }
 
-    pub async fn create_browser_handoff(
-        &self,
-        include_keys: bool,
-    ) -> Result<(String, u64), Refusal> {
+    pub fn cancel_browser_pairing_sas(&self) {
+        *self.pending_sas.lock().unwrap() = None;
+    }
+
+    pub async fn open_web_app_url(&self) -> Result<String, Refusal> {
         let _guard = self.lock.lock().await;
-        let (fingerprint, _account_id, vault_key) = self.active_vault()?;
+        let _ = self.active_vault()?;
         let _ = self.sync_records_now().await;
-        let bundle = pairing::build_secret_bundle(&vault_key, include_keys)
-            .map_err(|m| Refusal::new("failed", m))?;
-        let (key_b64u, sealed) =
-            pairing::seal_handoff_payload(&bundle).map_err(|m| Refusal::new("failed", m))?;
-        let created = self
-            .client
-            .create_pairing_handoff(&fingerprint, "Browser Web", &sealed)
-            .await
-            .map_err(from_store)?;
-        self.refresh_devices(&fingerprint).await;
-        let mut url = format!(
-            "{}#connect={}.{}.{}",
-            pairing::web_app_base(),
-            created.pair_id,
-            created.claim_secret,
-            key_b64u
-        );
-        if let Ok(test_key) = std::env::var(crate::store_client::STORE_TEST_KEY_ENV) {
-            let trimmed = test_key.trim();
-            if !trimmed.is_empty() {
-                url.push_str("&preview_key=");
-                url.push_str(trimmed);
-            }
-        }
-        Ok((url, created.expires_ms))
+        Ok(pairing::browser_launch_url(
+            std::env::var(pairing::WEB_URL_ENV).ok().as_deref(),
+            std::env::var(crate::store_client::STORE_TEST_KEY_ENV)
+                .ok()
+                .as_deref(),
+            crate::store_client::development_build(),
+        ))
     }
 
     pub async fn revoke_device(&self, raw_device_id: &str) -> Result<(), Refusal> {
@@ -1441,11 +1580,29 @@ mod tests {
         let pair_id = start_json["pair_id"].as_str().unwrap();
         let claim_secret = start_json["claim_secret"].as_str().unwrap();
 
-        let approved_label = service
-            .approve_browser_pairing(short_code, false)
+        // 1. Secondary browser starts ECDH pairing -> wrong #pk= commitment fails before sealing;
+        // valid QR #pk= commitment approves in 1 step.
+        let req_pk_commit = pairing::pk_commitment(&req_pub).unwrap();
+        let bad_qr = format!(
+            "papyrus-pair://v1/{short_code}#pk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        );
+        let mismatch = service
+            .approve_browser_pairing(&bad_qr, false)
+            .await
+            .unwrap_err();
+        assert_eq!(mismatch.error, "pk_mismatch");
+
+        let valid_qr = format!("papyrus-pair://v1/{short_code}#pk={req_pk_commit}");
+        let approved = service
+            .approve_browser_pairing(&valid_qr, false)
             .await
             .unwrap();
-        assert_eq!(approved_label, "Firefox Web");
+        assert_eq!(
+            approved,
+            PairingApprovalOutcome::Approved {
+                label: "Firefox Web".into()
+            }
+        );
 
         let claim_res: serde_json::Value = http
             .get(format!("{}/v1/vaults/pair/{pair_id}", fake.origin))
@@ -1495,23 +1652,92 @@ mod tests {
         let bundle: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         assert!(bundle["vaultMasterKeyB64"].as_str().is_some());
 
-        // 2. Desktop creates 1-click browser handoff URL -> single-use claim succeeds
-        let (url, _exp) = service.create_browser_handoff(false).await.unwrap();
-        let frag = url.split("#connect=").nth(1).unwrap();
-        let parts: Vec<&str> = frag.split('.').collect();
-        assert_eq!(parts.len(), 3);
-        let handoff_claim: serde_json::Value = http
-            .get(format!("{}/v1/vaults/pair/{}", fake.origin, parts[0]))
-            .header("x-papyrus-pair-claim", parts[1])
+        // 1b. Secondary browser starts manual 8-char code pairing -> Vaudenay Commitment-SAS
+        // requires requester nonce, matching 6-digit SAS, and explicit confirm before sealing.
+        let req2_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+        let req2_pub = URL_SAFE_NO_PAD.encode(req2_priv.compute_public_key().unwrap().as_ref());
+        let mut req2_nonce_bytes = [0u8; 16];
+        getrandom::fill(&mut req2_nonce_bytes).unwrap();
+        let req2_nonce = URL_SAFE_NO_PAD.encode(req2_nonce_bytes);
+        let start2: serde_json::Value = http
+            .post(format!("{}/v1/vaults/pair/start", fake.origin))
+            .json(
+                &serde_json::json!({ "requester_public_key": req2_pub, "label": "Manual Safari" }),
+            )
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        assert_eq!(handoff_claim["status"], "approved");
+        let code2 = start2["short_code"].as_str().unwrap().to_string();
+        let pair2 = start2["pair_id"].as_str().unwrap().to_string();
+        let secret2 = start2["claim_secret"].as_str().unwrap().to_string();
+        let (desktop_sas, req2_sas) =
+            tokio::join!(service.approve_browser_pairing(&code2, false), async {
+                let mut app_pub = None;
+                let mut commit = None;
+                for _ in 0..200 {
+                    let st: serde_json::Value = http
+                        .get(format!("{}/v1/vaults/pair/{pair2}", fake.origin))
+                        .header("x-papyrus-pair-claim", &secret2)
+                        .send()
+                        .await
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    if st["status"] == "sas_commit" && app_pub.is_none() {
+                        app_pub = st["approver_public_key"].as_str().map(str::to_string);
+                        commit = st["sas_commit"].as_str().map(str::to_string);
+                        let nonce_res = http
+                            .post(format!("{}/v1/vaults/pair/{pair2}/sas-nonce", fake.origin))
+                            .header("x-papyrus-pair-claim", &secret2)
+                            .json(&serde_json::json!({ "requester_nonce": req2_nonce }))
+                            .send()
+                            .await
+                            .unwrap();
+                        assert!(nonce_res.status().is_success());
+                    } else if st["status"] == "sas_verify" {
+                        let app_nonce = st["approver_nonce"].as_str().unwrap();
+                        let ap = app_pub.as_deref().unwrap();
+                        let expected_commit =
+                            pairing::compute_sas_commit(&pair2, &code2, &req2_pub, ap, app_nonce);
+                        assert_eq!(expected_commit, commit.as_deref().unwrap());
+                        return pairing::compute_sas_code(
+                            &pair2,
+                            &code2,
+                            &req2_pub,
+                            ap,
+                            &req2_nonce,
+                            app_nonce,
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                panic!("timed out waiting for Desktop sas_verify");
+            });
+        let PairingApprovalOutcome::SasPending {
+            pair_id: pending_pair_id,
+            label: pending_label,
+            sas_code: desktop_code,
+        } = desktop_sas.unwrap()
+        else {
+            panic!("expected SasPending for bare 8-char code");
+        };
+        assert_eq!(pending_label, "Manual Safari");
+        assert_eq!(desktop_code, req2_sas);
+        let confirmed_label = service
+            .confirm_browser_pairing_sas(&pending_pair_id)
+            .await
+            .unwrap();
+        assert_eq!(confirmed_label, "Manual Safari");
 
-        // 3. Connected devices lists Desktop + Firefox + Handoff; Desktop revokes Firefox cleanly
+        // 2. Desktop Web app launch URL omits #connect= bearer secrets (issue #2019)
+        let launch_url = service.open_web_app_url().await.unwrap();
+        assert!(!launch_url.contains("#connect="));
+
+        // 3. Connected devices lists Desktop + Firefox + Manual Safari; Desktop revokes Firefox cleanly
         let page = service.page_with_usage(&identity.fingerprint()).await;
         assert!(page.web_pairing);
         let devs = page.devices.expect("connected devices populated");

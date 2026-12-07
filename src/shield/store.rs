@@ -232,11 +232,30 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temporary = temporary_sibling_path(parent);
     let temp_fs = crate::private_fs::windows_fs_path(&temporary);
     let target_fs = crate::private_fs::windows_fs_path(path);
-    std::fs::write(temp_fs.as_ref(), bytes)
-        .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
-    if let Err(error) = crate::private_fs::owner_only_file(&temporary) {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options
+        .open(temp_fs.as_ref())
+        .map_err(|error| format!("cannot create {}: {error}", temporary.display()))?;
+    let write_result = (|| -> Result<(), String> {
+        #[cfg(windows)]
+        crate::private_fs::owner_only_file(&temporary)
+            .map_err(|error| format!("cannot restrict {}: {error}", temporary.display()))?;
+        use std::io::Write;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = write_result {
         let _ = std::fs::remove_file(temp_fs.as_ref());
-        return Err(format!("cannot restrict {}: {error}", temporary.display()));
+        return Err(error);
     }
     std::fs::rename(temp_fs.as_ref(), target_fs.as_ref()).map_err(|error| {
         let _ = std::fs::remove_file(temp_fs.as_ref());

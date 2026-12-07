@@ -65,20 +65,48 @@ impl LibraryPreparation {
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
             let owned = self.admit()?;
-            let excluded = metas.iter().filter(|m| m.archived).count();
             let configuration = self
                 .state
                 .lock()
                 .expect("preparation state")
                 .configuration
                 .clone()?;
+            let shield_choices = self.hosted_shield_choices(Some(&configuration))?;
+            let is_excluded = |m: &crate::store::DocumentMeta| {
+                m.archived
+                    || shield_choices
+                        .as_ref()
+                        .is_some_and(|choices| is_shielded_choice(choices.get(&m.id).copied()))
+            };
+            let excluded = metas.iter().filter(|m| is_excluded(m)).count();
             let mut completed_ids = BTreeSet::new();
             let eligible_ids = metas
                 .iter()
-                .filter(|m| !m.archived)
+                .filter(|m| !is_excluded(m))
                 .map(|m| m.id.clone())
                 .collect::<BTreeSet<_>>();
-            for meta in metas.iter().filter(|m| !m.archived) {
+            for meta in metas.iter().filter(|m| is_excluded(m)) {
+                let pending = self
+                    .state
+                    .lock()
+                    .expect("preparation state")
+                    .pending
+                    .get(&meta.id)
+                    .cloned();
+                if let Some(pending) = pending {
+                    let mut state = self.state.lock().expect("preparation state");
+                    if state.configuration.as_ref().ok() == Some(&configuration)
+                        && state
+                            .pending
+                            .get(&meta.id)
+                            .is_some_and(|live| live.token == pending.token)
+                    {
+                        persistence::remove_pending(&self.root, &meta.id)?;
+                        state.pending.remove(&meta.id);
+                    }
+                }
+            }
+            for meta in metas.iter().filter(|m| !is_excluded(m)) {
                 let pending = self
                     .state
                     .lock()
@@ -200,6 +228,17 @@ impl LibraryPreparation {
                 return Ok(());
             }
         };
+        match self.shield_excludes(&id, Some(&configuration)) {
+            Ok(true) => {
+                self.exclude(&id, &pending.token)?;
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.fail(&id, &pending.token, error)?;
+                return Ok(());
+            }
+        }
         {
             let _owned = self.admit()?;
             let mut state = self.state.lock().expect("preparation state");
@@ -326,6 +365,13 @@ impl LibraryPreparation {
     ) -> Option<Result<(String, Option<crate::llm::TokenUsage>), crate::llm::LlmError>> {
         // Callers check the model first; the request uses the captured one.
         let model = configuration.model.as_ref()?;
+        if let Some((id, _)) = job {
+            match self.shield_excludes(id, Some(configuration)) {
+                Ok(false) => {}
+                Ok(true) => return None,
+                Err(error) => return Some(Err(crate::llm::LlmError::Unavailable(error))),
+            }
+        }
         let owned = self.admit().ok()?;
         let request = Self::generate_reading(models, model, system, user, reader);
         tokio::pin!(request);
@@ -461,6 +507,21 @@ impl LibraryPreparation {
         result
     }
 
+    pub(super) fn exclude(&self, id: &str, token: &str) -> Result<(), String> {
+        let _owned = self.admit()?;
+        let mut state = self.state.lock().expect("preparation state");
+        if state.pending.get(id).is_some_and(|p| p.token == token) {
+            persistence::remove_pending(&self.root, id)?;
+            state.pending.remove(id);
+            state.completed_ids.remove(id);
+            if state.eligible_ids.remove(id) {
+                state.excluded += 1;
+            }
+            state.eligible = Some(state.eligible_ids.len());
+            state.sequence += 1;
+        }
+        Ok(())
+    }
     pub(super) fn acknowledge(&self, id: &str, token: &str, completed: bool) -> Result<(), String> {
         let _owned = self.admit()?;
         let mut state = self.state.lock().expect("preparation state");
@@ -553,6 +614,9 @@ impl LibraryPreparation {
             || !origin_matches
             || record.source_modified != document.meta.modified
             || !self.matches(&record, id, &revision, Some(configuration))
+            || self
+                .shield_excludes(id, Some(configuration))
+                .unwrap_or(true)
             || !state.pending.get(id).is_some_and(|p| p.token == token)
         {
             return Ok(false);

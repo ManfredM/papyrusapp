@@ -82,9 +82,9 @@ impl LlamaCppClient {
     pub fn thinking_vocabulary(model: &str) -> Option<&'static crate::llm::thinking::Vocabulary> {
         let pin = GgufPin::for_model(model).ok()?;
         match pin.repo.as_str() {
-            "ggml-org/gemma-4-31B-it-GGUF" | "ggml-org/Qwen3.8-27B-GGUF" => {
-                Some(&crate::llm::thinking::LOCAL)
-            }
+            "ggml-org/gemma-4-31B-it-GGUF"
+            | "ggml-org/Qwen3.8-27B-GGUF"
+            | "ggml-org/medgemma-2-26B-A4B-it-GGUF" => Some(&crate::llm::thinking::LOCAL),
             "ggml-org/Inkling-2-Mini-GGUF" => Some(&crate::llm::thinking::LOCAL_EFFORT),
             _ => None,
         }

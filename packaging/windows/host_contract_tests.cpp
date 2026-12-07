@@ -319,6 +319,55 @@ int main() {
           "German check-for-updates menu label");
   }
 
+  {
+    // CONFORMANCE: REQ-PAP-030 / UT-PAP-370
+    // COUNTEREXAMPLE: script-initiated navigation or popup without user
+    // activation launches ShellExecuteW, or loopback opens externally.
+    check(!should_open_externally(L"https://example.com/", false),
+          "non-user-initiated https suppressed");
+    check(!should_open_externally(L"mailto:a@b.test", false),
+          "non-user-initiated mailto suppressed");
+    check(!should_open_externally(L"tel:+123", false),
+          "non-user-initiated tel suppressed");
+    check(should_open_externally(L"https://example.com/", true),
+          "user-initiated https opens externally");
+    check(should_open_externally(L"mailto:a@b.test", true),
+          "user-initiated mailto opens externally");
+    check(should_open_externally(L"tel:+123", true),
+          "user-initiated tel opens externally");
+    check(!should_open_externally(L"http://127.0.0.1:7407/", true),
+          "user-initiated loopback never opens externally");
+    check(!should_open_externally(L"http://localhost/", true),
+          "user-initiated localhost never opens externally");
+    check(!should_open_externally(L"http://[::1]/", true),
+          "user-initiated IPv6 loopback never opens externally");
+    check(!should_open_externally(L"http://0.0.0.0/", true),
+          "user-initiated 0.0.0.0 never opens externally");
+    check(!should_open_externally(L"http://[::]/", true),
+          "user-initiated [::] never opens externally");
+    check(!should_open_externally(L"javascript:alert(1)", true),
+          "user-initiated javascript never opens externally");
+  }
+
+  {
+    // CONFORMANCE: REQ-PAP-251 / UT-PAP-370
+    // COUNTEREXAMPLE: a non-Ed25519 or empty-fingerprint /api/node response
+    // passes Windows await_runtime verification.
+    check(valid_node_identity_response("{\"fingerprint\":\"abcd1234\",\"algorithm\":\"ed25519\"}"),
+          "valid ed25519 node response accepted");
+    check(valid_node_identity_response("{ \"algorithm\" : \"ed25519\" , \"fingerprint\" : \"deadbeef\" }"),
+          "valid node response with whitespace accepted");
+    check(!valid_node_identity_response("{\"fingerprint\":\"abcd1234\",\"algorithm\":\"rsa\"}"),
+          "non-ed25519 algorithm rejected");
+    check(!valid_node_identity_response("{\"fingerprint\":\"\",\"algorithm\":\"ed25519\"}"),
+          "empty fingerprint rejected");
+    check(!valid_node_identity_response("{\"algorithm\":\"ed25519\"}"),
+          "missing fingerprint rejected");
+    check(!valid_node_identity_response("{\"fingerprint\":123,\"algorithm\":\"ed25519\"}"),
+          "non-string fingerprint rejected");
+    check(!valid_node_identity_response("not json"), "malformed node JSON rejected");
+  }
+
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

@@ -177,7 +177,7 @@ pub fn run(
                     output: printed,
                 })
             }
-            RunProgress::FunctionCall(call) => {
+            RunProgress::FunctionCall(mut call) => {
                 let name = call.function_name.clone();
                 let answer = if !start.functions.contains(&name) {
                     // Only handed functions can be called; anything else is the
@@ -222,6 +222,18 @@ pub fn run(
                         }
                     }
                 };
+                let remaining = cpu_budget.saturating_sub(cumulative_cpu);
+                if remaining.is_zero() {
+                    return Ok(failed(
+                        FailureKind::Time,
+                        format!(
+                            "TimeoutError: script exceeded {}s cumulative CPU budget",
+                            start.limits.cpu_seconds
+                        ),
+                        &mut printed,
+                    ));
+                }
+                call.tracker_mut().set_max_feed_duration(remaining);
                 let feed_started = Instant::now();
                 let next = call.resume(
                     answer,
@@ -796,6 +808,140 @@ print("lines:", len(first.splitlines()))
             out.len() <= MAX_PRINTED_BYTES,
             "captured print output must be bounded to 4 MiB, got {}",
             out.len()
+        );
+    }
+
+    #[test]
+    fn ut_pap_1101_set_max_feed_duration_decrements_across_resumes() {
+        // CONFORMANCE: REQ-PAP-431 / UT-PAP-1101
+        // COUNTEREXAMPLE: FunctionCall::resume keeps the initial 1s max_feed_duration
+        // instead of decrementing it to the remaining CPU budget, allowing a final
+        // infinite loop slice to run a full extra cpu_seconds before timing out.
+        use std::io::{self, BufReader, Read, Write};
+        use std::sync::{mpsc, Arc, Mutex};
+
+        #[derive(Default)]
+        struct Shared {
+            spin_started: Option<Instant>,
+            compute_elapsed: Duration,
+            last_resume: Option<Instant>,
+        }
+
+        struct ScriptWriter {
+            shared: Arc<Mutex<Shared>>,
+            pending_out: Vec<u8>,
+            tx: mpsc::Sender<Vec<u8>>,
+            next_id: u64,
+        }
+
+        impl Write for ScriptWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.pending_out.extend_from_slice(buf);
+                while let Some(pos) = self.pending_out.iter().position(|&b| b == b'\n') {
+                    let line_bytes: Vec<u8> = self.pending_out.drain(..=pos).collect();
+                    let line = String::from_utf8_lossy(&line_bytes);
+                    if let Ok(FromHelper::Call { id, .. }) = protocol::decode::<FromHelper>(&line) {
+                        assert_eq!(id, self.next_id);
+                        self.next_id += 1;
+                        let mut guard = self.shared.lock().unwrap();
+                        if let Some(resumed) = guard.last_resume.take() {
+                            guard.compute_elapsed =
+                                guard.compute_elapsed.saturating_add(resumed.elapsed());
+                        }
+                        let answer = if guard.compute_elapsed >= Duration::from_millis(550) {
+                            guard.spin_started = Some(Instant::now());
+                            "spin".to_string()
+                        } else {
+                            guard.last_resume = Some(Instant::now());
+                            "again".to_string()
+                        };
+                        let encoded = protocol::encode(&ToHelper::Result { id, value: answer });
+                        self.tx.send(encoded.into_bytes()).unwrap();
+                    }
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        struct RxReader {
+            rx: mpsc::Receiver<Vec<u8>>,
+            buf: Vec<u8>,
+            pos: usize,
+        }
+
+        impl Read for RxReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                while self.pos >= self.buf.len() {
+                    match self.rx.recv() {
+                        Ok(chunk) => {
+                            self.buf = chunk;
+                            self.pos = 0;
+                        }
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let n = (self.buf.len() - self.pos).min(out.len());
+                out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let script = [
+            "while True:",
+            "    x = 0",
+            "    for i in range(250000):",
+            "        x += i",
+            "    if get_outline() == 'spin':",
+            "        while True:",
+            "            pass",
+        ]
+        .join("\n");
+        let shared = Arc::new(Mutex::new(Shared {
+            last_resume: Some(Instant::now()),
+            ..Default::default()
+        }));
+        let (tx, rx) = mpsc::channel();
+        let mut reader = BufReader::new(RxReader {
+            rx,
+            buf: Vec::new(),
+            pos: 0,
+        });
+        let mut writer = ScriptWriter {
+            shared: shared.clone(),
+            pending_out: Vec::new(),
+            tx,
+            next_id: 1,
+        };
+        let outcome = run(
+            Start {
+                script,
+                functions: vec!["get_outline".into()],
+                limits: Limits {
+                    cpu_seconds: 1,
+                    ..limits()
+                },
+            },
+            &mut reader,
+            &mut writer,
+        )
+        .unwrap();
+        let spin_duration = shared
+            .lock()
+            .unwrap()
+            .spin_started
+            .expect("must have entered final spin slice")
+            .elapsed();
+        match outcome {
+            FromHelper::Failed { kind, .. } => assert_eq!(kind, FailureKind::Time),
+            other => panic!("expected Timeout failure, got {other:?}"),
+        }
+        assert!(
+            spin_duration < Duration::from_millis(650),
+            "post-resume infinite loop must abort within remaining ~450ms budget, took {spin_duration:?}"
         );
     }
 }

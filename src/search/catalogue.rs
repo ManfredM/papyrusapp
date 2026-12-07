@@ -528,6 +528,8 @@ mod tests {
                 archived: false,
                 immutable: false,
                 pedigree: None,
+                waiting_drop: None,
+                returned_drop: None,
             };
             let value = serde_json::to_value(BrowseRecord {
                 meta: meta.clone(),
@@ -564,6 +566,8 @@ mod tests {
                 archived: false,
                 immutable: false,
                 pedigree: None,
+                waiting_drop: None,
+                returned_drop: None,
             }),
             50,
         )

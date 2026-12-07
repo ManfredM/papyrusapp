@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -12,6 +13,10 @@ use tokio::process::{Child, ChildStdin, Command};
 
 use super::protocol::{self, FailureKind, FromHelper, Limits, ToHelper, PROTOCOL_VERSION};
 use super::ScriptOutcome;
+
+/// Default slack above the child's cumulative `cpu_seconds` before the parent
+/// watchdog terminates an unresponsive child (issue #2011).
+const DEFAULT_WATCHDOG_GRACE: Duration = Duration::from_secs(5);
 
 /// What a failure message keeps of the helper's standard error.
 const STDERR_TAIL: usize = 4096;
@@ -51,6 +56,27 @@ pub async fn run_observed(
     host: &mut dyn ScriptHost,
     spawned: impl FnOnce(u32),
 ) -> ScriptOutcome {
+    run_observed_with_grace(
+        executable,
+        script,
+        functions,
+        limits,
+        DEFAULT_WATCHDOG_GRACE,
+        host,
+        spawned,
+    )
+    .await
+}
+
+pub(crate) async fn run_observed_with_grace(
+    executable: &Path,
+    script: &str,
+    functions: &[String],
+    limits: Limits,
+    watchdog_grace: Duration,
+    host: &mut dyn ScriptHost,
+    spawned: impl FnOnce(u32),
+) -> ScriptOutcome {
     let mut child = match Command::new(executable)
         .env_clear()
         .stdin(Stdio::piped())
@@ -64,13 +90,18 @@ pub async fn run_observed(
             return ScriptOutcome::failed(
                 FailureKind::Protocol,
                 format!("the script helper could not be started: {error}"),
-            )
+            );
         }
     };
     if let Some(pid) = child.id() {
         spawned(pid);
     }
     let stderr = drain_stderr(&mut child);
+    #[cfg(target_os = "windows")]
+    let _job = match windows_job::attach(&child) {
+        Ok(job) => job,
+        Err(reason) => return finish_broken(child, stderr, reason).await,
+    };
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return finish_broken(child, stderr, "the script helper has no channel".into()).await;
     };
@@ -85,26 +116,40 @@ pub async fn run_observed(
     if write(&mut stdin, &start).await.is_err() {
         return finish_broken(child, stderr, "the script helper closed its input".into()).await;
     }
+    let compute_budget = Duration::from_secs(limits.cpu_seconds).saturating_add(watchdog_grace);
+    let mut compute_elapsed = Duration::ZERO;
     let mut expected: u64 = 1;
     loop {
-        let line = match read_bounded_line(&mut reader, MAX_HELPER_LINE_BYTES).await {
-            Ok(Some(Ok(line))) => line,
-            Ok(Some(Err(reason))) => return finish_broken(child, stderr, reason).await,
-            Ok(None) => {
+        let remaining_wait = compute_budget.saturating_sub(compute_elapsed);
+        if remaining_wait.is_zero() {
+            return finish_timed_out(child, stderr, limits.cpu_seconds).await;
+        }
+        let wait_started = Instant::now();
+        let line_result = tokio::time::timeout(
+            remaining_wait,
+            read_bounded_line(&mut reader, MAX_HELPER_LINE_BYTES),
+        )
+        .await;
+        compute_elapsed = compute_elapsed.saturating_add(wait_started.elapsed());
+        let line = match line_result {
+            Err(_) => return finish_timed_out(child, stderr, limits.cpu_seconds).await,
+            Ok(Ok(Some(Ok(line)))) => line,
+            Ok(Ok(Some(Err(reason)))) => return finish_broken(child, stderr, reason).await,
+            Ok(Ok(None)) => {
                 return finish_broken(
                     child,
                     stderr,
                     "the script helper ended without a result".into(),
                 )
-                .await
+                .await;
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 return finish_broken(
                     child,
                     stderr,
                     format!("reading the script helper failed: {error}"),
                 )
-                .await
+                .await;
             }
         };
         match protocol::decode::<FromHelper>(&line) {
@@ -264,6 +309,134 @@ impl Stderr {
     async fn settle(&mut self) {
         if let Some(done) = self.done.take() {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), done).await;
+        }
+    }
+}
+
+/// The helper exceeded the parent compute-only watchdog budget: kill it and
+/// return a `Time` failure without counting host tool waits.
+async fn finish_timed_out(mut child: Child, mut stderr: Stderr, cpu_seconds: u64) -> ScriptOutcome {
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    stderr.settle().await;
+    with_stderr(
+        ScriptOutcome::failed(
+            FailureKind::Time,
+            format!("the helper exceeded its {cpu_seconds}s cumulative compute budget"),
+        ),
+        &stderr,
+    )
+}
+
+#[cfg(target_os = "windows")]
+mod windows_job {
+    use std::ffi::c_void;
+    use tokio::process::Child;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x0000_0008;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> isize;
+        fn SetInformationJobObject(
+            job: isize,
+            info_class: u32,
+            info: *const c_void,
+            length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+        fn CloseHandle(object: isize) -> i32;
+    }
+
+    pub(super) struct JobGuard(isize);
+
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                // SAFETY: `self.0` is an owned Job Object handle created by `CreateJobObjectW`.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    pub(super) fn attach(child: &Child) -> Result<JobGuard, String> {
+        let Some(process_handle) = child.raw_handle() else {
+            return Err("script helper handle unavailable for job assignment".into());
+        };
+        // SAFETY: `CreateJobObjectW`, `SetInformationJobObject`, and `AssignProcessToJobObject`
+        // receive valid stack buffers and live kernel handles; `JobGuard` owns and closes `job`.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job == 0 {
+                return Err(format!(
+                    "CreateJobObjectW failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let guard = JobGuard(job);
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            info.basic_limit_information.active_process_limit = 1;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&raw const info).cast(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 {
+                return Err(format!(
+                    "SetInformationJobObject failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if AssignProcessToJobObject(job, process_handle as isize) == 0 {
+                return Err(format!(
+                    "AssignProcessToJobObject failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(guard)
         }
     }
 }

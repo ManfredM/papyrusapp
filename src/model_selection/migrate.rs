@@ -519,14 +519,30 @@ fn temporary_for(path: &Path) -> PathBuf {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
     #[cfg(test)]
     if FAIL_WRITE.with(|fail| fail.borrow().as_deref() == path.file_name().and_then(|n| n.to_str()))
     {
         return Err(format!("cannot write {}: injected failure", path.display()));
     }
-    crate::library_fs::write(path, bytes)
-        .and_then(|()| crate::private_fs::owner_only_file(path))
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+    let write_outcome = (|| -> std::io::Result<()> {
+        crate::library_fs::ensure_write(path)?;
+        let mut options = crate::library_fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(path)?;
+        #[cfg(windows)]
+        crate::private_fs::owner_only_file(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        crate::private_fs::owner_only_file(path)?;
+        Ok(())
+    })();
+    write_outcome.map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 fn write_now(path: &Path, bytes: &[u8]) -> Result<(), String> {

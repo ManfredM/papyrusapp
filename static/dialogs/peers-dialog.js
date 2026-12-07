@@ -12,8 +12,8 @@
     // Buttons below the record's text, always visible, and a pending record
     // carries no status Badge: everything waiting here is verified and pending.
     const recordActions = (item, type) => {
-      const openLabel = type === "review" ? (copy.openReview || "Open review") : (copy.open || "Open");
-      const rejectLabel = copy.reject || "Reject";
+      const openLabel = item.openLabel || (type === "review" ? (copy.openReview || "Open review") : (copy.open || "Open"));
+      const rejectLabel = item.rejectLabel || (copy.reject || "Reject");
       const busy = Boolean(model.busy || item.busy);
       return [
         ui.action(`open-${type}`, openLabel, "secondary", busy, { [`data-${type}-id`]: item.id }),
@@ -89,6 +89,9 @@
       detailTrailing: selectedSection.count > 0 ? ui.badge(String(selectedSection.count)) : null,
       detailContent,
     });
-    return ui.shell({ id: "peers-dialog", title: copy.title || "Sharing", caption: model.caption || (model.identityName ? `Working as ${model.identityName}` : ""), feedback: model.feedback || null, content: [split], actions: [] });
+    const shellActions = Array.isArray(model.actions)
+      ? model.actions.map((entry) => ui.action(entry.action, entry.label, entry.variant || "secondary", Boolean(entry.disabled), entry.attributes))
+      : [];
+    return ui.shell({ id: "peers-dialog", title: copy.title || "Sharing", caption: model.caption || (model.identityName ? `Working as ${model.identityName}` : ""), feedback: model.feedback || null, content: [split], actions: shellActions });
   });
 })(typeof window !== "undefined" ? window : globalThis);

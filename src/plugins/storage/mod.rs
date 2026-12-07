@@ -55,6 +55,8 @@ pub struct InstallationRecord {
     pub enabled: bool,
     pub skill_preferences: BTreeMap<String, bool>,
     pub server_preferences: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub server_shield_exclusions: BTreeMap<String, bool>,
     pub credentials: Vec<CredentialMetadata>,
     #[serde(default)]
     pub oauth_credentials: BTreeMap<String, Vec<String>>,
@@ -287,6 +289,7 @@ impl RegistryStore {
             enabled: false,
             skill_preferences: skill_ids.iter().map(|id| (id.clone(), false)).collect(),
             server_preferences: server_ids.iter().map(|id| (id.clone(), false)).collect(),
+            server_shield_exclusions: BTreeMap::new(),
             credentials: credentials.to_vec(),
             oauth_credentials: BTreeMap::new(),
             validation,
@@ -396,6 +399,46 @@ impl RegistryStore {
         Ok(output)
     }
 
+    /// REQ-PAP-378 / DET-PAP-377 (issue #2000): persist whether an MCP server
+    /// is explicitly excluded from Privacy Shield placeholder protection.
+    pub fn set_server_shield_exclusion(
+        &self,
+        installation_id: &str,
+        expected_revision: u64,
+        server_id: &str,
+        excluded: bool,
+        operation_id: &str,
+    ) -> Result<InstallationRecord, RegistryError> {
+        let _guard = self
+            .mutation
+            .lock()
+            .expect("plugin registry mutex poisoned");
+        let mut registry = self.read_raw()?;
+        if registry.revision != expected_revision {
+            return Err(RegistryError::Conflict {
+                expected: expected_revision,
+                actual: registry.revision,
+            });
+        }
+        let record = registry
+            .installations
+            .get_mut(installation_id)
+            .ok_or_else(|| RegistryError::UnknownInstallation(installation_id.to_string()))?;
+        if !record.server_preferences.contains_key(server_id) {
+            return Err(RegistryError::Corrupt(
+                "server name is not owned by the installation".into(),
+            ));
+        }
+        record
+            .server_shield_exclusions
+            .insert(server_id.to_string(), excluded);
+        record.last_operation_id = operation_id.to_string();
+        let output = record.clone();
+        registry.revision += 1;
+        self.write_atomic(&registry)?;
+        Ok(output)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn publish_replacement(
         &self,
@@ -473,6 +516,19 @@ impl RegistryStore {
             enabled: previous.enabled,
             skill_preferences,
             server_preferences,
+            server_shield_exclusions: server_ids
+                .iter()
+                .map(|id| {
+                    (
+                        id.clone(),
+                        previous
+                            .server_shield_exclusions
+                            .get(id)
+                            .copied()
+                            .unwrap_or(false),
+                    )
+                })
+                .collect(),
             credentials: credentials.to_vec(),
             oauth_credentials: previous.oauth_credentials,
             validation,

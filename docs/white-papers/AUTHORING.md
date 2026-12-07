@@ -19,6 +19,7 @@ Slugs and titles, in reading order:
 | `privacy` | Privacy and data protection in the EU, Switzerland and Asia |
 | `security` | Security architecture and threat model |
 | `ai-you-control` | AI you control |
+| `model-comparison` | Choosing a model: local and cloud comparison |
 | `peer-to-peer` | Peer-to-peer sharing without a cloud |
 | `vault` | The Papyrus Vault |
 | `design-systems` | Design systems for documents |

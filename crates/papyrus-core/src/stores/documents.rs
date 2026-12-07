@@ -75,6 +75,12 @@ fn html_escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn html_attr_escape(text: &str) -> String {
+    html_escape(text)
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 pub fn is_self_styled(body_html: &str) -> bool {
     body_html.match_indices("<style").any(|(i, _)| {
         body_html[i..]
@@ -112,7 +118,7 @@ pub fn render_standalone(meta: &BlobDocumentMeta, body_html: &str, design_css: &
     format!(
         "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<style data-papyrus-design=\"{design}\">\n{css}\n</style>\n</head>\n{open}{body}{close}\n</html>\n",
         title = html_escape(&meta.title),
-        design = meta.design,
+        design = html_attr_escape(&meta.design),
         css = css_block,
         open = BODY_OPEN,
         body = body_html,

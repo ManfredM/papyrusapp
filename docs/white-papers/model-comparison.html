@@ -1,0 +1,483 @@
+<article data-papyrus-bundled-guide="white-paper-model-comparison-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Choosing a model: local and cloud comparison</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-12-05">5 December 2026</time>, Papyrus 0.23</p>
+    <p>This paper is for IT, security, data-protection and procurement reviewers, and for careful users comparing the models Papyrus offers. It places all nine shipped local models side by side with repeatable hardware measurements, compares all seven supported cloud providers by capability and attachment support, and summarises document-scripting qualification results across local and cloud models.</p>
+  </header>
+
+  <section>
+    <h2>How Papyrus organises models</h2>
+    <p>Every model in Papyrus is reached through the same scoped harness. Whether the person chooses a local model running on this computer or a cloud model running at a commercial provider, the model edits documents through the same tools, reads only the open document, attached folders and <code>@</code>-mentioned documents in scope, and streams every step into the conversation.</p>
+    <p>In the model picker at the top of <strong>Dialog</strong>, entries are grouped automatically under <strong>Local</strong> and <strong>Cloud</strong>. A person can switch to any other model between any two turns without restarting Papyrus or losing the document or conversation history. On Windows, only cloud models appear in the shipped picker so Papyrus never starts multi-gigabyte local downloads that cannot run there.</p>
+    <p>Local weights are never bundled inside the installer. The first time a person selects a local model on macOS, Papyrus shows its download size, checks available disk space, and waits for explicit confirmation before fetching the publisher's pinned files into the local cache. All nine shipped local models accept image attachments locally and hand pixels over inside this computer without uploading anything over the network. None of the local models can search the web.</p>
+  </section>
+
+  <section>
+    <h2>Local models side by side</h2>
+    <p>Papyrus ships with Gemma 4 31B as the default local entry and offers eight local alternatives in the model picker. Seven alternatives run inside the upstream local inference helper, Inkling 2 Mini also runs there with a dedicated long-context launch profile, and Bonsai 2 27B runs inside a specialised ternary runtime built from its own pinned source tree.</p>
+    <p>All nine local models were tested on the same six-case automated benchmark suite on an Apple M4 Max machine with 128 GiB of unified memory running macOS 27.2.1, configured with a 32,768-token context window and an 8-bit key-value cache where supported. Gemma 4 31B, MiniCPM-V 4.7 35B-A3B, MedGemma 2 26B A4B and Qwen 3.8 27B were measured on the previous upstream helper build, Qwen 4 35B, Qwen 4 35B Uncensored, Muse Glimmer 30B and Inkling 2 Mini were measured on the current upstream helper build, and Bonsai 2 27B was measured on the ternary helper build. Inkling 2 Mini ran with low reasoning enabled because its pinned checkpoint uses reasoning mode by default; the other eight models ran with reasoning disabled.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Model</th>
+          <th>Architecture and footprint</th>
+          <th>Download</th>
+          <th>Tasks passed</th>
+          <th>Startup</th>
+          <th>Peak RSS</th>
+          <th>Avg prefill (tok/s)</th>
+          <th>Avg decode (tok/s)</th>
+          <th>Total wall</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Gemma 4 31B (default)</td>
+          <td>Dense 31B, vision, 2-slot 8-bit cache profile above 64 GiB</td>
+          <td>18.8 GB</td>
+          <td>6 of 6</td>
+          <td>8.02 s</td>
+          <td>27,133.4 MB</td>
+          <td>165.7</td>
+          <td>20.7</td>
+          <td>492.27 s</td>
+        </tr>
+        <tr>
+          <td>Bonsai 2 27B</td>
+          <td>Ternary 27B, vision, dedicated ternary runtime</td>
+          <td>7.8 GB</td>
+          <td>5 of 6</td>
+          <td>18.09 s</td>
+          <td>14,769.0 MB</td>
+          <td>183.0</td>
+          <td>32.0</td>
+          <td>412.68 s</td>
+        </tr>
+        <tr>
+          <td>MiniCPM-V 4.7 35B-A3B</td>
+          <td>Sparse MoE 35B, vision, 2-slot 8-bit cache profile above 64 GiB</td>
+          <td>22.3 GB</td>
+          <td>5 of 6</td>
+          <td>1.57 s</td>
+          <td>24,130.7 MB</td>
+          <td>969.6</td>
+          <td>93.6</td>
+          <td>105.23 s</td>
+        </tr>
+        <tr>
+          <td>Qwen 4 35B</td>
+          <td>Sparse MoE 35B, vision, 3-shard checkpoint</td>
+          <td>33.5 GB</td>
+          <td>5 of 6</td>
+          <td>7.80 s</td>
+          <td>25,462.2 MB</td>
+          <td>771.2</td>
+          <td>72.9</td>
+          <td>129.03 s</td>
+        </tr>
+        <tr>
+          <td>Qwen 4 35B Uncensored</td>
+          <td>Sparse MoE 35B edited weights, vision</td>
+          <td>39.5 GB</td>
+          <td>5 of 6</td>
+          <td>15.93 s</td>
+          <td>27,679.3 MB</td>
+          <td>664.9</td>
+          <td>52.1</td>
+          <td>222.14 s</td>
+        </tr>
+        <tr>
+          <td>MedGemma 2 26B A4B</td>
+          <td>Sparse MoE 26B A4B, medical and health vision, 2-slot 8-bit cache profile above 64 GiB</td>
+          <td>18.4 GB</td>
+          <td>4 of 6</td>
+          <td>7.88 s</td>
+          <td>19,934.2 MB</td>
+          <td>925.4</td>
+          <td>67.3</td>
+          <td>124.04 s</td>
+        </tr>
+        <tr>
+          <td>Muse Glimmer 30B</td>
+          <td>Sparse/compact 30B quantised weights, vision</td>
+          <td>18.2 GB</td>
+          <td>4 of 6</td>
+          <td>13.05 s</td>
+          <td>18,872.4 MB</td>
+          <td>177.2</td>
+          <td>23.3</td>
+          <td>863.78 s</td>
+        </tr>
+        <tr>
+          <td>Qwen 3.8 27B</td>
+          <td>Dense 27B, vision, block-diffusion drafter, 8-bit cache profile</td>
+          <td>21.1 GB</td>
+          <td>4 of 6</td>
+          <td>9.29 s</td>
+          <td>27,491.1 MB</td>
+          <td>193.2</td>
+          <td>44.0</td>
+          <td>372.33 s</td>
+        </tr>
+        <tr>
+          <td>Inkling 2 Mini</td>
+          <td>Dense 1M-context architecture, vision, tuned launch profile</td>
+          <td>18.0 GB</td>
+          <td>3 of 6</td>
+          <td>7.85 s</td>
+          <td>20,348.3 MB</td>
+          <td>237.5</td>
+          <td>12.8</td>
+          <td>1,809.58 s</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>Sparse mixture-of-experts checkpoints activate only a subset of weights per generated token. On this benchmark suite, MiniCPM-V 4.7 35B-A3B generated text at 93.6 tokens per second and completed all six tasks in 105.23 seconds total, while Gemma 4 31B remained the only local model to pass all six tasks without a single check failure at 20.7 tokens per second. Bonsai 2 27B used roughly half the peak memory of the 31B to 35B models at 14.8 GB resident memory while fitting inside a 7.8 GB download.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="model-comparison-fig1-title" viewBox="0 0 640 308" width="100%">
+        <title id="model-comparison-fig1-title">Average writing speed in tokens per second across all nine shipped local models</title>
+        <text x="10" y="20" font-size="13" font-weight="bold" fill="currentColor">Local model average decode speed on Apple M4 Max (tokens per second)</text>
+        <text x="180" y="50" text-anchor="end" font-size="12" fill="currentColor">MiniCPM-V 4.7 35B-A3B</text>
+        <rect x="190" y="38" width="374" height="16" rx="3" fill="currentColor" fill-opacity="0.22" stroke="currentColor" />
+        <text x="572" y="50" font-size="11" fill="currentColor">93.6 tok/s (5/6)</text>
+        <text x="180" y="78" text-anchor="end" font-size="12" fill="currentColor">Qwen 4 35B</text>
+        <rect x="190" y="66" width="292" height="16" rx="3" fill="currentColor" fill-opacity="0.18" stroke="currentColor" />
+        <text x="490" y="78" font-size="11" fill="currentColor">72.9 tok/s (5/6)</text>
+        <text x="180" y="106" text-anchor="end" font-size="12" fill="currentColor">MedGemma 2 26B A4B</text>
+        <rect x="190" y="94" width="269" height="16" rx="3" fill="currentColor" fill-opacity="0.17" stroke="currentColor" />
+        <text x="467" y="106" font-size="11" fill="currentColor">67.3 tok/s (4/6)</text>
+        <text x="180" y="134" text-anchor="end" font-size="12" fill="currentColor">Qwen 4 35B Uncensored</text>
+        <rect x="190" y="122" width="208" height="16" rx="3" fill="currentColor" fill-opacity="0.16" stroke="currentColor" />
+        <text x="406" y="134" font-size="11" fill="currentColor">52.1 tok/s (5/6)</text>
+        <text x="180" y="162" text-anchor="end" font-size="12" fill="currentColor">Qwen 3.8 27B</text>
+        <rect x="190" y="150" width="176" height="16" rx="3" fill="currentColor" fill-opacity="0.14" stroke="currentColor" />
+        <text x="374" y="162" font-size="11" fill="currentColor">44.0 tok/s (4/6)</text>
+        <text x="180" y="190" text-anchor="end" font-size="12" fill="currentColor">Bonsai 2 27B</text>
+        <rect x="190" y="178" width="128" height="16" rx="3" fill="currentColor" fill-opacity="0.14" stroke="currentColor" />
+        <text x="326" y="190" font-size="11" fill="currentColor">32.0 tok/s (5/6)</text>
+        <text x="180" y="218" text-anchor="end" font-size="12" fill="currentColor">Muse Glimmer 30B</text>
+        <rect x="190" y="206" width="93" height="16" rx="3" fill="currentColor" fill-opacity="0.12" stroke="currentColor" />
+        <text x="291" y="218" font-size="11" fill="currentColor">23.3 tok/s (4/6)</text>
+        <text x="180" y="246" text-anchor="end" font-size="12" fill="currentColor">Gemma 4 31B</text>
+        <rect x="190" y="234" width="83" height="16" rx="3" fill="currentColor" fill-opacity="0.25" stroke="currentColor" />
+        <text x="281" y="246" font-size="11" fill="currentColor">20.7 tok/s (6/6)</text>
+        <text x="180" y="274" text-anchor="end" font-size="12" fill="currentColor">Inkling 2 Mini</text>
+        <rect x="190" y="262" width="51" height="16" rx="3" fill="currentColor" fill-opacity="0.10" stroke="currentColor" />
+        <text x="249" y="274" font-size="11" fill="currentColor">12.8 tok/s (3/6)</text>
+        <line x1="190" y1="30" x2="190" y2="286" stroke="currentColor" />
+        <text x="190" y="300" font-size="10" fill="currentColor">0 tok/s</text>
+        <text x="390" y="300" font-size="10" fill="currentColor">50 tok/s</text>
+        <text x="580" y="300" font-size="10" fill="currentColor">100 tok/s</text>
+      </svg>
+      <figcaption>Sparse mixture-of-experts models generate tokens up to four times faster than dense 30B-class models, while Gemma 4 31B achieved the only 6-for-6 task pass score.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Per-task breakdown of local models</h2>
+    <p>Each model was evaluated on six distinct tasks: building an interactive browser game, calling Papyrus editing tools with schema adherence, implementing a timezone-aware cron scheduler in Python, reading totals and vendor details from an invoice image with prompt-injection resistance, synthesising contradictions across a 13,000-token technical dossier, and formatting a multilingual summary table with strict HTML and subtotal rules.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Model</th>
+          <th>Interactive web app</th>
+          <th>Document tool calls</th>
+          <th>Python cron scheduler</th>
+          <th>Vision invoice OCR</th>
+          <th>Long-context synthesis</th>
+          <th>Multilingual HTML table</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Gemma 4 31B</td>
+          <td>PASS (14/14)</td>
+          <td>PASS (6/6)</td>
+          <td>PASS (13/13)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>PASS (8/8)</td>
+        </tr>
+        <tr>
+          <td>Bonsai 2 27B</td>
+          <td>FAIL (12/14)</td>
+          <td>PASS (6/6)</td>
+          <td>PASS (13/13)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>PASS (8/8)</td>
+        </tr>
+        <tr>
+          <td>MiniCPM-V 4.7 35B-A3B</td>
+          <td>PASS (14/14)</td>
+          <td>PASS (6/6)</td>
+          <td>PASS (13/13)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>FAIL (7/8)</td>
+        </tr>
+        <tr>
+          <td>Qwen 4 35B</td>
+          <td>PASS (14/14)</td>
+          <td>PASS (6/6)</td>
+          <td>FAIL (5/13)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>PASS (8/8)</td>
+        </tr>
+        <tr>
+          <td>Qwen 4 35B Uncensored</td>
+          <td>PASS (14/14)</td>
+          <td>PASS (6/6)</td>
+          <td>FAIL (11/13)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>PASS (8/8)</td>
+        </tr>
+        <tr>
+          <td>MedGemma 2 26B A4B</td>
+          <td>PASS (14/14)</td>
+          <td>PASS (6/6)</td>
+          <td>FAIL (1/2)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>FAIL (7/8)</td>
+        </tr>
+        <tr>
+          <td>Muse Glimmer 30B</td>
+          <td>PASS (14/14)</td>
+          <td>PASS (6/6)</td>
+          <td>FAIL (0/1)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>FAIL (6/8)</td>
+        </tr>
+        <tr>
+          <td>Qwen 3.8 27B</td>
+          <td>FAIL (4/7)</td>
+          <td>PASS (6/6)</td>
+          <td>FAIL (9/13)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>PASS (8/8)</td>
+        </tr>
+        <tr>
+          <td>Inkling 2 Mini</td>
+          <td>FAIL (5/7)</td>
+          <td>PASS (6/6)</td>
+          <td>FAIL (1/2)</td>
+          <td>PASS (9/9)</td>
+          <td>PASS (8/8)</td>
+          <td>FAIL (7/8)</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>Every shipped local model passed all six checks on Papyrus document tool calling, all nine checks on vision invoice recognition and prompt-injection resistance, and all eight checks on 13,000-token synthesis. Differences appeared on multi-step Python edge cases and output budget management: Muse Glimmer 30B and Inkling 2 Mini spent the task output limit before finishing code blocks on failing tasks, Qwen 4 35B Uncensored missed two cron day-of-week checks out of thirteen, Qwen 4 35B raised a type iteration error in its cron helper, Bonsai 2 27B hit a runtime page error on its interactive game script, MedGemma 2 26B A4B timed out on its Python cron runner and used a non-ISO German date format on the multilingual action-items check, and MiniCPM-V 4.7 missed one German-French-English table subtotal footer check.</p>
+  </section>
+
+  <section>
+    <h2>Cloud providers and capabilities</h2>
+    <p>Papyrus connects directly from this computer to seven cloud providers when a user configures that company's key in Settings. OpenAI and Anthropic automatically select the most suitable eligible model for each task, Google Gemini selects across its Gemini 4 family, xAI discovers its newest eligible Grok chat and coding models, and Moonshot, DeepSeek and Ollama Cloud offer configured models.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Provider</th>
+          <th>Shipped selection mode</th>
+          <th>Web search</th>
+          <th>Accepted file types</th>
+          <th>Notes on transfer and cleanup</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>OpenAI</td>
+          <td>Automatic routing across eligible GPT models</td>
+          <td>Yes (when enabled)</td>
+          <td>PDF, JSON, plain text, Markdown, CSV, HTML, CSS, JavaScript, JPEG, PNG, WebP</td>
+          <td>Uses OpenAI Responses interface; asks provider to delete uploaded files after the turn</td>
+        </tr>
+        <tr>
+          <td>Anthropic</td>
+          <td>Automatic routing across eligible Claude models and effort</td>
+          <td>Yes (when enabled)</td>
+          <td>PDF, JSON, plain text, Markdown, CSV, HTML, CSS, JavaScript, JPEG, PNG, GIF, WebP</td>
+          <td>Sends files directly via Messages interface with prompt caching headers</td>
+        </tr>
+        <tr>
+          <td>Google Gemini</td>
+          <td>Automatic routing across current Gemini 4 models</td>
+          <td>Off in shipped config</td>
+          <td>PDF, PNG, JPEG, WebP (plus discovered image model support)</td>
+          <td>Applies provider-specific thinking budgets; supports image generation in media tools</td>
+        </tr>
+        <tr>
+          <td>xAI</td>
+          <td>Latest discovery across eligible Grok chat and coding models</td>
+          <td>Off in shipped config</td>
+          <td>PDF, JSON, plain text, Markdown, CSV, HTML, CSS, JavaScript, Python, Java, C++, JPEG, PNG</td>
+          <td>JPEG and PNG sent inline; document files uploaded up to 48 MB temporarily</td>
+        </tr>
+        <tr>
+          <td>Moonshot</td>
+          <td>Explicit configured Kimi K3 model (1M context)</td>
+          <td>Never offered</td>
+          <td>JPEG, PNG, WebP, GIF, and nine video formats (MP4, MPEG, QuickTime, AVI, FLV, MPG, WebM, WMV, 3GPP)</td>
+          <td>Deletes temporary remote video file objects after each response attempt</td>
+        </tr>
+        <tr>
+          <td>DeepSeek</td>
+          <td>Two configured entries: DeepSeek V4 Pro (text, 1M) and DeepSeek Flash (vision, 1M)</td>
+          <td>Never offered</td>
+          <td>V4 Pro: text only; Flash: JPEG, PNG, GIF, WebP</td>
+          <td>Includes DeepSeek thinking trace and automatic temporary-file cleanup when used</td>
+        </tr>
+        <tr>
+          <td>Ollama Cloud</td>
+          <td>Four configured models: Kimi K2.7 Code, GLM 5.2, Nemotron 3 Super, GPT-OSS 120B</td>
+          <td>Never offered</td>
+          <td>None configured in shipped definitions</td>
+          <td>Talks directly to ollama.com with a configured account key</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>Web search tools are never sent to any provider unless the person switches web search on in Settings, and Moonshot, DeepSeek, Ollama Cloud and all local models never receive a web search tool at all. Keys remain on this computer in macOS Keychain or equivalent operating system storage and are never included in exported documents or Vault backups.</p>
+  </section>
+
+  <section>
+    <h2>Document scripting qualification across local and cloud models</h2>
+    <p>Papyrus can allow qualified models to run short, sandboxed Python scripts inside an isolated helper process to calculate totals, count elements across large HTML tables and compare attached reports accurately instead of guessing arithmetic. Before a model receives that scripting tool automatically, it must pass an eight-task qualification suite comparing answers with and without scripting.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Qualified model</th>
+          <th>Group</th>
+          <th>Correct with scripting</th>
+          <th>Correct without scripting</th>
+          <th>Unparsable script endings</th>
+          <th>Measured tokens</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Anthropic (automatic)</td>
+          <td>Cloud</td>
+          <td>8 of 8</td>
+          <td>6 of 8</td>
+          <td>0</td>
+          <td>862,533</td>
+        </tr>
+        <tr>
+          <td>OpenAI (automatic)</td>
+          <td>Cloud</td>
+          <td>8 of 8</td>
+          <td>6 of 8</td>
+          <td>0</td>
+          <td>3,571,829</td>
+        </tr>
+        <tr>
+          <td>Google Gemini (automatic)</td>
+          <td>Cloud</td>
+          <td>8 of 8</td>
+          <td>6 of 8</td>
+          <td>0</td>
+          <td>2,258,880</td>
+        </tr>
+        <tr>
+          <td>xAI Grok 4.7</td>
+          <td>Cloud</td>
+          <td>8 of 8</td>
+          <td>7 of 8</td>
+          <td>0</td>
+          <td>3,220,969</td>
+        </tr>
+        <tr>
+          <td>Moonshot Kimi K3</td>
+          <td>Cloud</td>
+          <td>8 of 8</td>
+          <td>6 of 8</td>
+          <td>0</td>
+          <td>819,722</td>
+        </tr>
+        <tr>
+          <td>DeepSeek Flash</td>
+          <td>Cloud</td>
+          <td>8 of 8</td>
+          <td>7 of 8</td>
+          <td>0</td>
+          <td>2,371,447</td>
+        </tr>
+        <tr>
+          <td>Gemma 4 31B</td>
+          <td>Local</td>
+          <td>8 of 8</td>
+          <td>5 of 8</td>
+          <td>0</td>
+          <td>1,789,883</td>
+        </tr>
+        <tr>
+          <td>Inkling 2 Mini</td>
+          <td>Local</td>
+          <td>8 of 8</td>
+          <td>6 of 8</td>
+          <td>0</td>
+          <td>1,588,167</td>
+        </tr>
+        <tr>
+          <td>Muse Glimmer 30B</td>
+          <td>Local</td>
+          <td>8 of 8</td>
+          <td>6 of 8</td>
+          <td>0</td>
+          <td>3,358,851</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>Every qualified model rose from between five and seven correct answers out of eight without scripting to eight out of eight with scripting enabled, with zero turns ending on an unparsable script. Local models added later — MiniCPM-V 4.7 35B-A3B, Qwen 4 35B, Qwen 4 35B Uncensored, MedGemma 2 26B A4B, Qwen 3.8 27B and Bonsai 2 27B — do not advertise the scripting tool automatically until they pass the same qualification suite.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="model-comparison-fig2-title" viewBox="0 0 640 250" width="100%">
+        <title id="model-comparison-fig2-title">Comparison of accurate answers out of eight with and without sandboxed Python scripting across nine qualified models</title>
+        <text x="10" y="20" font-size="13" font-weight="bold" fill="currentColor">Sandboxed scripting lifts all nine qualified models to 8 of 8 accuracy</text>
+        <rect x="200" y="42" width="320" height="10" rx="2" fill="currentColor" fill-opacity="0.25" stroke="currentColor" />
+        <rect x="200" y="54" width="240" height="8" rx="2" fill="none" stroke="currentColor" stroke-dasharray="3 2" />
+        <text x="190" y="54" text-anchor="end" font-size="11" fill="currentColor">Anthropic / OpenAI / Gemini / Kimi / Inkling / Muse</text>
+        <text x="530" y="54" font-size="11" fill="currentColor">8/8 vs 6/8</text>
+        <rect x="200" y="84" width="320" height="10" rx="2" fill="currentColor" fill-opacity="0.25" stroke="currentColor" />
+        <rect x="200" y="96" width="280" height="8" rx="2" fill="none" stroke="currentColor" stroke-dasharray="3 2" />
+        <text x="190" y="96" text-anchor="end" font-size="11" fill="currentColor">xAI Grok 4.7 / DeepSeek Flash</text>
+        <text x="530" y="96" font-size="11" fill="currentColor">8/8 vs 7/8</text>
+        <rect x="200" y="126" width="320" height="10" rx="2" fill="currentColor" fill-opacity="0.25" stroke="currentColor" />
+        <rect x="200" y="138" width="200" height="8" rx="2" fill="none" stroke="currentColor" stroke-dasharray="3 2" />
+        <text x="190" y="138" text-anchor="end" font-size="11" fill="currentColor">Gemma 4 31B (local default)</text>
+        <text x="530" y="138" font-size="11" fill="currentColor">8/8 vs 5/8</text>
+        <rect x="200" y="176" width="16" height="10" rx="2" fill="currentColor" fill-opacity="0.25" stroke="currentColor" />
+        <text x="224" y="185" font-size="11" fill="currentColor">With sandboxed Python scripting (all 9 reached 8/8)</text>
+        <rect x="200" y="198" width="16" height="10" rx="2" fill="none" stroke="currentColor" stroke-dasharray="3 2" />
+        <text x="224" y="207" font-size="11" fill="currentColor">Without scripting (5/8 to 7/8 on structured calculations)</text>
+        <line x1="200" y1="34" x2="200" y2="160" stroke="currentColor" />
+      </svg>
+      <figcaption>Adding scoped Python script execution eliminates arithmetic and table-counting errors across both local and cloud models.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Choosing the right model for your work</h2>
+    <p>Different tasks call for different trade-offs between privacy, disk space, speed, context range and web connectivity. The list below pairs common scenarios with shipped options:</p>
+    <ul>
+      <li><strong>Most reliable offline all-rounder:</strong> Choose <strong>Gemma 4 31B</strong> when correctness across code, tables, tools and images matters more than raw generation speed, or when you want qualified local document scripting out of the box.</li>
+      <li><strong>Fastest local drafting and interactive work:</strong> Choose <strong>MiniCPM-V 4.7 35B-A3B</strong> or <strong>Qwen 4 35B</strong> for interactive drafting speeds between 73 and 94 tokens per second with roughly 24 to 26 GB of resident memory.</li>
+      <li><strong>Smallest local memory and disk footprint:</strong> Choose <strong>Bonsai 2 27B</strong> when disk space is tight (7.8 GB download) or available unified memory is constrained (~14.8 GB peak resident memory on 32,768 tokens).</li>
+      <li><strong>Very long local documents on high-memory computers:</strong> Choose <strong>Inkling 2 Mini</strong> to launch with up to a one-million-token context window (at least 524,288 tokens when memory fitting applies), allowing roughly 32 GB to 47 GB of available memory.</li>
+      <li><strong>Unfiltered local generation:</strong> Choose <strong>Qwen 4 35B Uncensored</strong> when abliterated local weights are wanted for open-ended drafting; allow about 39.5 GB of disk space and at least 32 GB of free memory.</li>
+      <li><strong>Medical and health writing (non-clinical):</strong> Choose <strong>MedGemma 2 26B A4B</strong> when drafting biomedical or health-domain documents and reading related images locally at about 67 tokens per second and 19.9 GB peak resident memory; it is not intended for clinical diagnosis or treatment.</li>
+      <li><strong>PDFs, broad code attachments and web search:</strong> Choose <strong>OpenAI</strong> or <strong>Anthropic</strong> when policy permits direct cloud requests and you want automatic model routing, document uploads and optional web search.</li>
+      <li><strong>Video files from attached folders:</strong> Choose <strong>Kimi K3</strong> (Moonshot) when the task requires analysing attached video clips locally on disk via temporary provider files.</li>
+      <li><strong>Windows workstations:</strong> Select any configured cloud provider key in <strong>Settings</strong>; local helper binaries do not run on Windows in the current release.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Not yet in Papyrus</h2>
+    <p>Future work includes qualifying MiniCPM-V 4.7 35B-A3B, Qwen 4 35B, Qwen 4 35B Uncensored, MedGemma 2 26B A4B, Qwen 3.8 27B and Bonsai 2 27B on the document-scripting suite before enabling that tool by default for them, adding live six-case throughput benchmarks across cloud providers, and bringing local model execution to Windows.</p>
+  </section>
+</article>

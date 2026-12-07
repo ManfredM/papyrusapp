@@ -396,7 +396,7 @@ fn optional_env(
         if reserved_environment_name(name) {
             return Err((
                 name.clone(),
-                "PLUGIN_ROOT and PLUGIN_DATA are reserved".to_string(),
+                "environment variable is reserved by Papyrus".to_string(),
             ));
         }
         let Some(value) = value.as_str() else {
@@ -561,17 +561,29 @@ pub(crate) fn reserved_environment_name(name: &str) -> bool {
         upper.as_str(),
         "PLUGIN_ROOT"
             | "PLUGIN_DATA"
+            | "PATH"
+            | "PATHEXT"
+            | "HOME"
+            | "USERPROFILE"
+            | "TMPDIR"
+            | "TEMP"
+            | "TMP"
+            | "LANG"
+            | "LC_ALL"
             | "BASH_ENV"
             | "ENV"
+            | "ZDOTDIR"
             | "NODE_OPTIONS"
-            | "PYTHONSTARTUP"
-            | "PYTHONPATH"
-            | "PYTHONHOME"
             | "RUBYOPT"
             | "PERL5OPT"
+            | "JAVA_TOOL_OPTIONS"
+            | "JDK_JAVA_OPTIONS"
+            | "IFS"
     ) || upper.starts_with("PAPYRUS_")
         || upper.starts_with("DYLD_")
         || upper.starts_with("LD_")
+        || upper.starts_with("XDG_")
+        || upper.starts_with("PYTHON")
 }
 
 fn file_invalid(code: &str, message: impl Into<String>) -> McpConfiguration {
@@ -827,5 +839,59 @@ mod tests {
             ),
             "/root/${PLUGIN_DATA}//data/${UNKNOWN}"
         );
+    }
+
+    /// CONFORMANCE: REQ-PAP-220 / UT-PAP-241
+    /// COUNTEREXAMPLE: mcp.json env accepts PATH, HOME, TMPDIR, XDG_*, ZDOTDIR,
+    /// JAVA_TOOL_OPTIONS, PYTHONUSERBASE, LANG, LC_ALL, IFS, or PATHEXT overrides.
+    #[test]
+    fn ut_pap_241_blocks_bootstrap_directory_path_locale_and_shell_env_overrides() {
+        for forbidden in [
+            "PATH",
+            "path",
+            "PATHEXT",
+            "HOME",
+            "USERPROFILE",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "XDG_CONFIG_HOME",
+            "xdg_cache_home",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "LANG",
+            "LC_ALL",
+            "ZDOTDIR",
+            "JAVA_TOOL_OPTIONS",
+            "JDK_JAVA_OPTIONS",
+            "PYTHONUSERBASE",
+            "PYTHONINSPECT",
+            "IFS",
+        ] {
+            let parsed = entries(parse(config(json!({
+                "bad": {
+                    "type": "stdio",
+                    "command": "node",
+                    "env": { forbidden: "/tmp/override" }
+                }
+            }))));
+            assert!(
+                matches!(&parsed[0].outcome, McpEntryOutcome::Invalid(diag) if diag.message == "environment variable is reserved by Papyrus"),
+                "expected {forbidden} to be rejected as reserved, got {:?}",
+                parsed[0].outcome
+            );
+        }
+
+        let allowed = entries(parse(config(json!({
+            "good": {
+                "type": "stdio",
+                "command": "node",
+                "env": { "DEBUG": "1", "API_URL": "https://api.example.test" }
+            }
+        }))));
+        assert!(matches!(
+            allowed[0].outcome,
+            McpEntryOutcome::SupportedStdio(_)
+        ));
     }
 }

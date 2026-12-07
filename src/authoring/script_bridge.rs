@@ -32,6 +32,7 @@ pub(crate) struct ScriptBridge<'a> {
     pub events: &'a UnboundedSender<Value>,
     /// DD-112: whether the selected model may read files and folders.
     pub read_tools: bool,
+    pub privacy_shield_active: bool,
     pub sources: Sources<'a>,
     pub library: Option<&'a LibraryTurn>,
     pub calls: u64,
@@ -64,6 +65,16 @@ impl ScriptBridge<'_> {
         let editing = script_tool::SCRIPT_EDITS.contains(&function);
         if !connected && !editing && !script_tool::SCRIPT_CALLABLE.contains(&function) {
             return Err(format!("{function} is not available inside scripts"));
+        }
+        if connected
+            && self.privacy_shield_active
+            && !self
+                .plugins
+                .is_mcp_tool_excluded_from_privacy_shield(function)
+        {
+            return Err(format!(
+                "{function} is blocked from scripts while Privacy Shield is active unless its MCP server is excluded in Settings"
+            ));
         }
         // 2. Offered to this model in this turn. A connected tool needs only
         // the turn's catalogue: the helper is handed names, not definitions,
@@ -188,6 +199,12 @@ impl ScriptBridge<'_> {
             .tools
             .iter()
             .filter(|tool| self.specs.iter().any(|spec| spec.name == tool.spec.name))
+            .filter(|tool| {
+                !(self.privacy_shield_active
+                    && !self
+                        .plugins
+                        .is_mcp_tool_excluded_from_privacy_shield(&tool.spec.name))
+            })
             .filter_map(|tool| {
                 let names = format!("{} {}", tool.spec.name, tool.route.tool_name).to_lowercase();
                 let text = format!(
@@ -256,7 +273,24 @@ pub(crate) async fn run_script_call(call: &ToolCall, bridge: &mut ScriptBridge<'
         )
         .tool_text();
     };
-    let functions = script_tool::handed_functions(bridge.specs);
+    let filtered_specs: Vec<ToolSpec>;
+    let handed_specs = if bridge.privacy_shield_active {
+        filtered_specs = bridge
+            .specs
+            .iter()
+            .filter(|spec| {
+                !bridge.plugins.is_mcp_tool(&spec.name)
+                    || bridge
+                        .plugins
+                        .is_mcp_tool_excluded_from_privacy_shield(&spec.name)
+            })
+            .cloned()
+            .collect();
+        filtered_specs.as_slice()
+    } else {
+        bridge.specs
+    };
+    let functions = script_tool::handed_functions(handed_specs);
     // DET-PAP-443: a failed script leaves the working copy as it found it.
     let before = bridge.working.clone();
     let outcome = script_tool::run(&executable, &script, &functions, &mut *bridge).await;

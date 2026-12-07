@@ -11,6 +11,12 @@ fn html_escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn html_attr_escape(text: &str) -> String {
+    html_escape(text)
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 /// The self-styled marker (DD-029) and the design cascade-layer name — kept in
 /// sync with `SELF_STYLED_MARK` / `DESIGN_LAYER` in static/document-style.js, since the
 /// editor and this standalone renderer must agree for on-screen/on-disk parity.
@@ -81,7 +87,7 @@ pub(crate) fn render_standalone(meta: &DocumentMeta, body_html: &str, design_css
     format!(
         "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<style data-papyrus-design=\"{design}\">\n{css}\n</style>\n</head>\n{open}{body}{close}\n</html>\n",
         title = html_escape(&meta.title),
-        design = meta.design,
+        design = html_attr_escape(&meta.design),
         css = css_block,
         open = BODY_OPEN,
         body = body_html,

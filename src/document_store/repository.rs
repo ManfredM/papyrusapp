@@ -311,6 +311,8 @@ impl DocumentStore {
             archived: false,
             immutable: false,
             pedigree: None,
+            waiting_drop: None,
+            returned_drop: None,
         };
         // REQ-PAP-360 / DET-PAP-353: background readers await the complete new package.
         let publication = self.lock_doc(&meta.id);
@@ -357,6 +359,17 @@ impl DocumentStore {
         let meta = self.read_meta(id)?;
         if meta.immutable {
             Err(StoreError::Immutable(id.to_string()))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn ensure_editable(&self, id: &str) -> Result<(), StoreError> {
+        let meta = self.read_meta(id)?;
+        if meta.immutable {
+            Err(StoreError::Immutable(id.to_string()))
+        } else if meta.waiting_drop.is_some() {
+            Err(StoreError::WaitingForDrop(id.to_string()))
         } else {
             Ok(())
         }
@@ -461,6 +474,8 @@ impl DocumentStore {
                 root,
                 recorded_at: now,
             }),
+            waiting_drop: None,
+            returned_drop: None,
         };
         // The same destination lock covers metadata, frozen receipt and reference authority.
         let publication = self.lock_doc(&meta.id);
@@ -552,10 +567,200 @@ impl DocumentStore {
                 root,
                 recorded_at: now,
             }),
+            waiting_drop: None,
+            returned_drop: None,
         };
         let publication = destination.lock_doc(&meta.id);
         let _publication = publication.lock().unwrap_or_else(PoisonError::into_inner);
         destination.write_document(&meta, &authored_body, design_css)?;
+        Ok(meta)
+    }
+
+    /// REQ-PAP-453 (issue #2104): clone a template for a per-recipient fill-in drop,
+    /// tracing pedigree back to the exact frozen source template version.
+    pub fn clone_for_drop(
+        &self,
+        source_id: &str,
+        title: &str,
+        source_version: u64,
+        source_content_hash: &str,
+        design_css: &str,
+    ) -> Result<DocumentMeta, StoreError> {
+        Self::check_id(source_id)?;
+        let source = self.read(source_id)?;
+        if source.meta.immutable {
+            return Err(StoreError::Immutable(source_id.to_string()));
+        }
+        if source.meta.waiting_drop.is_some() {
+            return Err(StoreError::WaitingForDrop(source_id.to_string()));
+        }
+        let parent = PedigreeParent {
+            document_id: source.meta.id.clone(),
+            node: source.meta.node.clone(),
+            title: source.meta.title.clone(),
+            content_hash: source_content_hash.to_string(),
+        };
+        let root = PedigreeRoot {
+            line: None,
+            node: source.meta.node.clone(),
+            document_id: source.meta.id.clone(),
+            version: Some(source_version),
+            content_hash: source_content_hash.to_string(),
+        };
+        let mut id = self.mint_id();
+        while self.dir(&id).exists() {
+            id = self.mint_id();
+        }
+        let now = now_rfc3339();
+        let authored_body = crate::tools::anchor(&crate::share::authored_html(&source.body_html));
+        let inherited_locks = crate::reader_access::extract_inherited_locks(
+            &authored_body,
+            &source.meta.inherited_locks,
+        );
+        let meta = DocumentMeta {
+            handovers: Vec::new(),
+            inherited_locks,
+            id,
+            node: self.node_fp.clone(),
+            title: title.to_string(),
+            design: source.meta.design,
+            created: now.clone(),
+            modified: now.clone(),
+            archived: false,
+            immutable: false,
+            pedigree: Some(DocumentPedigree {
+                schema: 1,
+                relation: "fill_in_copy".into(),
+                parent: Some(parent),
+                root,
+                recorded_at: now,
+            }),
+            waiting_drop: None,
+            returned_drop: None,
+        };
+        let publication = self.lock_doc(&meta.id);
+        let _publication = publication.lock().unwrap_or_else(PoisonError::into_inner);
+        self.write_document(&meta, &authored_body, design_css)?;
+        Ok(meta)
+    }
+
+    /// REQ-PAP-453 (issue #2104): set or clear the waiting-drop read-only lock on an authored clone.
+    pub fn set_waiting_drop(
+        &self,
+        id: &str,
+        wait: Option<super::model::DocumentDropWait>,
+    ) -> Result<DocumentMeta, StoreError> {
+        Self::check_id(id)?;
+        let guard = self.lock_doc(id);
+        let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut meta = self.read_meta(id)?;
+        if meta.immutable {
+            return Err(StoreError::Immutable(id.to_string()));
+        }
+        meta.waiting_drop = wait;
+        let meta_json = serde_json::to_string_pretty(&meta)
+            .map_err(|e| StoreError::Corrupt(format!("metadata serialization failed: {e}")))?;
+        self.write_atomic(&self.meta_path(id), &meta_json)?;
+        Ok(meta)
+    }
+
+    /// REQ-PAP-453 (issue #2104): apply a validated fill-in return cleanly onto its cloned
+    /// document, clear `waiting_drop`, record `returned_drop`, and persist state + HTML.
+    pub(crate) fn apply_drop_return(
+        &self,
+        id: &str,
+        full_edit_body_html: Option<&str>,
+        text_entries: &std::collections::BTreeMap<String, String>,
+        state_ops: &[crate::document_state::StateOperation],
+        design_css: &str,
+        return_meta: super::model::DocumentDropReturn,
+    ) -> Result<DocumentMeta, StoreError> {
+        Self::check_id(id)?;
+        let guard = self.lock_doc(id);
+        let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
+        self.recover_history_locked(id)?;
+        let current = self.read(id)?;
+        if current.meta.immutable {
+            return Err(StoreError::Immutable(id.to_string()));
+        }
+
+        let mut next_body = if let Some(guest_body) = full_edit_body_html {
+            let mut combined = crate::tools::anchor_preserving(&current.body_html, guest_body);
+            // Re-attach the author's own non-state scripts from the signed waiting version so
+            // interactive forms keep working on Desktop without ever running guest script bytes.
+            for script in extract_author_scripts(&current.body_html) {
+                combined.push('\n');
+                combined.push_str(&script);
+            }
+            combined
+        } else {
+            crate::drops::apply_open_text_entries(&current.body_html, text_entries)
+        };
+
+        if !state_ops.is_empty() {
+            let authoritative = match crate::tools::state_json(&current.body_html) {
+                Some(raw) => serde_json::from_str::<serde_json::Value>(&raw).map_err(|error| {
+                    StoreError::InvalidState(format!("stored JSON cannot be parsed: {error}"))
+                })?,
+                None => serde_json::json!({}),
+            };
+            let next_state = crate::document_state::apply_operations(&authoritative, state_ops)
+                .map_err(StoreError::InvalidState)?;
+            let json = serde_json::to_string(&next_state).map_err(|error| {
+                StoreError::InvalidState(format!("updated JSON cannot be serialized: {error}"))
+            })?;
+            next_body = crate::tools::set_state_json(&next_body, &json);
+        } else if full_edit_body_html.is_some() {
+            if let (None, Some(saved)) = (
+                crate::tools::state_json(&next_body),
+                crate::tools::state_json(&current.body_html),
+            ) {
+                next_body = crate::tools::set_state_json(&next_body, &saved);
+            }
+        }
+
+        let mut meta = current.meta.clone();
+        meta.waiting_drop = None;
+        meta.returned_drop = Some(return_meta);
+        meta.archived = false;
+        meta.modified = now_rfc3339();
+        if !current.meta.inherited_locks.is_empty() {
+            meta.inherited_locks = Self::verify_clone_locks(&current, &next_body)?;
+        }
+        let updated = self.commit_history_change_locked(
+            &current,
+            meta,
+            &next_body,
+            design_css,
+            HistoryKind::Direct,
+        )?;
+        if !state_ops.is_empty() {
+            let entry_dir = self.entry_times_dir();
+            let mut times = crate::document_state::entered::load_file(&entry_dir, id);
+            let now = crate::document_state::entered::now_ms();
+            for operation in state_ops {
+                times.record(operation.path(), now, None);
+            }
+            crate::document_state::entered::save_file(&entry_dir, id, &times)?;
+        }
+        Ok(updated)
+    }
+
+    /// REQ-PAP-453 (issue #2104): dismiss the return banner metadata without modifying the document.
+    pub fn dismiss_drop_return_notice(&self, id: &str) -> Result<DocumentMeta, StoreError> {
+        Self::check_id(id)?;
+        let guard = self.lock_doc(id);
+        let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut meta = self.read_meta(id)?;
+        if let Some(ref mut ret) = meta.returned_drop {
+            if !ret.dismissed {
+                ret.dismissed = true;
+                let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| {
+                    StoreError::Corrupt(format!("metadata serialization failed: {e}"))
+                })?;
+                self.write_atomic(&self.meta_path(id), &meta_json)?;
+            }
+        }
         Ok(meta)
     }
 
@@ -753,7 +958,7 @@ impl DocumentStore {
         F: FnMut(&str) -> Result<String, StoreError>,
     {
         Self::check_id(id)?;
-        self.ensure_mutable(id)?;
+        self.ensure_editable(id)?;
         let guard = self.lock_doc(id);
         let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
         self.recover_history_locked(id)?;
@@ -836,7 +1041,7 @@ impl DocumentStore {
         F: FnOnce(),
     {
         Self::check_id(id)?;
-        self.ensure_mutable(id)?;
+        self.ensure_editable(id)?;
         let guard = self.lock_doc(id);
         let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
         self.recover_history_locked(id)?;
@@ -935,7 +1140,7 @@ impl DocumentStore {
         F: FnMut(&str) -> Result<String, StoreError>,
     {
         Self::check_id(id)?;
-        self.ensure_mutable(id)?;
+        self.ensure_editable(id)?;
         let guard = self.lock_doc(id);
         let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
         self.recover_history_locked(id)?;
@@ -983,7 +1188,7 @@ impl DocumentStore {
     {
         let (design, kind) = design_and_kind;
         Self::check_id(id)?;
-        self.ensure_mutable(id)?;
+        self.ensure_editable(id)?;
         let guard = self.lock_doc(id);
         let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
         self.recover_history_locked(id)?;
@@ -1122,7 +1327,7 @@ impl DocumentStore {
     {
         let (design, kind) = design_and_kind;
         Self::check_id(id)?;
-        self.ensure_mutable(id)?;
+        self.ensure_editable(id)?;
         let guard = self.lock_doc(id);
         let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
         self.recover_history_locked(id)?;
@@ -1219,7 +1424,7 @@ impl DocumentStore {
         expected: Option<&VersionToken>,
     ) -> Result<DocumentMeta, StoreError> {
         Self::check_id(id)?;
-        self.ensure_mutable(id)?;
+        self.ensure_editable(id)?;
         let guard = self.lock_doc(id);
         let _held = guard.lock().unwrap_or_else(PoisonError::into_inner);
         self.recover_history_locked(id)?;
@@ -1356,6 +1561,9 @@ impl DocumentStore {
         }
         // read_meta also enforces consistent NotFound/Corrupt semantics here
         let meta = self.read_meta(id)?;
+        if meta.waiting_drop.is_some() {
+            return Err(StoreError::WaitingForDrop(id.to_string()));
+        }
         if !meta.archived {
             return Err(StoreError::NotArchived(id.to_string()));
         }
@@ -1431,7 +1639,7 @@ impl DocumentStore {
             .lock()
             .map_err(|_| StoreError::Corrupt("chat append lock poisoned".into()))?;
         Self::check_id(id)?;
-        self.ensure_mutable(id)?;
+        self.ensure_editable(id)?;
         let mut history = self.read_chat(id)?;
         let dropped = replaces
             .is_some_and(|failure| super::model::drop_failed_attempt(&mut history, failure));
@@ -1441,4 +1649,38 @@ impl DocumentStore {
         self.write_atomic(&self.chat_path(id), &json)?;
         Ok(dropped)
     }
+}
+
+/// Extract the author's own non-state `<script>` blocks from trusted document HTML.
+fn extract_author_scripts(body_html: &str) -> Vec<String> {
+    let mut scripts = Vec::new();
+    let lower = body_html.to_ascii_lowercase();
+    let mut cursor = 0;
+    while let Some(rel_start) = lower[cursor..].find("<script") {
+        let start = cursor + rel_start;
+        let after_tag = start + "<script".len();
+        let next_ch = lower.as_bytes().get(after_tag).copied();
+        if !matches!(next_ch, Some(b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/')) {
+            cursor = after_tag;
+            continue;
+        }
+        let Some(rel_end) = lower[start..].find("</script>") else {
+            break;
+        };
+        let end = start + rel_end + "</script>".len();
+        let tag_end = lower[start..end]
+            .find('>')
+            .map(|i| start + i)
+            .unwrap_or(end);
+        let open_tag = &lower[start..tag_end];
+        let reserved = open_tag.contains("data-papyrus-state")
+            || open_tag.contains("data-papyrus-proof")
+            || open_tag.contains("data-papyrus-ledger")
+            || open_tag.contains("data-papyrus-provenance");
+        if !reserved {
+            scripts.push(body_html[start..end].to_string());
+        }
+        cursor = end;
+    }
+    scripts
 }

@@ -70,6 +70,9 @@
   }
 
   function buildProviderRequest(provider, model, prompt, apiKey, history = [], systemPrompt = '', thinking = null) {
+    if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINTS, provider)) {
+      throw new Error(`Unsupported provider on Papyrus Web: ${provider}`);
+    }
     const messages = [
       ...history.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || m.content || '') })),
       { role: 'user', content: String(prompt || '') },
@@ -97,7 +100,10 @@
         },
       };
     }
-    const url = PROVIDER_ENDPOINTS[provider] || PROVIDER_ENDPOINTS.openai;
+    const url = PROVIDER_ENDPOINTS[provider];
+    if (!url) {
+      throw new Error(`Unsupported provider on Papyrus Web: ${provider}`);
+    }
     const allMessages = systemPrompt
       ? [{ role: 'system', content: systemPrompt }, ...messages]
       : messages;
@@ -180,6 +186,15 @@
     const rawRefStr = String(requestedRef || '').trim();
     const { provider: parsedProv, model: parsedModel } = providerForModelRef(requestedRef);
     const provider = String(requestBody.provider || parsedProv || 'openai').toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINTS, provider)) {
+      return ndjsonResponse([
+        {
+          type: 'error',
+          code: 'unsupported_provider',
+          message: `Unsupported provider on Papyrus Web: ${provider}`,
+        },
+      ], 400);
+    }
     let model = String(requestBody.model_id || parsedModel || DEFAULT_ROUTED_MODEL[provider] || 'gpt-4o-mini');
     if ((rawRefStr.endsWith('/auto') || rawRefStr === 'auto') && !requestBody.model_id && typeof resolveAutoModel === 'function') {
       const resolved = await resolveAutoModel(provider, route).catch(() => null);
@@ -380,6 +395,9 @@
       ? modelChoice
       : String(modelChoice?.model || '').trim();
     const { provider, model } = providerForModelRef(rawRef);
+    if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINTS, provider)) {
+      throw new Error(`Unsupported provider on Papyrus Web: ${provider}`);
+    }
     const thinking = typeof modelChoice === 'object' ? (modelChoice?.thinking || null) : null;
     const apiKey = getApiKey ? await getApiKey(provider) : null;
     if (!apiKey) {

@@ -15,7 +15,7 @@ case "$arch" in
     ;;
 esac
 # DET-PAP-217: refuse any checkout other than the reviewed pin.
-reviewed="690b87d88151dbd775bb6eff5581663688785928"
+reviewed="a105b192467c08611c1a00aec4f322bb947275ee"
 
 if [[ ! -f "$src/CMakeLists.txt" ]]; then
   echo "build-papyrus-llama: missing llama.cpp source at $src" >&2

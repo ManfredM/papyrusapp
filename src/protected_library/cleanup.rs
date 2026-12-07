@@ -227,7 +227,7 @@ impl ProtectedLibrary {
             };
             (state.authority.package.clone(), head)
         };
-        let mut store = IndexStore::new(&package, &index_cache(&self.cache, &head.library_id))?;
+        let mut store = IndexStore::new(&package, &index_cache(&self.cache, &head.library_id)?)?;
         let kept = kept_generations(&package, &head, now)?;
         let mut session = Session {
             nodes: BTreeSet::new(),
@@ -254,7 +254,7 @@ impl ProtectedLibrary {
             return Ok(Step::NotWriter);
         };
         let package = state.authority.package.clone();
-        let cache = index_cache(&self.cache, &selected.library_id);
+        let cache = index_cache(&self.cache, &selected.library_id)?;
         if selected.generation != session.head {
             // Saves since the last step: their generations are kept, and a
             // save reuses an existing file without writing it again.
@@ -595,11 +595,12 @@ mod tests {
         );
         assert_eq!(f.clean(much_later), 0, "a second run finds nothing");
         // The local cache of index nodes holds no removed node either.
-        let cached: BTreeSet<String> = fs::read_dir(index_cache(&f.cache, &chain[0].library_id))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| valid_digest(name))
-            .collect();
+        let cached: BTreeSet<String> =
+            fs::read_dir(index_cache(&f.cache, &chain[0].library_id).unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| valid_digest(name))
+                .collect();
         assert!(
             cached.is_subset(&expected_nodes),
             "{:?}",
@@ -741,7 +742,9 @@ mod tests {
         assert_eq!((f.files("index"), f.files("objects")), before);
         // A node of a kept generation is missing everywhere: nothing is removed.
         let victim = f.reach(&f.head()).0.into_iter().next().unwrap();
-        let cached = index_cache(&f.cache, &f.head().library_id).join(&victim);
+        let cached = index_cache(&f.cache, &f.head().library_id)
+            .unwrap()
+            .join(&victim);
         let (in_package, saved) = (
             f.package.join("index").join(&victim),
             fs::read(&cached).unwrap(),

@@ -6,7 +6,7 @@
   // Previews never run a document's scripts: their frames are sandboxed without
   // them. Dropping the script elements keeps the browser from reporting every
   // blocked script as an error (issue #1191).
-  const inertHTML=html=>String(html).replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'');
+  const inertHTML=html=>String(html).replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'').replace(/<base\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi,'').replace(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi,tag=>/\bhttp-equiv\s*=/i.test(tag)?'':tag);
   function referencePreview(options={}){
     const S=root.PapyrusSignal,document=options.document||root.document,n=(tag,data)=>S.node(tag,{document,...data});
     if(!options.id||!options.title)throw new TypeError('preview id and title required');

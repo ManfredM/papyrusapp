@@ -389,17 +389,14 @@ fn script_state_violation(source: &str, ordinal: usize) -> Option<String> {
     None
 }
 
-/// Return the first deterministic document-state JavaScript policy finding.
-/// Non-executable data scripts, including the state element itself, are not
-/// authored behavior and are intentionally excluded.
-pub fn violation(body: &str) -> Option<String> {
+fn extract_executable_scripts(body: &str) -> Result<Vec<String>, ()> {
     let scripts = Rc::new(RefCell::new(Vec::<String>::new()));
     let active = Rc::new(RefCell::new(None::<usize>));
     let element_scripts = scripts.clone();
     let element_active = active.clone();
     let text_scripts = scripts.clone();
     let text_active = active.clone();
-    if rewrite_str(
+    rewrite_str(
         body,
         RewriteStrSettings::new()
             .append_element_content_handler(element!("script", move |el: &mut Element| {
@@ -425,13 +422,27 @@ pub fn violation(body: &str) -> Option<String> {
                 Ok(())
             })),
     )
-    .is_err()
-    {
+    .map_err(|_| ())?;
+    let out = scripts.borrow().clone();
+    Ok(out)
+}
+
+/// DET-PAP-478: extract every executable inline `<script>` body in document
+/// order, excluding `data-papyrus-state`, external `src`, and non-JS `type`.
+pub fn executable_scripts(body: &str) -> Vec<String> {
+    extract_executable_scripts(body).unwrap_or_default()
+}
+
+/// Return the first deterministic document-state JavaScript policy finding.
+/// Non-executable data scripts, including the state element itself, are not
+/// authored behavior and are intentionally excluded.
+pub fn violation(body: &str) -> Option<String> {
+    let Ok(scripts) = extract_executable_scripts(body) else {
         return Some(
             "the edited document could not be inspected for JavaScript state compliance".into(),
         );
-    }
-    for (index, source) in scripts.borrow().iter().enumerate() {
+    };
+    for (index, source) in scripts.iter().enumerate() {
         let ordinal = index + 1;
         if let Some(finding) = script_state_violation(source, ordinal) {
             return Some(finding);
@@ -486,5 +497,26 @@ mod chat_tests {
                 "actionable: {finding}"
             );
         }
+    }
+
+    #[test]
+    fn ut_pap_1188_executable_scripts_excludes_state_data_and_external_scripts() {
+        // CONFORMANCE: REQ-PAP-454 / UT-PAP-1188
+        // COUNTEREXAMPLE: JSON state or data <script> blocks trigger live-canvas script verification.
+        let html = r#"
+            <script type="application/json" data-papyrus-state>{"a":1}</script>
+            <script type="application/json">{"b":2}</script>
+            <script src="/external.js"></script>
+            <script>const x = 1;</script>
+            <script type="module">export const y = 2;</script>
+        "#;
+        let scripts = super::executable_scripts(html);
+        assert_eq!(
+            scripts,
+            vec![
+                "const x = 1;".to_string(),
+                "export const y = 2;".to_string()
+            ]
+        );
     }
 }

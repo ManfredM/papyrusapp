@@ -3252,3 +3252,165 @@ async fn ut_pap_653_actual_held_aggregate_cancellation_releases_running_owner() 
     assert_eq!(service.store.read_chat(&id).unwrap(), history);
     assert_eq!(client.calls.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
+
+#[tokio::test]
+async fn ut_pap_656_privacy_shield_excludes_shielded_docs_from_hosted_folders() {
+    // CONFORMANCE: REQ-PAP-378 / UT-PAP-656
+    // COUNTEREXAMPLE: a Privacy-Shielded document summary or a prior local folder
+    // summary incorporating a shielded document reaches a hosted LLM during
+    // folder or root aggregation, or corrupt choices.json fails open in folder_step.
+    use crate::shield::store::{set_document_choice, Choice};
+    let (root, service, doc_shielded) = fixture();
+    let profile = root.path().join("profile");
+    let folder = service.folders.create(None, "Mixed Cases").unwrap();
+    let doc_plain = service
+        .store
+        .create("Public Notes", "plain", "")
+        .unwrap()
+        .id;
+    service
+        .folders
+        .assign(&doc_shielded, Some(&folder.id))
+        .unwrap();
+    service
+        .folders
+        .assign(&doc_plain, Some(&folder.id))
+        .unwrap();
+    service
+        .store
+        .update(
+            &doc_shielded,
+            Some("Private Intake"),
+            Some("<p>Ruth Keller private diagnosis confidential record.</p>"),
+            "",
+            None,
+        )
+        .unwrap();
+    service
+        .store
+        .update(
+            &doc_plain,
+            Some("Public Notes"),
+            Some("<p>Quarterly operating budget summary.</p>"),
+            "",
+            None,
+        )
+        .unwrap();
+    set_document_choice(&profile, &doc_shielded, Some(Choice::ReplaceAll)).unwrap();
+
+    let local_client = Arc::new(ScriptedClient::with_responder(|_, user| {
+        if user.contains("Ruth Keller private diagnosis") {
+            "Local doc gist mentioning Ruth Keller private diagnosis.".into()
+        } else if user.contains("\"kind\":\"document\"") || user.contains("\"children\"") {
+            if user.contains("Ruth Keller") {
+                "Local folder gist covering Ruth Keller private diagnosis and budget.".into()
+            } else {
+                "Local gist without sensitive person.".into()
+            }
+        } else {
+            "Local general budget note.".into()
+        }
+    }));
+    let hosted_client = Arc::new(ScriptedClient::with_responder(|_, _user| {
+        "Hosted public-only collection gist.".into()
+    }));
+
+    let mut local_entry = registry("ollama").snapshot().remove(0);
+    local_entry.client = Some(local_client.clone());
+    let mut hosted_entry = registry("gemini").snapshot().remove(0);
+    hosted_entry.client = Some(hosted_client.clone());
+    let models = ModelRegistry::fixed(vec![local_entry, hosted_entry]);
+
+    // 1. Local ollama prepares both documents + folder + root (includes doc_shielded).
+    service
+        .configure(
+            Configuration {
+                enabled: true,
+                model: Some(crate::library_preparation::tests::test_model_parts(
+                    "ollama", "chosen",
+                )),
+                ..Default::default()
+            },
+            &models,
+        )
+        .unwrap();
+    for _ in 0..8 {
+        service.cycle(&models).await.unwrap();
+    }
+    let local_folder = service.folder_summary(Some(&folder.id)).unwrap();
+    assert_eq!(local_folder["state"], "current");
+    assert_eq!(local_folder["direct_document_count"], 2);
+    assert_eq!(
+        local_folder["record"]["included_children"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(local_folder["record"]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("Ruth Keller"));
+
+    // 2. Switch to hosted gemini and add another plain peer document in the folder.
+    let doc_plain_2 = service
+        .store
+        .create("Team Charter", "plain", "")
+        .unwrap()
+        .id;
+    service
+        .folders
+        .assign(&doc_plain_2, Some(&folder.id))
+        .unwrap();
+    service
+        .store
+        .update(
+            &doc_plain_2,
+            Some("Team Charter"),
+            Some("<p>Team norms and sprint schedule.</p>"),
+            "",
+            None,
+        )
+        .unwrap();
+    service
+        .configure(
+            Configuration {
+                enabled: true,
+                model: Some(crate::library_preparation::tests::test_model_parts(
+                    "gemini", "chosen",
+                )),
+                ..Default::default()
+            },
+            &models,
+        )
+        .unwrap();
+    for _ in 0..8 {
+        service.cycle(&models).await.unwrap();
+    }
+
+    let hosted_users = hosted_client.received_users();
+    assert!(!hosted_users.is_empty());
+    let wire_dump = hosted_users.join("\n");
+    assert!(
+        !wire_dump.contains("Ruth Keller"),
+        "hosted model must never receive shielded doc text, local shielded doc summary, or local folder aggregate containing Ruth Keller: {wire_dump}"
+    );
+    let hosted_folder = service.folder_summary(Some(&folder.id)).unwrap();
+    assert_eq!(hosted_folder["state"], "current");
+    assert_eq!(hosted_folder["direct_document_count"], 2);
+    let included = hosted_folder["record"]["included_children"]
+        .as_array()
+        .unwrap();
+    assert_eq!(included.len(), 2);
+    assert!(included.iter().all(|c| c["id"] != doc_shielded));
+
+    // 3. Corrupt choices.json under hosted model -> folder_step fails closed, zero hosted calls.
+    let sent_before = hosted_client.received_users().len();
+    std::fs::write(
+        profile.join("privacy-shield").join("choices.json"),
+        b"{broken",
+    )
+    .unwrap();
+    assert!(service.folder_step(&models).await.is_err());
+    assert_eq!(hosted_client.received_users().len(), sent_before);
+}

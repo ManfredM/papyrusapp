@@ -929,6 +929,11 @@ pub trait LlmClient: Send + Sync {
     /// Human-readable provider/model identifier, e.g. `ollama/llama3.2`.
     fn name(&self) -> String;
 
+    /// Whether this client wraps outbound hosted model requests with Privacy Shield.
+    fn is_privacy_shielded(&self) -> bool {
+        false
+    }
+
     /// Whether this provider/model supports tool calling (DET-PAP-019).
     fn supports_tools(&self) -> bool {
         false

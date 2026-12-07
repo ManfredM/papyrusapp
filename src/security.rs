@@ -51,13 +51,46 @@ pub fn host_is_local(host: &str) -> bool {
     bare == "127.0.0.1" || bare == "localhost" || bare == "::1"
 }
 
+/// DET-PAP-002 (issue #2008): verify a loopback `Host` also matches the bound listener port.
+/// When `bound_port` is `None` (unpinned test routers), preserve port-agnostic behavior.
+/// When `Some(expected)` is set, an omitted port is admitted only when `expected == 80`.
+pub fn host_is_local_for_port(host: &str, bound_port: Option<u16>) -> bool {
+    if !host_is_local(host) {
+        return false;
+    }
+    let Some(expected) = bound_port else {
+        return true;
+    };
+    let host = host.trim();
+    if host == "::1" {
+        return expected == 80;
+    }
+    let port_part = if let Some(rest) = host.strip_prefix('[') {
+        rest.split_once("]:").map(|(_, port)| port)
+    } else {
+        host.rsplit_once(':').map(|(_, port)| port)
+    };
+    match port_part {
+        Some(port) => port.parse::<u16>() == Ok(expected),
+        None => expected == 80,
+    }
+}
+
 /// DET-PAP-003: absent Origin passes; present Origin must be an
 /// `http://` loopback origin. `null` and everything else is rejected.
 pub fn origin_is_allowed(origin: Option<&str>) -> bool {
+    origin_is_allowed_for_port(origin, None)
+}
+
+/// DET-PAP-003 (issue #2008): verify an absent `Origin` passes or a present
+/// `http://` loopback origin matches the bound listener port.
+pub fn origin_is_allowed_for_port(origin: Option<&str>, bound_port: Option<u16>) -> bool {
     match origin {
         None => true,
         Some(o) => match o.strip_prefix("http://") {
-            Some(rest) => !rest.is_empty() && !rest.contains('/') && host_is_local(rest),
+            Some(rest) => {
+                !rest.is_empty() && !rest.contains('/') && host_is_local_for_port(rest, bound_port)
+            }
             None => false,
         },
     }
@@ -111,12 +144,21 @@ impl SessionToken {
 
 /// Middleware: reject requests whose Host header is not loopback (403).
 pub async fn require_local_host(req: Request, next: Next) -> Response {
+    require_local_host_for_port(State(None), req, next).await
+}
+
+/// Middleware (issue #2008): reject requests whose Host header does not match loopback + bound port (403).
+pub async fn require_local_host_for_port(
+    State(bound_port): State<Option<u16>>,
+    req: Request,
+    next: Next,
+) -> Response {
     let host = req
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok());
     match host {
-        Some(h) if host_is_local(h) => next.run(req).await,
+        Some(h) if host_is_local_for_port(h, bound_port) => next.run(req).await,
         _ => reject(
             StatusCode::FORBIDDEN,
             "forbidden_host",
@@ -127,12 +169,21 @@ pub async fn require_local_host(req: Request, next: Next) -> Response {
 
 /// Middleware: reject requests carrying a non-loopback Origin header (403).
 pub async fn require_local_origin(req: Request, next: Next) -> Response {
+    require_local_origin_for_port(State(None), req, next).await
+}
+
+/// Middleware (issue #2008): reject requests carrying a non-loopback or wrong-port Origin header (403).
+pub async fn require_local_origin_for_port(
+    State(bound_port): State<Option<u16>>,
+    req: Request,
+    next: Next,
+) -> Response {
     if req.headers().contains_key(header::ORIGIN) {
         let origin = req
             .headers()
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok());
-        let allowed = matches!(origin, Some(o) if origin_is_allowed(Some(o)));
+        let allowed = matches!(origin, Some(o) if origin_is_allowed_for_port(Some(o), bound_port));
         if !allowed {
             return reject(
                 StatusCode::FORBIDDEN,
@@ -273,6 +324,138 @@ mod tests {
         ] {
             assert!(!host_is_local(host), "host should be rejected: {host:?}");
         }
+    }
+
+    /// UT-PAP-002 (issue #2008): bound-port Host validation rejects wrong loopback ports.
+    #[tokio::test]
+    async fn ut_pap_002_host_port_pinning_rejects_mismatched_port() {
+        // CONFORMANCE: REQ-PAP-002 / UT-PAP-002
+        // COUNTEREXAMPLE: a bound instance accepts Host: 127.0.0.1:9999 or bare
+        // Host: 127.0.0.1 when bound to port 7407, or accepts ::1 when bound != 80.
+        use axum::{body::Body, middleware, routing::get, Router};
+        use tower::ServiceExt;
+
+        for host in [
+            "127.0.0.1:7407",
+            "localhost:7407",
+            "LOCALHOST:7407",
+            "[::1]:7407",
+        ] {
+            assert!(host_is_local_for_port(host, Some(7407)), "{host}");
+        }
+        for host in [
+            "127.0.0.1:7408",
+            "localhost:80",
+            "[::1]:80",
+            "127.0.0.1",
+            "localhost",
+            "[::1]",
+            "::1",
+            "evil.example:7407",
+        ] {
+            assert!(!host_is_local_for_port(host, Some(7407)), "{host}");
+        }
+        for host in ["127.0.0.1", "127.0.0.1:80", "localhost", "[::1]", "::1"] {
+            assert!(host_is_local_for_port(host, Some(80)), "{host}");
+        }
+        assert!(!host_is_local_for_port("127.0.0.1:7407", Some(80)));
+
+        let router =
+            Router::new()
+                .route("/", get(|| async { "ok" }))
+                .layer(middleware::from_fn_with_state(
+                    Some(7407u16),
+                    require_local_host_for_port,
+                ));
+        let ok = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::HOST, "127.0.0.1:7407")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let rejected = router
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::HOST, "127.0.0.1:9999")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// UT-PAP-003 (issue #2008): bound-port Origin validation rejects mismatched loopback ports.
+    #[tokio::test]
+    async fn ut_pap_003_origin_port_pinning_rejects_mismatched_port() {
+        // CONFORMANCE: REQ-PAP-003 / UT-PAP-003
+        // COUNTEREXAMPLE: a bound instance accepts Origin: http://127.0.0.1:61834
+        // when bound to port 7407, letting another local service call endpoints.
+        use axum::{body::Body, middleware, routing::get, Router};
+        use tower::ServiceExt;
+
+        assert!(origin_is_allowed_for_port(None, Some(7407)));
+        for origin in [
+            "http://127.0.0.1:7407",
+            "http://localhost:7407",
+            "http://[::1]:7407",
+        ] {
+            assert!(
+                origin_is_allowed_for_port(Some(origin), Some(7407)),
+                "{origin}"
+            );
+        }
+        for origin in [
+            "http://127.0.0.1:61834",
+            "http://localhost:80",
+            "http://[::1]:8080",
+            "http://127.0.0.1",
+            "null",
+            "https://127.0.0.1:7407",
+        ] {
+            assert!(
+                !origin_is_allowed_for_port(Some(origin), Some(7407)),
+                "{origin}"
+            );
+        }
+
+        let router =
+            Router::new()
+                .route("/", get(|| async { "ok" }))
+                .layer(middleware::from_fn_with_state(
+                    Some(7407u16),
+                    require_local_origin_for_port,
+                ));
+        let ok = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::ORIGIN, "http://127.0.0.1:7407")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let rejected = router
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::ORIGIN, "http://127.0.0.1:61834")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
     }
 
     /// UT-PAP-003 (traces to DET-PAP-003)

@@ -897,6 +897,8 @@ fn doc(body: &str) -> Document {
             archived: false,
             immutable: false,
             pedigree: None,
+            waiting_drop: None,
+            returned_drop: None,
         },
         body_html: body.to_string(),
         source_html: None,
@@ -4901,6 +4903,7 @@ async fn ut_pap_334_helper_inspect_viewport_is_answered_and_cleaned_up() {
         screenshot: None,
         document_id: "doc",
         turn_id: "helper-job",
+        auto_verify_scripts: false,
     };
     let plugins = PluginAuthoringSnapshot::default();
     let loop_run = run_tool_loop_with_sources(
@@ -4966,6 +4969,9 @@ async fn ut_pap_334_helper_inspect_viewport_is_answered_and_cleaned_up() {
                             total: 1,
                             clamped: false,
                             moved: false,
+                            script_diagnostics: vec![],
+                            script_diagnostics_total: 0,
+                            script_diagnostics_truncated: false,
                         }),
                     )
                     .unwrap();
@@ -6829,4 +6835,648 @@ async fn it_pap_382_generate_illustration_tool_gating_privacy_and_embedding() {
     assert_eq!(calls[1].reference_images.len(), 1);
     assert_eq!(calls[2].reference_images.len(), 1);
     assert_eq!(calls[1].edit_image.as_ref().unwrap().bytes, png);
+}
+
+fn empty_report_with_diagnostics(
+    diagnostics: Vec<crate::canvas_inspect::ScriptDiagnostic>,
+) -> crate::canvas_inspect::InspectReport {
+    use crate::canvas_inspect::{InspectReport, Rect};
+    let total = diagnostics.iter().map(|d| d.count as usize).sum();
+    InspectReport {
+        viewport: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        },
+        document_height: 600.0,
+        elements: vec![],
+        truncated: false,
+        total: 0,
+        clamped: false,
+        moved: false,
+        script_diagnostics: diagnostics,
+        script_diagnostics_total: total,
+        script_diagnostics_truncated: false,
+    }
+}
+
+#[tokio::test]
+async fn it_pap_404_inspect_viewport_surfaces_and_omits_script_diagnostics() {
+    // CONFORMANCE: REQ-PAP-454 / IT-PAP-404
+    // COUNTEREXAMPLE: inspect_viewport omits populated script_diagnostics or leaks empty diagnostic fields into JSON.
+    use crate::canvas_inspect::{
+        CanvasInspectStore, DiagnosticKind, DiagnosticLevel, ScriptDiagnostic,
+    };
+    let store = CanvasInspectStore::new();
+    let specs = model_tools::compose_tool_specs(false);
+    let client = ScriptedClient::with_tools(vec![
+        ToolChatResponse::Calls(vec![call("inspect_viewport", json!({}))]),
+        ToolChatResponse::Message("Checked.".into()),
+    ]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let inspect = InspectContext {
+        store: &store,
+        screenshot: None,
+        document_id: "doc-diag",
+        turn_id: "turn-diag",
+        auto_verify_scripts: false,
+    };
+    let plugins = PluginAuthoringSnapshot::default();
+    let loop_run = run_tool_loop_with_sources(
+        &client,
+        vec![ToolMessage::User("inspect".into())],
+        &specs,
+        "<p>hi</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "inspect_viewport",
+            json!({}),
+        )])),
+        &tx,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &plugins,
+        None,
+        false,
+        None,
+        Some(inspect),
+        None,
+        None,
+        false,
+        None,
+    );
+    let resolver = async {
+        let mut call_index = 0usize;
+        while let Some(ev) = rx.recv().await {
+            if ev["type"] == "canvas_inspect_required" {
+                let req_id = ev["request_id"].as_str().unwrap();
+                call_index += 1;
+                let report = if call_index == 1 {
+                    empty_report_with_diagnostics(vec![
+                        ScriptDiagnostic {
+                            level: DiagnosticLevel::Error,
+                            kind: DiagnosticKind::Exception,
+                            message: "ReferenceError: missingFn is not defined".into(),
+                            line: Some(3),
+                            column: Some(5),
+                            stack: None,
+                            count: 1,
+                        },
+                        ScriptDiagnostic {
+                            level: DiagnosticLevel::Warn,
+                            kind: DiagnosticKind::Console,
+                            message: "deprecated helper".into(),
+                            line: None,
+                            column: None,
+                            stack: None,
+                            count: 2,
+                        },
+                    ])
+                } else {
+                    empty_report_with_diagnostics(vec![])
+                };
+                store.resolve("doc-diag", req_id, Ok(report)).unwrap();
+                if call_index == 2 {
+                    break;
+                }
+            }
+        }
+    };
+    let (result, _) = tokio::join!(loop_run, resolver);
+    assert_eq!(result.unwrap().reply, "Checked.");
+    let tool_results: Vec<String> = client
+        .requests()
+        .last()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| match m {
+            ToolMessage::ToolResult { name, content, .. } if name == "inspect_viewport" => {
+                Some(content.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_results.len(), 2);
+    assert!(tool_results[0].contains("ReferenceError: missingFn is not defined"));
+    assert!(tool_results[0].contains("deprecated helper"));
+    assert!(!tool_results[1].contains("script_diagnostics"));
+}
+
+#[tokio::test]
+async fn it_pap_404_finish_verification_repairs_errors_and_caps_at_two_attempts() {
+    // CONFORMANCE: REQ-PAP-454 / IT-PAP-404
+    // COUNTEREXAMPLE: finish-time verification accepts a throwing <script> without re-prompting, or loops past 2 automatic correction attempts.
+    use crate::canvas_inspect::{
+        CanvasInspectStore, DiagnosticKind, DiagnosticLevel, ScriptDiagnostic,
+    };
+    let specs = model_tools::compose_tool_specs(false);
+    let plugins = PluginAuthoringSnapshot::default();
+    let broken_body = "<p>Calc</p><script>throw new Error('broken calc');</script>";
+
+    // 1. Repairs cleanly after 1 automatic finish-time prompt.
+    let store1 = CanvasInspectStore::new();
+    let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
+    let client1 = ScriptedClient::with_tools(vec![
+        ToolChatResponse::Message("Done first try.".into()),
+        ToolChatResponse::Calls(vec![call(
+            "replace_document",
+            json!({ "html": "<p>Calc</p><script>window.__ok = true;</script>" }),
+        )]),
+        ToolChatResponse::Message("Fixed.".into()),
+    ]);
+    let inspect1 = InspectContext {
+        store: &store1,
+        screenshot: None,
+        document_id: "doc-fix",
+        turn_id: "turn-fix",
+        auto_verify_scripts: true,
+    };
+    let run1 = run_tool_loop_with_sources(
+        &client1,
+        vec![ToolMessage::User("add script".into())],
+        &specs,
+        "<p>Empty</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "replace_document",
+            json!({ "html": broken_body }),
+        )])),
+        &tx1,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &plugins,
+        None,
+        false,
+        None,
+        Some(inspect1),
+        None,
+        None,
+        false,
+        None,
+    );
+    let resolver1 = async {
+        let mut count = 0usize;
+        while let Some(ev) = rx1.recv().await {
+            if ev["type"] == "canvas_inspect_required" {
+                let req_id = ev["request_id"].as_str().unwrap();
+                count += 1;
+                let report = if count == 1 {
+                    empty_report_with_diagnostics(vec![ScriptDiagnostic {
+                        level: DiagnosticLevel::Error,
+                        kind: DiagnosticKind::Exception,
+                        message: "Error: broken calc".into(),
+                        line: Some(1),
+                        column: Some(10),
+                        stack: None,
+                        count: 1,
+                    }])
+                } else {
+                    empty_report_with_diagnostics(vec![])
+                };
+                store1.resolve("doc-fix", req_id, Ok(report)).unwrap();
+                if count == 2 {
+                    break;
+                }
+            }
+        }
+    };
+    let (res1, _) = tokio::join!(run1, resolver1);
+    let res1 = res1.unwrap();
+    assert!(!res1.watchdog_stopped);
+    assert_eq!(res1.reply, "Fixed.");
+    assert!(res1.body.contains("window.__ok = true"));
+    let reqs1 = client1.requests();
+    assert!(
+        reqs1[1].iter().any(|m| matches!(m, ToolMessage::User(text) if text.contains("Error: broken calc") && text.contains("1 correction attempt remains"))),
+        "first finish failure must re-prompt with diagnostic summary"
+    );
+
+    // 2. Unfixed error across 2 attempts stops with script_runtime watchdog and preserves edits.
+    let store2 = CanvasInspectStore::new();
+    let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+    let client2 = ScriptedClient::with_tools(vec![
+        ToolChatResponse::Message("Attempt 0".into()),
+        ToolChatResponse::Message("Attempt 1".into()),
+        ToolChatResponse::Message("Attempt 2".into()),
+    ]);
+    let inspect2 = InspectContext {
+        store: &store2,
+        screenshot: None,
+        document_id: "doc-cap",
+        turn_id: "turn-cap",
+        auto_verify_scripts: true,
+    };
+    let run2 = run_tool_loop_with_sources(
+        &client2,
+        vec![ToolMessage::User("add script".into())],
+        &specs,
+        "<p>Empty</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "replace_document",
+            json!({ "html": broken_body }),
+        )])),
+        &tx2,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &plugins,
+        None,
+        false,
+        None,
+        Some(inspect2),
+        None,
+        None,
+        false,
+        None,
+    );
+    let resolver2 = async {
+        let mut count = 0usize;
+        while let Some(ev) = rx2.recv().await {
+            if ev["type"] == "canvas_inspect_required" {
+                let req_id = ev["request_id"].as_str().unwrap();
+                count += 1;
+                store2
+                    .resolve(
+                        "doc-cap",
+                        req_id,
+                        Ok(empty_report_with_diagnostics(vec![ScriptDiagnostic {
+                            level: DiagnosticLevel::Error,
+                            kind: DiagnosticKind::Exception,
+                            message: "Error: still broken".into(),
+                            line: Some(1),
+                            column: Some(10),
+                            stack: None,
+                            count: 1,
+                        }])),
+                    )
+                    .unwrap();
+                if count == 3 {
+                    break;
+                }
+            }
+        }
+    };
+    let (res2, _) = tokio::join!(run2, resolver2);
+    drop(tx2);
+    let mut events2 = Vec::new();
+    while let Ok(ev) = rx2.try_recv() {
+        events2.push(ev);
+    }
+    let res2 = res2.unwrap();
+    assert!(res2.watchdog_stopped);
+    assert!(res2.body.contains("broken calc"), "edits must be preserved");
+    assert!(res2.reply.contains("Error: still broken"));
+    assert!(events2.iter().any(|ev| {
+        ev["type"] == "loop_watchdog"
+            && ev["reason"] == "script_runtime"
+            && ev["setting"] == "script_runtime_corrections"
+            && ev["limit"] == 2
+            && ev["attempts"] == 2
+            && ev["changed"] == true
+    }));
+}
+
+#[tokio::test]
+async fn it_pap_404_finish_verification_skips_warnings_unchanged_headless_and_unavailable() {
+    // CONFORMANCE: REQ-PAP-454 / IT-PAP-404
+    // COUNTEREXAMPLE: warnings alone block turn completion, unchanged scripts trigger finish-time inspection, headless turns block, or an unavailable canvas fails the turn.
+    use crate::canvas_inspect::{
+        CanvasInspectStore, DiagnosticKind, DiagnosticLevel, InspectError, ScriptDiagnostic,
+    };
+    let specs = model_tools::compose_tool_specs(false);
+    let plugins = PluginAuthoringSnapshot::default();
+
+    // 1. Warn-only diagnostics allow completion without correction.
+    let store_warn = CanvasInspectStore::new();
+    let (tx_w, mut rx_w) = tokio::sync::mpsc::unbounded_channel();
+    let client_w = ScriptedClient::with_tools(vec![ToolChatResponse::Message("Warn ok.".into())]);
+    let run_w = run_tool_loop_with_sources(
+        &client_w,
+        vec![ToolMessage::User("add script".into())],
+        &specs,
+        "<p>Empty</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "replace_document",
+            json!({ "html": "<p>Ok</p><script>console.warn('heads up');</script>" }),
+        )])),
+        &tx_w,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &plugins,
+        None,
+        false,
+        None,
+        Some(InspectContext {
+            store: &store_warn,
+            screenshot: None,
+            document_id: "doc-w",
+            turn_id: "turn-w",
+            auto_verify_scripts: true,
+        }),
+        None,
+        None,
+        false,
+        None,
+    );
+    let resolver_w = async {
+        while let Some(ev) = rx_w.recv().await {
+            if ev["type"] == "canvas_inspect_required" {
+                let req_id = ev["request_id"].as_str().unwrap();
+                store_warn
+                    .resolve(
+                        "doc-w",
+                        req_id,
+                        Ok(empty_report_with_diagnostics(vec![ScriptDiagnostic {
+                            level: DiagnosticLevel::Warn,
+                            kind: DiagnosticKind::Console,
+                            message: "heads up".into(),
+                            line: None,
+                            column: None,
+                            stack: None,
+                            count: 1,
+                        }])),
+                    )
+                    .unwrap();
+                break;
+            }
+        }
+    };
+    let (res_w, _) = tokio::join!(run_w, resolver_w);
+    let res_w = res_w.unwrap();
+    assert!(!res_w.watchdog_stopped);
+    assert_eq!(res_w.reply, "Warn ok.");
+
+    // 2. Unchanged executable script (only paragraph edited) never emits canvas_inspect_required.
+    let store_unchanged = CanvasInspectStore::new();
+    let (tx_u, mut rx_u) = tokio::sync::mpsc::unbounded_channel();
+    let client_u =
+        ScriptedClient::with_tools(vec![ToolChatResponse::Message("Text edited.".into())]);
+    let initial_with_script = "<p id=\"p1\">Old</p><script>const x = 1;</script>";
+    let res_u = run_tool_loop_with_sources(
+        &client_u,
+        vec![ToolMessage::User("edit text".into())],
+        &specs,
+        initial_with_script.into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "replace_element",
+            json!({ "id": "p1", "html": "<p>New</p>" }),
+        )])),
+        &tx_u,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &plugins,
+        None,
+        false,
+        None,
+        Some(InspectContext {
+            store: &store_unchanged,
+            screenshot: None,
+            document_id: "doc-u",
+            turn_id: "turn-u",
+            auto_verify_scripts: true,
+        }),
+        None,
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_u.reply, "Text edited.");
+    drop(tx_u);
+    while let Ok(ev) = rx_u.try_recv() {
+        assert_ne!(ev["type"], "canvas_inspect_required");
+    }
+
+    // 3. Headless turn (auto_verify_scripts: false) skips finish-time inspection.
+    let store_headless = CanvasInspectStore::new();
+    let (tx_h, mut rx_h) = tokio::sync::mpsc::unbounded_channel();
+    let client_h =
+        ScriptedClient::with_tools(vec![ToolChatResponse::Message("Headless done.".into())]);
+    let res_h = run_tool_loop_with_sources(
+        &client_h,
+        vec![ToolMessage::User("add script".into())],
+        &specs,
+        "<p>Empty</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "replace_document",
+            json!({ "html": "<p>Hi</p><script>throw 1;</script>" }),
+        )])),
+        &tx_h,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &plugins,
+        None,
+        false,
+        None,
+        Some(InspectContext {
+            store: &store_headless,
+            screenshot: None,
+            document_id: "doc-h",
+            turn_id: "turn-h",
+            auto_verify_scripts: false,
+        }),
+        None,
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_h.reply, "Headless done.");
+    drop(tx_h);
+    while let Ok(ev) = rx_h.try_recv() {
+        assert_ne!(ev["type"], "canvas_inspect_required");
+    }
+
+    // 4. CanvasUnavailable degrades cleanly without blocking completion.
+    let store_unavail = CanvasInspectStore::new();
+    let (tx_na, mut rx_na) = tokio::sync::mpsc::unbounded_channel();
+    let client_na =
+        ScriptedClient::with_tools(vec![ToolChatResponse::Message("Unavailable ok.".into())]);
+    let run_na = run_tool_loop_with_sources(
+        &client_na,
+        vec![ToolMessage::User("add script".into())],
+        &specs,
+        "<p>Empty</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "replace_document",
+            json!({ "html": "<p>Hi</p><script>const ok = 1;</script>" }),
+        )])),
+        &tx_na,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &plugins,
+        None,
+        false,
+        None,
+        Some(InspectContext {
+            store: &store_unavail,
+            screenshot: None,
+            document_id: "doc-na",
+            turn_id: "turn-na",
+            auto_verify_scripts: true,
+        }),
+        None,
+        None,
+        false,
+        None,
+    );
+    let resolver_na = async {
+        while let Some(ev) = rx_na.recv().await {
+            if ev["type"] == "canvas_inspect_required" {
+                let req_id = ev["request_id"].as_str().unwrap();
+                store_unavail
+                    .resolve("doc-na", req_id, Err(InspectError::CanvasUnavailable))
+                    .unwrap();
+                break;
+            }
+        }
+    };
+    let (res_na, _) = tokio::join!(run_na, resolver_na);
+    let res_na = res_na.unwrap();
+    assert!(!res_na.watchdog_stopped);
+    assert_eq!(res_na.reply, "Unavailable ok.");
+}
+
+#[tokio::test]
+async fn it_pap_404_shielded_diagnostics_and_correction_prompt_are_redacted() {
+    // CONFORMANCE: REQ-PAP-454 / IT-PAP-404
+    // COUNTEREXAMPLE: sensitive PII logged to console.error or uncaught errors leaks unredacted in inspect_viewport results or finish-time correction prompts to a hosted model.
+    use crate::canvas_inspect::{
+        CanvasInspectStore, DiagnosticKind, DiagnosticLevel, ScriptDiagnostic,
+    };
+    let _guard = crate::shield::TEST_LOCK.lock().await;
+
+    struct PiiDetector;
+    #[async_trait::async_trait]
+    impl crate::shield::Detector for PiiDetector {
+        async fn detect(&self, text: &str) -> Result<Vec<crate::shield::redact::Finding>, String> {
+            Ok(if text.contains("Anna Berger") {
+                vec![crate::shield::redact::Finding {
+                    span: "Anna Berger".into(),
+                    kind: crate::shield::table::Kind::Person,
+                }]
+            } else {
+                vec![]
+            })
+        }
+    }
+
+    let profile = tempfile::tempdir().unwrap();
+    let session = crate::shield::Session::open(
+        profile.path(),
+        "doc-shielded-diag",
+        crate::shield::store::Choice::ReplaceAll,
+        std::sync::Arc::new(PiiDetector),
+        "anthropic",
+    )
+    .unwrap();
+    let inner = std::sync::Arc::new(ScriptedClient::with_tools(vec![
+        ToolChatResponse::Calls(vec![call("inspect_viewport", json!({}))]),
+        ToolChatResponse::Message("Attempt 1".into()),
+        ToolChatResponse::Calls(vec![call(
+            "replace_document",
+            json!({ "html": "<p>Clean</p><script>window.__fixed = true;</script>" }),
+        )]),
+        ToolChatResponse::Message("Done.".into()),
+    ]));
+    let shielded = crate::shield::ShieldClient::wrap(inner.clone(), std::sync::Arc::new(session));
+
+    let store = CanvasInspectStore::new();
+    let specs = model_tools::compose_tool_specs(false);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let inspect = InspectContext {
+        store: &store,
+        screenshot: None,
+        document_id: "doc-shield",
+        turn_id: "turn-shield",
+        auto_verify_scripts: true,
+    };
+    let plugins = PluginAuthoringSnapshot::default();
+    let run = run_tool_loop_with_sources(
+        shielded.as_ref(),
+        vec![ToolMessage::User("add script".into())],
+        &specs,
+        "<p>Initial</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "replace_document",
+            json!({ "html": "<p>Form</p><script>console.error('Bad for customer');</script>" }),
+        )])),
+        &tx,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &plugins,
+        None,
+        false,
+        None,
+        Some(inspect),
+        None,
+        None,
+        false,
+        None,
+    );
+    let resolver = async {
+        let mut count = 0usize;
+        while let Some(ev) = rx.recv().await {
+            if ev["type"] == "canvas_inspect_required" {
+                let req_id = ev["request_id"].as_str().unwrap();
+                count += 1;
+                let report = if count <= 2 {
+                    empty_report_with_diagnostics(vec![ScriptDiagnostic {
+                        level: DiagnosticLevel::Error,
+                        kind: DiagnosticKind::Console,
+                        message: "Bad for Anna Berger".into(),
+                        line: None,
+                        column: None,
+                        stack: None,
+                        count: 1,
+                    }])
+                } else {
+                    empty_report_with_diagnostics(vec![])
+                };
+                store.resolve("doc-shield", req_id, Ok(report)).unwrap();
+                if count == 3 {
+                    break;
+                }
+            }
+        }
+    };
+    let (res, _) = tokio::join!(run, resolver);
+    assert_eq!(res.unwrap().reply, "Done.");
+    let sent_msgs: Vec<ToolMessage> = inner.requests().into_iter().flatten().collect();
+    for msg in &sent_msgs {
+        let text = match msg {
+            ToolMessage::ToolResult { content, .. } | ToolMessage::User(content) => content,
+            _ => continue,
+        };
+        assert!(
+            !text.contains("Anna Berger"),
+            "PII inside script_diagnostics and correction prompt must be redacted before reaching hosted model: {text}"
+        );
+    }
+    assert!(sent_msgs.iter().any(|m| matches!(
+        m,
+        ToolMessage::ToolResult { name, content, .. }
+            if name == "inspect_viewport" && content.contains("[Person ")
+    )));
+    assert!(sent_msgs.iter().any(|m| matches!(
+        m,
+        ToolMessage::User(content)
+            if content.contains("found runtime errors") && content.contains("[Person ")
+    )));
 }

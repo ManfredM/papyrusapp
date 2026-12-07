@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use papyrus_core::search::build_doc_search_record;
 use papyrus_core::stores::{CoreFolderIndex, CoreFolderRecord};
 use papyrus_core::sync::{
-    build_conflict_copy, opaque_doc_slot, open_sync_record, seal_sync_record, SyncRecordDescriptor,
+    build_conflict_copy, opaque_doc_slot, open_sync_record_v3, seal_sync_record_v3, sync_body_hash,
+    verify_linked_body_hash, SyncRecordDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,6 +45,19 @@ struct RecordSyncState {
     local_hashes: BTreeMap<String, String>,
     #[serde(default)]
     slot_to_doc_id: BTreeMap<String, String>,
+    #[serde(default)]
+    sequences: BTreeMap<String, u64>,
+}
+
+#[derive(Serialize)]
+struct SyncedDocMeta<'a> {
+    #[serde(flatten)]
+    meta: &'a DocumentMeta,
+    body_hash: &'a str,
+}
+
+fn serialize_synced_meta(meta: &DocumentMeta, body_hash: &str) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&SyncedDocMeta { meta, body_hash }).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +84,8 @@ struct RemoteDocMeta {
     handovers: Vec<HandoverStatement>,
     #[serde(default)]
     inherited_locks: Vec<InheritedLock>,
+    #[serde(default)]
+    body_hash: Option<String>,
 }
 
 fn state_path(support: &Path) -> PathBuf {
@@ -140,7 +156,7 @@ fn normalize_remote_meta(
     raw: &[u8],
     fallback_node: &str,
     designs: &DesignCatalog,
-) -> Result<(DocumentMeta, String), String> {
+) -> Result<(DocumentMeta, String, Option<String>), String> {
     let parsed: RemoteDocMeta =
         serde_json::from_slice(raw).map_err(|e| format!("invalid synced document meta: {e}"))?;
     if let Some(id) = parsed.id.as_deref() {
@@ -175,6 +191,12 @@ fn normalize_remote_meta(
         .title
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| "Untitled document".to_string());
+    let body_hash = parsed
+        .body_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     Ok((
         DocumentMeta {
             id: doc_id.to_string(),
@@ -188,23 +210,54 @@ fn normalize_remote_meta(
             pedigree: parsed.pedigree,
             handovers: parsed.handovers,
             inherited_locks: parsed.inherited_locks,
+            waiting_drop: None,
+            returned_drop: None,
         },
         css,
+        body_hash,
     ))
+}
+
+fn min_seq_for(sync_state: &RecordSyncState, record_key: &str) -> u64 {
+    sync_state
+        .sequences
+        .get(record_key)
+        .copied()
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn next_seq_for(sync_state: &RecordSyncState, record_key: &str) -> u64 {
+    sync_state
+        .sequences
+        .get(record_key)
+        .copied()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+fn record_seq_observed(sync_state: &mut RecordSyncState, record_key: &str, seq: u64) {
+    let entry = sync_state
+        .sequences
+        .entry(record_key.to_string())
+        .or_insert(0);
+    *entry = (*entry).max(seq);
 }
 
 fn seal_record_payload(
     vault_key: &VaultKey,
     account_id: &str,
     record_key: &str,
+    seq: u64,
     plaintext: &[u8],
 ) -> Result<Vec<u8>, String> {
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|e| format!("random source failed: {e}"))?;
-    seal_sync_record(
+    seal_sync_record_v3(
         vault_key.expose(),
         account_id,
         record_key,
+        seq,
         &nonce,
         plaintext,
     )
@@ -216,7 +269,8 @@ async fn pull_decrypted_record(
     session: &VaultSession,
     vault_key: &VaultKey,
     record_key: &str,
-) -> Result<Option<(Vec<u8>, String)>, String> {
+    min_seq: u64,
+) -> Result<Option<(Vec<u8>, String, u64)>, String> {
     let fetched = client
         .get_vault_record(session, record_key)
         .await
@@ -224,9 +278,15 @@ async fn pull_decrypted_record(
     let Some((blob, rev, _updated_ms)) = fetched else {
         return Ok(None);
     };
-    let plain = open_sync_record(vault_key.expose(), &session.account_id, record_key, &blob)
-        .map_err(|e| format!("failed to decrypt sync record '{record_key}': {e}"))?;
-    Ok(Some((plain, rev)))
+    let opened = open_sync_record_v3(
+        vault_key.expose(),
+        &session.account_id,
+        record_key,
+        min_seq,
+        &blob,
+    )
+    .map_err(|e| format!("failed to decrypt sync record '{record_key}': {e}"))?;
+    Ok(Some((opened.plaintext, rev, opened.seq)))
 }
 
 async fn push_encrypted_record(
@@ -234,6 +294,7 @@ async fn push_encrypted_record(
     session: &VaultSession,
     vault_key: &VaultKey,
     record_key: &str,
+    seq: u64,
     plaintext: &[u8],
     expected_revision: Option<&str>,
 ) -> Result<RecordPutResult, String> {
@@ -242,7 +303,7 @@ async fn push_encrypted_record(
             "record '{record_key}' exceeds maximum sync record size"
         ));
     }
-    let sealed = seal_record_payload(vault_key, &session.account_id, record_key, plaintext)?;
+    let sealed = seal_record_payload(vault_key, &session.account_id, record_key, seq, plaintext)?;
     client
         .put_vault_record(session, record_key, sealed, expected_revision)
         .await
@@ -264,9 +325,9 @@ fn scan_local_docs(runtime: &IdentityRuntime) -> Result<BTreeMap<String, LocalDo
         let Ok(doc) = runtime.store.read(&meta.id) else {
             continue;
         };
-        let meta_bytes = serde_json::to_vec(&doc.meta).map_err(|e| e.to_string())?;
+        let body_hash = sync_body_hash(doc.body_html.as_bytes());
+        let meta_bytes = serialize_synced_meta(&doc.meta, &body_hash)?;
         let meta_hash = sha256_hex(&meta_bytes);
-        let body_hash = sha256_hex(doc.body_html.as_bytes());
         out.insert(
             meta.id.clone(),
             LocalDoc {
@@ -288,17 +349,13 @@ fn doc_hashes_for_stored(
     fallback_body: &str,
 ) -> (String, String) {
     if let Ok(doc) = runtime.store.read(doc_id) {
-        let meta_bytes = serde_json::to_vec(&doc.meta).unwrap_or_default();
-        return (
-            sha256_hex(&meta_bytes),
-            sha256_hex(doc.body_html.as_bytes()),
-        );
+        let body_hash = sync_body_hash(doc.body_html.as_bytes());
+        let meta_bytes = serialize_synced_meta(&doc.meta, &body_hash).unwrap_or_default();
+        return (sha256_hex(&meta_bytes), body_hash);
     }
-    let meta_bytes = serde_json::to_vec(fallback_meta).unwrap_or_default();
-    (
-        sha256_hex(&meta_bytes),
-        sha256_hex(fallback_body.as_bytes()),
-    )
+    let body_hash = sync_body_hash(fallback_body.as_bytes());
+    let meta_bytes = serialize_synced_meta(fallback_meta, &body_hash).unwrap_or_default();
+    (sha256_hex(&meta_bytes), body_hash)
 }
 
 fn parse_doc_slot_from_key(key: &str) -> Option<&str> {
@@ -335,11 +392,13 @@ async fn push_doc_search_record(
     if already_synced {
         return Ok(());
     }
+    let next_seq = next_seq_for(sync_state, &search_key);
     let first = push_encrypted_record(
         client,
         session,
         vault_key,
         &search_key,
+        next_seq,
         &search_bytes,
         remote_search_rev,
     )
@@ -355,6 +414,7 @@ async fn push_doc_search_record(
                 session,
                 vault_key,
                 &search_key,
+                next_seq,
                 &search_bytes,
                 Some(&cur),
             )
@@ -363,6 +423,7 @@ async fn push_doc_search_record(
         other => other,
     };
     if let RecordPutResult::Ok { revision, .. } = final_res {
+        record_seq_observed(sync_state, &search_key, next_seq);
         sync_state.revisions.insert(search_key.clone(), revision);
         sync_state.local_hashes.insert(search_key, search_hash);
     }
@@ -445,22 +506,28 @@ async fn pull_and_write_remote_doc(
 ) -> Result<bool, String> {
     let meta_key = format!("doc/{slot}/meta");
     let body_key = format!("doc/{slot}/body");
-    let Some((meta_plain, meta_rev)) =
-        pull_decrypted_record(client, session, vault_key, &meta_key).await?
+    let meta_min_seq = min_seq_for(sync_state, &meta_key);
+    let Some((meta_plain, meta_rev, meta_seq)) =
+        pull_decrypted_record(client, session, vault_key, &meta_key, meta_min_seq).await?
     else {
         return Ok(false);
     };
     let doc_id = resolve_remote_doc_id(vault_key, &session.account_id, slot, &meta_plain)?;
-    let (meta, css) = normalize_remote_meta(&doc_id, &meta_plain, &runtime.fingerprint, designs)?;
-    let (body_html, body_rev) = if has_remote_body {
-        match pull_decrypted_record(client, session, vault_key, &body_key).await? {
-            Some((body_plain, rev)) => {
-                (String::from_utf8_lossy(&body_plain).into_owned(), Some(rev))
-            }
+    let (meta, css, remote_body_hash) =
+        normalize_remote_meta(&doc_id, &meta_plain, &runtime.fingerprint, designs)?;
+    let body_min_seq = min_seq_for(sync_state, &body_key);
+    let (body_html, body_rev, body_seq) = if has_remote_body {
+        match pull_decrypted_record(client, session, vault_key, &body_key, body_min_seq).await? {
+            Some((body_plain, rev, seq)) => (
+                String::from_utf8_lossy(&body_plain).into_owned(),
+                Some(rev),
+                Some(seq),
+            ),
             None => (
                 existing_local
                     .map(|l| l.body_html.clone())
                     .unwrap_or_default(),
+                None,
                 None,
             ),
         }
@@ -470,8 +537,10 @@ async fn pull_and_write_remote_doc(
                 .map(|l| l.body_html.clone())
                 .unwrap_or_default(),
             None,
+            None,
         )
     };
+    verify_linked_body_hash(remote_body_hash.as_deref(), body_html.as_bytes())?;
     runtime
         .store
         .upsert_synced(&meta, &body_html, &css)
@@ -479,9 +548,13 @@ async fn pull_and_write_remote_doc(
     runtime.document_search.schedule_upsert(doc_id.clone());
     let (meta_hash, body_hash) = doc_hashes_for_stored(runtime, &doc_id, &meta, &body_html);
     sync_state.slot_to_doc_id.insert(slot.to_string(), doc_id);
+    record_seq_observed(sync_state, &meta_key, meta_seq);
     sync_state.revisions.insert(meta_key.clone(), meta_rev);
     sync_state.local_hashes.insert(meta_key, meta_hash);
     if let Some(rev) = body_rev {
+        if let Some(seq) = body_seq {
+            record_seq_observed(sync_state, &body_key, seq);
+        }
         sync_state.revisions.insert(body_key.clone(), rev);
         sync_state.local_hashes.insert(body_key, body_hash);
     } else {
@@ -507,21 +580,24 @@ async fn resolve_conflict_and_save(
 ) -> Result<(), String> {
     let meta_key = format!("doc/{slot}/meta");
     let body_key = format!("doc/{slot}/body");
-    let Some((remote_meta_bytes, remote_meta_rev)) =
-        pull_decrypted_record(client, session, vault_key, &meta_key).await?
+    let meta_min_seq = min_seq_for(sync_state, &meta_key);
+    let Some((remote_meta_bytes, remote_meta_rev, remote_meta_seq)) =
+        pull_decrypted_record(client, session, vault_key, &meta_key, meta_min_seq).await?
     else {
         return Ok(());
     };
-    let (remote_meta, remote_css) =
+    let (remote_meta, remote_css, remote_body_hash) =
         normalize_remote_meta(doc_id, &remote_meta_bytes, &runtime.fingerprint, designs)?;
-    let (remote_body, remote_body_rev) = if has_remote_body {
-        match pull_decrypted_record(client, session, vault_key, &body_key).await? {
-            Some((b, r)) => (String::from_utf8_lossy(&b).into_owned(), Some(r)),
-            None => (String::new(), None),
+    let body_min_seq = min_seq_for(sync_state, &body_key);
+    let (remote_body, remote_body_rev, remote_body_seq) = if has_remote_body {
+        match pull_decrypted_record(client, session, vault_key, &body_key, body_min_seq).await? {
+            Some((b, r, seq)) => (String::from_utf8_lossy(&b).into_owned(), Some(r), Some(seq)),
+            None => (String::new(), None, None),
         }
     } else {
-        (String::new(), None)
+        (String::new(), None, None)
     };
+    verify_linked_body_hash(remote_body_hash.as_deref(), remote_body.as_bytes())?;
 
     let same_content = remote_meta.title == local.meta.title
         && remote_meta.design == local.meta.design
@@ -533,11 +609,15 @@ async fn resolve_conflict_and_save(
             .upsert_synced(&remote_meta, &remote_body, &remote_css)
             .map_err(|e| e.to_string())?;
         let (mh, bh) = doc_hashes_for_stored(runtime, doc_id, &remote_meta, &remote_body);
+        record_seq_observed(sync_state, &meta_key, remote_meta_seq);
         sync_state
             .revisions
             .insert(meta_key.clone(), remote_meta_rev);
         sync_state.local_hashes.insert(meta_key, mh);
         if let Some(br) = remote_body_rev {
+            if let Some(bs) = remote_body_seq {
+                record_seq_observed(sync_state, &body_key, bs);
+            }
             sync_state.revisions.insert(body_key.clone(), br);
             sync_state.local_hashes.insert(body_key, bh);
         }
@@ -567,6 +647,8 @@ async fn resolve_conflict_and_save(
         pedigree: local.meta.pedigree.clone(),
         handovers: local.meta.handovers.clone(),
         inherited_locks: local.meta.inherited_locks.clone(),
+        waiting_drop: None,
+        returned_drop: None,
     };
     let (_d, local_css) = design_css_for(designs, &conflict_meta.design);
     runtime
@@ -577,11 +659,14 @@ async fn resolve_conflict_and_save(
         .document_search
         .schedule_upsert(conflict_meta.id.clone());
 
-    let conflict_meta_bytes = serde_json::to_vec(&conflict_meta).map_err(|e| e.to_string())?;
+    let conflict_body_hash = sync_body_hash(local.body_html.as_bytes());
+    let conflict_meta_bytes = serialize_synced_meta(&conflict_meta, &conflict_body_hash)?;
     let conflict_slot = opaque_doc_slot(vault_key.expose(), &session.account_id, &conflict_meta.id)
         .map_err(|e| e.to_string())?;
     let c_meta_key = format!("doc/{conflict_slot}/meta");
     let c_body_key = format!("doc/{conflict_slot}/body");
+    let c_meta_seq = next_seq_for(sync_state, &c_meta_key);
+    let c_body_seq = next_seq_for(sync_state, &c_body_key);
     sync_state
         .slot_to_doc_id
         .insert(conflict_slot.clone(), conflict_meta.id.clone());
@@ -590,11 +675,13 @@ async fn resolve_conflict_and_save(
         session,
         vault_key,
         &c_meta_key,
+        c_meta_seq,
         &conflict_meta_bytes,
         None,
     )
     .await
     {
+        record_seq_observed(sync_state, &c_meta_key, c_meta_seq);
         sync_state.revisions.insert(c_meta_key.clone(), revision);
     }
     if let Ok(RecordPutResult::Ok { revision, .. }) = push_encrypted_record(
@@ -602,11 +689,13 @@ async fn resolve_conflict_and_save(
         session,
         vault_key,
         &c_body_key,
+        c_body_seq,
         local.body_html.as_bytes(),
         None,
     )
     .await
     {
+        record_seq_observed(sync_state, &c_body_key, c_body_seq);
         sync_state.revisions.insert(c_body_key.clone(), revision);
     }
     let _ = push_doc_search_record(
@@ -632,11 +721,15 @@ async fn resolve_conflict_and_save(
         .map_err(|e| e.to_string())?;
     runtime.document_search.schedule_upsert(doc_id.to_string());
     let (rmh, rbh) = doc_hashes_for_stored(runtime, doc_id, &remote_meta, &remote_body);
+    record_seq_observed(sync_state, &meta_key, remote_meta_seq);
     sync_state
         .revisions
         .insert(meta_key.clone(), remote_meta_rev);
     sync_state.local_hashes.insert(meta_key, rmh);
     if let Some(br) = remote_body_rev {
+        if let Some(bs) = remote_body_seq {
+            record_seq_observed(sync_state, &body_key, bs);
+        }
         sync_state.revisions.insert(body_key.clone(), br);
         sync_state.local_hashes.insert(body_key, rbh);
     }
@@ -668,10 +761,19 @@ async fn sync_folders_record(
     match remote {
         None => {
             if !local_folders.is_empty() || !local_assignments.is_empty() || local_changed {
-                if let RecordPutResult::Ok { revision, .. } =
-                    push_encrypted_record(client, session, vault_key, key, &local_bytes, None)
-                        .await?
+                let next_seq = next_seq_for(sync_state, key);
+                if let RecordPutResult::Ok { revision, .. } = push_encrypted_record(
+                    client,
+                    session,
+                    vault_key,
+                    key,
+                    next_seq,
+                    &local_bytes,
+                    None,
+                )
+                .await?
                 {
+                    record_seq_observed(sync_state, key, next_seq);
                     sync_state.revisions.insert(key.to_string(), revision);
                     sync_state.local_hashes.insert(key.to_string(), local_hash);
                     summary.pushed += 1;
@@ -684,17 +786,20 @@ async fn sync_folders_record(
                 return Ok(());
             }
             if !remote_changed && local_changed {
+                let next_seq = next_seq_for(sync_state, key);
                 match push_encrypted_record(
                     client,
                     session,
                     vault_key,
                     key,
+                    next_seq,
                     &local_bytes,
                     prev_rev.as_deref(),
                 )
                 .await?
                 {
                     RecordPutResult::Ok { revision, .. } => {
+                        record_seq_observed(sync_state, key, next_seq);
                         sync_state.revisions.insert(key.to_string(), revision);
                         sync_state.local_hashes.insert(key.to_string(), local_hash);
                         summary.pushed += 1;
@@ -703,8 +808,9 @@ async fn sync_folders_record(
                     RecordPutResult::Conflict { .. } => {}
                 }
             }
-            let Some((remote_plain, remote_rev)) =
-                pull_decrypted_record(client, session, vault_key, key).await?
+            let min_seq = min_seq_for(sync_state, key);
+            let Some((remote_plain, remote_rev, remote_seq)) =
+                pull_decrypted_record(client, session, vault_key, key, min_seq).await?
             else {
                 return Ok(());
             };
@@ -728,6 +834,7 @@ async fn sync_folders_record(
                 {
                     runtime.document_search.schedule_folder_refresh();
                     let (_, _, _, updated_hash) = serialize_local_folders(runtime)?;
+                    record_seq_observed(sync_state, key, remote_seq);
                     sync_state.revisions.insert(key.to_string(), remote_rev);
                     sync_state
                         .local_hashes
@@ -757,20 +864,27 @@ async fn sync_folders_record(
             {
                 runtime.document_search.schedule_folder_refresh();
                 let (_, _, merged_bytes, merged_hash) = serialize_local_folders(runtime)?;
+                let merged_seq = remote_seq
+                    .max(min_seq_for(sync_state, key))
+                    .saturating_add(1);
                 if let RecordPutResult::Ok { revision, .. } = push_encrypted_record(
                     client,
                     session,
                     vault_key,
                     key,
+                    merged_seq,
                     &merged_bytes,
                     Some(&remote_rev),
                 )
                 .await?
                 {
+                    record_seq_observed(sync_state, key, merged_seq);
                     sync_state.revisions.insert(key.to_string(), revision);
                     sync_state.local_hashes.insert(key.to_string(), merged_hash);
                     summary.pulled += 1;
                     summary.pushed += 1;
+                } else {
+                    record_seq_observed(sync_state, key, remote_seq);
                 }
             }
         }
@@ -942,11 +1056,14 @@ pub async fn sync_profile_records(
                     sync_state.slot_to_doc_id.remove(&slot);
                     summary.deleted += 1;
                 } else if !has_live_meta {
+                    let meta_seq = next_seq_for(&sync_state, &meta_key);
+                    let body_seq = next_seq_for(&sync_state, &body_key);
                     let meta_put = push_encrypted_record(
                         client,
                         session,
                         vault_key,
                         &meta_key,
+                        meta_seq,
                         &local.meta_bytes,
                         None,
                     )
@@ -956,6 +1073,7 @@ pub async fn sync_profile_records(
                         session,
                         vault_key,
                         &body_key,
+                        body_seq,
                         local.body_html.as_bytes(),
                         if has_live_body {
                             r_body.map(|r| r.revision.as_str())
@@ -969,6 +1087,8 @@ pub async fn sync_profile_records(
                         RecordPutResult::Ok { revision: brev, .. },
                     ) = (meta_put, body_put)
                     {
+                        record_seq_observed(&mut sync_state, &meta_key, meta_seq);
+                        record_seq_observed(&mut sync_state, &body_key, body_seq);
                         sync_state.revisions.insert(meta_key.clone(), mrev);
                         sync_state.revisions.insert(body_key.clone(), brev);
                         sync_state
@@ -1057,12 +1177,17 @@ pub async fn sync_profile_records(
                 } else if local_changed && !remote_changed {
                     let meta_expected = r_meta.filter(|r| !r.deleted).map(|r| r.revision.as_str());
                     let body_expected = r_body.filter(|r| !r.deleted).map(|r| r.revision.as_str());
-                    let meta_put = if meta_dirty {
+                    let meta_seq = next_seq_for(&sync_state, &meta_key);
+                    let body_seq = next_seq_for(&sync_state, &body_key);
+                    let meta_pushed = meta_dirty;
+                    let body_pushed = body_dirty || !has_live_body;
+                    let meta_put = if meta_pushed {
                         push_encrypted_record(
                             client,
                             session,
                             vault_key,
                             &meta_key,
+                            meta_seq,
                             &local.meta_bytes,
                             meta_expected,
                         )
@@ -1073,12 +1198,13 @@ pub async fn sync_profile_records(
                             updated_ms: 0,
                         }
                     };
-                    let body_put = if body_dirty || !has_live_body {
+                    let body_put = if body_pushed {
                         push_encrypted_record(
                             client,
                             session,
                             vault_key,
                             &body_key,
+                            body_seq,
                             local.body_html.as_bytes(),
                             body_expected,
                         )
@@ -1094,6 +1220,12 @@ pub async fn sync_profile_records(
                             RecordPutResult::Ok { revision: mrev, .. },
                             RecordPutResult::Ok { revision: brev, .. },
                         ) => {
+                            if meta_pushed {
+                                record_seq_observed(&mut sync_state, &meta_key, meta_seq);
+                            }
+                            if body_pushed {
+                                record_seq_observed(&mut sync_state, &body_key, body_seq);
+                            }
                             if !mrev.is_empty() {
                                 sync_state.revisions.insert(meta_key.clone(), mrev);
                             }
@@ -1179,7 +1311,7 @@ mod tests {
     use crate::identities::{IdentityRegistry, Transport};
     use crate::library_vault::fake_store::FakeStore;
     use papyrus_core::search::DocSearchRecord;
-    use papyrus_core::sync::{opaque_doc_record_keys, opaque_doc_search_key};
+    use papyrus_core::sync::{opaque_doc_record_keys, opaque_doc_search_key, seal_sync_record};
     use std::sync::Arc;
 
     fn test_designs() -> DesignCatalog {
@@ -1296,8 +1428,8 @@ mod tests {
         assert!(initial_revs.iter().any(|r| r.key == d_meta_key));
         assert!(initial_revs.iter().any(|r| r.key == d_body_key));
         assert!(initial_revs.iter().any(|r| r.key == d_search_key));
-        let (d_search_plain, _) =
-            pull_decrypted_record(&client, &desktop_session, &vault_key, &d_search_key)
+        let (d_search_plain, _, _) =
+            pull_decrypted_record(&client, &desktop_session, &vault_key, &d_search_key, 1)
                 .await
                 .unwrap()
                 .expect("Desktop pushes encrypted doc search index record");
@@ -1312,6 +1444,7 @@ mod tests {
                 .all(|r| !r.key.contains(&d_meta.id) && !r.key.contains("desktop")),
             "Store record keys must use opaque HMAC slots with no plaintext doc id or title slug"
         );
+        let web_body_bytes = b"<p>Written in Chrome</p>";
         let web_meta = serde_json::json!({
             "id": web_doc_id,
             "node": "web",
@@ -1321,6 +1454,7 @@ mod tests {
             "modified": "2026-12-02T20:00:00Z",
             "archived": false,
             "immutable": false,
+            "body_hash": sync_body_hash(web_body_bytes),
         });
         let sealed_w_meta = seal_sync_record(
             vault_key.expose(),
@@ -1336,7 +1470,7 @@ mod tests {
             &account_id,
             &web_body_key,
             &web_nonce,
-            b"<p>Written in Chrome</p>",
+            web_body_bytes,
         )
         .unwrap();
         let web_put_m = client
@@ -1355,19 +1489,62 @@ mod tests {
             .list_vault_records(&desktop_session, 0, None)
             .await
             .unwrap();
+        let d_meta_rev = remote_revs
+            .iter()
+            .find(|r| r.key == d_meta_key)
+            .unwrap()
+            .revision
+            .clone();
         let d_body_rev = remote_revs
             .iter()
             .find(|r| r.key == d_body_key)
             .unwrap()
             .revision
             .clone();
+        let conflict_remote_body = b"<p>Edited in Safari</p>";
+        let conflict_remote_meta = serde_json::json!({
+            "id": d_meta.id,
+            "node": "web",
+            "title": "Desktop Draft",
+            "design": "plain",
+            "created": d_meta.created,
+            "modified": "2026-12-02T20:05:00Z",
+            "archived": false,
+            "immutable": false,
+            "body_hash": sync_body_hash(conflict_remote_body),
+        });
         web_nonce[0] += 1;
-        let sealed_conflict_body = seal_sync_record(
+        let sealed_conflict_meta = seal_sync_record_v3(
+            vault_key.expose(),
+            &account_id,
+            &d_meta_key,
+            2,
+            &web_nonce,
+            serde_json::to_string(&conflict_remote_meta)
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(
+            client
+                .put_vault_record(
+                    &desktop_session,
+                    &d_meta_key,
+                    sealed_conflict_meta,
+                    Some(&d_meta_rev),
+                )
+                .await
+                .unwrap(),
+            RecordPutResult::Ok { .. }
+        ));
+        web_nonce[0] += 1;
+        let sealed_conflict_body = seal_sync_record_v3(
             vault_key.expose(),
             &account_id,
             &d_body_key,
+            2,
             &web_nonce,
-            b"<p>Edited in Safari</p>",
+            conflict_remote_body,
         )
         .unwrap();
         assert!(matches!(
@@ -1424,8 +1601,8 @@ mod tests {
         // Pulling web_doc_id (pushed without doc/*/search) automatically backfills doc/<slot>/search.
         let web_search_key =
             opaque_doc_search_key(vault_key.expose(), &account_id, web_doc_id).unwrap();
-        let (backfilled_plain, _) =
-            pull_decrypted_record(&client, &desktop_session, &vault_key, &web_search_key)
+        let (backfilled_plain, _, _) =
+            pull_decrypted_record(&client, &desktop_session, &vault_key, &web_search_key, 1)
                 .await
                 .unwrap()
                 .expect("Desktop automatically backfills missing doc/<slot>/search");
@@ -1488,7 +1665,7 @@ mod tests {
             "immutable": false,
             "inherited_locks": [expected_lock],
         });
-        let (parsed_with_locks, _) = normalize_remote_meta(
+        let (parsed_with_locks, _, _) = normalize_remote_meta(
             "node0001-doc1",
             serde_json::to_vec(&with_locks_json).unwrap().as_slice(),
             "node0001",
@@ -1509,7 +1686,7 @@ mod tests {
             "archived": false,
             "immutable": false,
         });
-        let (parsed_legacy, _) = normalize_remote_meta(
+        let (parsed_legacy, _, _) = normalize_remote_meta(
             "node0001-doc0",
             serde_json::to_vec(&without_locks_json).unwrap().as_slice(),
             "node0001",
@@ -1558,9 +1735,15 @@ mod tests {
             .await
             .unwrap();
 
-        let (_, d_body_key) =
+        let (d_meta_key, d_body_key) =
             opaque_doc_record_keys(vault_key.expose(), &account_id, &clone_meta.id).unwrap();
         let revs = client.list_vault_records(&session, 0, None).await.unwrap();
+        let d_meta_rev = revs
+            .iter()
+            .find(|r| r.key == d_meta_key)
+            .unwrap()
+            .revision
+            .clone();
         let d_body_rev = revs
             .iter()
             .find(|r| r.key == d_body_key)
@@ -1569,12 +1752,48 @@ mod tests {
             .clone();
 
         let mut nonce = [9u8; 12];
-        let sealed_remote_body = seal_sync_record(
+        let remote_edit_body = b"<p>Remote edit</p>";
+        let d_remote_meta = serde_json::json!({
+            "id": clone_meta.id,
+            "node": "web",
+            "title": "Locked Clone",
+            "design": "plain",
+            "created": clone_meta.created,
+            "modified": "2026-12-03T10:08:00Z",
+            "archived": false,
+            "immutable": false,
+            "inherited_locks": [expected_lock],
+            "body_hash": sync_body_hash(remote_edit_body),
+        });
+        let sealed_d_remote_meta = seal_sync_record_v3(
+            vault_key.expose(),
+            &account_id,
+            &d_meta_key,
+            2,
+            &nonce,
+            serde_json::to_string(&d_remote_meta).unwrap().as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(
+            client
+                .put_vault_record(
+                    &session,
+                    &d_meta_key,
+                    sealed_d_remote_meta,
+                    Some(&d_meta_rev)
+                )
+                .await
+                .unwrap(),
+            RecordPutResult::Ok { .. }
+        ));
+        nonce[0] += 1;
+        let sealed_remote_body = seal_sync_record_v3(
             vault_key.expose(),
             &account_id,
             &d_body_key,
+            2,
             &nonce,
-            b"<p>Remote edit</p>",
+            remote_edit_body,
         )
         .unwrap();
         assert!(matches!(
@@ -1593,6 +1812,7 @@ mod tests {
         let web_doc_id = "web00002-locks1";
         let (web_meta_key, web_body_key) =
             opaque_doc_record_keys(vault_key.expose(), &account_id, web_doc_id).unwrap();
+        let web_body_bytes = b"<p>Remote body</p>";
         let web_meta = serde_json::json!({
             "id": web_doc_id,
             "node": "web",
@@ -1603,6 +1823,7 @@ mod tests {
             "archived": false,
             "immutable": false,
             "inherited_locks": [remote_lock],
+            "body_hash": sync_body_hash(web_body_bytes),
         });
         nonce[0] += 1;
         let sealed_web_meta = seal_sync_record(
@@ -1619,7 +1840,7 @@ mod tests {
             &account_id,
             &web_body_key,
             &nonce,
-            b"<p>Remote body</p>",
+            web_body_bytes,
         )
         .unwrap();
         assert!(matches!(
@@ -1665,5 +1886,214 @@ mod tests {
 
         let pulled_remote = runtime.store.read(web_doc_id).unwrap();
         assert_eq!(pulled_remote.meta.inherited_locks, vec![remote_lock]);
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1154_rejects_sync_record_rollback_downgrade_and_body_splice() {
+        // CONFORMANCE: REQ-PAP-446 / UT-PAP-1154
+        // COUNTEREXAMPLE: sync_profile_records accepts a replayed record with lower seq, or hydrates a mismatched meta/body splice where meta.body_hash disagrees with doc/<slot>/body.
+        let fake = FakeStore::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let support = dir.path().join("support");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&support).unwrap();
+
+        let designs = test_designs();
+        let identities = Arc::new(
+            IdentityRegistry::start(&data, Transport::Disabled)
+                .await
+                .unwrap(),
+        );
+        let runtime = identities.current();
+        let client = StoreClient::with_origin(&fake.origin);
+        fake.allow(&runtime.fingerprint, 1 << 30);
+
+        let vault_key = VaultKey::generate().unwrap();
+        client.connect(&runtime.identity, "Desktop").await.unwrap();
+        let (account_id, _) = client
+            .create_vault(&runtime.fingerprint, "acct000000000000000003", "pk", "{}")
+            .await
+            .unwrap();
+        let session = client.open_session(&runtime.fingerprint).await.unwrap();
+
+        let doc_id = "web-splice-test-1";
+        let (meta_key, body_key) =
+            opaque_doc_record_keys(vault_key.expose(), &account_id, doc_id).unwrap();
+        let body_v1 = b"<p>Body V1</p>";
+        let body_v2 = b"<p>Body V2</p>";
+        let mut nonce = [0x44u8; 12];
+        let meta_v1 = serde_json::json!({
+            "id": doc_id,
+            "node": "web",
+            "title": "Sync Integrity Test",
+            "design": "plain",
+            "created": "2026-12-05T10:00:00Z",
+            "modified": "2026-12-05T10:00:00Z",
+            "archived": false,
+            "immutable": false,
+            "body_hash": sync_body_hash(body_v1),
+        });
+        let sealed_meta_v1 = seal_sync_record_v3(
+            vault_key.expose(),
+            &account_id,
+            &meta_key,
+            1,
+            &nonce,
+            serde_json::to_string(&meta_v1).unwrap().as_bytes(),
+        )
+        .unwrap();
+        nonce[0] += 1;
+        let sealed_body_v1 = seal_sync_record_v3(
+            vault_key.expose(),
+            &account_id,
+            &body_key,
+            1,
+            &nonce,
+            body_v1,
+        )
+        .unwrap();
+        client
+            .put_vault_record(&session, &meta_key, sealed_meta_v1.clone(), None)
+            .await
+            .unwrap();
+        client
+            .put_vault_record(&session, &body_key, sealed_body_v1.clone(), None)
+            .await
+            .unwrap();
+
+        // Sync #1 succeeds at seq=1.
+        let s1 = sync_profile_records(&support, &client, &session, &vault_key, &runtime, &designs)
+            .await
+            .unwrap();
+        assert_eq!(s1.pulled, 1);
+
+        // Now advance both meta & body to seq=2 cleanly.
+        let revs = client.list_vault_records(&session, 0, None).await.unwrap();
+        let m_rev1 = revs
+            .iter()
+            .find(|r| r.key == meta_key)
+            .unwrap()
+            .revision
+            .clone();
+        let b_rev1 = revs
+            .iter()
+            .find(|r| r.key == body_key)
+            .unwrap()
+            .revision
+            .clone();
+        let meta_v2 = serde_json::json!({
+            "id": doc_id,
+            "node": "web",
+            "title": "Sync Integrity Test V2",
+            "design": "plain",
+            "created": "2026-12-05T10:00:00Z",
+            "modified": "2026-12-05T10:02:00Z",
+            "archived": false,
+            "immutable": false,
+            "body_hash": sync_body_hash(body_v2),
+        });
+        nonce[0] += 1;
+        let sealed_meta_v2 = seal_sync_record_v3(
+            vault_key.expose(),
+            &account_id,
+            &meta_key,
+            2,
+            &nonce,
+            serde_json::to_string(&meta_v2).unwrap().as_bytes(),
+        )
+        .unwrap();
+        nonce[0] += 1;
+        let sealed_body_v2 = seal_sync_record_v3(
+            vault_key.expose(),
+            &account_id,
+            &body_key,
+            2,
+            &nonce,
+            body_v2,
+        )
+        .unwrap();
+        client
+            .put_vault_record(&session, &meta_key, sealed_meta_v2.clone(), Some(&m_rev1))
+            .await
+            .unwrap();
+        client
+            .put_vault_record(&session, &body_key, sealed_body_v2.clone(), Some(&b_rev1))
+            .await
+            .unwrap();
+        let s2 = sync_profile_records(&support, &client, &session, &vault_key, &runtime, &designs)
+            .await
+            .unwrap();
+        assert_eq!(s2.pulled, 1);
+
+        // Attack 1: Compromised Store replays seq=1 sealed_body_v1 paired with a fresh revision -> min_seq=2 rejects it!
+        let revs2 = client.list_vault_records(&session, 0, None).await.unwrap();
+        let b_rev2 = revs2
+            .iter()
+            .find(|r| r.key == body_key)
+            .unwrap()
+            .revision
+            .clone();
+        client
+            .put_vault_record(&session, &body_key, sealed_body_v1, Some(&b_rev2))
+            .await
+            .unwrap();
+        let err_replay =
+            sync_profile_records(&support, &client, &session, &vault_key, &runtime, &designs)
+                .await
+                .unwrap_err();
+        assert!(
+            err_replay.contains("failed to decrypt sync record"),
+            "{err_replay}"
+        );
+        assert!(runtime
+            .store
+            .read(doc_id)
+            .unwrap()
+            .body_html
+            .contains("Body V2"));
+
+        // Attack 2: Compromised Store puts a fresh seq=3 meta claiming body_v1 hash while leaving body_v2 (splice mismatch)!
+        let m_rev2 = revs2
+            .iter()
+            .find(|r| r.key == meta_key)
+            .unwrap()
+            .revision
+            .clone();
+        let revs3 = client.list_vault_records(&session, 0, None).await.unwrap();
+        let b_rev3 = revs3
+            .iter()
+            .find(|r| r.key == body_key)
+            .unwrap()
+            .revision
+            .clone();
+        client
+            .put_vault_record(&session, &body_key, sealed_body_v2, Some(&b_rev3))
+            .await
+            .unwrap();
+        nonce[0] += 1;
+        let spliced_meta_v3 = seal_sync_record_v3(
+            vault_key.expose(),
+            &account_id,
+            &meta_key,
+            3,
+            &nonce,
+            serde_json::to_string(&meta_v1).unwrap().as_bytes(),
+        )
+        .unwrap();
+        client
+            .put_vault_record(&session, &meta_key, spliced_meta_v3, Some(&m_rev2))
+            .await
+            .unwrap();
+        let err_splice =
+            sync_profile_records(&support, &client, &session, &vault_key, &runtime, &designs)
+                .await
+                .unwrap_err();
+        assert!(err_splice.contains("body hash"), "{err_splice}");
+        assert_eq!(
+            runtime.store.read(doc_id).unwrap().meta.title,
+            "Sync Integrity Test V2",
+            "mismatched splice must not overwrite local document metadata"
+        );
     }
 }

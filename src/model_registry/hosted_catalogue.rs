@@ -805,6 +805,25 @@ impl ModelRegistry {
         );
     }
 
+    pub(crate) async fn refresh_selected_catalogues(
+        &self,
+        hidden: &std::collections::HashSet<String>,
+        force: bool,
+    ) {
+        let cloud = async {
+            if !hidden.contains("ollama-cloud") && self.ollama_cloud_configured() {
+                self.refresh_ollama_cloud(force).await;
+            }
+        };
+        let hosted = futures::future::join_all(
+            PROVIDERS
+                .iter()
+                .filter(|provider| !hidden.contains(**provider))
+                .map(|provider| self.refresh_hosted(provider, force)),
+        );
+        futures::join!(cloud, hosted);
+    }
+
     pub(super) fn invalidate_hosted(&self, provider: &str) {
         self.background.invalidate();
         let scoped = format!("{provider}\n");

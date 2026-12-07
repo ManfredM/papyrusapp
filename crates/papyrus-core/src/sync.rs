@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::vault_crypto::{
     chunk_name, derive_chunk_keys, open_chunk, seal_chunk, VaultCryptoError,
@@ -253,12 +254,103 @@ pub fn opaque_doc_search_key(
     Ok(format!("doc/{slot}/search"))
 }
 
-fn sync_record_aad(account_id: &str, record_key: &str) -> Vec<u8> {
-    format!("papyrus-sync-record-v2\0{account_id}\0{record_key}").into_bytes()
+pub const SYNC_RECORD_MAGIC_V3: &[u8; 4] = b"PSR3";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedSyncRecord {
+    pub seq: u64,
+    pub plaintext: Vec<u8>,
 }
 
-/// Encrypt a Vault sync record payload with AES-256-GCM bound to `account_id`
-/// and `record_key` so blobs cannot be swapped across records or Vaults.
+fn sync_record_aad_v3(account_id: &str, record_key: &str, seq: u64) -> Vec<u8> {
+    format!("papyrus-sync-record-v3\0{account_id}\0{record_key}\0{seq}").into_bytes()
+}
+
+/// Lowercase 64-character hex SHA-256 digest used to link `doc/<slot>/meta` (`body_hash`)
+/// to its paired `doc/<slot>/body` payload against Store splicing/rollback.
+pub fn sync_body_hash(body_bytes: &[u8]) -> String {
+    let digest = Sha256::digest(body_bytes);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Verify that an encrypted `doc/<slot>/meta` record provides a valid 64-hex `body_hash`
+/// matching `body_bytes` (issue #2019).
+pub fn verify_linked_body_hash(
+    expected_body_hash: Option<&str>,
+    body_bytes: &[u8],
+) -> Result<(), String> {
+    let Some(expected) = expected_body_hash
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    else {
+        return Err("missing or malformed linked body_hash in synced document metadata".into());
+    };
+    let actual = sync_body_hash(body_bytes);
+    if actual != expected {
+        return Err("synced document body hash does not match metadata body_hash".into());
+    }
+    Ok(())
+}
+
+/// Encrypt a Vault sync record payload in `PSR3` format (`"PSR3" || seq:u64_be || nonce:12 || aes256gcm`)
+/// bound to `account_id`, `record_key`, and monotonic sequence `seq >= 1` (issue #2019).
+pub fn seal_sync_record_v3(
+    master_key: &[u8; 32],
+    account_id: &str,
+    record_key: &str,
+    seq: u64,
+    nonce: &[u8; 12],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, VaultCryptoError> {
+    if seq == 0 {
+        return Err(VaultCryptoError::EncryptionFailed);
+    }
+    let keys = derive_chunk_keys(master_key, account_id.as_bytes())?;
+    let aad = sync_record_aad_v3(account_id, record_key, seq);
+    let sealed = seal_chunk(&keys.enc_key, nonce, &aad, plaintext)?;
+    let mut out = Vec::with_capacity(24 + sealed.len());
+    out.extend_from_slice(SYNC_RECORD_MAGIC_V3);
+    out.extend_from_slice(&seq.to_be_bytes());
+    out.extend_from_slice(nonce);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+/// Decrypt a `PSR3` Vault sync record payload and enforce monotonic `seq >= min_seq.max(1)`.
+pub fn open_sync_record_v3(
+    master_key: &[u8; 32],
+    account_id: &str,
+    record_key: &str,
+    min_seq: u64,
+    blob: &[u8],
+) -> Result<OpenedSyncRecord, VaultCryptoError> {
+    if blob.len() < 40 || &blob[..4] != SYNC_RECORD_MAGIC_V3 {
+        return Err(VaultCryptoError::DecryptionFailed);
+    }
+    let seq = u64::from_be_bytes(
+        blob[4..12]
+            .try_into()
+            .map_err(|_| VaultCryptoError::DecryptionFailed)?,
+    );
+    if seq == 0 || seq < min_seq.max(1) {
+        return Err(VaultCryptoError::DecryptionFailed);
+    }
+    let keys = derive_chunk_keys(master_key, account_id.as_bytes())?;
+    let aad = sync_record_aad_v3(account_id, record_key, seq);
+    let nonce: [u8; 12] = blob[12..24]
+        .try_into()
+        .map_err(|_| VaultCryptoError::DecryptionFailed)?;
+    let plaintext = open_chunk(&keys.enc_key, &nonce, &aad, &blob[24..])?;
+    Ok(OpenedSyncRecord { seq, plaintext })
+}
+
+/// Encrypt a Vault sync record payload at initial `seq = 1` using `PSR3`.
 pub fn seal_sync_record(
     master_key: &[u8; 32],
     account_id: &str,
@@ -266,31 +358,17 @@ pub fn seal_sync_record(
     nonce: &[u8; 12],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, VaultCryptoError> {
-    let keys = derive_chunk_keys(master_key, account_id.as_bytes())?;
-    let aad = sync_record_aad(account_id, record_key);
-    let sealed = seal_chunk(&keys.enc_key, nonce, &aad, plaintext)?;
-    let mut out = Vec::with_capacity(12 + sealed.len());
-    out.extend_from_slice(nonce);
-    out.extend_from_slice(&sealed);
-    Ok(out)
+    seal_sync_record_v3(master_key, account_id, record_key, 1, nonce, plaintext)
 }
 
-/// Decrypt an encrypted Vault sync record payload created by `seal_sync_record`.
+/// Decrypt an encrypted Vault sync record payload (`seq >= 1` `PSR3`).
 pub fn open_sync_record(
     master_key: &[u8; 32],
     account_id: &str,
     record_key: &str,
     blob: &[u8],
 ) -> Result<Vec<u8>, VaultCryptoError> {
-    if blob.len() < 12 {
-        return Err(VaultCryptoError::DecryptionFailed);
-    }
-    let keys = derive_chunk_keys(master_key, account_id.as_bytes())?;
-    let aad = sync_record_aad(account_id, record_key);
-    let nonce: [u8; 12] = blob[..12]
-        .try_into()
-        .map_err(|_| VaultCryptoError::DecryptionFailed)?;
-    open_chunk(&keys.enc_key, &nonce, &aad, &blob[12..])
+    open_sync_record_v3(master_key, account_id, record_key, 1, blob).map(|opened| opened.plaintext)
 }
 
 #[cfg(test)]
@@ -372,24 +450,78 @@ mod tests {
 
         let master_key = [42u8; 32];
         let nonce = [7u8; 12];
-        let sealed = seal_sync_record(
+        let sealed_v1 = seal_sync_record_v3(
             &master_key,
             "acct-123",
             "doc/alpha/body",
+            1,
             &nonce,
             b"<p>hello</p>",
         )
         .unwrap();
-        let opened = open_sync_record(&master_key, "acct-123", "doc/alpha/body", &sealed).unwrap();
+        assert_eq!(&sealed_v1[..4], SYNC_RECORD_MAGIC_V3);
+        let opened =
+            open_sync_record(&master_key, "acct-123", "doc/alpha/body", &sealed_v1).unwrap();
         assert_eq!(opened, b"<p>hello</p>");
         assert_eq!(
-            open_sync_record(&master_key, "acct-123", "doc/beta/body", &sealed),
+            open_sync_record(&master_key, "acct-123", "doc/beta/body", &sealed_v1),
             Err(VaultCryptoError::DecryptionFailed)
         );
         assert_eq!(
-            open_sync_record(&master_key, "acct-999", "doc/alpha/body", &sealed),
+            open_sync_record(&master_key, "acct-999", "doc/alpha/body", &sealed_v1),
             Err(VaultCryptoError::DecryptionFailed)
         );
+
+        // CONFORMANCE: REQ-PAP-446 / UT-PAP-1153 (V-08 monotonic PSR3 + linked body_hash)
+        // seq=0 refused on seal; tampered seq header refused on open; rollback seq=1 < min_seq=2 refused; legacy non-PSR3 downgraded blob refused; mismatched body_hash refused.
+        assert_eq!(
+            seal_sync_record_v3(&master_key, "acct-123", "doc/alpha/body", 0, &nonce, b"x"),
+            Err(VaultCryptoError::EncryptionFailed)
+        );
+        let sealed_v2 = seal_sync_record_v3(
+            &master_key,
+            "acct-123",
+            "doc/alpha/body",
+            2,
+            &nonce,
+            b"<p>v2</p>",
+        )
+        .unwrap();
+        let opened_v2 =
+            open_sync_record_v3(&master_key, "acct-123", "doc/alpha/body", 2, &sealed_v2).unwrap();
+        assert_eq!(opened_v2.seq, 2);
+        assert_eq!(opened_v2.plaintext, b"<p>v2</p>");
+        assert_eq!(
+            open_sync_record_v3(&master_key, "acct-123", "doc/alpha/body", 2, &sealed_v1),
+            Err(VaultCryptoError::DecryptionFailed),
+            "replayed seq=1 must fail once min_seq=2"
+        );
+        let mut tampered_seq = sealed_v1.clone();
+        tampered_seq[11] = 9;
+        assert_eq!(
+            open_sync_record_v3(&master_key, "acct-123", "doc/alpha/body", 1, &tampered_seq),
+            Err(VaultCryptoError::DecryptionFailed),
+            "modifying seq header without AAD match must fail"
+        );
+        let legacy_keys = derive_chunk_keys(&master_key, b"acct-123").unwrap();
+        let legacy_ct = seal_chunk(
+            &legacy_keys.enc_key,
+            &nonce,
+            b"papyrus-sync-record-v2\0acct-123\0doc/alpha/body",
+            b"<p>legacy</p>",
+        )
+        .unwrap();
+        let mut legacy_blob = nonce.to_vec();
+        legacy_blob.extend_from_slice(&legacy_ct);
+        assert_eq!(
+            open_sync_record_v3(&master_key, "acct-123", "doc/alpha/body", 1, &legacy_blob),
+            Err(VaultCryptoError::DecryptionFailed),
+            "legacy v2 non-PSR3 blob must fail closed"
+        );
+        let body_hash = sync_body_hash(b"<p>v2</p>");
+        assert!(verify_linked_body_hash(Some(&body_hash), b"<p>v2</p>").is_ok());
+        assert!(verify_linked_body_hash(Some(&body_hash), b"<p>v1</p>").is_err());
+        assert!(verify_linked_body_hash(None, b"<p>v2</p>").is_err());
     }
 
     /// CONFORMANCE: REQ-PAP-446 / UT-PAP-1154

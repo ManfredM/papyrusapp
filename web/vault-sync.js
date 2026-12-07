@@ -214,8 +214,172 @@
     );
   }
 
+  const CHUNK_MAGIC = encoder.encode('PVC1');
+  const MANIFEST_MAGIC = encoder.encode('PVM1');
+  const SYNC_RECORD_MAGIC_V3 = new Uint8Array([0x50, 0x53, 0x52, 0x33]); // "PSR3"
+
+  async function sha256Hex(input) {
+    const bytes = toUint8(input);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return Array.from(digest)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
+  async function verifyLinkedBodyHash(expectedBodyHash, bodyInput) {
+    const expected = typeof expectedBodyHash === 'string' ? expectedBodyHash.trim() : '';
+    if (!/^[0-9a-f]{64}$/.test(expected)) {
+      throw new Error('Missing or malformed linked body_hash in synced document metadata.');
+    }
+    const actual = await sha256Hex(bodyInput);
+    if (actual !== expected) {
+      throw new Error('Synced document body failed body_hash integrity verification.');
+    }
+    return true;
+  }
+
+  function assertMasterKeyBytes(masterKeyBytes) {
+    if (!(masterKeyBytes instanceof Uint8Array) || masterKeyBytes.byteLength !== 32) {
+      throw new Error('Vault master key is missing or invalid (expected 32 bytes).');
+    }
+    return masterKeyBytes;
+  }
+
+  function toUint8(value) {
+    if (value instanceof Uint8Array) return value;
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+      return new Uint8Array(value.buffer || value, value.byteOffset || 0, value.byteLength);
+    }
+    return encoder.encode(String(value ?? ''));
+  }
+
+  async function deriveVaultV1RawKey(ikmBytes, infoString) {
+    const hkdfBase = await crypto.subtle.importKey('raw', toUint8(ikmBytes), 'HKDF', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: new Uint8Array(0),
+        info: encoder.encode(infoString),
+      },
+      hkdfBase,
+      256,
+    );
+    return new Uint8Array(bits);
+  }
+
+  async function vaultChunkId(masterKeyBytes, plaintextBytes) {
+    assertMasterKeyBytes(masterKeyBytes);
+    const rawNameKey = await deriveVaultV1RawKey(masterKeyBytes, 'papyrus-vault-v1 chunk-name');
+    const hmacKey = await crypto.subtle.importKey('raw', rawNameKey, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = await crypto.subtle.sign('HMAC', hmacKey, toUint8(plaintextBytes));
+    return Array.from(new Uint8Array(sig))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
+  async function sealVaultChunk(masterKeyBytes, chunkId, plaintextBytes) {
+    assertMasterKeyBytes(masterKeyBytes);
+    const contentKey = await deriveVaultV1RawKey(masterKeyBytes, 'papyrus-vault-v1 content');
+    const rawChunkKey = await deriveVaultV1RawKey(contentKey, `papyrus-vault-v1 chunk ${chunkId}`);
+    const aesKey = await crypto.subtle.importKey('raw', rawChunkKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: nonce, additionalData: encoder.encode(String(chunkId)) },
+      aesKey,
+      toUint8(plaintextBytes),
+    ));
+    const out = new Uint8Array(4 + 12 + sealed.byteLength);
+    out.set(CHUNK_MAGIC, 0);
+    out.set(nonce, 4);
+    out.set(sealed, 16);
+    return out;
+  }
+
+  async function openVaultChunk(masterKeyBytes, chunkId, objectBytes) {
+    assertMasterKeyBytes(masterKeyBytes);
+    const object = toUint8(objectBytes);
+    if (
+      object.byteLength < 4 + 12 + 16
+      || object[0] !== CHUNK_MAGIC[0] || object[1] !== CHUNK_MAGIC[1]
+      || object[2] !== CHUNK_MAGIC[2] || object[3] !== CHUNK_MAGIC[3]
+    ) {
+      throw new Error('This Vault chunk could not be read safely.');
+    }
+    const nonce = object.subarray(4, 16);
+    const contentKey = await deriveVaultV1RawKey(masterKeyBytes, 'papyrus-vault-v1 content');
+    const rawChunkKey = await deriveVaultV1RawKey(contentKey, `papyrus-vault-v1 chunk ${chunkId}`);
+    const aesKey = await crypto.subtle.importKey('raw', rawChunkKey, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const plain = new Uint8Array(await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: nonce, additionalData: encoder.encode(String(chunkId)) },
+      aesKey,
+      object.subarray(16),
+    ));
+    const expectedId = await vaultChunkId(masterKeyBytes, plain);
+    if (expectedId !== chunkId) {
+      throw new Error('This Vault chunk failed integrity verification.');
+    }
+    return plain;
+  }
+
+  async function sealVaultManifest(masterKeyBytes, accountId, generationId, manifestObj) {
+    assertMasterKeyBytes(masterKeyBytes);
+    const rawManifestKey = await deriveVaultV1RawKey(masterKeyBytes, 'papyrus-vault-v1 manifest');
+    const aesKey = await crypto.subtle.importKey('raw', rawManifestKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const aad = encoder.encode(`${accountId}\n${generationId}`);
+    const jsonBytes = encoder.encode(JSON.stringify(manifestObj));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: nonce, additionalData: aad },
+      aesKey,
+      jsonBytes,
+    ));
+    const out = new Uint8Array(4 + 12 + sealed.byteLength);
+    out.set(MANIFEST_MAGIC, 0);
+    out.set(nonce, 4);
+    out.set(sealed, 16);
+    return out;
+  }
+
+  async function openVaultManifest(
+    masterKeyBytes,
+    accountId,
+    generationId,
+    objectBytes,
+    { minSeq = 0, minCreatedMs = 0 } = {},
+  ) {
+    assertMasterKeyBytes(masterKeyBytes);
+    const object = toUint8(objectBytes);
+    if (
+      object.byteLength < 32
+      || object[0] !== MANIFEST_MAGIC[0] || object[1] !== MANIFEST_MAGIC[1]
+      || object[2] !== MANIFEST_MAGIC[2] || object[3] !== MANIFEST_MAGIC[3]
+    ) {
+      throw new Error('This Vault manifest could not be read safely.');
+    }
+    const nonce = object.subarray(4, 16);
+    const rawManifestKey = await deriveVaultV1RawKey(masterKeyBytes, 'papyrus-vault-v1 manifest');
+    const aesKey = await crypto.subtle.importKey('raw', rawManifestKey, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const aad = encoder.encode(`${accountId}\n${generationId}`);
+    const jsonBytes = new Uint8Array(await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: nonce, additionalData: aad },
+      aesKey,
+      object.subarray(16),
+    ));
+    const parsed = JSON.parse(decoder.decode(jsonBytes));
+    const seqFloor = Number(minSeq || 0);
+    const createdFloor = Number(minCreatedMs || 0);
+    if (seqFloor > 0 && Number(parsed.generation_seq || 0) < seqFloor) {
+      throw new Error('This Vault manifest generation sequence rolled back.');
+    }
+    if (createdFloor > 0 && Number(parsed.created_ms || 0) < createdFloor) {
+      throw new Error('This Vault manifest timestamp rolled back.');
+    }
+    return parsed;
+  }
+
   async function opaqueDocRecordSlot(masterKeyBytes, accountId, docId) {
-    if (!masterKeyBytes) return String(docId || '');
+    assertMasterKeyBytes(masterKeyBytes);
     const nameKey = await deriveRecordNameKey(masterKeyBytes, accountId);
     const sig = await crypto.subtle.sign('HMAC', nameKey, encoder.encode(String(docId || '')));
     return Array.from(new Uint8Array(sig))
@@ -239,30 +403,70 @@
     );
   }
 
-  async function sealSyncRecord(masterKeyBytes, accountId, recordKey, plaintextBytes) {
+  async function sealSyncRecordV3(masterKeyBytes, accountId, recordKey, seq, plaintextBytes) {
+    assertMasterKeyBytes(masterKeyBytes);
+    const seqBig = BigInt(seq);
+    if (seqBig < 1n) {
+      throw new Error('Sync record sequence must be >= 1');
+    }
     const aesKey = await deriveRecordAesKey(masterKeyBytes, accountId);
     const nonce = crypto.getRandomValues(new Uint8Array(12));
-    const aad = encoder.encode(`papyrus-sync-record-v2\0${accountId}\0${recordKey}`);
+    const aad = encoder.encode(`papyrus-sync-record-v3\0${accountId}\0${recordKey}\0${seqBig.toString()}`);
+    const plain = plaintextBytes instanceof Uint8Array
+      ? plaintextBytes
+      : encoder.encode(String(plaintextBytes ?? ''));
     const ct = await crypto.subtle.encrypt(
       { name: 'AES-GCM', iv: nonce, additionalData: aad },
       aesKey,
-      plaintextBytes instanceof Uint8Array ? plaintextBytes : encoder.encode(String(plaintextBytes ?? '')),
+      plain,
     );
-    const out = new Uint8Array(12 + ct.byteLength);
-    out.set(nonce, 0);
-    out.set(new Uint8Array(ct), 12);
+    const out = new Uint8Array(24 + ct.byteLength);
+    out.set(SYNC_RECORD_MAGIC_V3, 0);
+    new DataView(out.buffer, out.byteOffset, out.byteLength).setBigUint64(4, seqBig, false);
+    out.set(nonce, 12);
+    out.set(new Uint8Array(ct), 24);
     return out;
   }
 
-  async function openSyncRecord(masterKeyBytes, accountId, recordKey, sealedBytes) {
+  async function openSyncRecordV3(
+    masterKeyBytes,
+    accountId,
+    recordKey,
+    sealedBytes,
+    { minSeq = 1 } = {},
+  ) {
+    assertMasterKeyBytes(masterKeyBytes);
     const bytes = sealedBytes instanceof Uint8Array ? sealedBytes : new Uint8Array(sealedBytes);
-    if (bytes.byteLength < 12) throw new Error('Corrupt encrypted sync record');
+    if (
+      bytes.byteLength < 40
+      || bytes[0] !== SYNC_RECORD_MAGIC_V3[0]
+      || bytes[1] !== SYNC_RECORD_MAGIC_V3[1]
+      || bytes[2] !== SYNC_RECORD_MAGIC_V3[2]
+      || bytes[3] !== SYNC_RECORD_MAGIC_V3[3]
+    ) {
+      throw new Error('Corrupt or unsupported encrypted sync record (PSR3 required)');
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const seqBig = view.getBigUint64(4, false);
+    const floorBig = BigInt(Math.max(1, Number(minSeq || 1)));
+    if (seqBig < 1n || seqBig < floorBig) {
+      throw new Error(`Encrypted sync record rollback detected (${seqBig.toString()} < ${floorBig.toString()})`);
+    }
     const aesKey = await deriveRecordAesKey(masterKeyBytes, accountId);
-    const nonce = bytes.subarray(0, 12);
-    const ct = bytes.subarray(12);
-    const aad = encoder.encode(`papyrus-sync-record-v2\0${accountId}\0${recordKey}`);
+    const nonce = bytes.subarray(12, 24);
+    const ct = bytes.subarray(24);
+    const aad = encoder.encode(`papyrus-sync-record-v3\0${accountId}\0${recordKey}\0${seqBig.toString()}`);
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, aesKey, ct);
-    return new Uint8Array(plain);
+    return { seq: Number(seqBig), bytes: new Uint8Array(plain) };
+  }
+
+  async function sealSyncRecord(masterKeyBytes, accountId, recordKey, plaintextBytes, seq = 1) {
+    return sealSyncRecordV3(masterKeyBytes, accountId, recordKey, seq, plaintextBytes);
+  }
+
+  async function openSyncRecord(masterKeyBytes, accountId, recordKey, sealedBytes, opts = {}) {
+    const opened = await openSyncRecordV3(masterKeyBytes, accountId, recordKey, sealedBytes, opts);
+    return opened.bytes;
   }
 
   // ---- Zero-knowledge ECDH P-256 device pairing (Issue #1952) -----------
@@ -291,11 +495,77 @@
     );
   }
 
+  async function pkCommitment(pubKeyB64u) {
+    const raw = fromBase64Url(String(pubKeyB64u || '').trim());
+    const digest = await crypto.subtle.digest('SHA-256', raw);
+    return toBase64Url(new Uint8Array(digest));
+  }
+
+  function constantTimeEqualStr(a, b) {
+    const ab = encoder.encode(String(a || ''));
+    const bb = encoder.encode(String(b || ''));
+    if (ab.length !== bb.length) return false;
+    let diff = 0;
+    for (let i = 0; i < ab.length; i += 1) diff |= ab[i] ^ bb[i];
+    return diff === 0;
+  }
+
+  function parsePairingInput(raw) {
+    const trimmed = String(raw || '').trim();
+    let codePart = trimmed;
+    let pkCommit = null;
+    if (/^papyrus-pair:\/\/v1\//i.test(trimmed)) {
+      const rest = trimmed.replace(/^papyrus-pair:\/\/v1\//i, '');
+      const hashIdx = rest.indexOf('#');
+      if (hashIdx >= 0) {
+        codePart = rest.slice(0, hashIdx);
+        const frag = rest.slice(hashIdx + 1).trim();
+        if (!frag.startsWith('pk=')) {
+          throw new Error('Invalid Vault pairing QR code.');
+        }
+        const pk = frag.slice(3);
+        if (!/^[A-Za-z0-9_-]{43}$/.test(pk)) {
+          throw new Error('Invalid Vault pairing QR code.');
+        }
+        pkCommit = pk;
+      } else {
+        codePart = rest;
+      }
+    } else if (trimmed.includes('#')) {
+      throw new Error('Invalid Vault pairing QR code.');
+    }
+    const alnum = codePart.toUpperCase().replace(/[^0-9A-Z]/g, '');
+    const shortCode = alnum.length === 8 ? `${alnum.slice(0, 4)}-${alnum.slice(4)}` : codePart.toUpperCase();
+    return { shortCode, pkCommit };
+  }
+
+  async function computeSasCommit(pairId, shortCode, requesterPubB64u, approverPubB64u, approverNonceB64u) {
+    const msg = encoder.encode(
+      `papyrus-pair-sas-commit-v1\0${pairId}\0${shortCode}\0${requesterPubB64u}\0${approverPubB64u}\0${approverNonceB64u}`,
+    );
+    const digest = await crypto.subtle.digest('SHA-256', msg);
+    return toBase64Url(new Uint8Array(digest));
+  }
+
+  async function computeSasCode(pairId, shortCode, requesterPubB64u, approverPubB64u, requesterNonceB64u, approverNonceB64u) {
+    const msg = encoder.encode(
+      `papyrus-pair-sas-v1\0${pairId}\0${shortCode}\0${requesterPubB64u}\0${approverPubB64u}\0${requesterNonceB64u}\0${approverNonceB64u}`,
+    );
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', msg));
+    const num = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
+    const mod = num % 1000000;
+    const hi = String(Math.floor(mod / 1000)).padStart(3, '0');
+    const lo = String(mod % 1000).padStart(3, '0');
+    return `${hi}-${lo}`;
+  }
+
   async function startPairing({ storeOrigin, label = 'Browser device', fetchImpl = (...args) => globalThis.fetch(...args) }) {
     const base = String(storeOrigin).replace(/\/+$/, '');
     const keyPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
     const pubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', keyPair.publicKey));
     const requesterPublicKey = toBase64Url(pubRaw);
+    const requesterPkCommit = await pkCommitment(requesterPublicKey);
+    const requesterNonce = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
     const res = await fetchImpl(`${base}/v1/vaults/pair/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -309,18 +579,18 @@
       claimSecret: data.claim_secret,
       expiresMs: data.expires_ms,
       requesterPublicKey,
+      requesterPkCommit,
+      requesterNonce,
+      qrUri: `papyrus-pair://v1/${data.short_code}#pk=${requesterPkCommit}`,
       privateKey: keyPair.privateKey,
+      approverPublicKey: null,
+      sasCommit: null,
+      sasCode: null,
     };
   }
 
   function parseShortCodeOrUri(raw) {
-    let clean = String(raw || '').trim();
-    if (/^papyrus-pair:\/\/v1\//i.test(clean)) {
-      clean = clean.replace(/^papyrus-pair:\/\/v1\//i, '');
-    }
-    const alnum = clean.toUpperCase().replace(/[^0-9A-Z]/g, '');
-    if (alnum.length === 8) return `${alnum.slice(0, 4)}-${alnum.slice(4)}`;
-    return clean.toUpperCase();
+    return parsePairingInput(raw).shortCode;
   }
 
   const RECOVERY_CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -455,7 +725,8 @@
     }
     const accountId = chData.account_id;
     const nonce = chData.nonce;
-    const proofMsg = encoder.encode(`papyrus-vault-restore-v1\n${accountId}\n${nonce}`);
+    const canonicalOrigin = new URL(base).origin;
+    const proofMsg = encoder.encode(`papyrus-vault-recovery-device-v1\n${canonicalOrigin}\n${accountId}\n${nonce}`);
     const sigBytes = new Uint8Array(await crypto.subtle.sign('Ed25519', keys.accessSigningKey, proofMsg));
     const unlockRes = await fetchImpl(`${base}/v1/vaults/${encodeURIComponent(accountId)}/recovery/device`, {
       method: 'POST',
@@ -490,13 +761,21 @@
     fetchImpl = (...args) => globalThis.fetch(...args),
   }) {
     const base = String(storeOrigin).replace(/\/+$/, '');
-    const cleanCode = parseShortCodeOrUri(shortCode);
-    const lookupRes = await fetchImpl(`${base}/v1/vaults/pair/code/${encodeURIComponent(cleanCode)}`, {
+    const parsed = parsePairingInput(shortCode);
+    if (!parsed.pkCommit) {
+      throw new Error('Manual pairing codes require 6-digit SAS verification before approving (scan the QR code with #pk= commitment, or run beginPairingSas + completePairingSas).');
+    }
+    const lookupRes = await fetchImpl(`${base}/v1/vaults/pair/code/${encodeURIComponent(parsed.shortCode)}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${deviceToken}` },
     });
     const lookup = await lookupRes.json();
     if (!lookupRes.ok) throw new Error(lookup.message || lookup.error || `Pairing code lookup failed (${lookupRes.status})`);
+
+    const actualCommit = await pkCommitment(lookup.requester_public_key);
+    if (!constantTimeEqualStr(actualCommit, parsed.pkCommit)) {
+      throw new Error('Pairing public key did not match the QR code. Possible tampering — pairing cancelled.');
+    }
 
     const approverPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
     const approverPub = toBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', approverPair.publicKey)));
@@ -532,6 +811,147 @@
     return approved;
   }
 
+  async function beginPairingSas({
+    storeOrigin,
+    deviceToken,
+    shortCode,
+    fetchImpl = (...args) => globalThis.fetch(...args),
+    pollTimeoutMs = 15000,
+    pollIntervalMs = 100,
+  }) {
+    const base = String(storeOrigin).replace(/\/+$/, '');
+    const parsed = parsePairingInput(shortCode);
+    const lookupRes = await fetchImpl(`${base}/v1/vaults/pair/code/${encodeURIComponent(parsed.shortCode)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${deviceToken}` },
+    });
+    const lookup = await lookupRes.json();
+    if (!lookupRes.ok) throw new Error(lookup.message || lookup.error || `Pairing code lookup failed (${lookupRes.status})`);
+
+    const approverPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const approverPublicKey = toBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', approverPair.publicKey)));
+    const approverNonce = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+    const sasCommit = await computeSasCommit(
+      lookup.pair_id,
+      lookup.short_code,
+      lookup.requester_public_key,
+      approverPublicKey,
+      approverNonce,
+    );
+
+    const commitRes = await fetchImpl(`${base}/v1/vaults/pair/sas-commit`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        pair_id: lookup.pair_id,
+        short_code: lookup.short_code,
+        approver_public_key: approverPublicKey,
+        sas_commit: sasCommit,
+      }),
+    });
+    const commitData = await commitRes.json();
+    if (!commitRes.ok) throw new Error(commitData.message || commitData.error || `SAS commit failed (${commitRes.status})`);
+
+    const deadline = Date.now() + pollTimeoutMs;
+    let requesterNonce = null;
+    while (Date.now() <= deadline) {
+      const sasRes = await fetchImpl(`${base}/v1/vaults/pair/sas/${encodeURIComponent(lookup.pair_id)}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${deviceToken}` },
+      });
+      const sasData = await sasRes.json();
+      if (!sasRes.ok) throw new Error(sasData.message || sasData.error || `SAS status failed (${sasRes.status})`);
+      if (sasData.requester_nonce) {
+        requesterNonce = sasData.requester_nonce;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
+    if (!requesterNonce) {
+      throw new Error('The other device did not respond to the verification handshake in time. Try again.');
+    }
+
+    const revealRes = await fetchImpl(`${base}/v1/vaults/pair/sas-reveal`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        pair_id: lookup.pair_id,
+        short_code: lookup.short_code,
+        approver_nonce: approverNonce,
+      }),
+    });
+    const revealData = await revealRes.json();
+    if (!revealRes.ok) throw new Error(revealData.message || revealData.error || `SAS reveal failed (${revealRes.status})`);
+
+    const sasCode = await computeSasCode(
+      lookup.pair_id,
+      lookup.short_code,
+      lookup.requester_public_key,
+      approverPublicKey,
+      requesterNonce,
+      approverNonce,
+    );
+    return {
+      pairId: lookup.pair_id,
+      shortCode: lookup.short_code,
+      requesterPublicKey: lookup.requester_public_key,
+      requesterLabel: lookup.requester_label,
+      approverPublicKey,
+      approverPrivateKey: approverPair.privateKey,
+      sasCode,
+      expiresMs: lookup.expires_ms,
+    };
+  }
+
+  async function completePairingSas({
+    storeOrigin,
+    deviceToken,
+    sasSession,
+    secretBundle,
+    fetchImpl = (...args) => globalThis.fetch(...args),
+  }) {
+    const base = String(storeOrigin).replace(/\/+$/, '');
+    const aesKey = await derivePairingKey(
+      sasSession.approverPrivateKey,
+      sasSession.requesterPublicKey,
+      sasSession.pairId,
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const aad = encoder.encode(`papyrus-pair-payload-v1\0${sasSession.pairId}\0${sasSession.shortCode}`);
+    const ct = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: aad },
+      aesKey,
+      encoder.encode(JSON.stringify(secretBundle)),
+    );
+    const wrapped = JSON.stringify({
+      v: 1,
+      iv: toBase64Url(iv),
+      ct: toBase64Url(new Uint8Array(ct)),
+    });
+    const appRes = await fetchImpl(`${base}/v1/vaults/pair/approve`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${deviceToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        pair_id: sasSession.pairId,
+        short_code: sasSession.shortCode,
+        approver_public_key: sasSession.approverPublicKey,
+        encrypted_payload: wrapped,
+      }),
+    });
+    const approved = await appRes.json();
+    if (!appRes.ok) throw new Error(approved.message || approved.error || `Pairing approval failed (${appRes.status})`);
+    return approved;
+  }
+
   async function pollAndClaimPairing({
     storeOrigin,
     pairingSession,
@@ -545,6 +965,58 @@
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || data.error || `Pairing claim failed (${res.status})`);
     if (data.status === 'pending') return { status: 'pending', expiresMs: data.expires_ms };
+
+    if (data.status === 'sas_commit') {
+      pairingSession.approverPublicKey = data.approver_public_key;
+      pairingSession.sasCommit = data.sas_commit;
+      const nonceRes = await fetchImpl(`${base}/v1/vaults/pair/${encodeURIComponent(pairingSession.pairId)}/sas-nonce`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Papyrus-Pair-Claim': pairingSession.claimSecret,
+        },
+        body: JSON.stringify({ requester_nonce: pairingSession.requesterNonce }),
+      });
+      const nonceData = await nonceRes.json();
+      if (!nonceRes.ok) throw new Error(nonceData.message || nonceData.error || `SAS nonce failed (${nonceRes.status})`);
+      return { status: 'sas_commit', expiresMs: data.expires_ms };
+    }
+
+    if (data.status === 'sas_verify') {
+      if (
+        !pairingSession.approverPublicKey
+        || !constantTimeEqualStr(data.approver_public_key, pairingSession.approverPublicKey)
+      ) {
+        throw new Error('Pairing verification key changed unexpectedly.');
+      }
+      const expectedCommit = await computeSasCommit(
+        pairingSession.pairId,
+        pairingSession.shortCode,
+        pairingSession.requesterPublicKey,
+        data.approver_public_key,
+        data.approver_nonce,
+      );
+      if (!constantTimeEqualStr(expectedCommit, data.sas_commit)) {
+        throw new Error('Pairing verification commitment did not match. Possible tampering — pairing cancelled.');
+      }
+      const sasCode = await computeSasCode(
+        pairingSession.pairId,
+        pairingSession.shortCode,
+        pairingSession.requesterPublicKey,
+        data.approver_public_key,
+        pairingSession.requesterNonce,
+        data.approver_nonce,
+      );
+      pairingSession.sasCode = sasCode;
+      return { status: 'sas_verify', sasCode, expiresMs: data.expires_ms };
+    }
+
+    if (
+      pairingSession.approverPublicKey
+      && !constantTimeEqualStr(data.approver_public_key, pairingSession.approverPublicKey)
+    ) {
+      throw new Error('Pairing verification key mismatch on final payload.');
+    }
 
     const envelope = JSON.parse(data.encrypted_payload);
     const aesKey = await derivePairingKey(
@@ -566,45 +1038,8 @@
     };
   }
 
-  async function claimHandoff({
-    storeOrigin,
-    pairId,
-    claimSecret,
-    keyB64u,
-    fetchImpl = (...args) => globalThis.fetch(...args),
-  }) {
-    const base = String(storeOrigin).replace(/\/+$/, '');
-    const res = await fetchImpl(`${base}/v1/vaults/pair/${encodeURIComponent(pairId)}`, {
-      method: 'GET',
-      headers: { 'X-Papyrus-Pair-Claim': claimSecret },
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || data.error || `Handoff claim failed (${res.status})`);
-    if (data.status !== 'approved' || !data.encrypted_payload || !data.device_token) {
-      throw new Error('This connect link is invalid or already used.');
-    }
-    const envelope = JSON.parse(data.encrypted_payload);
-    const key = await crypto.subtle.importKey(
-      'raw',
-      fromBase64Url(keyB64u),
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['decrypt'],
-    );
-    const plain = await crypto.subtle.decrypt(
-      {
-        name: 'AES-GCM',
-        iv: fromBase64Url(envelope.iv),
-        additionalData: encoder.encode('papyrus-pair-handoff-v1'),
-      },
-      key,
-      fromBase64Url(envelope.ct),
-    );
-    return {
-      accountId: data.account_id,
-      deviceToken: data.device_token,
-      secretBundle: JSON.parse(decoder.decode(plain)),
-    };
+  async function claimHandoff() {
+    throw new Error('Direct #connect= browser handoff has been retired. Pair using short-code or QR commitment pairing.');
   }
 
   async function listDevices({
@@ -645,6 +1080,8 @@
     masterKeyBytes = null,
     deviceLabel = 'Browser',
     providerKeySyncEnabled = true,
+    initialRecordSeqs = null,
+    onRecordSeqChange = () => {},
     fetchImpl = (...args) => globalThis.fetch(...args),
     debounceMs = WORKING_SYNC_DEBOUNCE_MS,
     onStateChange = () => {},
@@ -653,6 +1090,7 @@
     if (!storeOrigin || !accountId || typeof getDeviceToken !== 'function') {
       throw new Error('storeOrigin, accountId, and getDeviceToken are required');
     }
+    assertMasterKeyBytes(masterKeyBytes);
     const base = storeOrigin.replace(/\/+$/, '');
     const SESSION_REFRESH_SKEW_MS = 60000;
     let writerMode = 'unopened'; // 'unopened' | 'writer' | 'handover_required' | 'read_only'
@@ -660,11 +1098,26 @@
     let sessionExpiresMs = 0;
     let sessionOpeningPromise = null;
     let lastCommittedSignature = null;
+    let generationSeq = 0;
+    let lastGenerationCreatedMs = 0;
     let pendingEntries = null;
     let debounceTimer = null;
     let pollTimer = null;
     let handoverDetail = null;
     let syncProviderKeys = Boolean(providerKeySyncEnabled);
+    const recordSeqs = Object.assign(Object.create(null), initialRecordSeqs || {});
+
+    function noteRecordSeq(recordKey, seq) {
+      const n = Number(seq || 0);
+      if (!Number.isFinite(n) || n < 1) return;
+      const prev = Number(recordSeqs[recordKey] || 0);
+      if (n > prev) {
+        recordSeqs[recordKey] = n;
+        try {
+          onRecordSeqChange(recordKey, n, { ...recordSeqs });
+        } catch (_) {}
+      }
+    }
 
     function setWriterMode(next, detail = null) {
       writerMode = next;
@@ -760,6 +1213,7 @@
       if (writerMode !== 'writer') {
         return { committed: false, skipped: writerMode };
       }
+      assertMasterKeyBytes(masterKeyBytes);
       const entries = filterSyncableEntries(pendingEntries || []);
       pendingEntries = null;
       const prepared = [];
@@ -767,8 +1221,9 @@
         const bytes = entry.bytes instanceof Uint8Array
           ? entry.bytes
           : encoder.encode(String(entry.bytes ?? ''));
-        const chunkId = await sha256Hex(bytes);
-        prepared.push({ ...entry, bytes, chunkId });
+        const chunkId = await vaultChunkId(masterKeyBytes, bytes);
+        const sealed = await sealVaultChunk(masterKeyBytes, chunkId, bytes);
+        prepared.push({ ...entry, bytes, sealed, chunkId });
       }
       const walkSig = encodeWalkSignature(prepared);
       if (walkSig === lastCommittedSignature) {
@@ -799,23 +1254,29 @@
         const putRes = await storeFetch(`/v1/vaults/${accountId}/chunks/${item.chunkId}`, {
           method: 'PUT',
           useSessionToken: true,
-          body: item.bytes,
+          body: item.sealed,
         });
         if (!putRes.ok) {
           throw new Error(`Chunk upload failed (${putRes.status})`);
         }
       }
 
-      const manifestBytes = encoder.encode(JSON.stringify({
+      const generationId = randomId16();
+      generationSeq += 1;
+      lastGenerationCreatedMs = Math.max(Date.now(), lastGenerationCreatedMs);
+      const manifestObj = {
         format: 'papyrus-web-working-manifest-v1',
+        generation_id: generationId,
+        generation_seq: generationSeq,
+        created_ms: lastGenerationCreatedMs,
         entries: prepared.map((item) => ({
           path: item.path,
           chunk_id: item.chunkId,
           size: item.bytes.byteLength,
           read_only_shield: Boolean(item.readOnlyOnWeb),
         })),
-      }));
-      const generationId = randomId16();
+      };
+      const sealedManifestBytes = await sealVaultManifest(masterKeyBytes, accountId, generationId, manifestObj);
       const commitRes = await storeFetch(`/v1/vaults/${accountId}/generations`, {
         method: 'POST',
         useSessionToken: true,
@@ -823,7 +1284,7 @@
         body: JSON.stringify({
           generation_id: generationId,
           chunk_ids: chunkIds,
-          manifest: toBase64Url(manifestBytes),
+          manifest: toBase64Url(sealedManifestBytes),
         }),
       });
       const commitBody = await commitRes.json().catch(() => ({}));
@@ -852,18 +1313,18 @@
 
     // ---- Issue #1952: Per-document concurrent sync records ---------------
 
-    async function encodePayload(recordKey, rawPayload) {
+    async function encodePayload(recordKey, rawPayload, seq = 1) {
+      assertMasterKeyBytes(masterKeyBytes);
       const plainBytes = rawPayload instanceof Uint8Array
         ? rawPayload
         : encoder.encode(typeof rawPayload === 'string' ? rawPayload : JSON.stringify(rawPayload));
-      if (!masterKeyBytes) return plainBytes;
-      return sealSyncRecord(masterKeyBytes, accountId, recordKey, plainBytes);
+      return sealSyncRecordV3(masterKeyBytes, accountId, recordKey, seq, plainBytes);
     }
 
-    async function decodePayload(recordKey, storedBytes) {
+    async function decodePayload(recordKey, storedBytes, minSeq = 1) {
+      assertMasterKeyBytes(masterKeyBytes);
       const bytes = storedBytes instanceof Uint8Array ? storedBytes : new Uint8Array(storedBytes);
-      if (!masterKeyBytes) return bytes;
-      return openSyncRecord(masterKeyBytes, accountId, recordKey, bytes);
+      return openSyncRecordV3(masterKeyBytes, accountId, recordKey, bytes, { minSeq });
     }
 
     async function pullIndex({ since = 0, prefix = '', localRevisions = {} } = {}) {
@@ -882,7 +1343,7 @@
       return { records: data.records || [], plan };
     }
 
-    async function hydrateRecord(recordKey, { asJson = false } = {}) {
+    async function hydrateRecord(recordKey, { asJson = false, minSeq = null } = {}) {
       const res = await storeSessionFetch(`/v1/vaults/${accountId}/records/${recordKey}`, {
         method: 'GET',
       });
@@ -892,15 +1353,18 @@
         throw new Error(problem.message || problem.error || `Record hydrate failed (${res.status})`);
       }
       const raw = new Uint8Array(await res.arrayBuffer());
-      const plain = await decodePayload(recordKey, raw);
+      const floor = Math.max(1, Number(minSeq || 0), Number(recordSeqs[recordKey] || 0));
+      const opened = await decodePayload(recordKey, raw, floor);
+      noteRecordSeq(recordKey, opened.seq);
       const etag = res.headers.get('etag');
       const updatedMs = Number(res.headers.get('x-papyrus-record-updated-ms') || 0);
       return {
         key: recordKey,
+        seq: opened.seq,
         revision: etag ? etag.replace(/^"|"$/g, '') : null,
         updatedMs,
-        bytes: plain,
-        data: asJson ? JSON.parse(decoder.decode(plain)) : null,
+        bytes: opened.bytes,
+        data: asJson ? JSON.parse(decoder.decode(opened.bytes)) : null,
       };
     }
 
@@ -908,7 +1372,8 @@
       if (recordKey === 'provider-keys' && !syncProviderKeys) {
         return { ok: true, skipped: 'provider_key_sync_disabled' };
       }
-      const bodyBytes = await encodePayload(recordKey, payload);
+      const nextSeq = Number(recordSeqs[recordKey] || 0) + 1;
+      const bodyBytes = await encodePayload(recordKey, payload, nextSeq);
       const headers = { 'Content-Type': 'application/octet-stream' };
       if (expectedRevision !== null) {
         headers['If-Match'] = expectedRevision === '*'
@@ -932,7 +1397,8 @@
       if (!res.ok) {
         throw new Error(data.message || data.error || `Record push failed (${res.status})`);
       }
-      return { ok: true, conflict: false, ...data };
+      noteRecordSeq(recordKey, nextSeq);
+      return { ok: true, conflict: false, seq: nextSeq, ...data };
     }
 
     async function deleteRecord(recordKey, { expectedRevision = null } = {}) {
@@ -982,16 +1448,18 @@
     }) {
       const { metaKey, bodyKey, searchKey } = await docRecordKeys(docId);
       const { body_html: _omitBodyHtml, ...metaWithoutBody } = (meta && typeof meta === 'object') ? meta : {};
-      const metaPayload = { ...metaWithoutBody, id: docId };
+      const bodyStr = String(bodyHtml ?? '');
+      const bodyHash = await sha256Hex(bodyStr);
+      const metaPayload = { ...metaWithoutBody, id: docId, body_hash: bodyHash };
       const metaRes = await pushRecord(metaKey, metaPayload, { expectedRevision: expectedMetaRevision });
       if (!metaRes.conflict) {
-        const bodyRes = await pushRecord(bodyKey, bodyHtml, { expectedRevision: expectedBodyRevision });
+        const bodyRes = await pushRecord(bodyKey, bodyStr, { expectedRevision: expectedBodyRevision });
         if (!bodyRes.conflict) {
           const searchRevision = await pushDerivedSearchRecord(
             searchKey,
             docId,
             metaPayload.title || '',
-            bodyHtml,
+            bodyStr,
             expectedSearchRevision,
           );
           return {
@@ -1007,9 +1475,10 @@
         }
       }
 
-      // Collision (412): keep remote at original docId, save local work cleanly as sibling conflict copy.
+      // Collision (412): keep remote at original docId, verify linked body_hash, and save local work cleanly as sibling conflict copy.
       const remoteMeta = await hydrateRecord(metaKey, { asJson: true });
       const remoteBody = await hydrateRecord(bodyKey);
+      await verifyLinkedBodyHash(remoteMeta?.data?.body_hash, remoteBody?.bytes || new Uint8Array(0));
       const spec = buildConflictCopySpec(docId, meta?.title || remoteMeta?.data?.title, deviceLabel);
       const conflictKeys = await docRecordKeys(spec.docId);
       const copyMeta = {
@@ -1019,12 +1488,12 @@
         conflict_of: docId,
       };
       const copyMetaRes = await pushRecord(conflictKeys.metaKey, copyMeta);
-      const copyBodyRes = await pushRecord(conflictKeys.bodyKey, bodyHtml);
+      const copyBodyRes = await pushRecord(conflictKeys.bodyKey, bodyStr);
       const copySearchRevision = await pushDerivedSearchRecord(
         conflictKeys.searchKey,
         spec.docId,
         copyMeta.title,
-        bodyHtml,
+        bodyStr,
         '*',
       );
       onConflict({ docId, conflictDocId: spec.docId, title: spec.title, notice: spec.notice });
@@ -1105,7 +1574,13 @@
       };
     }
 
-    async function signOutAndWipe({ custody = null, clearOpfs = null, dbName = 'papyrus-web-custody' } = {}) {
+    async function signOutAndWipe({
+      custody = null,
+      clearOpfs = null,
+      coordinator = null,
+      closeCoordinator = null,
+      dbName = 'papyrus-web-custody',
+    } = {}) {
       destroy();
       let revoked = false;
       try {
@@ -1116,6 +1591,30 @@
       sessionExpiresMs = 0;
       pendingEntries = null;
       lastCommittedSignature = null;
+      try {
+        const ls = globalThis.localStorage;
+        if (ls) {
+          ls.removeItem?.(`papyrus-web-vault-seq-v1:${accountId}`);
+          ls.removeItem?.('papyrus-web-pk-sync');
+          if (typeof ls.length === 'number' && typeof ls.key === 'function') {
+            const keys = [];
+            for (let i = 0; i < ls.length; i += 1) {
+              const k = ls.key(i);
+              if (typeof k === 'string' && (k.startsWith('papyrus-web-vault-seq-v1:') || k.startsWith('papyrus-web-vault-'))) {
+                keys.push(k);
+              }
+            }
+            for (const k of keys) ls.removeItem?.(k);
+          }
+        }
+      } catch (_) {}
+      try {
+        const ss = globalThis.sessionStorage;
+        if (ss) {
+          ss.removeItem?.('papyrus-web-session-mode');
+          ss.removeItem?.('papyrus-preview-store-key');
+        }
+      } catch (_) {}
       if (custody && typeof custody.deleteAll === 'function') {
         await custody.deleteAll();
       } else if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
@@ -1125,6 +1624,11 @@
           req.onerror = () => resolveDel();
           req.onblocked = () => resolveDel();
         });
+      }
+      if (typeof closeCoordinator === 'function') {
+        await closeCoordinator().catch(() => {});
+      } else if (coordinator && typeof coordinator.close === 'function') {
+        await coordinator.close().catch(() => {});
       }
       if (typeof clearOpfs === 'function') {
         await clearOpfs();
@@ -1187,16 +1691,32 @@
     buildConflictCopySpec,
     extractSearchableText,
     buildDocSearchRecord,
+    assertMasterKeyBytes,
+    vaultChunkId,
+    sealVaultChunk,
+    openVaultChunk,
+    sealVaultManifest,
+    openVaultManifest,
+    sha256Hex,
+    verifyLinkedBodyHash,
     opaqueDocRecordSlot,
     sealSyncRecord,
     openSyncRecord,
+    sealSyncRecordV3,
+    openSyncRecordV3,
     parseShortCodeOrUri,
+    parsePairingInput,
+    pkCommitment,
+    computeSasCommit,
+    computeSasCode,
     parseRecoveryCode,
     deriveRecoveryKeys,
     unwrapVaultKey,
     unlockWithRecoveryCode,
     startPairing,
     approvePairing,
+    beginPairingSas,
+    completePairingSas,
     pollAndClaimPairing,
     claimHandoff,
     listDevices,

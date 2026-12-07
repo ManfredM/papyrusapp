@@ -292,6 +292,7 @@ impl LibraryPreparation {
             .configuration
             .clone()
             .ok();
+        let shield_choices = self.hosted_shield_choices(configuration.as_ref())?;
         let documents = self.store.list().map_err(|e| e.to_string())?;
         let assignments = self
             .folders
@@ -308,6 +309,7 @@ impl LibraryPreparation {
         struct Context<'a> {
             service: &'a LibraryPreparation,
             configuration: Option<&'a Configuration>,
+            shield_choices: Option<&'a BTreeMap<String, crate::shield::store::Choice>>,
             documents: &'a [crate::store::DocumentMeta],
             assignments: &'a std::collections::HashMap<String, Option<String>>,
             folders: &'a [FolderRecord],
@@ -409,7 +411,13 @@ impl LibraryPreparation {
             let members: Vec<_> = ctx
                 .documents
                 .iter()
-                .filter(|d| !d.archived && ctx.assignments[&d.id].as_deref() == id)
+                .filter(|d| {
+                    !d.archived
+                        && !ctx
+                            .shield_choices
+                            .is_some_and(|choices| is_shielded_choice(choices.get(&d.id).copied()))
+                        && ctx.assignments[&d.id].as_deref() == id
+                })
                 .collect();
             let stored_direct = ctx
                 .documents
@@ -511,6 +519,7 @@ impl LibraryPreparation {
             &Context {
                 service: self,
                 configuration: configuration.as_ref(),
+                shield_choices: shield_choices.as_ref(),
                 documents: &documents,
                 assignments: &assignments,
                 folders: &folders,

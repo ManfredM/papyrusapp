@@ -252,8 +252,15 @@ impl SpeechEngine {
         Self::native_with_profile(SpeechProfile::Accurate)
     }
 
+    fn use_test_pin_stub(allow_test_overrides: bool, test_pin_present: bool) -> bool {
+        allow_test_overrides && test_pin_present
+    }
+
     pub fn native_with_profile(profile: SpeechProfile) -> Self {
-        if std::env::var_os("PAPYRUS_SPEECH_TEST_PIN").is_some() {
+        if Self::use_test_pin_stub(
+            crate::secrets::test_overrides_permitted(),
+            std::env::var_os("PAPYRUS_SPEECH_TEST_PIN").is_some(),
+        ) {
             return Self::new(evidence_stub_loader());
         }
         Self::native_production(profile)
@@ -953,5 +960,15 @@ mod tests {
         };
         assert!(refusal.contains("1000000"), "{refusal}");
         assert!(RateAdapter::new(0).is_err());
+    }
+
+    #[test]
+    fn ut_pap_886_speech_stub_loader_requires_test_overrides_permission() {
+        // CONFORMANCE: REQ-PAP-064 / UT-PAP-886
+        // COUNTEREXAMPLE: an unguarded release binary switches to the evidence
+        // stub loader when ambient PAPYRUS_SPEECH_TEST_PIN is set.
+        assert!(!SpeechEngine::use_test_pin_stub(false, true));
+        assert!(SpeechEngine::use_test_pin_stub(true, true));
+        assert!(!SpeechEngine::use_test_pin_stub(true, false));
     }
 }

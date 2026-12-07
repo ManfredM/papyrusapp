@@ -8,13 +8,16 @@
   "assets": {
     "directory": "../dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/index.html", "/web-config.json", "/v1/*"]
+    "run_worker_first": ["/", "/index.html", "/drop/*", "/drop.html", "/web-config.json", "/v1/*"]
   },
   "vars": {
     "WEB_APP_ORIGINS": "https://app.papyrusapp.net",
     "STORE_ORIGIN": "https://store.papyrusapp.net",
     "ENVIRONMENT": "production"
   },
+  "ratelimits": [
+    { "name": "RELAY_MODEL_LIMIT", "namespace_id": "3631", "simple": { "limit": 60, "period": 60 } }
+  ],
   "env": {
     "preview": {
       "name": "papyrus-web-preview",
@@ -23,13 +26,16 @@
       "assets": {
         "directory": "../dist",
         "binding": "ASSETS",
-        "run_worker_first": ["/", "/index.html", "/web-config.json", "/v1/*"]
+        "run_worker_first": ["/", "/index.html", "/drop/*", "/drop.html", "/web-config.json", "/v1/*"]
       },
       "vars": {
         "WEB_APP_ORIGINS": "https://papyrus-web-preview.manfred-c32.workers.dev,https://app.papyrusapp.net",
         "STORE_ORIGIN": "https://papyrus-store-preview.manfred-c32.workers.dev",
         "ENVIRONMENT": "preview"
-      }
+      },
+      "ratelimits": [
+        { "name": "RELAY_MODEL_LIMIT", "namespace_id": "3641", "simple": { "limit": 600, "period": 60 } }
+      ]
     }
   }
 }

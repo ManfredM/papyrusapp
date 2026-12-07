@@ -55,9 +55,7 @@ pub(super) struct ItemStatus {
 }
 
 fn coordinator() -> Option<PathBuf> {
-    std::env::var_os("PAPYRUS_STORAGE_COORDINATOR")
-        .map(PathBuf::from)
-        .filter(|helper| helper.is_absolute() && helper.is_file())
+    super::verified_storage_coordinator()
 }
 
 /// Run one coordinator operation and return its exit code and stdout.
@@ -288,10 +286,8 @@ fn head_exists(package: &Path) -> bool {
 pub(super) fn shallow_head(package: &Path) -> Result<Manifest, String> {
     let head: Head = read_json(&package.join("HEAD"))
         .map_err(|error| format!("cannot read protected library head: {error}"))?;
-    if !matches!(head.schema, PACKAGE_SCHEMA | INDEX_SCHEMA)
-        || head.generation.is_empty()
-        || head.library_id.is_empty()
-    {
+    super::validate_head_ids(&head)?;
+    if !matches!(head.schema, PACKAGE_SCHEMA | INDEX_SCHEMA) {
         return Err("protected library head has an unsupported or incomplete shape".into());
     }
     let manifest: Manifest = read_json(
@@ -300,6 +296,7 @@ pub(super) fn shallow_head(package: &Path) -> Result<Manifest, String> {
             .join(format!("{}.json", head.generation)),
     )
     .map_err(|error| format!("cannot read generation {}: {error}", head.generation))?;
+    super::validate_manifest_ids(&manifest)?;
     if manifest.library_id != head.library_id
         || manifest.generation != head.generation
         || manifest.schema != head.schema
@@ -326,6 +323,9 @@ pub(super) fn discover(package: &Path, cache: &Path, support: &Path) -> Discover
         Ok(head) => head,
         Err(error) => return Discovery::Failed(format!("cannot read the iCloud library: {error}")),
     };
+    if let Err(error) = super::validate_head_ids(&head) {
+        return Discovery::Failed(error);
+    }
     let named = package
         .join("generations")
         .join(format!("{}.json", head.generation));

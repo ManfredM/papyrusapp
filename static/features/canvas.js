@@ -6,13 +6,13 @@
     // state — a mid-turn refresh may repaint hidden/shown but must not
     // re-enable anything (DET-PAP-092 4); another document's turn does not (#1420).
     const effective = enabled && !selectedTurnActive();
-    const authored = !!current && !current.immutable && !activeReceivedReview;
+    const authored = !!current && !current.immutable && !current.waiting_drop && !activeReceivedReview;
     const deliverable = !!current && !activeReceivedReview;
-    const deliveryEnabled = deliverable && !selectedTurnActive() && (effective || current.immutable);
+    const deliveryEnabled = deliverable && !selectedTurnActive() && !current.waiting_drop && (effective || current.immutable);
     // REQ-PAP-314 / UT-PAP-574: refresh admission after in-turn hydration.
     updateHeader({
       designs: { enabled: designWorkspaceNavigationReady() },
-      designSelect: { visible: true, enabled: effective },
+      designSelect: { visible: true, enabled: effective && !current?.waiting_drop },
       share: { visible: !!current, disabled: !current, onClick: hook('share') },
       actions: {
         ...headerModel.actions,
@@ -44,7 +44,7 @@
   let currentHistory = { undo: null, redo: null };
   function renderDocumentHistory(view = { undo: null, redo: null }) {
     currentHistory = view;
-    const authored = !!current && !current.immutable && !activeReceivedReview;
+    const authored = !!current && !current.immutable && !current.waiting_drop && !activeReceivedReview;
     const projected = PapyrusHistoryControls.presentation(view, t);
     updateHeader({
       history: {
@@ -65,7 +65,7 @@
   }
 
   async function refreshDocumentHistory({ preserveCanvas = false } = {}) {
-    if (!current || current.immutable) { renderDocumentHistory(); return; }
+    if (!current || current.immutable || current.waiting_drop) { renderDocumentHistory(); return; }
     const documentId = current.id;
     const envelope = await api('/documents/' + documentId + '/history');
     if (!current || current.id !== documentId) return;
@@ -733,6 +733,7 @@
     "return;}" +
     "if(/^(mailto:|tel:|https?:)/i.test(href)){" +
     "e.preventDefault();" +
+    "if(reviewMode){refuse('__REFUSED_LINK__');return;}" +
     "window.open(new URL(href,document.baseURI).href,'_blank','noopener');" + // allow-popups: new context, no opener
     // Anything else must not navigate the frame — but a refusal the reader
     // cannot see is the defect of issue #135, not a safeguard, so say so.
@@ -1049,16 +1050,16 @@
    * the sandbox (issue #126 item 5). Kept as a pure function of that one fact
    * so what is granted can be read in one place.
    */
-  // What any document may do: run, link somewhere, offer a file, take the
-  // pointer. None of these interrupt the reader or reach past the frame.
-  const CANVAS_SANDBOX = 'allow-scripts allow-popups allow-downloads allow-pointer-lock';
+  // What any document may do: run, offer a file, take the pointer. None of
+  // these interrupt the reader, spawn popups, or reach past the frame.
+  const CANVAS_SANDBOX = 'allow-scripts allow-downloads allow-pointer-lock';
   // What only the author's own document may do: interrupt them with a modal,
-  // and open a context outside the sandbox. DD-027 rejected `allow-modals` on
-  // the permanent canvas precisely because untrusted content could raise
-  // prompts unprompted; that objection is met by whose document it is rather
-  // than by refusing everyone, which is what left issue #135's Reset all doing
-  // nothing at all.
-  const CANVAS_OWN = ' allow-modals allow-popups-to-escape-sandbox';
+  // open external links in a popup window, and open a context outside the sandbox.
+  // DD-027 rejected `allow-modals` on the permanent canvas precisely because
+  // untrusted content could raise prompts unprompted; that objection is met
+  // by whose document it is rather than by refusing everyone, which is what
+  // left issue #135's Reset all doing nothing at all.
+  const CANVAS_OWN = ' allow-modals allow-popups allow-popups-to-escape-sandbox';
   function canvasSandbox(received) {
     return received ? CANVAS_SANDBOX : CANVAS_SANDBOX + CANVAS_OWN;
   }
@@ -1099,12 +1100,54 @@
     return CANVAS_VIEW_HELPER.replace('__DOCUMENT_ID__', () => JSON.stringify(String(documentId || '')));
   }
 
-  // DET-PAP-072 (issue #1962): rendered-document inspection runs in its own
-  // lightweight <head> helper ahead of currentBody, independent of
-  // COMMENT_HELPER, Signal chrome construction, and external body scripts.
+  // DET-PAP-072 (issue #1962) / DET-PAP-478 (issue #2115): rendered-document
+  // inspection and authored-script diagnostic capture run in a lightweight
+  // <head> helper ahead of currentBody, independent of COMMENT_HELPER, Signal
+  // chrome construction, and external body scripts.
   const INSPECT_HELPER =
     "(function(){" +
-    "var renderGeneration=__RENDER_GENERATION__,maxElements=40,queued=[];" +
+    "var renderGeneration=__RENDER_GENERATION__,bodyLineOffset=Number(__BODY_LINE_OFFSET__)||0,maxElements=40,maxDiagnostics=30,maxMsg=500,maxStack=800,queued=[],diagnostics=[],diagIndex={},diagTotal=0,diagTruncated=false,domReadySettled=document.readyState==='complete';" +
+    "function isChromeScript(fn){return typeof fn==='string'&&/(?:^|\\/)(?:image-drop|signal-components|reader-view|action-tooltip|comment-scope|inline-document-editor)\\.js(?:[?#]|$)/i.test(fn);}" +
+    "function trunc(s,n){var t=String(s==null?'':s);if(t.length<=n)return t;return t.slice(0,Math.max(0,n-3))+'...';}" +
+    "function fmt(v){" +
+    "if(v&&(v instanceof Error||(typeof v==='object'&&typeof v.message==='string'&&typeof v.name==='string'&&typeof v.stack==='string')))return v.message?(v.name+': '+v.message):String(v.name||'Error');" +
+    "if(v===null)return 'null';if(v===undefined)return 'undefined';" +
+    "var ty=typeof v;if(ty==='string'||ty==='number'||ty==='boolean'||ty==='bigint'||ty==='symbol')return String(v);" +
+    "if(ty==='function')return '[Function '+(v.name||'anonymous')+']';" +
+    "if(v&&v.nodeType===1&&typeof v.tagName==='string')return '<'+v.tagName.toLowerCase()+(v.id?'#'+v.id:'')+'>';" +
+    "try{var j=JSON.stringify(v);if(typeof j==='string')return j;}catch(_){}" +
+    "try{return String(v);}catch(_){return '[Unprintable]';}" +
+    "}" +
+    "function recordDiag(level,kind,message,line,column,stack){" +
+    "var msg=trunc(message||kind,maxMsg);" +
+    "var ln=(typeof line==='number'&&isFinite(line)&&line>bodyLineOffset)?Math.trunc(line-bodyLineOffset):null;" +
+    "var col=(typeof column==='number'&&isFinite(column)&&column>0)?Math.trunc(column):null;" +
+    "var st=stack?trunc(stack,maxStack):null;if(!st)st=null;" +
+    "diagTotal+=1;" +
+    "var key=level+'|'+kind+'|'+msg+'|'+(ln===null?'':ln)+'|'+(col===null?'':col);" +
+    "if(Object.prototype.hasOwnProperty.call(diagIndex,key)){diagIndex[key].count+=1;return;}" +
+    "if(diagnostics.length>=maxDiagnostics){diagTruncated=true;return;}" +
+    "var entry={level:level,kind:kind,message:msg,count:1};" +
+    "if(ln!==null)entry.line=ln;if(col!==null)entry.column=col;if(st!==null)entry.stack=st;" +
+    "diagIndex[key]=entry;diagnostics.push(entry);" +
+    "}" +
+    "window.addEventListener('error',function(e){" +
+    "if(!e)return;" +
+    "if(e.filename&&isChromeScript(e.filename))return;" +
+    "var msg=e.message||(e.error?fmt(e.error):'Script error');var st=e.error&&e.error.stack?e.error.stack:null;" +
+    "recordDiag('error','exception',msg,e.lineno,e.colno,st);" +
+    "});" +
+    "window.addEventListener('unhandledrejection',function(e){" +
+    "var reason=e?e.reason:undefined;" +
+    "var st=reason&&typeof reason==='object'&&typeof reason.stack==='string'?reason.stack:null;" +
+    "recordDiag('error','unhandledrejection',fmt(reason),null,null,st);" +
+    "});" +
+    "if(typeof console!=='undefined'&&console){" +
+    "var origErr=typeof console.error==='function'?console.error.bind(console):null;" +
+    "var origWarn=typeof console.warn==='function'?console.warn.bind(console):null;" +
+    "console.error=function(){var parts=[];for(var i=0;i<arguments.length;i++)parts.push(fmt(arguments[i]));recordDiag('error','console',parts.join(' '),null,null,null);if(origErr)origErr.apply(console,arguments);};" +
+    "console.warn=function(){var parts=[];for(var i=0;i<arguments.length;i++)parts.push(fmt(arguments[i]));recordDiag('warn','console',parts.join(' '),null,null,null);if(origWarn)origWarn.apply(console,arguments);};" +
+    "}" +
     "function inspectChrome(n){" +
     "if(!n||n.nodeType!==1||n.tagName==='SCRIPT'||n.tagName==='STYLE')return true;" +
     "return !!(n.closest&&n.closest('[data-papyrus-comment-ui],[data-papyrus-reveal-pin],[data-papyrus-inline-editor],[data-papyrus-reader-view],[data-papyrus-image-drop-marker],[data-helper-occupancy],#papyrus-tooltip,#papyrus-refusal'));" +
@@ -1135,8 +1178,10 @@
     "return {index:b.index,tag:b.node.tagName.toLowerCase(),rect:b.rect," +
     "clipped:clip,overlap_indexes:overlaps," +
     "font:{size:b.cs.fontSize,weight:b.cs.fontWeight,color:b.cs.color}};});" +
-    "return {viewport:{x:window.scrollX,y:window.scrollY,width:window.innerWidth,height:window.innerHeight}," +
-    "document_height:document.documentElement.scrollHeight,elements:items,total:total,truncated:truncated,clamped:!!clamped,moved:!!moved};}" +
+    "var out={viewport:{x:window.scrollX,y:window.scrollY,width:window.innerWidth,height:window.innerHeight}," +
+    "document_height:document.documentElement.scrollHeight,elements:items,total:total,truncated:truncated,clamped:!!clamped,moved:!!moved};" +
+    "if(diagnostics.length){out.script_diagnostics=diagnostics.slice();out.script_diagnostics_total=diagTotal;out.script_diagnostics_truncated=diagTruncated;}" +
+    "return out;}" +
     "function runInspect(data){" +
     // Measuring mid-repaint would report a transient state as if it were the
     // committed one.
@@ -1161,9 +1206,10 @@
     "var out=runInspect(data);" +
     "parent.postMessage({type:'papyrus-inspect-result',request_id:data.request_id,render_generation:renderGeneration,result:out},'*');" +
     "}" +
-    "function booting(){var root=document.documentElement;return document.readyState==='loading'||!!(root&&root.hasAttribute('data-papyrus-state-booting'));}" +
+    "function booting(){var root=document.documentElement;return !domReadySettled||document.readyState==='loading'||!!(root&&root.hasAttribute('data-papyrus-state-booting'));}" +
     "function flush(){if(booting()||!queued.length)return;var items=queued.splice(0,queued.length);for(var i=0;i<items.length;i++)answer(items[i]);}" +
-    "document.addEventListener('DOMContentLoaded',function(){flush();setTimeout(flush,0);},{once:true});" +
+    "if(document.readyState==='interactive')setTimeout(function(){domReadySettled=true;flush();},0);" +
+    "document.addEventListener('DOMContentLoaded',function(){setTimeout(function(){domReadySettled=true;flush();},0);},{once:true});" +
     "window.addEventListener('message',function(e){" +
     "if(e.source!==window.parent||!e.data||e.data.type!=='papyrus-inspect')return;" +
     "if(typeof e.data.min_generation==='number'&&renderGeneration<e.data.min_generation)return;" +
@@ -1175,9 +1221,12 @@
     "});" +
     "})();";
 
-  function themedInspectHelper(renderGeneration) {
+  function themedInspectHelper(renderGeneration, bodyLineOffset = 0) {
     const value = Number.isFinite(renderGeneration) ? Math.trunc(renderGeneration) : 0;
-    return INSPECT_HELPER.replace('__RENDER_GENERATION__', String(value));
+    const offset = Number.isFinite(bodyLineOffset) && bodyLineOffset > 0 ? Math.trunc(bodyLineOffset) : 0;
+    return INSPECT_HELPER
+      .replace('__RENDER_GENERATION__', String(value))
+      .replace('__BODY_LINE_OFFSET__', String(offset));
   }
 
   function safeFocusPath(raw) {
@@ -1645,6 +1694,95 @@
     return !!(current && current.immutable) || !!activeReceivedReview;
   }
 
+  /** Render or hide the top-of-canvas Signal banner for waiting / returned fill-in copies. */
+  function renderDropStatusBanner() {
+    const elBanner = document.getElementById('drop-status-banner');
+    if (!elBanner) return;
+    if (!current || activeReceivedReview) {
+      elBanner.hidden = true;
+      elBanner.replaceChildren();
+      return;
+    }
+    const Signal = window.PapyrusSignal;
+    if (!Signal) {
+      elBanner.hidden = true;
+      elBanner.replaceChildren();
+      return;
+    }
+    if (current.waiting_drop) {
+      const wait = current.waiting_drop;
+      const recipient = wait.recipient_label || '';
+      const revokeBtn = Signal.button({
+        document,
+        variant: 'secondary',
+        text: t('drop.revokeLink'),
+        attributes: { 'data-drop-banner-action': 'revoke', 'data-drop-id': wait.drop_id },
+        onClick: async () => {
+          revokeBtn.disabled = true;
+          try {
+            await api('/drops/' + encodeURIComponent(wait.drop_id) + '/revoke', { method: 'POST', body: '{}' });
+            await openDoc(current.id);
+            await refreshList().catch(() => {});
+            status(t('drop.revoked'));
+          } catch (err) {
+            revokeBtn.disabled = false;
+            status(err?.message || t('drop.revokeFailed'), true);
+          }
+        },
+      });
+      elBanner.replaceChildren(Signal.banner({
+        document,
+        info: true,
+        title: t('drop.waitingBannerTitle', { recipient }),
+        detail: t('drop.waitingBannerDetail'),
+        attributes: { 'data-drop-waiting-banner': wait.drop_id },
+        trailing: Signal.actionGroup({ document, actions: [revokeBtn] }),
+      }));
+      elBanner.hidden = false;
+      return;
+    }
+    if (current.returned_drop && !current.returned_drop.dismissed) {
+      const ret = current.returned_drop;
+      const recipient = ret.recipient_label || '';
+      const detailParts = [t('drop.returnedBannerDetail', { count: ret.entries_count || 0 })];
+      if (ret.note && ret.note.trim()) {
+        detailParts.push(t('drop.noteSummary', { note: ret.note.trim() }));
+      }
+      const dismissBtn = Signal.button({
+        document,
+        variant: 'quiet',
+        text: t('drop.dismissNotification'),
+        attributes: { 'data-drop-banner-action': 'dismiss' },
+        onClick: async () => {
+          dismissBtn.disabled = true;
+          try {
+            const updated = await api('/documents/' + encodeURIComponent(current.id) + '/drop-return/dismiss', {
+              method: 'POST',
+              body: '{}',
+            });
+            current = { ...current, returned_drop: updated.returned_drop };
+            renderDropStatusBanner();
+          } catch (err) {
+            dismissBtn.disabled = false;
+            status(err?.message || t('drop.dismissFailed'), true);
+          }
+        },
+      });
+      elBanner.replaceChildren(Signal.banner({
+        document,
+        info: true,
+        title: t('drop.returnedBannerTitle', { recipient }),
+        detail: detailParts.join(' · '),
+        attributes: { 'data-drop-returned-banner': ret.drop_id },
+        trailing: Signal.actionGroup({ document, actions: [dismissBtn] }),
+      }));
+      elBanner.hidden = false;
+      return;
+    }
+    elBanner.hidden = true;
+    elBanner.replaceChildren();
+  }
+
   // REQ-PAP-361 / DET-PAP-354: the parent owns source, versions and navigation.
   // A reused iframe WindowProxy alone cannot identify an outgoing document.
   let inlineRender = 0;
@@ -1654,7 +1792,7 @@
   function parallelPassageBinding() {
     return { identityId: activeFingerprint, documentId: current?.id, renderId: inlineSession?.renderId,
       presentation: documentPresentation,
-      version: current ? versionTokens.get(current.id) : null, mutable: !!current && !isReceivedDocument(),
+      version: current ? versionTokens.get(current.id) : null, mutable: !!current && !isReceivedDocument() && !current.waiting_drop,
       idle: !streaming && !documentPresentationPending };
   }
   function offerParallelPassages(event) {
@@ -1708,7 +1846,7 @@
     for (const resolve of inlineFlushes.values()) resolve(false);
     inlineFlushes.clear();
     inlineSession = null;
-    if (streamingFlag || !current || isReceivedDocument() || typeof PapyrusInlineAssets === 'undefined') return null;
+    if (streamingFlag || !current || isReceivedDocument() || current.waiting_drop || typeof PapyrusInlineAssets === 'undefined') return null;
     const renderId = String(++inlineRender);
     inlineSession = { documentId: current.id, renderId, version: versionTokens.get(current.id), ready: false, dirty: false, pending: false, lastSeq: 0 };
     const labels = {};
@@ -1716,14 +1854,14 @@
     return PapyrusInlineAssets.inject(PapyrusInlineAssets.assets, { documentId: current.id, renderId, labels, chrome: inlineChrome(), inheritedLocks: currentInheritedLockAnchors() });
   }
   function inlineOwnerBound(data) {
-    return inlineSession && current && !current.immutable && !activeReceivedReview
+    return inlineSession && current && !current.immutable && !current.waiting_drop && !activeReceivedReview
       && current.id === inlineSession.documentId && data.documentId === inlineSession.documentId
       && data.renderId === inlineSession.renderId;
   }
   function inlineBound(data) { return inlineOwnerBound(data) && !selectedTurnActive(); }
   function postInlineEnabled(enabled) {
     if (!inlineSession) return;
-    canvasEl.contentWindow?.postMessage({ type: 'papyrus-inline-enabled', documentId: inlineSession.documentId, renderId: inlineSession.renderId, enabled: !!enabled && !selectedTurnActive() && !isReceivedDocument() && inlineEditingEnabledFor(inlineSession.documentId) && !(typeof readerViewActive === 'function' && readerViewActive()) }, '*');
+    canvasEl.contentWindow?.postMessage({ type: 'papyrus-inline-enabled', documentId: inlineSession.documentId, renderId: inlineSession.renderId, enabled: !!enabled && !selectedTurnActive() && !isReceivedDocument() && !(current && current.waiting_drop) && inlineEditingEnabledFor(inlineSession.documentId) && !(typeof readerViewActive === 'function' && readerViewActive()) }, '*');
   }
   async function settleInlineEdits() {
     const session = inlineSession;
@@ -1875,6 +2013,25 @@
     };
   })();
 
+  function canvasContainmentCspMeta(origin = (typeof window !== 'undefined' && window.location ? window.location.origin : '')) {
+    const valid = typeof origin === 'string' && /^https?:\/\/[^;'"\s<>]+$/.test(origin) ? origin : '';
+    const loopback = valid.match(/^http:\/\/(127\.0\.0\.1|localhost):(\d+)$/);
+    const originSrc = loopback
+      ? `http://127.0.0.1:${loopback[2]} http://localhost:${loopback[2]}`
+      : valid;
+    const prefix = originSrc ? `${originSrc} ` : '';
+    return `<meta http-equiv="Content-Security-Policy" content="default-src ${originSrc || "'none'"}; script-src ${prefix}'unsafe-inline'; style-src ${prefix}'unsafe-inline' data:; img-src ${prefix}data: blob:; font-src ${prefix}data:; media-src ${prefix}data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">`;
+  }
+
+  function findOpenHeadTag(html) {
+    const matcher = /<!--[\s\S]*?-->|(<head\b[^>]*>)/gi;
+    let match;
+    while ((match = matcher.exec(html)) !== null) {
+      if (match[1]) return { index: match.index, length: match[0].length };
+    }
+    return null;
+  }
+
   function renderCanvas(streamingFlag) {
     if (typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
     const designCss = document.getElementById('design-style').textContent;
@@ -1884,12 +2041,13 @@
     const stateHelper = themedStateHelper();
     const helper = themedCommentHelper();
     const inlineDirty = Boolean(inlineSession && inlineSession.documentId === (current && current.id) && inlineSession.dirty);
-    const inlineDesired = Boolean(!streamingFlag && current && !isReceivedDocument() && typeof PapyrusInlineAssets !== 'undefined');
+    const inlineDesired = Boolean(!streamingFlag && current && !isReceivedDocument() && !current.waiting_drop && typeof PapyrusInlineAssets !== 'undefined');
     const modeValue = typeof effectiveMode === 'function' ? effectiveMode() : '';
     const inheritedLocks = currentInheritedLockAnchors();
     const renderKey = streamingFlag ? null : JSON.stringify([
       current ? current.id : '',
       current ? Boolean(current.immutable) : false,
+      current ? Boolean(current.waiting_drop) : false,
       css,
       bodyHtml,
       stateHelper,
@@ -1922,7 +2080,11 @@
           canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
           stampCanvas();
         }
+        const canvasCspMeta = canvasContainmentCspMeta();
+        const nl = s => String(s || '').split('\n').length - 1;
+        const bodyLineOffset = nl(canvasCspMeta) + nl(inline ? inline.head : '') + nl(designStyleTag(css)) + nl(stateHelper);
         canvasEl.srcdoc = '<!doctype html><html><head><meta charset="utf-8">' +
+          canvasCspMeta +
           // REQ-PAP-172 / DET-PAP-157: Papyrus helpers precede both the design
           // and body. A self-styled body's later unlayered CSS must win instead of
           // being silently overridden by helper links appended after its content.
@@ -1933,11 +2095,11 @@
           '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
           '<scr' + 'ipt>' + stateHelper + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
-          '<scr' + 'ipt>' + themedInspectHelper(inspectGeneration) + '</scr' + 'ipt>' +
+          '<scr' + 'ipt>' + themedInspectHelper(inspectGeneration, bodyLineOffset) + '</scr' + 'ipt>' +
           '</head><body data-papyrus-body' + (streamingFlag ? ' data-papyrus-streaming' : '') + '>' +
           bodyHtml +
           (inline ? inline.body : '') +
-          (streamingFlag || current?.immutable ? '' : '<scr' + 'ipt data-papyrus-editor-helper src="/image-drop.js"></scr' + 'ipt>' +
+          (streamingFlag || current?.immutable || current?.waiting_drop ? '' : '<scr' + 'ipt data-papyrus-editor-helper src="/image-drop.js"></scr' + 'ipt>' +
             '<scr' + 'ipt data-papyrus-editor-helper>' + themedImageDropHelper() + '</scr' + 'ipt>' +
             '<scr' + 'ipt data-papyrus-editor-helper>' + HISTORY_SHORTCUT_HELPER + '</scr' + 'ipt>') +
           (inline ? '' : '<scr' + 'ipt src="/signal-components.js"></scr' + 'ipt>') +
@@ -2070,15 +2232,17 @@
       '<scr' + 'ipt src="/action-tooltip.js"></scr' + 'ipt>' +
       '<scr' + 'ipt src="/comment-scope.js"></scr' + 'ipt>' +
       '<scr' + 'ipt>' + helper + '</scr' + 'ipt>' + recipientText;
-    let headStart = helperStyles +
+    const canvasCspMeta = canvasContainmentCspMeta();
+    let headStart = canvasCspMeta +
+      helperStyles +
       '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>';
     if (view && view.state) {
       headStart += '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
         '<scr' + 'ipt>' + themedStateHelper(view.state) + '</scr' + 'ipt>';
     }
-    const head = /<head\b[^>]*>/i.exec(sourceHtml);
+    const head = findOpenHeadTag(sourceHtml);
     sourceHtml = head
-      ? sourceHtml.slice(0, head.index + head[0].length) + headStart + sourceHtml.slice(head.index + head[0].length)
+      ? sourceHtml.slice(0, head.index + head.length) + headStart + sourceHtml.slice(head.index + head.length)
       : headStart + sourceHtml;
     const lower = sourceHtml.toLowerCase();
     const closing = lower.lastIndexOf('</body>');
@@ -2267,7 +2431,7 @@
 
   function updateEditingControl() {
     const designOpen = Boolean(window.PapyrusDesignWorkspace && window.PapyrusDesignWorkspace.isOpen());
-    const available = !designOpen && Boolean(current) && !isReceivedDocument();
+    const available = !designOpen && Boolean(current) && !isReceivedDocument() && !current.waiting_drop;
     const checked = available && inlineEditingEnabledFor(current.id);
     updateChat({ editing: {
       visible: !designOpen,
@@ -2280,7 +2444,7 @@
 
   chatHooks.editing = async enabled => {
     if (window.PapyrusDesignWorkspace && window.PapyrusDesignWorkspace.isOpen()) return;
-    if (!current || isReceivedDocument()) { updateEditingControl(); return; }
+    if (!current || isReceivedDocument() || current.waiting_drop) { updateEditingControl(); return; }
     const documentId = current.id;
     // An open passage is saved before Editing turns off; a refused save keeps
     // Editing on with the draft in place (settlement reports the error).
@@ -2440,6 +2604,10 @@
       // REQ-PAP-382: a received document's writes are answered too; they
       // become the reader's entries rather than document versions.
       if (!current || !current.id || (current.immutable && activeReceivedReview)) return;
+      if (current.waiting_drop) {
+        if (typeof d.seq === 'number') replyStateResult([d.seq], { saved: false, reason: 'waiting-for-drop' });
+        return;
+      }
       if (d.operation !== 'set' && d.operation !== 'delete') return;
       if (!Array.isArray(d.path) || !d.path.length
           || d.path.some(key => typeof key !== 'string' || !key)) return;
@@ -2517,7 +2685,9 @@
       const prior = receivedReviewResolutions.get(id);
       if (prior && prior.state === next.state && prior.target_html === next.target_html) return;
       receivedReviewResolutions.set(id, next);
-      showReceivedReviewPane(activeReceivedReview, { repostOverlays: false });
+      if (!prior || prior.state !== next.state) {
+        showReceivedReviewPane(activeReceivedReview, { repostOverlays: false });
+      }
       return;
     }
     if (d.type === 'papyrus-box-request') {

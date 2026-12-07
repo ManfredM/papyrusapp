@@ -45,6 +45,9 @@ impl IndexStore {
 
 impl NodeStore for IndexStore {
     fn load(&mut self, digest: &str) -> Result<Vec<u8>, String> {
+        if !super::path_index::valid_digest(digest) {
+            return Err("invalid protected index digest".into());
+        }
         let local = self.cache.join(digest);
         self.visited.insert(digest.into(), local.clone());
         if let Some(bytes) = READ_PAGES.with(|pages| {
@@ -89,6 +92,9 @@ impl NodeStore for IndexStore {
     }
 
     fn save(&mut self, digest: &str, bytes: &[u8]) -> Result<(), String> {
+        if !super::path_index::valid_digest(digest) {
+            return Err("invalid protected index digest".into());
+        }
         #[cfg(test)]
         super::count_work(|work| work.index_writes += 1);
         if bytes_digest(bytes) != digest {

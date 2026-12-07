@@ -236,17 +236,26 @@
         const approveStatusNode = webVault.approve_status
           ? ui.Signal.node('p', { document: ui.document, text: webVault.approve_status, attributes: { id: 'settings-vault-approve-status', role: 'status' } })
           : null;
-        const approveTrailing = [
-          webVault.qr_scan_supported ? ui.action('vault-web-scan-qr', 'Scan QR code', 'secondary', busy, { id: 'settings-vault-scan-qr' }) : null,
-          ui.action('vault-web-approve-code', 'Approve device', 'primary', busy, { id: 'settings-vault-approve-btn' }),
-        ].filter(Boolean);
+        const pendingWebSas = webVault.pending_sas_approval || null;
+        const webSasNode = pendingWebSas && pendingWebSas.sasCode
+          ? ui.Signal.node('code', { document: ui.document, text: pendingWebSas.sasCode, attributes: { id: 'settings-vault-web-sas-code', 'data-vault-sas-code': '' } })
+          : null;
+        const approveTrailing = pendingWebSas
+          ? [
+              ui.action('vault-web-cancel-sas', 'Cancel', 'secondary', busy, { id: 'settings-vault-web-cancel-sas-btn' }),
+              ui.action('vault-web-confirm-sas', 'Confirm codes match', 'primary', busy, { id: 'settings-vault-web-confirm-sas-btn', 'data-pair-id': pendingWebSas.pairId || '' }),
+            ]
+          : [
+              webVault.qr_scan_supported ? ui.action('vault-web-scan-qr', 'Scan QR code', 'secondary', busy, { id: 'settings-vault-scan-qr' }) : null,
+              ui.action('vault-web-approve-code', 'Approve device', 'primary', busy, { id: 'settings-vault-approve-btn' }),
+            ].filter(Boolean);
         const pairOtherGroup = group('Connect another device', null, rows([{
           id: 'settings-vault-approve-row',
           title: 'Approve with pairing code',
           detail: 'Open Settings → Vault on another browser or device, generate an 8-character pairing code, and enter it here.',
           setting: true,
           composite: true,
-          content: [approveField, approveStatusNode].filter(Boolean),
+          content: [pendingWebSas ? webSasNode : approveField, approveStatusNode].filter(Boolean),
           trailing: approveTrailing,
         }]));
         const devicesGroup = group('Connected devices', null, rows(devices.map((device) => ({
@@ -307,39 +316,18 @@
         const approveStatus = vault.desktopApproveStatus
           ? ui.Signal.node('p', { document: ui.document, text: vault.desktopApproveStatus, attributes: { id: 'settings-vault-desktop-approve-status', role: 'status' } })
           : null;
-        const desktopQrImg = vault.desktopPairQr && vault.desktopPairQr.svg
-          ? ui.Signal.node('img', {
-              document: ui.document,
-              attributes: {
-                id: 'settings-vault-desktop-qr',
-                'data-vault-desktop-qr': '',
-                src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(vault.desktopPairQr.svg),
-                alt: 'Scan this QR code to connect to your Vault',
-                width: '220',
-                height: '220',
-                style: 'max-width:100%;height:auto;border-radius:8px',
-              },
-            })
+        const desktopPendingSas = vault.desktopPendingSas || null;
+        const desktopSasNode = desktopPendingSas && desktopPendingSas.sasCode
+          ? ui.Signal.node('code', { document: ui.document, text: desktopPendingSas.sasCode, attributes: { id: 'settings-vault-desktop-sas-code', 'data-vault-desktop-sas-code': '' } })
           : null;
         connectivityGroups.push(group('Web app and other devices', null, rows([
           {
             id: 'settings-vault-open-browser-row',
             title: 'Papyrus Web',
-            detail: 'Opens Papyrus Web in your default browser and connects it to this Vault automatically.',
+            detail: 'Opens Papyrus Web in your default browser. Pair it using the 8-character pairing code or QR commitment below.',
             setting: true,
             composite: true,
-            trailing: [ui.action('vault-open-browser', 'Open & connect in browser', 'primary', vaultBusy, { id: 'settings-vault-open-browser' })],
-          },
-          {
-            id: 'settings-vault-desktop-qr-row',
-            title: 'Connect with QR code',
-            detail: 'Shows a temporary one-time QR code to connect another browser or PapyrusMobile.',
-            setting: true,
-            composite: true,
-            content: desktopQrImg ? [desktopQrImg] : undefined,
-            trailing: [desktopQrImg
-              ? ui.action('vault-desktop-hide-qr', 'Hide QR code', 'secondary', vaultBusy, { id: 'settings-vault-desktop-qr-btn' })
-              : ui.action('vault-desktop-show-qr', 'Show pairing QR code', 'secondary', vaultBusy, { id: 'settings-vault-desktop-qr-btn' })],
+            trailing: [ui.action('vault-open-browser', 'Open Papyrus Web', 'primary', vaultBusy, { id: 'settings-vault-open-browser' })],
           },
           {
             id: 'settings-vault-desktop-approve-row',
@@ -347,8 +335,13 @@
             detail: 'Enter the 8-character pairing code shown on the other device.',
             setting: true,
             composite: true,
-            content: approveStatus ? [approveField, approveStatus] : approveField,
-            trailing: [ui.action('vault-desktop-approve', 'Approve', 'secondary', vaultBusy, { id: 'settings-vault-desktop-approve-btn' })],
+            content: [desktopPendingSas ? desktopSasNode : approveField, approveStatus].filter(Boolean),
+            trailing: desktopPendingSas
+              ? [
+                  ui.action('vault-desktop-cancel-sas', 'Cancel', 'secondary', vaultBusy, { id: 'settings-vault-desktop-cancel-sas-btn' }),
+                  ui.action('vault-desktop-confirm-sas', 'Confirm codes match', 'primary', vaultBusy, { id: 'settings-vault-desktop-confirm-sas-btn', 'data-pair-id': desktopPendingSas.pairId || '' }),
+                ]
+              : [ui.action('vault-desktop-approve', 'Approve', 'secondary', vaultBusy, { id: 'settings-vault-desktop-approve-btn' })],
           },
         ])));
         const devs = Array.isArray(vault.devices) ? vault.devices : [];
@@ -645,6 +638,11 @@
           document: ui.document,
           text: activePair.shortCode,
           attributes: { id: 'settings-vault-pair-code-out', 'data-vault-pair-code': '' },
+        }) : null,
+        activePair && activePair.sasCode ? ui.Signal.node('code', {
+          document: ui.document,
+          text: activePair.sasCode,
+          attributes: { id: 'settings-vault-pair-sas', 'data-vault-pair-sas': '' },
         }) : null,
         vault.pair_status ? ui.Signal.node('p', {
           document: ui.document,

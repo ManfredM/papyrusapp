@@ -98,7 +98,7 @@ impl crate::library_fs::ReadAuthority for IndexedReader {
         if manifest.schema == INDEX_SCHEMA {
             let mut store = IndexStore::new(
                 &authority.package,
-                &index_cache(&self.cache, &authority.library_id),
+                &index_cache(&self.cache, &authority.library_id).map_err(io::Error::other)?,
             )
             .map_err(io::Error::other)?;
             store.remote_allowed = !self.unavailable.load(std::sync::atomic::Ordering::Relaxed);
@@ -123,7 +123,7 @@ impl crate::library_fs::ReadAuthority for IndexedReader {
             .ok_or_else(|| io::Error::other("missing authenticated generation"))?;
         let mut store = IndexStore::new(
             &authority.package,
-            &index_cache(&self.cache, &authority.library_id),
+            &index_cache(&self.cache, &authority.library_id).map_err(io::Error::other)?,
         )
         .map_err(io::Error::other)?;
         store.remote_allowed = !self.unavailable.load(std::sync::atomic::Ordering::Relaxed);
@@ -229,7 +229,7 @@ impl crate::library_fs::ReadAuthority for IndexedReader {
         let expected = if manifest.schema == INDEX_SCHEMA {
             let mut store = IndexStore::new(
                 &authority.package,
-                &index_cache(&self.cache, &authority.library_id),
+                &index_cache(&self.cache, &authority.library_id).map_err(io::Error::other)?,
             )
             .map_err(io::Error::other)?;
             store.remote_allowed = !self.unavailable.load(std::sync::atomic::Ordering::Relaxed);
@@ -544,7 +544,7 @@ impl ProtectedLibrary {
             }
             return Ok(library);
         }
-        let mut index = IndexStore::new(package, &index_cache(cache, &authority.library_id))?;
+        let mut index = IndexStore::new(package, &index_cache(cache, &authority.library_id)?)?;
         let delta = PathIndex::new(&mut index).changes(
             previous.index_root.as_deref(),
             manifest.index_root.as_deref(),
@@ -857,15 +857,12 @@ impl ProtectedLibrary {
                 "{LIBRARY_MOVED_ON_PREFIX}{computer} owns this library now. {message}"
             ));
         }
-        let staging = index_cache(&self.cache, &state.authority.library_id)
-            .join(format!(".transaction-{}", random_id()?));
+        let local_cache = index_cache(&self.cache, &state.authority.library_id)?;
+        let staging = local_cache.join(format!(".transaction-{}", random_id()?));
         fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
         let mut head_selected = false;
         let result = (|| {
-            let mut store = IndexStore::new(
-                &package,
-                &index_cache(&self.cache, &state.authority.library_id),
-            )?;
+            let mut store = IndexStore::new(&package, &local_cache)?;
             // Issue #1562: the edits of one commit run in memory; only the
             // final tree is saved and published.
             let mut nodes = path_index::Deferred::new(&mut store);
@@ -1215,7 +1212,7 @@ pub(super) fn read_generation_header(
     library_id: &str,
     generation: &str,
 ) -> Result<Manifest, String> {
-    if generation.len() != 32 || !generation.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if !super::is_valid_library_id(library_id) || !super::is_valid_generation_id(generation) {
         return Err("invalid generation address".into());
     }
     let manifest: Manifest = read_json(
@@ -1224,6 +1221,7 @@ pub(super) fn read_generation_header(
             .join(format!("{generation}.json")),
     )
     .map_err(|e| e.to_string())?;
+    super::validate_manifest_ids(&manifest)?;
     if manifest.library_id != library_id
         || manifest.generation != generation
         || !matches!(manifest.schema, PACKAGE_SCHEMA | INDEX_SCHEMA)
@@ -1925,7 +1923,8 @@ mod tests {
     fn published_entry(package: &Path, cache: &Path, path: &str) -> Option<Entry> {
         let head: Head = read_json(&package.join("HEAD")).unwrap();
         let manifest = read_generation_header(package, &head.library_id, &head.generation).unwrap();
-        let mut store = IndexStore::new(package, &index_cache(cache, &head.library_id)).unwrap();
+        let mut store =
+            IndexStore::new(package, &index_cache(cache, &head.library_id).unwrap()).unwrap();
         PathIndex::new(&mut store)
             .get(manifest.index_root.as_deref(), path)
             .unwrap()

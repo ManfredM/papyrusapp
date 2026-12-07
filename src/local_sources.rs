@@ -852,7 +852,10 @@ impl LocalSourceStore {
         if !source.is_managed_file() {
             return Err(SourceError::SourceNotFound);
         }
-        let bytes = fs::read(self.managed_content_path(document_id, source_id)?)?;
+        let bytes = read_bounded_file(
+            open_regular_nofollow(&self.managed_content_path(document_id, source_id)?)?,
+            MAX_SOURCE_FILE_BYTES,
+        )?;
         let digest = hex_digest(&bytes);
         if source.size != Some(bytes.len() as u64)
             || source.digest.as_deref() != Some(digest.as_str())
@@ -968,6 +971,18 @@ impl LocalSourceStore {
         relative: &str,
         consume_once: bool,
     ) -> Result<PathBuf, SourceError> {
+        let (target, _) =
+            self.resolve_with_approvals(document_id, source, relative, consume_once)?;
+        Ok(target)
+    }
+
+    fn resolve_with_approvals(
+        &self,
+        document_id: &str,
+        source: &ChatSource,
+        relative: &str,
+        consume_once: bool,
+    ) -> Result<(PathBuf, Vec<SymlinkApproval>), SourceError> {
         if source.is_library_folder() {
             // Issue #1434: a library folder has no place on disk to resolve.
             return Err(SourceError::Argument(
@@ -980,7 +995,10 @@ impl LocalSourceStore {
                     "managed file path must be empty or match its display name".into(),
                 ));
             }
-            return self.managed_content_path(document_id, &source.id);
+            return Ok((
+                self.managed_content_path(document_id, &source.id)?,
+                Vec::new(),
+            ));
         }
         if source.is_disk_file() {
             // Issue #1424: the one file, never its folder; a link or anything
@@ -999,7 +1017,7 @@ impl LocalSourceStore {
                     "the attached file is no longer available".into(),
                 ));
             }
-            return Ok(path);
+            return Ok((path, Vec::new()));
         }
         if relative.contains('\0') {
             return Err(SourceError::InvalidPath(
@@ -1067,11 +1085,11 @@ impl LocalSourceStore {
                 .once_approvals
                 .lock()
                 .expect("once approval lock poisoned");
-            for approval in approved_links {
-                once.remove(&(document_id.to_string(), approval));
+            for approval in &approved_links {
+                once.remove(&(document_id.to_string(), approval.clone()));
             }
         }
-        Ok(target)
+        Ok((target, approved_links))
     }
 
     pub fn symlink_consent_required(
@@ -1354,17 +1372,14 @@ impl LocalSourceStore {
                     let (source, content) = self.managed_content(document_id, source_id)?;
                     (source.name, content)
                 } else {
-                    let target = self.resolve(document_id, &source, relative, true)?;
-                    if !target.is_file() {
-                        return Err(SourceError::InvalidPath(
-                            "path is not a regular file".into(),
-                        ));
-                    }
+                    let (target, approved_links) =
+                        self.resolve_with_approvals(document_id, &source, relative, true)?;
+                    let file = open_resolved_file(&source, relative, &target, &approved_links)?;
                     let name = target
                         .file_name()
                         .map(|value| value.to_string_lossy().to_string())
                         .unwrap_or_else(|| relative.to_string());
-                    (name, fs::read(&target)?)
+                    (name, read_bounded_file(file, MAX_SOURCE_FILE_BYTES)?)
                 };
                 self.ensure_generation(document_id, generation)?;
                 let size = content.len();
@@ -1996,11 +2011,20 @@ impl LocalSourceStore {
         read_contents: bool,
     ) -> Result<PreparedUpload, SourceError> {
         let (generation, source) = self.snapshot_source(document_id, source_id)?;
-        let target = self.resolve(document_id, &source, relative, consume_symlink_once)?;
-        if !target.is_file() {
+        let (target, approved_links) =
+            self.resolve_with_approvals(document_id, &source, relative, consume_symlink_once)?;
+        let file = open_resolved_file(&source, relative, &target, &approved_links)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
             return Err(SourceError::InvalidPath(
                 "path is not a regular file".into(),
             ));
+        }
+        if metadata.len() > MAX_SOURCE_FILE_BYTES {
+            return Err(SourceError::InvalidPath(format!(
+                "source file exceeds the {} MiB read limit",
+                MAX_SOURCE_FILE_BYTES / (1024 * 1024)
+            )));
         }
         let name = if source.is_managed_file() {
             source.name.clone()
@@ -2028,14 +2052,13 @@ impl LocalSourceStore {
                 "selected model does not accept '{mime_type}' files"
             )));
         }
-        let metadata = fs::metadata(&target)?;
         let modified_ns = metadata
             .modified()
             .ok()
             .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|value| value.as_nanos());
         let bytes = if read_contents {
-            fs::read(&target)?
+            read_bounded_file(file, MAX_SOURCE_FILE_BYTES)?
         } else {
             Vec::new()
         };
@@ -2087,6 +2110,175 @@ fn canonical_item(item: &ChosenItem) -> Result<PathBuf, SourceError> {
         )));
     }
     Ok(canonical)
+}
+
+pub const MAX_SOURCE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[cfg(unix)]
+fn open_dir_nofollow(path: &Path) -> Result<std::fs::File, SourceError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(Into::into)
+}
+
+#[cfg(unix)]
+fn open_regular_nofollow(path: &Path) -> Result<std::fs::File, SourceError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(SourceError::InvalidPath(
+            "path is not a regular file".into(),
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_regular_nofollow(path: &Path) -> Result<std::fs::File, SourceError> {
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(SourceError::InvalidPath(
+            "path is not a regular file".into(),
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn openat_component(
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    dir_mode: bool,
+) -> std::io::Result<std::fs::File> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let c_name = std::ffi::CString::new(name.as_bytes()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path contains a NUL character",
+        )
+    })?;
+    let flags = if dir_mode {
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
+    } else {
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
+    };
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), c_name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+fn open_resolved_file(
+    source: &ChatSource,
+    relative: &str,
+    target: &Path,
+    approved_links: &[SymlinkApproval],
+) -> Result<std::fs::File, SourceError> {
+    if source.is_managed_file() || source.is_disk_file() {
+        return open_regular_nofollow(target);
+    }
+    #[cfg(unix)]
+    {
+        let components: Vec<&std::ffi::OsStr> = Path::new(relative)
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        if components.is_empty() {
+            return Err(SourceError::InvalidPath(
+                "path is not a regular file".into(),
+            ));
+        }
+        let mut cur_dir = open_dir_nofollow(Path::new(&source.path))?;
+        let mut component_path = PathBuf::from(&source.path);
+        for (index, name) in components.iter().enumerate() {
+            let is_last = index + 1 == components.len();
+            component_path.push(name);
+            match openat_component(&cur_dir, name, !is_last) {
+                Ok(opened) => {
+                    if is_last {
+                        if !opened.metadata()?.is_file() {
+                            return Err(SourceError::InvalidPath(
+                                "path is not a regular file".into(),
+                            ));
+                        }
+                        return Ok(opened);
+                    }
+                    cur_dir = opened;
+                }
+                Err(err) => {
+                    let is_symlink = err.raw_os_error() == Some(libc::ELOOP)
+                        || fs::symlink_metadata(&component_path)
+                            .map(|meta| meta.file_type().is_symlink())
+                            .unwrap_or(false);
+                    if is_symlink {
+                        let link_str = component_path.to_string_lossy();
+                        let resolved_target = component_path.canonicalize()?;
+                        let target_str = resolved_target.to_string_lossy();
+                        let approved = approved_links.iter().any(|approval| {
+                            approval.source_id == source.id
+                                && approval.link_path == *link_str
+                                && approval.target_path == *target_str
+                        });
+                        if !approved {
+                            return Err(SourceError::InvalidPath(
+                                "unapproved symbolic link".into(),
+                            ));
+                        }
+                        if is_last {
+                            return open_regular_nofollow(&resolved_target);
+                        }
+                        cur_dir = open_dir_nofollow(&resolved_target)?;
+                    } else {
+                        return Err(err.into());
+                    }
+                }
+            }
+        }
+        Err(SourceError::InvalidPath(
+            "path is not a regular file".into(),
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (relative, approved_links);
+        open_regular_nofollow(target)
+    }
+}
+
+fn read_bounded_file(mut file: std::fs::File, max_bytes: u64) -> Result<Vec<u8>, SourceError> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(SourceError::InvalidPath(
+            "path is not a regular file".into(),
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(SourceError::InvalidPath(format!(
+            "source file exceeds the {} MiB read limit",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(metadata.len().min(max_bytes) as usize);
+    (&mut file).take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(SourceError::InvalidPath(format!(
+            "source file exceeds the {} MiB read limit",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(bytes)
 }
 
 fn random_id() -> String {

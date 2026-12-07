@@ -2,13 +2,26 @@
 //! `vault/` beside `Library Copies`, outside the library, so a restored
 //! library never believes it is the writer of the Vault it came from.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationHighWater {
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub created_ms: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastBackup {
     pub generation_id: String,
+    #[serde(default)]
+    pub generation_seq: u64,
+    #[serde(default)]
+    pub created_ms: u64,
     pub finished_ms: u64,
     pub files: usize,
     pub bytes: u64,
@@ -48,6 +61,35 @@ pub struct VaultState {
     pub last_attempt_ms: Option<u64>,
     /// When the current recovery code was confirmed as saved.
     pub code_saved_ms: Option<u64>,
+    /// Per-Vault monotonic high-water generation floor (issue #2019).
+    #[serde(default)]
+    pub seen_generations: BTreeMap<String, GenerationHighWater>,
+}
+
+impl VaultState {
+    pub fn generation_floor(&self, account_id: &str) -> GenerationHighWater {
+        let mut floor = self
+            .seen_generations
+            .get(account_id)
+            .copied()
+            .unwrap_or_default();
+        if self.account_id.as_deref() == Some(account_id) {
+            if let Some(last) = &self.last_backup {
+                floor.seq = floor.seq.max(last.generation_seq);
+                floor.created_ms = floor.created_ms.max(last.created_ms);
+            }
+        }
+        floor
+    }
+
+    pub fn note_generation(&mut self, account_id: &str, seq: u64, created_ms: u64) {
+        let entry = self
+            .seen_generations
+            .entry(account_id.to_string())
+            .or_default();
+        entry.seq = entry.seq.max(seq);
+        entry.created_ms = entry.created_ms.max(created_ms);
+    }
 }
 
 pub fn directory(support: &Path) -> PathBuf {

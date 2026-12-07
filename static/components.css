@@ -1206,9 +1206,12 @@ body.library-workspace-open .md th, body.library-workspace-open .md td { overflo
 .dialog-scroll-body { display: flex; flex: 1 1 auto; flex-direction: column; min-block-size: 0; overflow-y: auto; gap: var(--space-related); padding-block-start: var(--space-related); padding-block-end: var(--focus-ring-extent); padding-inline: var(--focus-ring-extent); scrollbar-gutter: stable; }
 .dialog-scroll-body > * { flex: none; min-inline-size: 0; max-inline-size: 100%; margin-block: 0; }
 .dialog-body { display: flex; flex-direction: column; gap: var(--space-related); }
+.dialog-body[hidden] { display: none; }
 .dialog-body > * { margin-block: 0; }
 .dialog-body--inset { padding: var(--space-related); }
 .dialog-body--sections { gap: var(--space-surface); }
+.dialog-body > .dialog-actions { margin-block-start: var(--space-hairline); }
+.dialog-scroll-body > .dialog-actions { padding-block-start: var(--space-control); }
 .dialog-toolbar { display: flex; flex-wrap: wrap; align-items: center; min-block-size: var(--control-target-min-size); padding: var(--space-related); border-block-end: var(--stroke-structural) solid var(--edge-quiet); background: var(--surface-panel); }
 .dialog-toolbar > .dialog-actions { flex: 1 1 auto; justify-content: flex-start; }
 .dialog-scroll-body:has(> .dialog-split-view) { overflow: hidden; }

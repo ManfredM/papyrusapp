@@ -49,6 +49,9 @@ pub struct FakePairing {
     pub requester_label: String,
     pub account_id: Option<String>,
     pub approver_public_key: Option<String>,
+    pub sas_commit: Option<String>,
+    pub requester_nonce: Option<String>,
+    pub approver_nonce: Option<String>,
     pub encrypted_payload: Option<String>,
     pub device_token: Option<String>,
     pub claimed: bool,
@@ -153,6 +156,13 @@ impl FakeStore {
                 "/v1/vaults/pair/code/{code}",
                 axum::routing::get(pair_lookup_code),
             )
+            .route("/v1/vaults/pair/sas-commit", post(pair_sas_commit))
+            .route("/v1/vaults/pair/sas-reveal", post(pair_sas_reveal))
+            .route(
+                "/v1/vaults/pair/sas/{pair_id}",
+                axum::routing::get(pair_sas_status),
+            )
+            .route("/v1/vaults/pair/{pair_id}/sas-nonce", post(pair_sas_nonce))
             .route("/v1/vaults/pair/approve", post(pair_approve))
             .route("/v1/vaults/pair/handoff", post(pair_handoff))
             .route("/v1/vaults/pair/{pair_id}", axum::routing::get(pair_claim))
@@ -364,10 +374,18 @@ async fn pair_start(State(state): State<Shared>, Json(body): Json<Value>) -> Res
         .filter(|l| !l.trim().is_empty())
         .unwrap_or("Browser Web")
         .to_string();
-    let pair_id = format!("pair_{}", &digest(&random())[..16]);
+    let pair_id = format!("pair_{}", &digest(&random())[..17]);
     let claim_secret = random();
     let claim_digest = digest(&claim_secret);
-    let short_code = "ABCD-EFGH".to_string();
+    let alpha = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let n = s.pairings.len();
+    let short_code = format!(
+        "ABCD-{}{}{}{}",
+        alpha[(n >> 15) & 31] as char,
+        alpha[(n >> 10) & 31] as char,
+        alpha[(n >> 5) & 31] as char,
+        alpha[n & 31] as char,
+    );
     let expires_ms = s.now_ms + 300_000;
     s.pairings.insert(
         pair_id.clone(),
@@ -379,6 +397,9 @@ async fn pair_start(State(state): State<Shared>, Json(body): Json<Value>) -> Res
             requester_label: label,
             account_id: None,
             approver_public_key: None,
+            sas_commit: None,
+            requester_nonce: None,
+            approver_nonce: None,
             encrypted_payload: None,
             device_token: None,
             claimed: false,
@@ -422,6 +443,136 @@ async fn pair_lookup_code(
     .into_response()
 }
 
+async fn pair_sas_commit(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut s = state.lock().unwrap();
+    if let Err(resp) = vault_device_owner(&s, &headers) {
+        return resp;
+    }
+    let pair_id = body["pair_id"].as_str().unwrap_or_default().to_string();
+    let short_code = body["short_code"]
+        .as_str()
+        .unwrap_or_default()
+        .to_uppercase();
+    let approver_pub = body["approver_public_key"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let sas_commit = body["sas_commit"].as_str().unwrap_or_default().to_string();
+    let Some(entry) = s.pairings.get_mut(&pair_id) else {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    };
+    if entry.short_code != short_code {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    }
+    if entry.claimed {
+        return error(StatusCode::GONE, "pairing_expired");
+    }
+    if entry.encrypted_payload.is_some() || entry.sas_commit.is_some() {
+        return error(StatusCode::CONFLICT, "pairing_already_approved");
+    }
+    entry.approver_public_key = Some(approver_pub);
+    entry.sas_commit = Some(sas_commit);
+    Json(json!({"committed": true, "pair_id": pair_id, "short_code": short_code})).into_response()
+}
+
+async fn pair_sas_nonce(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(pair_id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut s = state.lock().unwrap();
+    let claim_secret = headers
+        .get("x-papyrus-pair-claim")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let claim_dig = digest(&claim_secret);
+    let Some(entry) = s.pairings.get_mut(&pair_id) else {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    };
+    if entry.claim_digest != claim_dig {
+        return error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if entry.claimed {
+        return error(StatusCode::GONE, "pairing_expired");
+    }
+    if entry.sas_commit.is_none() || entry.requester_nonce.is_some() {
+        return error(StatusCode::BAD_REQUEST, "bad_request");
+    }
+    entry.requester_nonce = Some(
+        body["requester_nonce"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    );
+    Json(json!({"accepted": true, "pair_id": pair_id})).into_response()
+}
+
+async fn pair_sas_status(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(pair_id): Path<String>,
+) -> Response {
+    let s = state.lock().unwrap();
+    if let Err(resp) = vault_device_owner(&s, &headers) {
+        return resp;
+    }
+    let Some(entry) = s.pairings.get(&pair_id) else {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    };
+    if entry.claimed {
+        return error(StatusCode::GONE, "pairing_expired");
+    }
+    Json(json!({
+        "status": if entry.requester_nonce.is_some() { "ready" } else { "awaiting_requester_nonce" },
+        "pair_id": entry.pair_id,
+        "short_code": entry.short_code,
+        "requester_nonce": entry.requester_nonce,
+        "approver_nonce": entry.approver_nonce,
+        "expires_ms": s.now_ms + 300_000,
+    }))
+    .into_response()
+}
+
+async fn pair_sas_reveal(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut s = state.lock().unwrap();
+    if let Err(resp) = vault_device_owner(&s, &headers) {
+        return resp;
+    }
+    let pair_id = body["pair_id"].as_str().unwrap_or_default().to_string();
+    let short_code = body["short_code"]
+        .as_str()
+        .unwrap_or_default()
+        .to_uppercase();
+    let approver_nonce = body["approver_nonce"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let Some(entry) = s.pairings.get_mut(&pair_id) else {
+        return error(StatusCode::NOT_FOUND, "pairing_not_found");
+    };
+    if entry.short_code != short_code
+        || entry.sas_commit.is_none()
+        || entry.requester_nonce.is_none()
+    {
+        return error(StatusCode::BAD_REQUEST, "bad_request");
+    }
+    if entry.claimed {
+        return error(StatusCode::GONE, "pairing_expired");
+    }
+    entry.approver_nonce = Some(approver_nonce);
+    Json(json!({"revealed": true, "pair_id": pair_id})).into_response()
+}
+
 async fn pair_approve(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -457,6 +608,13 @@ async fn pair_approve(
     if entry.encrypted_payload.is_some() {
         return error(StatusCode::CONFLICT, "pairing_already_approved");
     }
+    if entry.sas_commit.is_some()
+        && (entry.requester_nonce.is_none()
+            || entry.approver_nonce.is_none()
+            || entry.approver_public_key.as_deref() != Some(approver_pub.as_str()))
+    {
+        return error(StatusCode::BAD_REQUEST, "bad_request");
+    }
     let new_tok = random();
     let tok_digest = digest(&new_tok);
     let label = entry.requester_label.clone();
@@ -489,7 +647,7 @@ async fn pair_handoff(
         .filter(|l| !l.trim().is_empty())
         .unwrap_or("Browser Web")
         .to_string();
-    let pair_id = format!("hand_{}", &digest(&random())[..16]);
+    let pair_id = format!("hand_{}", &digest(&random())[..17]);
     let claim_secret = random();
     let claim_digest = digest(&claim_secret);
     let new_tok = random();
@@ -505,6 +663,9 @@ async fn pair_handoff(
             requester_label: label.clone(),
             account_id: Some(account_id),
             approver_public_key: Some("handoff-v1".into()),
+            sas_commit: None,
+            requester_nonce: None,
+            approver_nonce: None,
             encrypted_payload: Some(payload),
             device_token: Some(new_tok),
             claimed: false,
@@ -543,6 +704,25 @@ async fn pair_claim(
         return error(StatusCode::GONE, "pairing_expired");
     }
     let Some(payload) = entry.encrypted_payload.take() else {
+        if entry.sas_commit.is_some() && entry.approver_nonce.is_some() {
+            return Json(json!({
+                "status": "sas_verify",
+                "approver_public_key": entry.approver_public_key.clone(),
+                "sas_commit": entry.sas_commit.clone(),
+                "approver_nonce": entry.approver_nonce.clone(),
+                "expires_ms": s.now_ms + 120_000,
+            }))
+            .into_response();
+        }
+        if entry.sas_commit.is_some() && entry.requester_nonce.is_none() {
+            return Json(json!({
+                "status": "sas_commit",
+                "approver_public_key": entry.approver_public_key.clone(),
+                "sas_commit": entry.sas_commit.clone(),
+                "expires_ms": s.now_ms + 120_000,
+            }))
+            .into_response();
+        }
         return Json(json!({"status": "pending", "expires_ms": s.now_ms + 120_000}))
             .into_response();
     };

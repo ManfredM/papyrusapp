@@ -639,6 +639,7 @@
     const activeCustody = mode === 'temporary' ? createMemoryCustody() : custody;
     const localRevisions = {};
     const slotToDocId = new Map();
+    const expectedBodyHashes = new Map();
     const pendingRemoteBodies = new Map();
     const hydratingBodyPromises = new Map();
     const SEARCH_INDEX_PREF_PREFIX = 'papyrus-web-search-index:';
@@ -678,6 +679,7 @@
       folderSnapshots: new Map(),
       eligibleIds: new Set(),
       completedIds: new Set(),
+      shieldedIds: new Set(),
       excludedCount: 0,
       sequence: 0,
       running: false,
@@ -898,6 +900,7 @@
       libraryPrepState.folderSnapshots.clear();
       libraryPrepState.eligibleIds.clear();
       libraryPrepState.completedIds.clear();
+      libraryPrepState.shieldedIds.clear();
       libraryPrepState.excludedCount = 0;
       libraryPrepState.lastError = null;
       libraryPrepState.lastCompletion = null;
@@ -934,12 +937,36 @@
       );
     }
 
+    function isShieldedChoice(choice) {
+      if (typeof choice !== 'string') return false;
+      const normalized = choice.trim().toLowerCase();
+      return normalized === 'replace_all'
+        || normalized === 'keep_names'
+        || normalized === 'replaceall'
+        || normalized === 'keepnames';
+    }
+
+    async function readShieldChoicesMap() {
+      const res = await coordinator.callHttp({
+        method: 'GET',
+        path: '/api/shield-choices',
+        headers: {},
+        body: null,
+      }).catch(() => null);
+      if (!res) return null;
+      if (res.status === 404) return {};
+      if (res.status >= 400 || !res.body || typeof res.body !== 'object' || Array.isArray(res.body)) {
+        return null;
+      }
+      return res.body;
+    }
+
     async function reconcileLibraryPrep({ docs = null, folderIndex = null } = {}) {
       const state = await ensureLibraryPrepState();
       const fp = state.loadedForFp;
       const cfg = state.configuration;
 
-      const [rawDocs, rawFolders] = await Promise.all([
+      const [rawDocs, rawFolders, shieldMap] = await Promise.all([
         Array.isArray(docs)
           ? docs
           : coordinator.callHttp({ method: 'GET', path: '/api/documents', headers: {}, body: null })
@@ -950,10 +977,23 @@
           : coordinator.callHttp({ method: 'GET', path: '/api/folders', headers: {}, body: null })
             .then((r) => (r?.body && typeof r.body === 'object' ? r.body : { folders: [], assignments: {} }))
             .catch(() => ({ folders: [], assignments: {} })),
+        readShieldChoicesMap(),
       ]);
 
       const metas = rawDocs.map(normalizeDocumentMeta);
-      const activeMetas = metas.filter((m) => !m.archived);
+      const nextShielded = new Set();
+      if (shieldMap) {
+        for (const meta of metas) {
+          if (!meta.archived && isShieldedChoice(shieldMap[meta.id])) {
+            nextShielded.add(meta.id);
+          }
+        }
+      }
+      state.shieldedIds = nextShielded;
+
+      const activeMetas = shieldMap === null
+        ? []
+        : metas.filter((m) => !m.archived && !nextShielded.has(m.id));
       const metaById = new Map(activeMetas.map((m) => [m.id, m]));
       state.excludedCount = metas.length - activeMetas.length;
 
@@ -1236,6 +1276,16 @@
       if (docMeta.archived) {
         return { document_id: docMeta.id, revision: null, state: 'ineligible', record: null };
       }
+      if (state.shieldedIds?.has(docMeta.id)) {
+        return {
+          document_id: docMeta.id,
+          revision: null,
+          state: 'ineligible',
+          reason: 'privacy_shield',
+          label: 'Protected by Privacy Shield',
+          record: null,
+        };
+      }
       const rec = state.docSummaries[docMeta.id];
       const pending = state.docPending.get(docMeta.id);
       const current = !pending?.forceBody && isDocSummaryCurrent(rec, docMeta, fp, cfg);
@@ -1320,6 +1370,20 @@
 
       if (nextDocId) {
         try {
+          const freshShield = await readShieldChoicesMap();
+          if (freshShield === null) {
+            state.lastError = 'Privacy Shield status unavailable; preparation paused fail-closed.';
+            state.sequence += 1;
+            return false;
+          }
+          if (isShieldedChoice(freshShield[nextDocId])) {
+            state.shieldedIds.add(nextDocId);
+            state.docPending.delete(nextDocId);
+            state.eligibleIds.delete(nextDocId);
+            state.excludedCount += 1;
+            state.sequence += 1;
+            return true;
+          }
           await ensureDocumentBodyHydrated(nextDocId);
           const docRes = await coordinator.callHttp({
             method: 'GET',
@@ -1560,6 +1624,11 @@
       };
     }
 
+    const DOC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+    function isValidDocId(docId) {
+      return typeof docId === 'string' && DOC_ID_RE.test(docId);
+    }
+
     async function ensureSearchIndexLoaded() {
       const fp = await getFingerprint();
       if (searchIndexLoadedForFp === fp) return fp;
@@ -1697,6 +1766,10 @@
               const job = pendingSearchBackfills.get(docId);
               if (!job || activeSync !== syncSnapshot) return;
               pendingSearchBackfills.delete(docId);
+              if (hydratingBodyPromises.has(docId)) {
+                const hydrated = await hydratingBodyPromises.get(docId).catch(() => false);
+                if (activeSync !== syncSnapshot || !hydrated) return;
+              }
 
               let title = job.title || '';
               let bodyHtml = '';
@@ -1716,6 +1789,11 @@
                 const bodyH = await syncSnapshot.hydrateRecord(job.bodyKey).catch(() => null);
                 if (activeSync !== syncSnapshot) return;
                 if (bodyH?.bytes) {
+                  const expectedHash = expectedBodyHashes.get(docId) || null;
+                  if (expectedHash) {
+                    const hashOk = await verifyExpectedBodyHash(expectedHash, bodyH.bytes).then(() => true, () => false);
+                    if (!hashOk) return;
+                  }
                   bodyHtml = new TextDecoder().decode(bodyH.bytes);
                 }
               }
@@ -1883,6 +1961,7 @@
         }
       } finally {
         slotToDocId.clear();
+        expectedBodyHashes.clear();
         pendingRemoteBodies.clear();
         hydratingBodyPromises.clear();
         localSearchEntries.clear();
@@ -1901,6 +1980,27 @@
       if (provider === 'gemini') return activeCustody.unwrapSecret('google', 'default').catch(() => null);
       if (provider === 'google') return activeCustody.unwrapSecret('gemini', 'default').catch(() => null);
       return null;
+    }
+
+    async function verifyExpectedBodyHash(expectedHex, bodyBytes) {
+      if (vaultSync && typeof vaultSync.verifyLinkedBodyHash === 'function') {
+        return vaultSync.verifyLinkedBodyHash(expectedHex, bodyBytes);
+      }
+      const expected = typeof expectedHex === 'string' ? expectedHex.trim() : '';
+      if (!/^[0-9a-f]{64}$/.test(expected)) {
+        throw new Error('Missing or malformed linked body_hash in synced document metadata.');
+      }
+      const bytes = bodyBytes instanceof Uint8Array
+        ? bodyBytes
+        : new TextEncoder().encode(String(bodyBytes ?? ''));
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      const actual = Array.from(digest)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      if (actual !== expected) {
+        throw new Error('Synced document body failed body_hash integrity verification.');
+      }
+      return true;
     }
 
     async function applyRemotePull({ records = [], plan = {} }, syncInstance) {
@@ -1988,15 +2088,32 @@
           for (const item of hydratedBatch) {
             if (!item) continue;
             const { slot, metaKey, bodyKey, searchKey, metaH, bodyRec, searchRec } = item;
+            let validMetaBodyHash = null;
+            if (metaH) {
+              const rawHash = typeof metaH.data?.body_hash === 'string' ? metaH.data.body_hash.trim() : '';
+              if (!/^[0-9a-f]{64}$/.test(rawHash)) {
+                console.warn(`[Papyrus Web Vault] rejecting ${metaKey} missing valid body_hash`);
+                continue;
+              }
+              validMetaBodyHash = rawHash;
+            }
             const docId = metaH?.data?.id
               ? String(metaH.data.id)
               : await resolveDocIdForSlot(sync, slot);
+            if (!isValidDocId(docId)) {
+              console.warn(`[Papyrus Web Vault] ignoring invalid remote docId for slot ${slot}`);
+              continue;
+            }
             slotToDocId.set(slot, docId);
+            if (validMetaBodyHash) {
+              expectedBodyHashes.set(docId, validMetaBodyHash);
+            }
+            const expectedBodyHash = validMetaBodyHash || expectedBodyHashes.get(docId) || null;
             const knownTitle = metaH?.data?.title || knownRemoteSearchMeta.get(docId)?.title || '';
             knownRemoteSearchMeta.set(docId, { slot, searchKey, bodyKey, title: knownTitle });
             if (bodyRec && !bodyRec.deleted) {
               if (localRevisions[bodyKey] !== bodyRec.revision) {
-                pendingRemoteBodies.set(docId, { key: bodyKey, revision: bodyRec.revision });
+                pendingRemoteBodies.set(docId, { key: bodyKey, revision: bodyRec.revision, expectedBodyHash });
               }
             } else if (bodyRec?.deleted) {
               pendingRemoteBodies.delete(docId);
@@ -2016,7 +2133,7 @@
             if (!metaH) continue;
             const existing = await coordinator.callHttp({
               method: 'GET',
-              path: `/api/documents/${docId}`,
+              path: `/api/documents/${encodeURIComponent(docId)}`,
               headers: {},
               body: null,
             });
@@ -2031,6 +2148,12 @@
             const bodyHtml = existing.status === 200
               ? (existing.body?.body_html ?? '')
               : (metaH?.data?.body_html ?? '');
+            if (bodyRec && !bodyRec.deleted && expectedBodyHash) {
+              const localMatchesExpected = await verifyExpectedBodyHash(expectedBodyHash, bodyHtml).then(() => true, () => false);
+              if (!localMatchesExpected) {
+                pendingRemoteBodies.set(docId, { key: bodyKey, revision: bodyRec.revision, expectedBodyHash });
+              }
+            }
 
             let writeRes = null;
             if (existing.status === 404) {
@@ -2044,7 +2167,7 @@
               const etag = existing.headers?.ETag || existing.headers?.etag || '';
               writeRes = await coordinator.callHttp({
                 method: 'PUT',
-                path: `/api/documents/${docId}`,
+                path: `/api/documents/${encodeURIComponent(docId)}`,
                 headers: etag ? { 'If-Match': etag } : {},
                 body: { ...mergedMeta, body_html: bodyHtml },
               });
@@ -2063,7 +2186,12 @@
           if (!dm) continue;
           const slot = dm[1];
           const docId = await resolveDocIdForSlot(sync, slot);
+          if (!isValidDocId(docId)) {
+            slotToDocId.delete(slot);
+            continue;
+          }
           pendingRemoteBodies.delete(docId);
+          expectedBodyHashes.delete(docId);
           hydratingBodyPromises.delete(docId);
           pendingSearchHydrations.delete(docId);
           pendingSearchBackfills.delete(docId);
@@ -2073,7 +2201,7 @@
           schedulePersistSearchIndex();
           const delRes = await coordinator.callHttp({
             method: 'DELETE',
-            path: `/api/documents/${docId}`,
+            path: `/api/documents/${encodeURIComponent(docId)}`,
             headers: {},
             body: null,
           }).catch((err) => {
@@ -2106,7 +2234,10 @@
       const task = (async () => {
         try {
           const bodyH = await activeSync.hydrateRecord(pending.key);
-          const bodyHtml = bodyH?.bytes ? new TextDecoder().decode(bodyH.bytes) : '';
+          const bodyBytes = bodyH?.bytes || new Uint8Array(0);
+          const expectedHash = pending.expectedBodyHash || expectedBodyHashes.get(docId) || null;
+          await verifyExpectedBodyHash(expectedHash, bodyBytes);
+          const bodyHtml = new TextDecoder().decode(bodyBytes);
           const existing = await coordinator.callHttp({
             method: 'GET',
             path: `/api/documents/${encodeURIComponent(docId)}`,
@@ -2313,14 +2444,27 @@
       };
     }
 
+    async function hashApiKeyForCache(apiKey) {
+      const raw = String(apiKey || '');
+      if (!raw) return '';
+      if (globalThis.crypto?.subtle) {
+        try {
+          const buf = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+          return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+        } catch (_) {}
+      }
+      return hashStringHex(raw);
+    }
+
     async function discoverProviderCatalogue(provider, apiKey, { force = false } = {}) {
       const shipped = SHIPPED_EXPLICIT_MODELS[provider] || null;
       const spec = catalogueEndpointSpec(provider, apiKey);
       if (!spec) {
         return { models: shipped || [], error: null };
       }
+      const apiKeyHash = await hashApiKeyForCache(apiKey);
       const cached = discoveredCatalogues.get(provider);
-      if (!force && cached && cached.apiKey === apiKey && (Date.now() - cached.attemptedAt < 60_000)) {
+      if (!force && cached && cached.apiKeyHash === apiKeyHash && (Date.now() - cached.attemptedAt < 60_000)) {
         return cached;
       }
       const rawModels = [];
@@ -2362,7 +2506,7 @@
           if (selected.length === 0) selected = shipped;
         }
       }
-      const entry = { apiKey, models: selected, error: errMsg, attemptedAt: Date.now() };
+      const entry = { apiKeyHash, models: selected, error: errMsg, attemptedAt: Date.now() };
       discoveredCatalogues.set(provider, entry);
       return entry;
     }
@@ -2391,7 +2535,7 @@
       return { hiddenProviders, cloudSelection, webSearchOff };
     }
 
-    async function buildProviderSnapshots({ forceRefresh = false } = {}) {
+    async function buildProviderSnapshots({ forceRefresh = false, hiddenProviders = null } = {}) {
       const snapshots = [];
       for (const cat of PROVIDER_KEY_CATALOGUE) {
         const apiKey = await readProviderSecret(cat.provider);
@@ -2401,6 +2545,15 @@
           snapshots.push({
             cat,
             ready: false,
+            error: null,
+            models: DEFAULT_MODELS_BY_PROVIDER[cat.provider] || [],
+          });
+          continue;
+        }
+        if (hiddenProviders && hiddenProviders.has(cat.provider)) {
+          snapshots.push({
+            cat,
+            ready: true,
             error: null,
             models: DEFAULT_MODELS_BY_PROVIDER[cat.provider] || [],
           });
@@ -2539,7 +2692,7 @@
           const appearance = bodyObj.appearance === 'dark' ? 'dark' : 'light';
           const [css, sampleHtml] = await Promise.all([loadDesignCss(styleId), loadDesignSampleHtml()]);
           const appOrigin = new URL(origin).origin;
-          const previewHtml = `<!doctype html><html data-papyrus-appearance="${appearance}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; script-src 'unsafe-inline'; style-src data: 'unsafe-inline'; img-src data:; font-src data:"><style>html{color-scheme:only ${appearance};background-color:Canvas;color:CanvasText}</style><link rel="stylesheet" href="data:text/css,${encodeURIComponent(css)}"></head><body data-papyrus-body>${sampleHtml}<script type="application/json" id="style-specimen-scripts">[]</script><script src="${appOrigin}/style-specimen-state.js"></script><script src="${appOrigin}/style-specimen-runtime.js"></script></body></html>`;
+          const previewHtml = `<!doctype html><html data-papyrus-appearance="${appearance}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; script-src ${appOrigin}; style-src data: 'unsafe-inline'; img-src data:; font-src data:"><style>html{color-scheme:only ${appearance};background-color:Canvas;color:CanvasText}</style><link rel="stylesheet" href="data:text/css,${encodeURIComponent(css)}"></head><body data-papyrus-body>${sampleHtml}<script type="application/json" id="style-specimen-scripts">[]</script><script src="${appOrigin}/style-specimen-state.js"></script><script src="${appOrigin}/style-specimen-runtime.js"></script></body></html>`;
           return jsonResponse({
             ok: true,
             data: {
@@ -2595,8 +2748,9 @@
       // 4. Models catalogue honoring CapabilityManifest & live discovery (no local models on Web).
       if (method === 'POST' && subPath === '/models/refresh') {
         discoveredCatalogues.clear();
-        const snaps = await buildProviderSnapshots({ forceRefresh: true });
-        const firstErr = snaps.find((s) => s.error)?.error || null;
+        const prefs = await readModelPreferences();
+        const snaps = await buildProviderSnapshots({ forceRefresh: true, hiddenProviders: prefs.hiddenProviders });
+        const firstErr = snaps.find((s) => !prefs.hiddenProviders.has(s.cat.provider) && s.error)?.error || null;
         return jsonResponse({ ok: true, error: firstErr }, 200);
       }
 
@@ -2610,6 +2764,7 @@
           const out = [];
           for (const snap of snapshots) {
             const prov = snap.cat.provider;
+            const hiddenError = prefs.hiddenProviders.has(prov) ? null : snap.error;
             const family = composerFamily(prov);
             const concrete = snap.models.filter((m) => !m.automatic);
             const webSearch = WEB_SEARCH_PROVIDERS.has(prov) && !prefs.webSearchOff.has(prov);
@@ -2644,7 +2799,7 @@
                 offered: true,
                 web_search: webSearch,
                 thinking: null,
-                catalogue_error: snap.error,
+                catalogue_error: hiddenError,
                 unavailable_reason: snap.error || (snap.ready && !autoHasRoutes ? 'No current eligible model is available for this provider. Refresh models in Settings.' : null),
                 routed_capabilities: snap.ready ? {
                   automatic: autoHasRoutes,
@@ -2672,7 +2827,7 @@
                   offered: false,
                   web_search: webSearch,
                   thinking: rowVocab,
-                  catalogue_error: snap.error,
+                  catalogue_error: hiddenError,
                 });
               }
               continue;
@@ -2692,7 +2847,7 @@
                 discovered: Boolean(m.discovered),
                 web_search: webSearch,
                 thinking: vocab ? { levels: [...vocab.levels], default: vocab.default } : null,
-                catalogue_error: snap.error,
+                catalogue_error: hiddenError,
               };
               if (prov === 'ollama-cloud') {
                 row.model_card_url = m.model_card_url || ollamaModelCardUrl(m.rawId);
@@ -2714,7 +2869,7 @@
                 offered: true,
                 web_search: webSearch,
                 thinking: vocab ? { levels: [...vocab.levels], default: vocab.default } : null,
-                catalogue_error: snap.error,
+                catalogue_error: hiddenError,
               });
             }
           }
@@ -3528,12 +3683,12 @@
           return jsonResponse({ available: false, reason: 'web_host' }, 200);
         }
         if (method === 'GET' && tail === 'history') {
-          const docRes = await coordinator.callHttp({ method: 'GET', path: `/api/documents/${docId}`, headers, body: null });
+          const docRes = await coordinator.callHttp({ method: 'GET', path: `/api/documents/${encodeURIComponent(docId)}`, headers, body: null });
           if (docRes.status !== 200) return jsonResponse(docRes.body, docRes.status || 404);
           return jsonResponse({ document: docRes.body, undo: false, redo: false }, 200, docRes.headers || {});
         }
         if ((method === 'POST' || method === 'PUT') && (tail === 'design' || tail === 'archive')) {
-          const curRes = await coordinator.callHttp({ method: 'GET', path: `/api/documents/${docId}`, headers, body: null });
+          const curRes = await coordinator.callHttp({ method: 'GET', path: `/api/documents/${encodeURIComponent(docId)}`, headers, body: null });
           if (curRes.status !== 200) return jsonResponse(curRes.body, curRes.status || 404);
           const etag = headers['If-Match'] || headers['if-match'] || curRes.headers?.ETag || curRes.headers?.etag || '';
           const patch = tail === 'design'
@@ -3541,7 +3696,7 @@
             : { archived: Boolean(bodyObj.archived), modified: new Date().toISOString() };
           const updRes = await coordinator.callHttp({
             method: 'PUT',
-            path: `/api/documents/${docId}`,
+            path: `/api/documents/${encodeURIComponent(docId)}`,
             headers: etag ? { 'If-Match': etag } : {},
             body: patch,
           });
@@ -3564,7 +3719,7 @@
         }
         if (method === 'POST' && tail === 'clone') {
           await ensureDocumentBodyHydrated(docId);
-          const srcRes = await coordinator.callHttp({ method: 'GET', path: `/api/documents/${docId}`, headers, body: null });
+          const srcRes = await coordinator.callHttp({ method: 'GET', path: `/api/documents/${encodeURIComponent(docId)}`, headers, body: null });
           if (srcRes.status !== 200) return jsonResponse(srcRes.body, srcRes.status || 404);
           const src = srcRes.body;
           const createRes = await coordinator.callHttp({
@@ -3585,7 +3740,7 @@
         }
         if (method === 'GET' && (tail === 'content' || tail === 'html')) {
           await ensureDocumentBodyHydrated(docId);
-          const docRes = await coordinator.callHttp({ method: 'GET', path: `/api/documents/${docId}`, headers, body: null });
+          const docRes = await coordinator.callHttp({ method: 'GET', path: `/api/documents/${encodeURIComponent(docId)}`, headers, body: null });
           if (docRes.status !== 200) return jsonResponse(docRes.body, docRes.status || 404);
           return new Response(docRes.body?.body_html || '', {
             status: 200,
@@ -3986,7 +4141,7 @@
       if (method === 'POST' && subPath.startsWith('/vault/web/')) {
         const action = subPath.slice('/vault/web/'.length);
         const fp = await getFingerprint();
-        if ((action === 'approve-code' || action === 'revoke-device') && mode === 'temporary') {
+        if ((action === 'approve-code' || action === 'confirm-pair' || action === 'revoke-device') && mode === 'temporary') {
           return jsonResponse({
             error: 'temporary_session_restricted',
             message: 'Temporary browser sessions cannot approve or revoke other devices.',
@@ -4002,6 +4157,8 @@
         try {
           if (action === 'start-pair') await webVaultController.startPairingFlow();
           else if (action === 'approve-code') await webVaultController.approvePairingCode(String(bodyObj.code || ''));
+          else if (action === 'confirm-pair') await webVaultController.confirmPairingSas(String(bodyObj.pair_id || ''));
+          else if (action === 'cancel-pair') webVaultController.cancelPairingSas();
           else if (action === 'unlock-recovery') await webVaultController.unlockWithRecoveryCode(String(bodyObj.code || ''));
           else if (action === 'sync') await webVaultController.syncNow();
           else if (action === 'pk-sync') webVaultController.setProviderKeySync(Boolean(bodyObj.enabled));
@@ -4010,7 +4167,19 @@
           else if (action === 'revoke-device') await webVaultController.revokeDevice(String(bodyObj.id || ''));
           else if (action === 'storage-mode') webVaultController.switchStorageMode(String(bodyObj.mode || 'persistent'));
           else if (action === 'wipe') await webVaultController.signOutAndWipe();
-          else if (action === 'dev-bootstrap') await webVaultController.bootstrapDevVault();
+          else if (action === 'dev-bootstrap') {
+            const cfg = await Promise.resolve(getConfig?.()).catch(() => ({}));
+            let host = '';
+            try { host = new URL(origin).hostname.toLowerCase(); } catch (_) {}
+            const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+            if (cfg?.environment !== 'local-dev' || !isLoopback) {
+              return jsonResponse({
+                error: 'dev_only',
+                message: 'Dev vault bootstrap is only available in local-dev on loopback.',
+              }, 403);
+            }
+            await webVaultController.bootstrapDevVault();
+          }
           else return jsonResponse({ error: 'unknown_vault_action' }, 404);
           const nextState = await webVaultController.getState();
           return jsonResponse({ ...nextState, fingerprint: fp }, 200);
@@ -4095,49 +4264,150 @@
       if (srcdocDesc && typeof srcdocDesc.set === 'function' && !IframeProto.__papyrusBlobSrcdocPatched) {
         const origSet = srcdocDesc.set;
         const appOrigin = new URL(origin).origin;
-        const isExecutableScript = (attrs) => {
-          const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-          if (!typeMatch) return true;
-          const mime = String(typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? '').toLowerCase().trim();
-          return !mime || ['text/javascript', 'application/javascript', 'module'].includes(mime);
+        const NON_EXECUTABLE_SCRIPT_TYPES = new Set([
+          'application/json',
+          'application/ld+json',
+          'application/papyrus-ledger+json',
+          'application/x-papyrus-script',
+          'importmap',
+          'speculationrules',
+          'text/plain',
+          'text/html',
+          'text/template',
+          'x-shader/x-vertex',
+          'x-shader/x-fragment',
+        ]);
+        const CANVAS_SRCDOC_CSP = "connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'";
+        const isExecutableScriptType = (rawType) => {
+          const mime = String(rawType ?? '').split(';')[0].trim().toLowerCase();
+          return !mime || !NON_EXECUTABLE_SCRIPT_TYPES.has(mime);
         };
+        const isModuleScriptType = (rawType) => String(rawType ?? '').split(';')[0].trim().toLowerCase() === 'module';
+        const extractAttr = (attrs, name) => {
+          const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
+          return m ? String(m[1] ?? m[2] ?? m[3] ?? '') : null;
+        };
+        const isExecutableScript = (attrs) => isExecutableScriptType(extractAttr(attrs, 'type'));
         const isExecutableInlineScript = (attrs) => !/\bsrc\s*=/.test(attrs) && isExecutableScript(attrs);
+        const stripRawtextAndComments = (src, fn) =>
+          String(src || '').replace(
+            /(<!--[\s\S]*?-->|<textarea\b[^>]*>[\s\S]*?<\/textarea(?:\s[^>]*)?>|<title\b[^>]*>[\s\S]*?<\/title(?:\s[^>]*)?>)|([\s\S]+?)(?=<!--|<textarea\b|<title\b|$)/gi,
+            (all, skipped, plain) => (skipped ? skipped : fn(plain)),
+          );
+        const injectCanvasCspFallback = (html) => {
+          const metaTag = `<meta http-equiv="Content-Security-Policy" content="${CANVAS_SRCDOC_CSP}">`;
+          if (/<head\b[^>]*>/i.test(html)) {
+            return html.replace(/(<head\b[^>]*>)/i, `$1${metaTag}`);
+          }
+          if (/<html\b[^>]*>/i.test(html)) {
+            return html.replace(/(<html\b[^>]*>)/i, `$1<head>${metaTag}</head>`);
+          }
+          return `${metaTag}${html}`;
+        };
+        const appendBeforeRealBodyCloseFallback = (html, tag) => {
+          const positions = [];
+          let offset = 0;
+          String(html).replace(
+            /(<!--[\s\S]*?-->|<textarea\b[^>]*>[\s\S]*?<\/textarea(?:\s[^>]*)?>|<title\b[^>]*>[\s\S]*?<\/title(?:\s[^>]*)?>)|([\s\S]+?)(?=<!--|<textarea\b|<title\b|$)/gi,
+            (segment, skipped, plain) => {
+              if (!skipped && plain) {
+                for (const m of plain.matchAll(/<\/body(?:\s[^>]*)?>/gi)) {
+                  positions.push(offset + m.index);
+                }
+              }
+              offset += segment.length;
+              return segment;
+            },
+          );
+          if (positions.length > 0) {
+            const at = positions[positions.length - 1];
+            return `${html.slice(0, at)}${tag}${html.slice(at)}`;
+          }
+          return `${html}${tag}`;
+        };
         const rewriteCanvasSrcdocForCsp = (html) => {
+          const raw = String(html || '');
+          if (typeof win.DOMParser === 'function') {
+            try {
+              const doc = new win.DOMParser().parseFromString(raw, 'text/html');
+              const cspMeta = doc.createElement('meta');
+              cspMeta.setAttribute('http-equiv', 'Content-Security-Policy');
+              cspMeta.setAttribute('content', CANVAS_SRCDOC_CSP);
+              if (doc.head) {
+                if (typeof doc.head.insertBefore === 'function') doc.head.insertBefore(cspMeta, doc.head.firstChild);
+                else doc.head.appendChild(cspMeta);
+              }
+              let count = 0;
+              const visitScripts = (rootNode) => {
+                if (!rootNode || typeof rootNode.querySelectorAll !== 'function') return;
+                for (const script of Array.from(rootNode.querySelectorAll('script'))) {
+                  const typeVal = script.getAttribute('type');
+                  if (!isExecutableScriptType(typeVal)) continue;
+                  const srcVal = script.getAttribute('src');
+                  if (srcVal && srcVal.includes('canvas-script-runner.js')) continue;
+                  if (isModuleScriptType(typeVal)) script.setAttribute('data-papyrus-module', '1');
+                  script.setAttribute('type', 'application/x-papyrus-script');
+                  if (srcVal !== null) {
+                    const absSrc = srcVal.startsWith('/') ? `${appOrigin}${srcVal}` : srcVal;
+                    script.setAttribute('data-papyrus-src', absSrc);
+                    script.removeAttribute('src');
+                  }
+                  count += 1;
+                }
+                if (typeof rootNode.querySelectorAll === 'function') {
+                  for (const tpl of Array.from(rootNode.querySelectorAll('template'))) {
+                    if (tpl.content) visitScripts(tpl.content);
+                  }
+                }
+              };
+              visitScripts(doc);
+              if (count > 0 && doc.body) {
+                const runner = doc.createElement('script');
+                runner.setAttribute('src', `${appOrigin}/web/canvas-script-runner.js`);
+                doc.body.appendChild(runner);
+              }
+              const doctype = /^\s*(<!doctype\b[^>]*>)/i.exec(raw)?.[1] || '<!doctype html>';
+              return `${doctype}${doc.documentElement.outerHTML}`;
+            } catch (_) {}
+          }
           let count = 0;
-          const rewritten = String(html || '').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs, code) => {
-            if (!isExecutableScript(attrs)) return full;
-            const srcMatch = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-            const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-            const isModule = typeMatch && String(typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? '').toLowerCase().trim() === 'module';
-            const cleanAttrs = attrs
-              .replace(/\s*\btype\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-              .replace(/\s*\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-            const moduleAttr = isModule ? ' data-papyrus-module="1"' : '';
-            if (srcMatch) {
-              const rawSrc = String(srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? '');
-              if (!rawSrc || rawSrc.includes('canvas-script-runner.js')) return full;
-              const absSrc = rawSrc.startsWith('/') ? `${appOrigin}${rawSrc}` : rawSrc;
-              count += 1;
-              return `<script type="application/x-papyrus-script" data-papyrus-src="${absSrc.replace(/"/g, '&quot;')}"${moduleAttr}${cleanAttrs}></script>`;
-            }
-            count += 1;
-            return `<script type="application/x-papyrus-script"${moduleAttr}${cleanAttrs}>${code}</script>`;
-          });
+          const rewritten = injectCanvasCspFallback(
+            stripRawtextAndComments(raw, (segment) =>
+              segment.replace(/<script\b([^>]*)>([\s\S]*?)<\/script(?:\s[^>]*)?>/gi, (full, attrs, code) => {
+                if (!isExecutableScript(attrs)) return full;
+                const srcVal = extractAttr(attrs, 'src');
+                const typeVal = extractAttr(attrs, 'type');
+                const isModule = isModuleScriptType(typeVal);
+                const cleanAttrs = attrs
+                  .replace(/\s*\btype\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+                  .replace(/\s*\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+                const moduleAttr = isModule ? ' data-papyrus-module="1"' : '';
+                if (srcVal !== null) {
+                  if (!srcVal || srcVal.includes('canvas-script-runner.js')) return full;
+                  const absSrc = srcVal.startsWith('/') ? `${appOrigin}${srcVal}` : srcVal;
+                  count += 1;
+                  return `<script type="application/x-papyrus-script" data-papyrus-src="${absSrc.replace(/"/g, '&quot;')}"${moduleAttr}${cleanAttrs}></script>`;
+                }
+                count += 1;
+                return `<script type="application/x-papyrus-script"${moduleAttr}${cleanAttrs}>${code}</script>`;
+              }),
+            ),
+          );
           if (count === 0) return rewritten;
-          const runnerTag = `<script src="${appOrigin}/web/canvas-script-runner.js"></script>`;
-          return /<\/body>/i.test(rewritten)
-            ? rewritten.replace(/<\/body>/i, `${runnerTag}</body>`)
-            : `${rewritten}${runnerTag}`;
+          return appendBeforeRealBodyCloseFallback(
+            rewritten,
+            `<script src="${appOrigin}/web/canvas-script-runner.js"></script>`,
+          );
         };
         const rewriteStylePreviewSrcdocForCsp = (html) => {
           let source = String(html || '');
           source = source.replace(
-            /<script\b([^>]*\bid\s*=\s*(?:"style-host-config"|'style-host-config'|style-host-config)[^>]*)>([\s\S]*?)<\/script>/i,
+            /<script\b([^>]*\bid\s*=\s*(?:"style-host-config"|'style-host-config'|style-host-config)[^>]*)>([\s\S]*?)<\/script(?:\s[^>]*)?>/i,
             (full, attrs, rawJson) => {
               try {
                 const cfg = JSON.parse(rawJson);
                 if (cfg && typeof cfg.html === 'string') {
-                  cfg.html = cfg.html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (innerFull, innerAttrs, code) => {
+                  cfg.html = cfg.html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script(?:\s[^>]*)?>/gi, (innerFull, innerAttrs, code) => {
                     if (!isExecutableInlineScript(innerAttrs)) return innerFull;
                     if (code.includes('style-preview-ready')) {
                       const cleanAttrs = /\bnonce\s*=/.test(innerAttrs)
@@ -4156,13 +4426,15 @@
           );
           source = source.replace(/(\bscript-src\s+[^";]*?)\s+'unsafe-inline'/i, '$1');
           source = source.replace(/\bfont-src\s+data:/i, `font-src ${appOrigin} data:`);
-          return source.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs, code) => {
-            if (!isExecutableInlineScript(attrs)) return full;
-            if (code.includes('style-host-config')) {
-              return `<script src="${appOrigin}/web/style-preview-host-boot.js"></script>`;
-            }
-            return '';
-          });
+          return stripRawtextAndComments(source, (segment) =>
+            segment.replace(/<script\b([^>]*)>([\s\S]*?)<\/script(?:\s[^>]*)?>/gi, (full, attrs, code) => {
+              if (!isExecutableInlineScript(attrs)) return full;
+              if (code.includes('style-host-config')) {
+                return `<script src="${appOrigin}/web/style-preview-host-boot.js"></script>`;
+              }
+              return '';
+            }),
+          );
         };
         Object.defineProperty(IframeProto, 'srcdoc', {
           configurable: true,

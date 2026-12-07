@@ -590,6 +590,7 @@ fn svg_text(bytes: &[u8]) -> Result<&str, PrepareError> {
 fn local_svg_reference(value: &str) -> bool {
     let value = value.trim();
     !value.contains('&')
+        && !value.bytes().any(|b| b.is_ascii_control())
         && (value.is_empty()
             || value.starts_with('#')
             || value
@@ -597,96 +598,607 @@ fn local_svg_reference(value: &str) -> bool {
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:")))
 }
 
-/// DD-111: keep SVG in the browser's image context, and admit only input
-/// whose own bytes are passive and self-contained. This validates; it never
-/// rewrites, so successful insertion preserves the vector file byte-for-byte.
-fn validate_svg(bytes: &[u8]) -> Result<&str, PrepareError> {
-    static DECLARATIONS: OnceLock<Regex> = OnceLock::new();
-    static SCRIPT: OnceLock<Regex> = OnceLock::new();
-    static ACTIVE_ELEMENTS: OnceLock<Regex> = OnceLock::new();
-    static EVENT_ATTRIBUTES: OnceLock<Regex> = OnceLock::new();
-    static CSS_IMPORT: OnceLock<Regex> = OnceLock::new();
-    static REFERENCES: OnceLock<Regex> = OnceLock::new();
-    static CSS_URLS: OnceLock<Regex> = OnceLock::new();
-
-    let text = svg_text(bytes)?;
-    if regex(&DECLARATIONS, r"(?is)<!\s*(?:doctype|entity)\b").is_match(text) {
-        return Err(PrepareError::UnsafeSvg(
-            "document type or entity declaration".into(),
-        ));
+fn decode_xml_entities(input: &str) -> Result<String, PrepareError> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after_amp = &rest[amp + 1..];
+        let Some(semi) = after_amp.find(';') else {
+            return Err(PrepareError::UnsafeSvg(
+                "document type or entity declaration".into(),
+            ));
+        };
+        let entity = &after_amp[..semi];
+        if let Some(hex) = entity
+            .strip_prefix("#x")
+            .or_else(|| entity.strip_prefix("#X"))
+        {
+            let code = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+            let ch = code.ok_or_else(|| {
+                PrepareError::UnsafeSvg("document type or entity declaration".into())
+            })?;
+            out.push(ch);
+        } else if let Some(dec) = entity.strip_prefix('#') {
+            let code = dec.parse::<u32>().ok().and_then(char::from_u32);
+            let ch = code.ok_or_else(|| {
+                PrepareError::UnsafeSvg("document type or entity declaration".into())
+            })?;
+            out.push(ch);
+        } else {
+            match entity {
+                "lt" => out.push('<'),
+                "gt" => out.push('>'),
+                "amp" => out.push('&'),
+                "quot" => out.push('"'),
+                "apos" => out.push('\''),
+                _ => {
+                    return Err(PrepareError::UnsafeSvg(
+                        "document type or entity declaration".into(),
+                    ));
+                }
+            }
+        }
+        rest = &after_amp[semi + 1..];
     }
-    let mut root = text;
-    if root.starts_with("<?xml") {
-        let Some(end) = root.find("?>") else {
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn unescape_css(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'\n' || next == b'\r' || next == b'\x0c' {
+                i += 1;
+                if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            if next.is_ascii_hexdigit() {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() && end - start < 6 && bytes[end].is_ascii_hexdigit() {
+                    end += 1;
+                }
+                let code = u32::from_str_radix(&input[start..end], 16).unwrap_or(0xFFFD);
+                let ch = match code {
+                    0 | 0xD800..=0xDFFF | 0x110000.. => '\u{FFFD}',
+                    _ => char::from_u32(code).unwrap_or('\u{FFFD}'),
+                };
+                out.push(ch);
+                i = end;
+                if i < bytes.len() {
+                    if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                        i += 2;
+                    } else if matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'\x0c') {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            // Single non-hex escape: take the full UTF-8 character cleanly.
+            let ch_start = i + 1;
+            let ch = input[ch_start..].chars().next().unwrap();
+            out.push(ch);
+            i = ch_start + ch.len_utf8();
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn strip_css_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("*/") else {
+            return out;
+        };
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn validate_css_content(raw_css: &str) -> Result<(), PrepareError> {
+    let entity_decoded = decode_xml_entities(raw_css)?;
+    let unescaped = unescape_css(&entity_decoded);
+    let stripped = strip_css_comments(&unescaped);
+    for candidate in [&unescaped, &stripped] {
+        let lower = candidate.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'@' {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes[j..].starts_with(b"import") {
+                    let after = j + 6;
+                    if after == bytes.len()
+                        || !bytes[after].is_ascii_alphanumeric() && bytes[after] != b'-'
+                    {
+                        return Err(PrepareError::UnsafeSvg("CSS import".into()));
+                    }
+                }
+            }
+            if bytes[i..].starts_with(b"url")
+                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'-'))
+            {
+                let mut j = i + 3;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'(' {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let (target, next_i) =
+                        if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                            let quote = bytes[j];
+                            let val_start = j + 1;
+                            let Some(rel_end) = bytes[val_start..].iter().position(|&b| b == quote)
+                            else {
+                                return Err(PrepareError::UnsafeSvg(
+                                    "external resource reference".into(),
+                                ));
+                            };
+                            let val = &candidate[val_start..val_start + rel_end];
+                            let mut k = val_start + rel_end + 1;
+                            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                                k += 1;
+                            }
+                            if k >= bytes.len() || bytes[k] != b')' {
+                                return Err(PrepareError::UnsafeSvg(
+                                    "external resource reference".into(),
+                                ));
+                            }
+                            (val, k + 1)
+                        } else {
+                            let Some(rel_end) = bytes[j..].iter().position(|&b| b == b')') else {
+                                return Err(PrepareError::UnsafeSvg(
+                                    "external resource reference".into(),
+                                ));
+                            };
+                            (&candidate[j..j + rel_end], j + rel_end + 1)
+                        };
+                    if !local_svg_reference(target) {
+                        return Err(PrepareError::UnsafeSvg(
+                            "external resource reference".into(),
+                        ));
+                    }
+                    i = next_i;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+fn is_passive_svg_element(local: &str) -> bool {
+    matches!(
+        local.to_ascii_lowercase().as_str(),
+        "svg"
+            | "g"
+            | "defs"
+            | "symbol"
+            | "use"
+            | "switch"
+            | "path"
+            | "rect"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "polyline"
+            | "polygon"
+            | "text"
+            | "tspan"
+            | "textpath"
+            | "title"
+            | "desc"
+            | "metadata"
+            | "lineargradient"
+            | "radialgradient"
+            | "stop"
+            | "pattern"
+            | "clippath"
+            | "mask"
+            | "marker"
+            | "image"
+            | "style"
+            | "view"
+            | "filter"
+            | "feblend"
+            | "fecolormatrix"
+            | "fecomponenttransfer"
+            | "fecomposite"
+            | "feconvolvematrix"
+            | "fediffuselighting"
+            | "fedisplacementmap"
+            | "fedistantlight"
+            | "fedropshadow"
+            | "feflood"
+            | "fefunca"
+            | "fefuncb"
+            | "fefuncg"
+            | "fefuncr"
+            | "fegaussianblur"
+            | "feimage"
+            | "femerge"
+            | "femergenode"
+            | "femorphology"
+            | "feoffset"
+            | "fepointlight"
+            | "fespecularlighting"
+            | "fespotlight"
+            | "fetile"
+            | "feturbulence"
+    )
+}
+
+fn is_allowed_svg_namespace(uri: &str) -> bool {
+    matches!(
+        uri,
+        "http://www.w3.org/2000/svg"
+            | "http://www.w3.org/1999/xlink"
+            | "http://www.w3.org/XML/1998/namespace"
+    )
+}
+
+fn split_qname(qname: &str) -> (&str, &str) {
+    match qname.split_once(':') {
+        Some((prefix, local)) => (prefix, local),
+        None => ("", qname),
+    }
+}
+
+fn is_xml_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+struct XmlCursor<'a> {
+    src: &'a str,
+    pos: usize,
+}
+
+impl<'a> XmlCursor<'a> {
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+    fn skip_ws(&mut self) {
+        let len = self.rest().len() - self.rest().trim_start().len();
+        self.pos += len;
+    }
+    fn parse_name(&mut self) -> Option<&'a str> {
+        let rest = self.rest();
+        let len = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+            .count();
+        if len == 0 {
+            return None;
+        }
+        let name = &rest[..len];
+        self.pos += len;
+        is_xml_name(name).then_some(name)
+    }
+}
+
+/// DD-111 (issue #2015): strict zero-dependency XML tokenizer and passive SVG
+/// allowlist. Validates without rewriting so accepted bytes remain exact.
+fn validate_svg(bytes: &[u8]) -> Result<&str, PrepareError> {
+    let text = svg_text(bytes)?;
+    let mut cur = XmlCursor { src: text, pos: 0 };
+    let mut seen_root = false;
+    let mut finished_root = false;
+    // Stack of (raw qname, local name, bound namespace prefixes in this frame).
+    let mut stack: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut ns_scopes: HashMap<String, Vec<String>> = HashMap::new();
+    ns_scopes.insert(
+        "xml".to_string(),
+        vec!["http://www.w3.org/XML/1998/namespace".to_string()],
+    );
+    ns_scopes.insert(
+        "xlink".to_string(),
+        vec!["http://www.w3.org/1999/xlink".to_string()],
+    );
+
+    if cur.rest().starts_with("<?xml")
+        && cur
+            .rest()
+            .as_bytes()
+            .get(5)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'?')
+    {
+        let Some(end) = cur.rest().find("?>") else {
             return Err(PrepareError::UnsafeSvg("invalid XML declaration".into()));
         };
-        root = root[end + 2..].trim_start();
+        cur.pos += end + 2;
     }
-    while root.starts_with("<!--") {
-        let Some(end) = root.find("-->") else {
-            return Err(PrepareError::UnsafeSvg("unterminated XML comment".into()));
-        };
-        root = root[end + 3..].trim_start();
+
+    while cur.pos < text.len() {
+        if let Some(in_style) = stack
+            .last()
+            .filter(|(_, local, _)| local.eq_ignore_ascii_case("style"))
+            .map(|(qname, _, _)| qname.clone())
+        {
+            let rest = cur.rest();
+            let lower = rest.to_ascii_lowercase();
+            let Some(rel_close) = lower.find("</") else {
+                return Err(PrepareError::UnsafeSvg("unterminated style element".into()));
+            };
+            validate_css_content(&rest[..rel_close])?;
+            cur.pos += rel_close + 2;
+            let close_name = cur
+                .parse_name()
+                .ok_or_else(|| PrepareError::UnsafeSvg("malformed closing tag".into()))?;
+            if close_name != in_style {
+                return Err(PrepareError::UnsafeSvg("mismatched SVG closing tag".into()));
+            }
+            cur.skip_ws();
+            if !cur.rest().starts_with('>') {
+                return Err(PrepareError::UnsafeSvg("malformed closing tag".into()));
+            }
+            cur.pos += 1;
+            let (_, _, bound) = stack.pop().unwrap();
+            for prefix in bound {
+                if let Some(list) = ns_scopes.get_mut(&prefix) {
+                    list.pop();
+                }
+            }
+            if stack.is_empty() {
+                finished_root = true;
+            }
+            continue;
+        }
+
+        if let Some(rel_lt) = cur.rest().find('<') {
+            let text_chunk = &cur.rest()[..rel_lt];
+            if (!seen_root || finished_root) && !text_chunk.trim().is_empty() {
+                return Err(PrepareError::UnsafeSvg(
+                    "the root element is not SVG".into(),
+                ));
+            }
+            cur.pos += rel_lt;
+        } else {
+            if !cur.rest().trim().is_empty() && (!seen_root || finished_root) {
+                return Err(PrepareError::UnsafeSvg(
+                    "the root element is not SVG".into(),
+                ));
+            }
+            break;
+        }
+
+        let rest = cur.rest();
+        if let Some(after_comment) = rest.strip_prefix("<!--") {
+            let Some(end) = after_comment.find("-->") else {
+                return Err(PrepareError::UnsafeSvg("unterminated XML comment".into()));
+            };
+            cur.pos += 4 + end + 3;
+            continue;
+        }
+        if rest.starts_with("<!") {
+            return Err(PrepareError::UnsafeSvg(
+                "document type or entity declaration".into(),
+            ));
+        }
+        if rest.starts_with("<?") {
+            return Err(PrepareError::UnsafeSvg("processing instruction".into()));
+        }
+        if rest.starts_with("</") {
+            cur.pos += 2;
+            let close_qname = cur
+                .parse_name()
+                .ok_or_else(|| PrepareError::UnsafeSvg("malformed closing tag".into()))?;
+            cur.skip_ws();
+            if !cur.rest().starts_with('>') {
+                return Err(PrepareError::UnsafeSvg("malformed closing tag".into()));
+            }
+            cur.pos += 1;
+            let Some((open_qname, _, bound)) = stack.pop() else {
+                return Err(PrepareError::UnsafeSvg("mismatched SVG closing tag".into()));
+            };
+            if open_qname != close_qname {
+                return Err(PrepareError::UnsafeSvg("mismatched SVG closing tag".into()));
+            }
+            for prefix in bound {
+                if let Some(list) = ns_scopes.get_mut(&prefix) {
+                    list.pop();
+                }
+            }
+            if stack.is_empty() {
+                finished_root = true;
+            }
+            continue;
+        }
+
+        // Start or empty element tag.
+        cur.pos += 1;
+        if finished_root {
+            return Err(PrepareError::UnsafeSvg(
+                "the root element is not SVG".into(),
+            ));
+        }
+        let qname = cur
+            .parse_name()
+            .ok_or_else(|| PrepareError::UnsafeSvg("malformed SVG tag".into()))?;
+        let (elem_prefix, elem_local) = split_qname(qname);
+        if !seen_root {
+            if elem_local != "svg" {
+                return Err(PrepareError::UnsafeSvg(
+                    "the root element is not SVG".into(),
+                ));
+            }
+            seen_root = true;
+        }
+
+        let mut attrs: Vec<(&str, &str)> = Vec::new();
+        let mut seen_attr_names: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let self_closing;
+        loop {
+            let before_ws = cur.pos;
+            cur.skip_ws();
+            if cur.rest().starts_with("/>") {
+                cur.pos += 2;
+                self_closing = true;
+                break;
+            }
+            if cur.rest().starts_with('>') {
+                cur.pos += 1;
+                self_closing = false;
+                break;
+            }
+            if cur.pos == before_ws {
+                return Err(PrepareError::UnsafeSvg("malformed SVG tag".into()));
+            }
+            let attr_name = cur
+                .parse_name()
+                .ok_or_else(|| PrepareError::UnsafeSvg("malformed SVG attribute".into()))?;
+            if !seen_attr_names.insert(attr_name) {
+                return Err(PrepareError::UnsafeSvg("duplicate SVG attribute".into()));
+            }
+            cur.skip_ws();
+            if !cur.rest().starts_with('=') {
+                return Err(PrepareError::UnsafeSvg("malformed SVG attribute".into()));
+            }
+            cur.pos += 1;
+            cur.skip_ws();
+            let quote = cur
+                .rest()
+                .as_bytes()
+                .first()
+                .copied()
+                .filter(|&b| b == b'"' || b == b'\'')
+                .ok_or_else(|| PrepareError::UnsafeSvg("malformed SVG attribute".into()))?;
+            cur.pos += 1;
+            let Some(val_end) = cur.rest().bytes().position(|b| b == quote) else {
+                return Err(PrepareError::UnsafeSvg("unterminated SVG attribute".into()));
+            };
+            let attr_val = &cur.rest()[..val_end];
+            cur.pos += val_end + 1;
+            attrs.push((attr_name, attr_val));
+        }
+
+        let mut frame_bound_prefixes: Vec<String> = Vec::new();
+        for &(attr_name, attr_val) in &attrs {
+            let decoded = decode_xml_entities(attr_val)?;
+            if attr_name == "xmlns" {
+                if !decoded.is_empty() && !is_allowed_svg_namespace(decoded.trim()) {
+                    return Err(PrepareError::UnsafeSvg("active embedded content".into()));
+                }
+                if decoded.is_empty() {
+                    return Err(PrepareError::UnsafeSvg("active embedded content".into()));
+                }
+                ns_scopes.entry(String::new()).or_default().push(decoded);
+                frame_bound_prefixes.push(String::new());
+            } else if let Some(prefix) = attr_name.strip_prefix("xmlns:") {
+                if !is_allowed_svg_namespace(decoded.trim()) {
+                    return Err(PrepareError::UnsafeSvg("active embedded content".into()));
+                }
+                ns_scopes
+                    .entry(prefix.to_string())
+                    .or_default()
+                    .push(decoded);
+                frame_bound_prefixes.push(prefix.to_string());
+            }
+        }
+
+        if !elem_prefix.is_empty() && ns_scopes.get(elem_prefix).and_then(|v| v.last()).is_none() {
+            return Err(PrepareError::UnsafeSvg("active embedded content".into()));
+        }
+
+        if elem_local.eq_ignore_ascii_case("script") {
+            return Err(PrepareError::UnsafeSvg("script element".into()));
+        }
+        if !is_passive_svg_element(elem_local) {
+            return Err(PrepareError::UnsafeSvg("active embedded content".into()));
+        }
+
+        for &(attr_name, attr_val) in &attrs {
+            if attr_name == "xmlns" || attr_name.starts_with("xmlns:") {
+                continue;
+            }
+            let (attr_prefix, attr_local) = split_qname(attr_name);
+            if !attr_prefix.is_empty()
+                && ns_scopes.get(attr_prefix).and_then(|v| v.last()).is_none()
+            {
+                return Err(PrepareError::UnsafeSvg("active embedded content".into()));
+            }
+            let lower_local = attr_local.to_ascii_lowercase();
+            if lower_local.starts_with("on") {
+                return Err(PrepareError::UnsafeSvg("event handler attribute".into()));
+            }
+            if matches!(lower_local.as_str(), "href" | "src") {
+                let decoded = decode_xml_entities(attr_val)?;
+                if !local_svg_reference(&decoded) {
+                    return Err(PrepareError::UnsafeSvg(
+                        "external resource reference".into(),
+                    ));
+                }
+            }
+            if matches!(
+                lower_local.as_str(),
+                "style"
+                    | "fill"
+                    | "stroke"
+                    | "clip-path"
+                    | "mask"
+                    | "filter"
+                    | "marker"
+                    | "marker-start"
+                    | "marker-mid"
+                    | "marker-end"
+                    | "color"
+                    | "stop-color"
+                    | "flood-color"
+                    | "lighting-color"
+                    | "background"
+                    | "background-image"
+            ) {
+                validate_css_content(attr_val)?;
+            }
+        }
+
+        if self_closing {
+            for prefix in frame_bound_prefixes {
+                if let Some(list) = ns_scopes.get_mut(&prefix) {
+                    list.pop();
+                }
+            }
+            if stack.is_empty() {
+                finished_root = true;
+            }
+        } else {
+            stack.push((
+                qname.to_string(),
+                elem_local.to_string(),
+                frame_bound_prefixes,
+            ));
+        }
     }
-    if !root
-        .get(..4)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("<svg"))
-    {
+
+    if !seen_root || !stack.is_empty() {
         return Err(PrepareError::UnsafeSvg(
             "the root element is not SVG".into(),
         ));
-    }
-    if regex(&SCRIPT, r"(?is)<\s*script\b").is_match(text) {
-        return Err(PrepareError::UnsafeSvg("script element".into()));
-    }
-    if regex(
-        &ACTIVE_ELEMENTS,
-        r"(?is)<\s*(?:foreignobject|iframe|object|embed|audio|video|canvas|html)\b",
-    )
-    .is_match(text)
-    {
-        return Err(PrepareError::UnsafeSvg("active embedded content".into()));
-    }
-    if regex(&EVENT_ATTRIBUTES, r"(?i)\s+on[a-z0-9_.:-]+\s*=").is_match(text) {
-        return Err(PrepareError::UnsafeSvg("event handler attribute".into()));
-    }
-    if regex(&CSS_IMPORT, r"(?i)@\s*import\b").is_match(text) {
-        return Err(PrepareError::UnsafeSvg("CSS import".into()));
-    }
-    for captures in regex(
-        &REFERENCES,
-        r#"(?is)\b(?:href|xlink:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
-    )
-    .captures_iter(text)
-    {
-        let value = captures
-            .get(1)
-            .or_else(|| captures.get(2))
-            .unwrap()
-            .as_str();
-        if !local_svg_reference(value) {
-            return Err(PrepareError::UnsafeSvg(
-                "external resource reference".into(),
-            ));
-        }
-    }
-    for captures in regex(
-        &CSS_URLS,
-        r#"(?is)url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)'\"]*))\s*\)"#,
-    )
-    .captures_iter(text)
-    {
-        let value = captures
-            .get(1)
-            .or_else(|| captures.get(2))
-            .or_else(|| captures.get(3))
-            .unwrap()
-            .as_str();
-        if !local_svg_reference(value) {
-            return Err(PrepareError::UnsafeSvg(
-                "external resource reference".into(),
-            ));
-        }
     }
     Ok(text)
 }
@@ -756,29 +1268,47 @@ fn prepare_svg(bytes: &[u8]) -> Result<Prepared, PrepareError> {
     })
 }
 
-fn decode_still(bytes: &[u8], format: image::ImageFormat) -> Result<image::DynamicImage, String> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-    reader.set_format(format);
+fn safe_image_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = None;
     limits.max_image_height = None;
     limits.max_alloc = Some(MAX_DECODED_PIXELS * 4);
-    reader.limits(limits);
+    limits
+}
+
+fn decode_still(bytes: &[u8], format: image::ImageFormat) -> Result<image::DynamicImage, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    reader.set_format(format);
+    reader.limits(safe_image_limits());
     reader.decode().map_err(|error| error.to_string())
 }
 
-/// Whether a GIF/WebP holds more than one frame. Decodes at most two frames.
+/// Whether a GIF/WebP holds more than one frame. Decodes at most two frames
+/// after enforcing safe memory allocation limits.
 fn is_animated(bytes: &[u8], sniffed: Sniffed) -> bool {
-    use image::AnimationDecoder;
+    use image::{AnimationDecoder, ImageDecoder};
     let cursor = std::io::Cursor::new(bytes);
+    let limits = safe_image_limits();
     let frames = match sniffed {
         Sniffed::Gif => match image::codecs::gif::GifDecoder::new(cursor) {
-            Ok(decoder) => decoder.into_frames().take(2).count(),
+            Ok(mut decoder) => {
+                let (w, h) = decoder.dimensions();
+                if u64::from(w) * u64::from(h) > MAX_DECODED_PIXELS
+                    || decoder.set_limits(limits).is_err()
+                {
+                    return false;
+                }
+                decoder.into_frames().take(2).count()
+            }
             Err(_) => return false,
         },
         Sniffed::Webp => match image::codecs::webp::WebPDecoder::new(cursor) {
-            Ok(decoder) => {
-                if !decoder.has_animation() {
+            Ok(mut decoder) => {
+                let (w, h) = decoder.dimensions();
+                if u64::from(w) * u64::from(h) > MAX_DECODED_PIXELS
+                    || decoder.set_limits(limits).is_err()
+                    || !decoder.has_animation()
+                {
                     return false;
                 }
                 decoder.into_frames().take(2).count()
@@ -825,23 +1355,31 @@ pub fn crop_embedded_image(
     let (_, bytes) = decode_data_uri(&uri)
         .ok_or_else(|| "the embedded image payload is not valid base64".to_string())?;
     let sniffed = sniff(&bytes).ok_or_else(|| "the embedded image is not decodable".to_string())?;
-    let format = match sniffed {
-        Sniffed::Png | Sniffed::Jpeg => sniffed.format().expect("still raster format"),
-        Sniffed::Webp if !is_animated(&bytes, sniffed) => {
-            sniffed.format().expect("still raster format")
-        }
-        Sniffed::Gif | Sniffed::Webp if is_animated(&bytes, sniffed) => {
-            return Err("animated images cannot be cropped without discarding their motion".into())
-        }
-        Sniffed::Svg => return Err("SVG images must be rendered before pixel cropping".into()),
-        _ => return Err("this embedded raster format is not supported for cropping".into()),
-    };
+    if matches!(sniffed, Sniffed::Svg) {
+        return Err("SVG images must be rendered before pixel cropping".into());
+    }
+    if !matches!(
+        sniffed,
+        Sniffed::Png | Sniffed::Jpeg | Sniffed::Gif | Sniffed::Webp
+    ) {
+        return Err("this embedded raster format is not supported for cropping".into());
+    }
     let (source_width, source_height) = dimensions(&bytes)
         .ok_or_else(|| "the embedded image dimensions are unreadable".to_string())?;
     let pixels = u64::from(source_width) * u64::from(source_height);
     if pixels > MAX_DECODED_PIXELS {
         return Err("the embedded image exceeds the safe decoded-pixel bound".into());
     }
+    let format = match sniffed {
+        Sniffed::Png | Sniffed::Jpeg => sniffed.format().expect("still raster format"),
+        Sniffed::Webp if !is_animated(&bytes, sniffed) => {
+            sniffed.format().expect("still raster format")
+        }
+        Sniffed::Gif | Sniffed::Webp if is_animated(&bytes, sniffed) => {
+            return Err("animated images cannot be cropped without discarding their motion".into());
+        }
+        _ => return Err("this embedded raster format is not supported for cropping".into()),
+    };
     let right = x
         .checked_add(width)
         .ok_or_else(|| "crop bounds overflow".to_string())?;
@@ -893,11 +1431,17 @@ pub fn prepare_within(bytes: &[u8], max_animation_bytes: usize) -> Result<Prepar
         None => return Err(PrepareError::Undecodable("unrecognized data".into())),
     };
     let format = sniffed.format().expect("every non-SVG sniff has a format");
+    let (width, height) = dimensions(bytes).ok_or_else(|| {
+        PrepareError::Undecodable(format!("unreadable {} header", sniffed.media_type()))
+    })?;
+    if u64::from(width) * u64::from(height) > MAX_DECODED_PIXELS {
+        return Err(PrepareError::Undecodable(format!(
+            "{} exceeds safe decoded-pixel limit ({width}x{height})",
+            sniffed.media_type()
+        )));
+    }
 
     if matches!(sniffed, Sniffed::Gif | Sniffed::Webp) && is_animated(bytes, sniffed) {
-        let (width, height) = dimensions(bytes).ok_or_else(|| {
-            PrepareError::Undecodable(format!("unreadable {} header", sniffed.media_type()))
-        })?;
         if bytes.len() <= max_animation_bytes {
             return Ok(Prepared {
                 bytes: bytes.to_vec(),
@@ -922,9 +1466,6 @@ pub fn prepare_within(bytes: &[u8], max_animation_bytes: usize) -> Result<Prepar
         });
     }
 
-    let (width, height) = dimensions(bytes).ok_or_else(|| {
-        PrepareError::Undecodable(format!("unreadable {} header", sniffed.media_type()))
-    })?;
     let embeddable = matches!(
         sniffed,
         Sniffed::Png | Sniffed::Jpeg | Sniffed::Gif | Sniffed::Webp
@@ -1480,5 +2021,46 @@ mod tests {
         let fragment = img_fragment(&prepared, "a \"quoted\" <alt> & more");
         assert!(fragment.starts_with("<img src=\"data:image/png;base64,"));
         assert!(fragment.contains("alt=\"a &quot;quoted&quot; &lt;alt&gt; &amp; more\""));
+    }
+
+    #[test]
+    fn ut_pap_187_svg_tokenizer_and_pixel_limits_block_bypasses() {
+        // CONFORMANCE: REQ-PAP-161 / UT-PAP-187
+        // COUNTEREXAMPLE: a namespaced script, non-xml processing instruction, SMIL animate element,
+        // XML-entity or CSS-escaped external URL, or oversized-dimension GIF header passes validation
+        // or enters animation decoding without pixel limits.
+        for payload in [
+            "<?xml-stylesheet type='text/xsl' href='https://evil.example/s.xsl'?><svg xmlns='http://www.w3.org/2000/svg'/>",
+            "<svg xmlns='http://www.w3.org/2000/svg' xmlns:s='http://www.w3.org/2000/svg'><s:script>alert(1)</s:script></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg'><animate attributeName='href' to='javascript:alert(1)'/></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg'><set attributeName='onbegin' to='alert(1)'/></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg'><path style='fill:&#117;rl(https://evil.example/a)'/></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg'><style>.a{fill:\\75\\72\\6c(https://evil.example/a)}</style></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg'><style>@\\69mport url(data:text/css,x)</style></svg>",
+        ] {
+            match prepare_for_embedding(payload.as_bytes()) {
+                Err(PrepareError::UnsafeSvg(_)) => {}
+                other => panic!(
+                    "SVG bypass payload must be rejected as UnsafeSvg: {payload} -> {other:?}"
+                ),
+            }
+        }
+
+        // Crafted GIF claiming 10000x10000 dimensions (100 MP > MAX_DECODED_PIXELS) with 2 frames.
+        let mut huge_gif = animated_gif(2);
+        let dim = 10000u16.to_le_bytes();
+        huge_gif[6] = dim[0];
+        huge_gif[7] = dim[1];
+        huge_gif[8] = dim[0];
+        huge_gif[9] = dim[1];
+        assert_eq!(dimensions(&huge_gif), Some((10000, 10000)));
+        assert!(
+            !is_animated(&huge_gif, Sniffed::Gif),
+            "animation probe must enforce MAX_DECODED_PIXELS limits before decoding oversized frames"
+        );
+        match prepare_within(&huge_gif, MAX_ANIMATION_BYTES) {
+            Err(PrepareError::Undecodable(_)) => {}
+            other => panic!("oversized-dimension GIF must fail before embedding: {other:?}"),
+        }
     }
 }

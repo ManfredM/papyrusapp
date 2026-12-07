@@ -364,6 +364,7 @@ async fn it_pap_377_large_csv_measurement() {
             plugins: &plugins,
             events: &events,
             read_tools: true,
+            privacy_shield_active: false,
             sources: Some((&store, document_id, &limits)),
             library: None,
             calls: 0,

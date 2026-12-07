@@ -5,9 +5,10 @@ use std::{
     ffi::{c_char, CStr, CString},
     io::{Seek, SeekFrom, Write},
     panic::{catch_unwind, AssertUnwindSafe},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -35,6 +36,102 @@ pub struct Mobile {
     shared_connection: Arc<Mutex<Option<iroh::endpoint::Connection>>>,
     watch_epoch: tokio::sync::watch::Sender<u64>,
     watch_state: tokio::sync::Mutex<Option<ActiveWatch>>,
+    /// Issue #2014: immutable canonical directory confining `read_document`.
+    cache_dir: OnceLock<PathBuf>,
+}
+
+#[cfg(unix)]
+const fn no_follow_flag() -> i32 {
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        )
+    ))]
+    {
+        1 << 15
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        ))
+    ))]
+    {
+        0x20000
+    }
+}
+
+fn pin_cache_dir(mobile: &Mobile, raw: *const c_char) -> bool {
+    if raw.is_null() {
+        return false;
+    }
+    let Ok(text) = (unsafe { CStr::from_ptr(raw) }).to_str() else {
+        return false;
+    };
+    if text.is_empty() || text.len() > 4096 || text.contains('\0') {
+        return false;
+    }
+    let Ok(canonical) = std::fs::canonicalize(text) else {
+        return false;
+    };
+    if !canonical.is_dir() {
+        return false;
+    }
+    mobile.cache_dir.set(canonical).is_ok()
+}
+
+fn resolve_cache_path(cache_dir: &Path, raw: &str) -> Result<PathBuf> {
+    if raw.is_empty()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.ends_with('/')
+        || raw.ends_with('\\')
+    {
+        return Err(Error("Invalid document cache file"));
+    }
+    let path = Path::new(raw);
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(Error("Invalid document cache file"));
+    }
+    if path.is_absolute() {
+        let Some(parent) = path.parent() else {
+            return Err(Error("Invalid document cache file"));
+        };
+        let Some(file_name) = path.file_name() else {
+            return Err(Error("Invalid document cache file"));
+        };
+        let canonical_parent =
+            std::fs::canonicalize(parent).map_err(|_| Error("Invalid document cache file"))?;
+        if canonical_parent != cache_dir {
+            return Err(Error("Invalid document cache file"));
+        }
+        return Ok(cache_dir.join(file_name));
+    }
+    let mut components = path.components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(name)), None) => Ok(cache_dir.join(name)),
+        _ => Err(Error("Invalid document cache file")),
+    }
 }
 
 struct FileSink(std::fs::File);
@@ -74,11 +171,16 @@ async fn read_document(
     if !matches!(read, Request::Read { .. }) {
         return Err(Error("Invalid document request"));
     }
-    let path = value
+    let cache_dir = mobile
+        .cache_dir
+        .get()
+        .ok_or(Error("Missing document cache directory"))?;
+    let raw_path = value
         .get("path")
         .and_then(|v| v.as_str())
-        .filter(|p| p.starts_with('/') && p.len() <= 4096)
+        .filter(|p| !p.is_empty() && p.len() <= 4096)
         .ok_or(Error("Missing document cache file"))?;
+    let target = resolve_cache_path(cache_dir, raw_path)?;
     let resume = match value.get("resume") {
         None | Some(serde_json::Value::Null) => None,
         Some(resume) => Some((
@@ -94,14 +196,28 @@ async fn read_document(
                 .to_string(),
         )),
     };
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
+    match std::fs::symlink_metadata(&target) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(Error("Invalid document cache file"));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(Error("Cannot store the document on this phone")),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(no_follow_flag());
+    }
+    let mut file = options
+        .open(&target)
         .map_err(|_| Error("Cannot store the document on this phone"))?;
     let store = |_| Error("Cannot store the document on this phone");
+    if !file.metadata().map_err(store)?.is_file() {
+        return Err(Error("Invalid document cache file"));
+    }
     if !mobile.streams.load(Ordering::SeqCst) {
         // An older desktop: one JSON response, written to the same file.
         file.set_len(0).map_err(store)?;
@@ -241,11 +357,48 @@ pub unsafe extern "C" fn papyrus_mobile_new(seed: *const c_char) -> *mut Mobile 
             shared_connection,
             watch_epoch,
             watch_state: tokio::sync::Mutex::new(None),
+            cache_dir: OnceLock::new(),
         })))
     }))
     .ok()
     .flatten()
     .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// `seed` and `cache_dir` must point to valid NUL-terminated UTF-8 strings for this call.
+#[no_mangle]
+pub unsafe extern "C" fn papyrus_mobile_new_with_cache(
+    seed: *const c_char,
+    cache_dir: *const c_char,
+) -> *mut Mobile {
+    let handle = unsafe { papyrus_mobile_new(seed) };
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+    if unsafe { papyrus_mobile_set_cache_dir(handle, cache_dir) } {
+        handle
+    } else {
+        unsafe { papyrus_mobile_free(handle) };
+        std::ptr::null_mut()
+    }
+}
+
+/// # Safety
+/// `handle` must be a live `Mobile` pointer returned by `papyrus_mobile_new`;
+/// `cache_dir` must point to a valid NUL-terminated UTF-8 path for this call.
+#[no_mangle]
+pub unsafe extern "C" fn papyrus_mobile_set_cache_dir(
+    handle: *mut Mobile,
+    cache_dir: *const c_char,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(mobile) = (unsafe { handle.as_ref() }) else {
+            return false;
+        };
+        pin_cache_dir(mobile, cache_dir)
+    }))
+    .unwrap_or(false)
 }
 
 /// # Safety
@@ -594,7 +747,6 @@ pub unsafe extern "C" fn papyrus_mobile_watch_next(
     text: *const c_char,
 ) -> *mut c_char {
     let operation = catch_unwind(AssertUnwindSafe(|| -> Result<serde_json::Value> {
-        use tokio::io::AsyncBufReadExt;
         let mobile = unsafe { handle.as_ref() }.ok_or(Error("Missing native client"))?;
         let raw = unsafe { input(text) }?;
         let req: SubscribeDocumentRequest =
@@ -654,11 +806,12 @@ pub unsafe extern "C" fn papyrus_mobile_watch_next(
                 });
             }
             let active = guard.as_mut().expect("active watch set");
-            let mut line = String::new();
             loop {
-                line.clear();
                 let read = tokio::select! {
-                    res = active.recv.read_line(&mut line) => res,
+                    res = Client::read_bounded_event_line(
+                        &mut active.recv,
+                        crate::transport::MAX_EVENT_LINE_BYTES,
+                    ) => res,
                     _ = epoch_rx.changed() => {
                         *guard = None;
                         return Ok(serde_json::json!({
@@ -670,11 +823,11 @@ pub unsafe extern "C" fn papyrus_mobile_watch_next(
                     }
                 };
                 match read {
-                    Ok(0) => {
+                    Ok(None) => {
                         *guard = None;
                         return Err(Error("Document watch stream ended"));
                     }
-                    Ok(_) => {
+                    Ok(Some(line)) => {
                         let trimmed = line.trim();
                         if trimmed.is_empty() {
                             continue;
@@ -687,9 +840,9 @@ pub unsafe extern "C" fn papyrus_mobile_watch_next(
                         return serde_json::to_value(frame)
                             .map_err(|_| Error("Cannot encode document watch frame"));
                     }
-                    Err(_) => {
+                    Err(err) => {
                         *guard = None;
-                        return Err(Error("Document watch stream ended"));
+                        return Err(err);
                     }
                 }
             }
@@ -920,8 +1073,13 @@ mod tests {
             ))
             .unwrap();
         let seed = "42".repeat(32);
-        let client =
-            OwnedClient(unsafe { papyrus_mobile_new(CString::new(seed).unwrap().as_ptr()) });
+        let client = OwnedClient(unsafe {
+            papyrus_mobile_new_with_cache(
+                CString::new(seed).unwrap().as_ptr(),
+                CString::new(dir.path().to_str().unwrap()).unwrap().as_ptr(),
+            )
+        });
+        assert!(!client.0.is_null());
         let code = runtime.block_on(server.pairing()).unwrap();
         let qr = serde_json::to_string(&code).unwrap();
         let paired = client
@@ -1296,5 +1454,208 @@ mod tests {
             drop(client);
             runtime.block_on(server.close());
         }
+    }
+
+    #[test]
+    fn ut_pap_1156_watch_next_rejects_oversized_event_line() {
+        // CONFORMANCE: REQ-PAP-449 / UT-PAP-1156
+        // COUNTEREXAMPLE: papyrus_mobile_watch_next accepts an unbounded >16 KiB NDJSON push event line.
+        struct BigEventLib;
+        #[async_trait::async_trait]
+        impl Library for BigEventLib {
+            async fn read(&self, request: Request) -> Result<Response> {
+                match request {
+                    Request::Identities {} => Ok(Response::Identities {
+                        identities: vec![],
+                        capabilities: vec![CAPABILITY_DOCUMENT_EVENTS.into()],
+                    }),
+                    _ => Ok(Response::Refused),
+                }
+            }
+            async fn subscribe_document(
+                &self,
+                request: SubscribeDocumentRequest,
+            ) -> Result<tokio::sync::mpsc::Receiver<DocumentEventFrame>> {
+                let (tx, rx) = tokio::sync::mpsc::channel(4);
+                let _ = tx
+                    .send(DocumentEventFrame {
+                        event: "document_changed".into(),
+                        identity: request.identity,
+                        source: request.source,
+                        document_id: request.document_id,
+                        sha256: Some("a".repeat(17 * 1024)),
+                        modified: None,
+                    })
+                    .await;
+                Ok(rx)
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let server = runtime
+            .block_on(Server::bind(dir.path(), Arc::new(BigEventLib), true))
+            .unwrap();
+        let client = OwnedClient(unsafe {
+            papyrus_mobile_new(CString::new("42".repeat(32)).unwrap().as_ptr())
+        });
+        let code = runtime.block_on(server.pairing()).unwrap();
+        client.command(
+            &serde_json::json!({
+                "action": "pair",
+                "qr": serde_json::to_string(&code).unwrap(),
+                "name": "Phone",
+            })
+            .to_string(),
+        );
+        client.command(&serde_json::json!({"action": "connect", "host": code.host}).to_string());
+        let cmd = CString::new(
+            serde_json::json!({
+                "identity": "id",
+                "source": "local",
+                "document_id": "doc",
+                "known_sha256": null,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let raw = unsafe { papyrus_mobile_watch_next(client.0, cmd.as_ptr()) };
+        let text = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
+        unsafe { papyrus_mobile_string_free(raw) };
+        let res: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            res["ok"], false,
+            "oversized >16 KiB watch frame must fail: {res}"
+        );
+        drop(client);
+        runtime.block_on(server.close());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ut_pap_1156_read_document_refuses_symlinks_without_truncating_target() {
+        // CONFORMANCE: REQ-PAP-279 / UT-PAP-1156
+        // COUNTEREXAMPLE: read_document follows a symlink or accepts a path when cache_dir is unpinned, truncating the target.
+        struct SimpleDocLib;
+        #[async_trait::async_trait]
+        impl Library for SimpleDocLib {
+            async fn read(&self, request: Request) -> Result<Response> {
+                match request {
+                    Request::Identities {} => Ok(Response::Identities {
+                        identities: vec![],
+                        capabilities: vec![],
+                    }),
+                    Request::Read { .. } => Ok(Response::Content {
+                        document: Document {
+                            identity: "owner".into(),
+                            source: Source::Local,
+                            document_id: "doc".into(),
+                            version: None,
+                            title: "Doc".into(),
+                            modified: "2026-12-05".into(),
+                            archived: false,
+                            immutable: false,
+                        },
+                        html: "<p>new</p>".into(),
+                    }),
+                    _ => Ok(Response::Refused),
+                }
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let outside = dir.path().join("outside-secret.txt");
+        std::fs::write(&outside, "sentinel").unwrap();
+        let symlink_path = cache.join("evil.html");
+        std::os::unix::fs::symlink(&outside, &symlink_path).unwrap();
+
+        let server = runtime
+            .block_on(Server::bind(
+                &dir.path().join("host"),
+                Arc::new(SimpleDocLib),
+                true,
+            ))
+            .unwrap();
+        let client = OwnedClient(unsafe {
+            papyrus_mobile_new(CString::new("42".repeat(32)).unwrap().as_ptr())
+        });
+        let code = runtime.block_on(server.pairing()).unwrap();
+        client.command(
+            &serde_json::json!({
+                "action": "pair",
+                "qr": serde_json::to_string(&code).unwrap(),
+                "name": "Phone",
+            })
+            .to_string(),
+        );
+        client.command(&serde_json::json!({"action": "connect", "host": code.host}).to_string());
+        let unpinned_res = client.command(
+            &serde_json::json!({
+                "action": "read_document",
+                "request": {"op": "read", "identity": "owner", "source": "local", "document_id": "doc", "version": null},
+                "path": symlink_path.to_str().unwrap(),
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            unpinned_res,
+            serde_json::json!({"ok": false, "error": "Missing document cache directory"})
+        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "sentinel");
+
+        // Pin cache_dir once; any attempt to re-pin is rejected.
+        assert!(unsafe {
+            papyrus_mobile_set_cache_dir(
+                client.0,
+                CString::new(cache.to_str().unwrap()).unwrap().as_ptr(),
+            )
+        });
+        assert!(!unsafe {
+            papyrus_mobile_set_cache_dir(
+                client.0,
+                CString::new(dir.path().to_str().unwrap()).unwrap().as_ptr(),
+            )
+        });
+
+        let read_at = |target: &str| {
+            client.command(
+                &serde_json::json!({
+                    "action": "read_document",
+                    "request": {"op": "read", "identity": "owner", "source": "local", "document_id": "doc", "version": null},
+                    "path": target,
+                })
+                .to_string(),
+            )
+        };
+        let parent_escape = cache.join("../outside-secret.txt");
+        for bad in [
+            symlink_path.to_str().unwrap(),
+            outside.to_str().unwrap(),
+            parent_escape.to_str().unwrap(),
+            cache.to_str().unwrap(),
+        ] {
+            let res = read_at(bad);
+            assert_eq!(res["ok"], false, "path {bad} must be rejected: {res}");
+            assert_eq!(
+                std::fs::read_to_string(&outside).unwrap(),
+                "sentinel",
+                "target file must never be truncated or modified for {bad}"
+            );
+        }
+
+        let valid_abs = cache.join("ok.html");
+        let ok_abs = read_at(valid_abs.to_str().unwrap());
+        assert_eq!(ok_abs["ok"], true, "{ok_abs}");
+        assert_eq!(std::fs::read_to_string(&valid_abs).unwrap(), "<p>new</p>");
+
+        let ok_rel = read_at("rel.html");
+        assert_eq!(ok_rel["ok"], true, "{ok_rel}");
+        assert_eq!(
+            std::fs::read_to_string(cache.join("rel.html")).unwrap(),
+            "<p>new</p>"
+        );
+        drop(client);
+        runtime.block_on(server.close());
     }
 }

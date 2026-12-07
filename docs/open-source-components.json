@@ -103,6 +103,50 @@
       ]
     },
     {
+      "id": "minicpm-v-4-7",
+      "name": "MiniCPM-V 4.7 35B-A3B",
+      "purpose": "A fast local AI model for writing and reading pictures on your Mac. Downloaded only when you choose it.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/openbmb/MiniCPM-V-4.7-35B-A3B-gguf",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "openbmb/MiniCPM-V-4.7-35B-A3B-gguf"
+      ]
+    },
+    {
+      "id": "qwen-4-35b",
+      "name": "Qwen 4 35B",
+      "purpose": "An AI model for writing on your Mac that can look at pictures and keep very long documents in view. Downloaded only when you choose it.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "ggml-org/Qwen4-35B-A3B-GGUF"
+      ]
+    },
+    {
+      "id": "qwen-4-35b-uncensored",
+      "name": "Qwen 4 35B Uncensored",
+      "purpose": "An uncensored local AI model for writing on your Mac that can look at pictures and keep very long documents in view. Downloaded only when you choose it.",
+      "license": "Apache-2.0",
+      "url": "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "textFile": "LICENSES/Apache-2.0.txt",
+      "sources": [
+        "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"
+      ]
+    },
+    {
+      "id": "medgemma-2-26b-a4b",
+      "name": "MedGemma 2 26B A4B",
+      "purpose": "A medical and health AI model for writing on your Mac. Downloaded only when you choose it. Not for clinical diagnosis or treatment.",
+      "license": "HAI-DEF Terms of Use",
+      "url": "https://developers.google.com/health-ai-developer-foundations/medgemma",
+      "textFile": "LICENSES/HAI-DEF-Terms-of-Use.txt",
+      "sources": [
+        "ggml-org/medgemma-2-26B-A4B-it-GGUF"
+      ]
+    },
+    {
       "id": "voxtral",
       "name": "Voxtral Mini",
       "purpose": "Turns your speech into text when you dictate or listen. Downloaded when you first use it.",

@@ -851,6 +851,24 @@ mod always_on_update_tests {
         assert_eq!(record["reason"], "second launch");
     }
 
+    // CONFORMANCE: REQ-PAP-004 / UT-PAP-048
+    // COUNTEREXAMPLE: packaged app launch writes the live bearer token to
+    // stdout/Papyrus.log, or omits the launch URL on direct CLI runs.
+    #[test]
+    fn ut_pap_048_startup_log_line_redacts_token_for_app_launch() {
+        let token = "ab".repeat(32);
+        let app_line = startup_log_line(7407, &token, true);
+        assert_eq!(app_line, "Papyrus running: http://127.0.0.1:7407/");
+        assert!(!app_line.contains("#token="));
+        assert!(!app_line.contains(&token));
+
+        let cli_line = startup_log_line(7407, &token, false);
+        assert_eq!(
+            cli_line,
+            format!("Papyrus running: http://127.0.0.1:7407/#token={token}")
+        );
+    }
+
     /// UT-PAP-131: the graceful-shutdown transport drain is a no-op without a
     /// bound transport and completes well within its bounded window with one —
     /// exercised through the supervised registry drain that `shutdown_signal`
@@ -2764,8 +2782,9 @@ mod tutorial_tests {
         // provider guide beside the one this library already holds.
         let windows = cfg!(target_os = "windows");
         let set = crate::app::tutorials::platform_tutorials(windows);
-        let total = 3 + usize::from(windows) + set.len() + 10;
-        // Issue #1614: the ten white papers arrive beside the tutorials.
+        let total =
+            3 + usize::from(windows) + set.len() + crate::app::white_papers::WHITE_PAPERS.len();
+        // Issue #1614 / #2092: all bundled white papers arrive beside the tutorials.
         assert_eq!(library.store.list().unwrap().len(), total);
         for (id, bytes) in &before {
             assert_eq!(&package_bytes(&library, id), bytes, "{id} changed");
@@ -3184,7 +3203,7 @@ mod white_paper_tests {
         assert_eq!(earlier.len(), 32);
 
         seed(&library, &WHITE_PAPERS);
-        assert_eq!(library.store.list().unwrap().len(), 42);
+        assert_eq!(library.store.list().unwrap().len(), 43);
         let folder = library
             .folders
             .child_named(None, WHITE_PAPERS_FOLDER)
@@ -3199,7 +3218,7 @@ mod white_paper_tests {
             .children(Some(&folder.id))
             .unwrap()
             .is_empty());
-        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 10);
+        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 11);
         // (3) Every guide and tutorial keeps its id, body and folder.
         for entry in &earlier {
             assert!(snapshot(&library).contains(entry), "{} changed", entry.0);
@@ -3365,7 +3384,7 @@ mod white_paper_tests {
         }
         let tutorials_before = snapshot(&other);
         seed(&other, &WHITE_PAPERS);
-        assert_eq!(other.store.list().unwrap().len(), 40);
+        assert_eq!(other.store.list().unwrap().len(), 41);
         for entry in &tutorials_before {
             assert!(snapshot(&other).contains(entry));
         }
@@ -3378,7 +3397,7 @@ mod white_paper_tests {
             &TUTORIALS,
         )
         .unwrap();
-        assert_eq!(other.store.list().unwrap().len(), 40);
+        assert_eq!(other.store.list().unwrap().len(), 41);
         for paper in WHITE_PAPERS.iter() {
             let id = seeded_id(&other, paper);
             assert!(!other
@@ -3407,6 +3426,10 @@ mod white_paper_tests {
             ),
             ("security", "Security architecture and threat model"),
             ("ai-you-control", "AI you control"),
+            (
+                "model-comparison",
+                "Choosing a model: local and cloud comparison",
+            ),
             ("peer-to-peer", "Peer-to-peer sharing without a cloud"),
             ("vault", "The Papyrus Vault"),
             ("design-systems", "Design systems for documents"),
@@ -3509,7 +3532,7 @@ mod white_paper_tests {
         start();
         // REQ-PAP-435 (issue #1703): on Windows the Windows provider guide
         // and the three Windows editions join the Mac set this library holds.
-        let total = 43 + if cfg!(target_os = "windows") { 4 } else { 0 };
+        let total = 44 + if cfg!(target_os = "windows") { 4 } else { 0 };
         // (1)
         assert_eq!(library.store.list().unwrap().len(), total);
         let after = snapshot(&library);
@@ -3527,7 +3550,7 @@ mod white_paper_tests {
             .child_named(None, WHITE_PAPERS_FOLDER)
             .unwrap()
             .unwrap();
-        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 10);
+        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 11);
         // (2)
         for paper in WHITE_PAPERS.iter() {
             let document = library.store.read(&seeded_id(&library, paper)).unwrap();
@@ -3542,7 +3565,7 @@ mod white_paper_tests {
         // (4)
         delete(&library, &seeded_id(&library, &WHITE_PAPERS[3]));
         start();
-        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 9);
+        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 10);
         assert_eq!(library.store.list().unwrap().len(), total - 1);
     }
 }

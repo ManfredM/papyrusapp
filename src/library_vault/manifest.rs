@@ -28,11 +28,29 @@ pub struct FileEntry {
 pub struct Manifest {
     pub format: String,
     pub generation_id: String,
+    #[serde(default)]
+    pub generation_seq: u64,
     pub created_ms: u64,
     pub app_version: String,
     pub identities: usize,
     pub documents: usize,
     pub files: Vec<FileEntry>,
+}
+
+/// Reject snapshot manifests whose monotonic `generation_seq` or `created_ms` falls
+/// below this computer's local high-water floor for that Vault (REQ-PAP-372, REQ-PAP-374).
+pub fn verify_generation_monotonic(
+    manifest: &Manifest,
+    min_seq: u64,
+    min_created_ms: u64,
+) -> Result<(), String> {
+    if min_seq > 0 && manifest.generation_seq < min_seq {
+        return Err(UNREADABLE.into());
+    }
+    if min_created_ms > 0 && manifest.created_ms < min_created_ms {
+        return Err(UNREADABLE.into());
+    }
+    Ok(())
 }
 
 impl Manifest {
@@ -179,6 +197,7 @@ mod tests {
         Manifest {
             format: FORMAT.into(),
             generation_id: "gen-sentinel-0001".into(),
+            generation_seq: 1,
             created_ms: 1_762_430_400_123,
             app_version: "9.8.7-sentinel".into(),
             identities: 3,
@@ -214,6 +233,7 @@ mod tests {
         let opened = open(&vault, "account-a", "gen-sentinel-0001", &sealed).unwrap();
         assert_eq!(opened.format, FORMAT);
         assert_eq!(opened.generation_id, "gen-sentinel-0001");
+        assert_eq!(opened.generation_seq, 1);
         assert_eq!(opened.created_ms, 1_762_430_400_123);
         assert_eq!(opened.app_version, "9.8.7-sentinel");
         assert_eq!(opened.identities, 3);

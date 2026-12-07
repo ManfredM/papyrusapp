@@ -225,11 +225,15 @@ impl Backup<'_> {
         if settled != walked {
             return Ok(Outcome::Unsettled);
         }
+        let prev_floor = state::load(self.support).generation_floor(self.account_id);
         let (identities, documents) = crate::protected_library::count_library(self.root);
+        let generation_seq = prev_floor.seq.saturating_add(1);
+        let created_ms = now_ms().max(prev_floor.created_ms);
         let manifest = Manifest {
             format: manifest::FORMAT.into(),
             generation_id: random_generation_id().map_err(failed)?,
-            created_ms: now_ms(),
+            generation_seq,
+            created_ms,
             app_version: self.app_version.into(),
             identities,
             documents,
@@ -303,6 +307,8 @@ impl Backup<'_> {
         Ok(Outcome::Committed {
             backup: LastBackup {
                 generation_id: manifest.generation_id.clone(),
+                generation_seq: manifest.generation_seq,
+                created_ms: manifest.created_ms,
                 finished_ms: now_ms(),
                 files: manifest.files.len(),
                 bytes: manifest.bytes(),

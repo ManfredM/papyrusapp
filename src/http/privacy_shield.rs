@@ -120,6 +120,7 @@ async fn put_document_shield(
     available(&state)?;
     let ctx = state.identity_runtime();
     store::set_document_choice(&ctx.profile_dir, &id, choice).map_err(ApiError::BadRequest)?;
+    ctx.library_preparation.on_privacy_shield_changed(&id);
     get_document_shield(DocumentState(state), Path(id)).await
 }
 

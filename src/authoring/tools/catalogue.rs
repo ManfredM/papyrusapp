@@ -664,7 +664,7 @@ pub fn inspection_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "inspect_viewport".into(),
-            description: "Measure how the currently visible part of the document actually rendered: the position and size of each visible block, whether anything is clipped or overlapping, and resolved text size, weight and colour. Use this to check how an edit came out — it reports real measured layout, not the HTML you wrote. It cannot judge how something looks aesthetically.".into(),
+            description: "Measure how the currently visible part of the document actually rendered: the position and size of each visible block, whether anything is clipped or overlapping, resolved text size, weight and colour, and any captured JavaScript runtime errors, unhandled promise rejections, or console warnings/errors (`script_diagnostics`). Use this to check how an edit came out — it reports real measured layout and live script diagnostics, not the HTML you wrote. It cannot judge how something looks aesthetically.".into(),
             parameters: json!({ "type": "object", "properties": {} }),
         },
     ]

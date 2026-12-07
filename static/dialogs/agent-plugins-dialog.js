@@ -61,6 +61,18 @@
         action("test", copy.testConnection || "Test connection", "secondary", Boolean(server.testDisabled || missingRequired || credentialEditing), { serverId: server.id || server.name || "" }),
         !missingRequired ? action("toggle-server-enabled", server.enabled ? (copy.stopServer || "Stop server") : (copy.startServer || "Start server"), server.enabled ? "secondary" : "primary", credentialEditing, { serverId: server.id || server.name || "", enabled: server.enabled ? "false" : "true" }) : null,
       ].filter(Boolean);
+      const shieldExclusionToggle = ui.Signal.switchControl({
+        document: ui.document,
+        label: server.excludeFromPrivacyShield
+          ? (copy.privacyShieldExcluded || "Excluded")
+          : (copy.privacyShieldProtected || "Protected"),
+        checked: Boolean(server.excludeFromPrivacyShield),
+        disabled: credentialEditing,
+        attributes: {
+          "data-dialog-action": "toggle-server-shield-exclusion",
+          "data-server-id": server.id || server.name || "",
+        },
+      });
       return [
         compactFacts(server.facts || []),
         credentials.length ? ui.recordSection(copy.secureValues || "Secure values", credentials.map((credential) => credentialRecord(credential, true)), null, { appearance: "flush", count: credentials.length }) : null,
@@ -68,6 +80,12 @@
           server.feedback ? ui.Signal.snackbar({ document: ui.document, text: server.feedback.message, kind: server.feedback.kind }) : null,
           ui.Signal.actionGroup({ document: ui.document, actions: connectionActions }),
         ].filter(Boolean) }]),
+        embedded([{
+          id: "privacy-shield-exclusion",
+          title: copy.privacyShieldExclude || "Exclude from Privacy Shield",
+          detail: copy.privacyShieldExcludeDetail || "Allow real personal details to be sent to this server when Privacy Shield is on. Use only for trusted systems such as an EHR. Results are still checked before they reach the cloud model.",
+          control: shieldExclusionToggle,
+        }]),
         ui.recordSection(copy.discoveredTools || "Discovered tools", (server.tools || []).map((item) => record(item)), toolsEmpty, { appearance: "flush", count: (server.tools || []).length }),
       ].filter(Boolean);
     };

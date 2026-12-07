@@ -3,6 +3,7 @@
 
 pub mod blob_store;
 pub mod capabilities;
+pub mod drops;
 pub mod search;
 pub mod stores;
 pub mod sync;
@@ -332,6 +333,32 @@ mod tests {
             assert!(!is_vault_syncable(".local-model-selection.json"));
             assert!(!is_vault_syncable("identities/profiles/alice/sources.json"));
             let _ = BlobError::NotFound;
+
+            // 6. render_standalone escapes meta.design attribute breakout characters (issue #2023).
+            // CONFORMANCE: REQ-PAP-442 / UT-PAP-1140
+            // COUNTEREXAMPLE: render_standalone writes raw `meta.design` quotes or `<script>` out of `<style data-papyrus-design="...">`.
+            let rendered_breakout = crate::stores::documents::render_standalone(
+                &BlobDocumentMeta {
+                    id: "doc-escape".into(),
+                    node: "web".into(),
+                    title: "Escape Test".into(),
+                    design: r#"plain"><script>alert(1)</script><style x=""#.into(),
+                    created: "2026-12-05T10:00:00Z".into(),
+                    modified: "2026-12-05T10:00:00Z".into(),
+                    archived: false,
+                    immutable: false,
+                    extra: BTreeMap::new(),
+                },
+                "<p>Body</p>",
+                "",
+            );
+            assert!(
+                !rendered_breakout.contains(r#""><script>"#),
+                "meta.design must never break out of data-papyrus-design attribute"
+            );
+            assert!(rendered_breakout.contains(
+                r#"data-papyrus-design="plain&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;style x=&quot;""#
+            ));
         });
     }
 }

@@ -137,6 +137,48 @@ llm:
         max_stale_reads: 6
         max_no_progress_writes: 3
         max_request_chars: 100000
+    - label: Qwen 4 35B
+      blurb: Local model that can look at pictures and keep very long documents in view. Quality qualification is pending.
+      provider: mistralrs
+      model: ggml-org/Qwen4-35B-A3B-GGUF
+      revision: d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e
+      quantization: none
+      device: auto
+      # `max_tokens` is used only by `--native-engine mistralrs`. Ordinary
+      # writing starts from this GGUF's trained window and may shrink it
+      # when memory is short; replies are not capped at this field.
+      max_tokens: 4096
+      web_search: false
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 3
+        max_stale_reads: 6
+        max_no_progress_writes: 3
+        max_request_chars: 100000
+    - label: Qwen 4 35B Uncensored
+      blurb: Uncensored local model that can look at pictures and keep very long documents in view. Quality qualification is pending.
+      provider: mistralrs
+      model: AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
+      revision: cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681
+      quantization: none
+      device: auto
+      # `max_tokens` is used only by `--native-engine mistralrs`. Ordinary
+      # writing starts from this GGUF's trained window and may shrink it
+      # when memory is short; replies are not capped at this field.
+      max_tokens: 4096
+      web_search: false
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 3
+        max_stale_reads: 6
+        max_no_progress_writes: 3
+        max_request_chars: 100000
     - label: Qwen 3.8 27B
       blurb: Local model that can look at pictures.
       provider: mistralrs
@@ -182,6 +224,48 @@ llm:
         max_no_progress_writes: 3
         # Stays below the 524288-token floor (about four characters a token).
         max_request_chars: 1500000
+    - label: MiniCPM-V 4.7 35B-A3B
+      blurb: Fast local model that can look at pictures.
+      provider: mistralrs
+      model: openbmb/MiniCPM-V-4.7-35B-A3B-gguf
+      revision: adc779c0f3c4936016d7124395ccf260ec696567
+      quantization: none
+      device: auto
+      # `max_tokens` is used only by `--native-engine mistralrs`. Ordinary
+      # writing starts from this GGUF's trained window and may shrink it
+      # when memory is short; replies are not capped at this field.
+      max_tokens: 4096
+      web_search: false
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 3
+        max_stale_reads: 6
+        max_no_progress_writes: 3
+        max_request_chars: 100000
+    - label: MedGemma 2 26B A4B
+      blurb: Local medical and health model that can look at pictures. Not for clinical diagnosis or treatment.
+      provider: mistralrs
+      model: ggml-org/medgemma-2-26B-A4B-it-GGUF
+      revision: 45b0d6b03715c0b5616e54c66ea91f3aa46830ee
+      quantization: none
+      device: auto
+      # `max_tokens` is used only by `--native-engine mistralrs`. Ordinary
+      # writing starts from this GGUF's trained window (262144) and may shrink
+      # it when memory is short; replies are not capped at this field.
+      max_tokens: 4096
+      web_search: false
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 60
+        max_identical_calls: 3
+        max_stale_reads: 6
+        max_no_progress_writes: 3
+        max_request_chars: 100000
     - label: OpenAI
       blurb: Automatically selects the latest eligible OpenAI model for the task.
       provider: openai
@@ -450,6 +534,14 @@ llm:
       model: ggml-org/Qwen3.8-27B-GGUF
     - provider: mistralrs
       model: ggml-org/Inkling-2-Mini-GGUF
+    - provider: mistralrs
+      model: openbmb/MiniCPM-V-4.7-35B-A3B-gguf
+    - provider: mistralrs
+      model: ggml-org/Qwen4-35B-A3B-GGUF
+    - provider: mistralrs
+      model: AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
+    - provider: mistralrs
+      model: ggml-org/medgemma-2-26B-A4B-it-GGUF
     - provider: openai
       discovery: automatic
     - provider: anthropic

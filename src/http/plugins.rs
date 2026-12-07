@@ -26,6 +26,12 @@ struct EnabledRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct ShieldExclusionRequest {
+    revision: u64,
+    excluded: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct CredentialRequest {
     value: String,
 }
@@ -224,6 +230,25 @@ async fn set_server_enabled(
     .into_response())
 }
 
+async fn set_server_shield_exclusion(
+    State(state): State<AppState>,
+    Path((installation_id, server_id)): Path<(String, String)>,
+    Json(request): Json<ShieldExclusionRequest>,
+) -> Result<Response, ApiError> {
+    Ok(Json(
+        state
+            .plugins
+            .set_server_shield_exclusion(
+                &installation_id,
+                &server_id,
+                request.revision,
+                request.excluded,
+            )
+            .await?,
+    )
+    .into_response())
+}
+
 async fn probe_server(
     State(state): State<AppState>,
     Path((installation_id, server_id)): Path<(String, String)>,
@@ -314,6 +339,10 @@ pub(crate) fn authenticated_router() -> Router<AppState> {
         .route(
             "/plugins/{installation_id}/servers/{server_id}/enabled",
             put(set_server_enabled),
+        )
+        .route(
+            "/plugins/{installation_id}/servers/{server_id}/privacy-shield-exclusion",
+            put(set_server_shield_exclusion),
         )
         .route(
             "/plugins/{installation_id}/servers/{server_id}/probe",

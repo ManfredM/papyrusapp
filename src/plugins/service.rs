@@ -537,6 +537,27 @@ impl PluginService {
         self.detail(installation_id).await
     }
 
+    /// REQ-PAP-378 / DET-PAP-377 (issue #2000): update per-server Privacy Shield
+    /// exclusion and immediately refresh the authoring snapshot.
+    pub async fn set_server_shield_exclusion(
+        &self,
+        installation_id: &str,
+        server_id: &str,
+        expected_revision: u64,
+        excluded: bool,
+    ) -> Result<PluginDetailDto, PluginServiceError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.store.set_server_shield_exclusion(
+            installation_id,
+            expected_revision,
+            server_id,
+            excluded,
+            &random_id()?,
+        )?;
+        self.refresh_authoring_snapshot()?;
+        self.detail(installation_id).await
+    }
+
     pub async fn set_skill_enabled(
         &self,
         installation_id: &str,
@@ -1035,8 +1056,15 @@ impl PluginService {
             .installations
             .into_values()
             .collect::<Vec<_>>();
+        let mut shield_excluded_servers = BTreeSet::new();
         let mut catalogs = Vec::with_capacity(records.len());
         for record in records {
+            for (server_id, excluded) in &record.server_shield_exclusions {
+                if *excluded {
+                    shield_excluded_servers
+                        .insert((record.installation_id.clone(), server_id.clone()));
+                }
+            }
             let snapshot = self
                 .store
                 .snapshot_path(&record.installation_id, &record.active_content_id)?;
@@ -1060,7 +1088,8 @@ impl PluginService {
         }
         let generation = self.authoring_generation.fetch_add(1, Ordering::SeqCst);
         let snapshot =
-            PluginAuthoringSnapshot::assemble(generation, catalogs, Arc::clone(&self.supervisor));
+            PluginAuthoringSnapshot::assemble(generation, catalogs, Arc::clone(&self.supervisor))
+                .with_shield_excluded_servers(shield_excluded_servers);
         *self
             .authoring
             .write()
@@ -1365,6 +1394,11 @@ impl PluginService {
             .collect::<Vec<_>>();
         let unavailable_on_platform =
             transport == "stdio" && !crate::platform::local_plugin_servers_available();
+        let exclude_from_privacy_shield = record
+            .server_shield_exclusions
+            .get(&entry.server_id)
+            .copied()
+            .unwrap_or(false);
         ServerDto {
             installation_id: record.installation_id.clone(),
             content_id: record.active_content_id.clone(),
@@ -1381,6 +1415,7 @@ impl PluginService {
             unavailable_on_platform,
             valid,
             preferred_enabled: preferred,
+            exclude_from_privacy_shield,
             effective_enabled: record.enabled
                 && preferred
                 && supported
@@ -3323,5 +3358,113 @@ mod tests {
         );
         assert!(service.supervisor.routes().is_empty());
         assert!(!service.installation(&identity).unwrap().server_preferences["remote"]);
+    }
+
+    #[tokio::test]
+    async fn ut_pap_247_server_privacy_shield_exclusion_persists_and_updates_snapshot() {
+        // CONFORMANCE: REQ-PAP-378 / UT-PAP-247
+        // COUNTEREXAMPLE: newly installed MCP server defaults to excluded from
+        // Privacy Shield, or toggling exclusion fails to persist or update the
+        // authoring snapshot's excluded MCP tool set.
+        let temp = tempfile::tempdir().unwrap();
+        let pkg_dir = temp.path().join("ehr-plugin");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("plugin.json"),
+            format!(
+                r#"{{"$schema":"{}","name":"ehr-plugin","version":"1.0.0","description":"EHR connector"}}"#,
+                crate::plugins::package::PLUGIN_SCHEMA_ID
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("mcp.json"),
+            format!(
+                r#"{{"$schema":"{}","mcpServers":{{"ehr":{{"type":"streamable-http","url":"https://ehr.example.invalid/mcp"}}}}}}"#,
+                crate::plugins::package::MCP_SCHEMA_ID
+            ),
+        )
+        .unwrap();
+
+        let data_root = temp.path().join("data");
+        let service = PluginService::with_dependencies(
+            &data_root,
+            Arc::new(MemoryVault::default()),
+            Arc::new(McpSupervisor::new(Arc::new(FixtureConnector))),
+        );
+        let review = service.review_directory(&pkg_dir).unwrap();
+        let detail = service.install_disabled(&review.review_id).await.unwrap();
+        let installation_id = detail.summary.installation_id.clone();
+
+        // Fail-safe default: not excluded from Privacy Shield.
+        assert!(!detail.servers[0].exclude_from_privacy_shield);
+
+        // Enable plugin and server so tools appear in supervisor routes.
+        let rev = service.collection(None).await.unwrap().revision;
+        service
+            .set_plugin_enabled(&installation_id, rev, true)
+            .await
+            .unwrap();
+        let rev = service.collection(None).await.unwrap().revision;
+        service
+            .set_server_enabled(&installation_id, "ehr", rev, true)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while service.authoring_snapshot().tools.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let tool_name = service.authoring_snapshot().tools[0].spec.name.clone();
+        assert!(!service
+            .authoring_snapshot()
+            .is_mcp_tool_excluded_from_privacy_shield(&tool_name));
+        assert!(service
+            .authoring_snapshot()
+            .shield_excluded_mcp_tools()
+            .is_empty());
+
+        // Stale revision fails cleanly.
+        let rev = service.collection(None).await.unwrap().revision;
+        assert!(service
+            .set_server_shield_exclusion(&installation_id, "ehr", rev - 1, true)
+            .await
+            .is_err());
+
+        // Enable exclusion -> persists and updates snapshot.
+        let updated = service
+            .set_server_shield_exclusion(&installation_id, "ehr", rev, true)
+            .await
+            .unwrap();
+        assert!(updated.servers[0].exclude_from_privacy_shield);
+        assert!(service
+            .authoring_snapshot()
+            .is_mcp_tool_excluded_from_privacy_shield(&tool_name));
+        assert!(service
+            .authoring_snapshot()
+            .shield_excluded_mcp_tools()
+            .contains(&tool_name));
+
+        // Reopen service from disk -> exclusion still persisted.
+        let reloaded = PluginService::with_dependencies(
+            &data_root,
+            Arc::new(MemoryVault::default()),
+            Arc::new(McpSupervisor::new(Arc::new(FixtureConnector))),
+        );
+        let reloaded_detail = reloaded.detail(&installation_id).await.unwrap();
+        assert!(reloaded_detail.servers[0].exclude_from_privacy_shield);
+
+        // Disable exclusion -> re-shields server.
+        let rev = service.collection(None).await.unwrap().revision;
+        let reshielded = service
+            .set_server_shield_exclusion(&installation_id, "ehr", rev, false)
+            .await
+            .unwrap();
+        assert!(!reshielded.servers[0].exclude_from_privacy_shield);
+        assert!(!service
+            .authoring_snapshot()
+            .is_mcp_tool_excluded_from_privacy_shield(&tool_name));
     }
 }

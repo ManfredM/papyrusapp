@@ -11,6 +11,9 @@ use papyrus_core::blob_store::{
     HostBlobRequest, HostBlobResponse, HostBlobStore, HostBlobTransport,
 };
 use papyrus_core::capabilities::{CapabilityManifest, PlatformKind};
+use papyrus_core::drops::{
+    validate_return_payload, DropEditMode, DropOpenPolicy, DropReturnPayload,
+};
 use papyrus_core::search::LexicalIndex;
 use papyrus_core::stores::{
     BlobDocumentMeta, BlobDocumentStore, BlobFolderStore, BlobProfileStore, BlobShieldChoicesStore,
@@ -64,14 +67,40 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 /// `ptr` and `len` must match a prior `alloc(len)` or length-prefixed return block.
 #[no_mangle]
 pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
     drop(Vec::from_raw_parts(ptr, 0, len));
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn decode_host_output_len(len_bytes: [u8; 4]) -> Result<usize, BlobError> {
+    let len = u32::from_le_bytes(len_bytes) as usize;
+    let total = len
+        .checked_add(4)
+        .ok_or_else(|| BlobError::Io("host output length overflow".into()))?;
+    if len > isize::MAX as usize || total > isize::MAX as usize || total > i32::MAX as usize {
+        return Err(BlobError::Io(
+            "host output exceeds addressable slice limit".into(),
+        ));
+    }
+    Ok(len)
 }
 
 #[cfg(target_arch = "wasm32")]
 fn into_boxed_output(bytes: &[u8]) -> *mut u8 {
-    let mut out = Vec::with_capacity(4 + bytes.len());
-    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(bytes);
+    let fallback: &[u8] = br#"{"status":500,"headers":{},"body":{"error":"response_too_large"}}"#;
+    let slice = match (u32::try_from(bytes.len()), bytes.len().checked_add(4)) {
+        (Ok(_), Some(total))
+            if bytes.len() <= isize::MAX as usize && total <= isize::MAX as usize =>
+        {
+            bytes
+        }
+        _ => fallback,
+    };
+    let mut out = Vec::with_capacity(4 + slice.len());
+    out.extend_from_slice(&(slice.len() as u32).to_le_bytes());
+    out.extend_from_slice(slice);
     let mut boxed = out.into_boxed_slice();
     let ptr = boxed.as_mut_ptr();
     std::mem::forget(boxed);
@@ -79,12 +108,22 @@ fn into_boxed_output(bytes: &[u8]) -> *mut u8 {
 }
 
 #[cfg(target_arch = "wasm32")]
-unsafe fn take_host_output(ptr: *mut u8) -> Vec<u8> {
-    let len_bytes = std::slice::from_raw_parts(ptr, 4);
-    let len = u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
-    let payload = std::slice::from_raw_parts(ptr.add(4), len).to_vec();
-    dealloc(ptr, 4 + len);
-    payload
+unsafe fn take_host_output(ptr: *mut u8) -> Result<Vec<u8>, BlobError> {
+    if ptr.is_null() {
+        return Err(BlobError::Io("host blob rpc returned null".into()));
+    }
+    let len_bytes: [u8; 4] = std::slice::from_raw_parts(ptr, 4)
+        .try_into()
+        .map_err(|_| BlobError::Io("invalid host output header".into()))?;
+    let len = decode_host_output_len(len_bytes)?;
+    let total = 4 + len;
+    let payload = if len == 0 {
+        Vec::new()
+    } else {
+        std::slice::from_raw_parts(ptr.add(4), len).to_vec()
+    };
+    dealloc(ptr, total);
+    Ok(payload)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -95,7 +134,7 @@ struct WasmOpfsTransport;
 impl HostBlobTransport for WasmOpfsTransport {
     async fn call(&self, request: HostBlobRequest) -> Result<HostBlobResponse, BlobError> {
         let req_bytes = serde_json::to_vec(&request).map_err(|e| BlobError::Io(e.to_string()))?;
-        let raw = unsafe { take_host_output(host_blob_rpc(req_bytes.as_ptr(), req_bytes.len())) };
+        let raw = unsafe { take_host_output(host_blob_rpc(req_bytes.as_ptr(), req_bytes.len())) }?;
         serde_json::from_slice::<HostBlobResponse>(&raw).map_err(|e| BlobError::Io(e.to_string()))
     }
 }
@@ -107,7 +146,16 @@ impl HostBlobTransport for WasmOpfsTransport {
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
 pub unsafe extern "C" fn handle_http(ptr: *const u8, len: usize) -> *mut u8 {
-    let input = std::slice::from_raw_parts(ptr, len);
+    if len > isize::MAX as usize || (ptr.is_null() && len > 0) {
+        return into_boxed_output(
+            br#"{"status":400,"headers":{},"body":{"error":"invalid_request_buffer"}}"#,
+        );
+    }
+    let input = if len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    };
     let store: Arc<dyn BlobStore> = Arc::new(HostBlobStore::new(WasmOpfsTransport));
     let response = match serde_json::from_slice::<HttpRequest>(input) {
         Ok(req) => futures::executor::block_on(dispatch_http(store, req)),
@@ -228,16 +276,23 @@ fn map_store_error(err: CoreStoreError) -> HttpResponse {
     }
 }
 
-fn mint_id(prefix: &str) -> String {
+fn mint_id_with<E>(
+    prefix: &str,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+) -> Result<String, E> {
     let mut buf = [0u8; 8];
-    let _ = getrandom::fill(&mut buf);
+    fill(&mut buf)?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(16);
     for b in buf {
         hex.push(HEX[(b >> 4) as usize] as char);
         hex.push(HEX[(b & 0x0f) as usize] as char);
     }
-    format!("{prefix}-{hex}")
+    Ok(format!("{prefix}-{hex}"))
+}
+
+fn mint_id(prefix: &str) -> Result<String, getrandom::Error> {
+    mint_id_with(prefix, |buf| getrandom::fill(buf))
 }
 
 fn query_param(query: &str, name: &str) -> Option<String> {
@@ -272,8 +327,15 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn hosted_provider(provider: &str) -> bool {
-    !matches!(provider, "" | "local" | "llama" | "llamacpp" | "mistralrs")
+fn is_local_only_provider(provider: &str) -> bool {
+    matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "local" | "llama" | "llamacpp" | "mistralrs"
+    )
+}
+
+fn hosted_provider(_provider: &str) -> bool {
+    true
 }
 
 pub async fn dispatch_http(store: Arc<dyn BlobStore>, req: HttpRequest) -> HttpResponse {
@@ -342,12 +404,23 @@ pub async fn dispatch_http(store: Arc<dyn BlobStore>, req: HttpRequest) -> HttpR
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let id = req
+            let id = match req
                 .body
                 .get("id")
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
-                .unwrap_or_else(|| mint_id("web"));
+            {
+                Some(id) => id,
+                None => match mint_id("web") {
+                    Ok(id) => id,
+                    Err(_) => {
+                        return HttpResponse::json(
+                            500,
+                            serde_json::json!({ "error": "rng_failed" }),
+                        );
+                    }
+                },
+            };
             let now = req
                 .body
                 .get("timestamp")
@@ -531,6 +604,16 @@ pub async fn dispatch_http(store: Arc<dyn BlobStore>, req: HttpRequest) -> HttpR
                 .get("acknowledge_shield_downgrade")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            if role == "user" && is_local_only_provider(provider) {
+                return HttpResponse::json(
+                    400,
+                    serde_json::json!({
+                        "type": "error",
+                        "code": "local_provider_unavailable_on_web",
+                        "message": "Local model providers are unavailable in Papyrus Web.",
+                    }),
+                );
+            }
             if role == "user" {
                 let shield = BlobShieldChoicesStore::new(store.clone());
                 match shield.load_all().await {
@@ -870,6 +953,45 @@ pub async fn dispatch_http(store: Arc<dyn BlobStore>, req: HttpRequest) -> HttpR
             )
         }
 
+        ("POST", ["drops", "validate-return"]) => {
+            #[derive(Deserialize)]
+            struct ValidateReturnRequest {
+                expected_mode: DropEditMode,
+                open_policy: DropOpenPolicy,
+                payload: DropReturnPayload,
+            }
+            let parsed: ValidateReturnRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(
+                        400,
+                        serde_json::json!({ "error": "invalid_return_payload", "message": err.to_string() }),
+                    )
+                }
+            };
+            match validate_return_payload(
+                parsed.expected_mode,
+                &parsed.open_policy,
+                &parsed.payload,
+            ) {
+                Ok(()) => HttpResponse::json(200, serde_json::json!({ "valid": true })),
+                Err(err) => HttpResponse::json(
+                    422,
+                    serde_json::json!({ "error": "validation_failed", "message": err.to_string() }),
+                ),
+            }
+        }
+
+        ("GET", ["shield-choices"]) => {
+            let shield = BlobShieldChoicesStore::new(store);
+            match shield.load_all().await {
+                Ok(choices) => {
+                    HttpResponse::json(200, serde_json::to_value(choices.value).unwrap())
+                }
+                Err(err) => map_store_error(err),
+            }
+        }
+
         _ => HttpResponse::json(
             404,
             serde_json::json!({ "error": "route_not_found", "method": method, "path": path }),
@@ -1169,5 +1291,198 @@ mod tests {
             assert_eq!(body_put.status, 200);
             assert_eq!(body_put.body["papyrus-workspace:fp-2"], "v2");
         });
+    }
+
+    #[test]
+    fn ut_pap_1178_wasm_drop_validation() {
+        // CONFORMANCE: REQ-PAP-452 / UT-PAP-1178
+        // COUNTEREXAMPLE: `/api/drops/validate-return` admits an unknown `ai_chat`
+        // field or a write to a locked slice in `fill_open_parts` mode.
+        futures::executor::block_on(async {
+            let store: Arc<dyn BlobStore> = Arc::new(MemoryBlobStore::new());
+            let ok = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/validate-return".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "expected_mode": "fill_open_parts",
+                        "open_policy": {
+                            "default_all_slices": false,
+                            "slices": ["patient_name"],
+                            "text_anchors": ["0123456789abcdef"]
+                        },
+                        "payload": {
+                            "schema": 1,
+                            "drop_id": "DropVectorId0000000001",
+                            "edit_mode": "fill_open_parts",
+                            "state": { "patient_name": "Jane" },
+                            "deleted": [],
+                            "text": { "0123456789abcdef": "None" },
+                            "body_html": null,
+                            "note": "Ready",
+                            "returned_at": "2026-12-04T20:00:00Z"
+                        }
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(ok.status, 200);
+            assert_eq!(ok.body["valid"], true);
+
+            let locked = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/validate-return".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "expected_mode": "fill_open_parts",
+                        "open_policy": {
+                            "default_all_slices": false,
+                            "slices": ["patient_name"],
+                            "text_anchors": []
+                        },
+                        "payload": {
+                            "schema": 1,
+                            "drop_id": "DropVectorId0000000001",
+                            "edit_mode": "fill_open_parts",
+                            "state": { "locked_terms": "tamper" },
+                            "deleted": [],
+                            "text": {},
+                            "body_html": null,
+                            "note": null,
+                            "returned_at": "2026-12-04T20:00:00Z"
+                        }
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(locked.status, 422);
+
+            let chat_leak = dispatch_http(
+                store,
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/validate-return".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "expected_mode": "fill_open_parts",
+                        "open_policy": {
+                            "default_all_slices": true,
+                            "slices": [],
+                            "text_anchors": []
+                        },
+                        "payload": {
+                            "schema": 1,
+                            "drop_id": "DropVectorId0000000001",
+                            "edit_mode": "fill_open_parts",
+                            "state": {},
+                            "deleted": [],
+                            "text": {},
+                            "body_html": null,
+                            "note": null,
+                            "returned_at": "2026-12-04T20:00:00Z",
+                            "ai_chat": ["should be rejected"]
+                        }
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(chat_leak.status, 400);
+        });
+    }
+
+    /// CONFORMANCE: REQ-PAP-447 / UT-PAP-1145
+    /// COUNTEREXAMPLE: `GET /api/shield-choices` omits stored Privacy Shield
+    /// choices or `POST /api/documents/{id}/chat` allows `"local"` / `"llama"` /
+    /// `"llamacpp"` / `"mistralrs"` to bypass Privacy Shield downgrade confirmation.
+    #[test]
+    fn ut_pap_1145_web_shield_choices_and_no_local_provider_bypass() {
+        futures::executor::block_on(async {
+            let store: Arc<dyn BlobStore> = Arc::new(MemoryBlobStore::new());
+            let docs = BlobDocumentStore::new(store.clone(), "documents");
+            docs.create(
+                &BlobDocumentMeta {
+                    id: "doc-s1".into(),
+                    node: "web".into(),
+                    title: "Shielded Spec".into(),
+                    design: "plain".into(),
+                    created: "2026-12-05T10:00:00Z".into(),
+                    modified: "2026-12-05T10:00:00Z".into(),
+                    archived: false,
+                    immutable: false,
+                    extra: BTreeMap::new(),
+                },
+                "<p>Secret notes</p>",
+                "",
+            )
+            .await
+            .unwrap();
+            let shield = BlobShieldChoicesStore::new(store.clone());
+            shield
+                .set_document_choice(None, "doc-s1", Some(CoreShieldChoice::ReplaceAll))
+                .await
+                .unwrap();
+
+            let listed = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "GET".into(),
+                    path: "/api/shield-choices".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::Value::Null,
+                },
+            )
+            .await;
+            assert_eq!(listed.status, 200);
+            assert_eq!(listed.body["doc-s1"], "replace_all");
+
+            for local_provider in ["local", "llama", "llamacpp", "mistralrs"] {
+                let res = dispatch_http(
+                    store.clone(),
+                    HttpRequest {
+                        method: "POST".into(),
+                        path: "/api/documents/doc-s1/chat".into(),
+                        headers: BTreeMap::new(),
+                        body: serde_json::json!({
+                            "provider": local_provider,
+                            "message": "Read secret"
+                        }),
+                    },
+                )
+                .await;
+                assert_eq!(
+                    res.status, 400,
+                    "provider {local_provider} must be rejected on Web"
+                );
+                assert_eq!(res.body["code"], "local_provider_unavailable_on_web");
+            }
+        });
+    }
+
+    /// CONFORMANCE: REQ-PAP-444 / UT-PAP-1145
+    /// COUNTEREXAMPLE: `mint_id_with` returns zeroed IDs on RNG failure instead of `Err`,
+    /// `decode_host_output_len` wraps `4 + u32::MAX`, or `dealloc(null, 16)` triggers UB.
+    #[test]
+    fn ut_pap_1145_mint_id_and_ffi_bounds_fail_closed() {
+        let failed = mint_id_with::<&'static str>("web", |_| Err("host_random_fill_failed"));
+        assert_eq!(failed, Err("host_random_fill_failed"));
+        let minted = mint_id_with::<()>("web", |buf| {
+            buf.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(minted, "web-0102030405060708");
+
+        assert!(decode_host_output_len(u32::MAX.to_le_bytes()).is_err());
+        assert!(decode_host_output_len((i32::MAX as u32).to_le_bytes()).is_err());
+        assert_eq!(decode_host_output_len(42u32.to_le_bytes()).unwrap(), 42);
+
+        unsafe {
+            dealloc(std::ptr::null_mut(), 0);
+            dealloc(std::ptr::null_mut(), 16);
+        }
     }
 }

@@ -36,7 +36,7 @@ use crate::reviews::{
     ReviewActionProposal, ReviewActionProposalDraft, ReviewActionScope, ReviewDeliveryState,
     ReviewError, SignedReviewEnvelope,
 };
-use crate::security::{require_local_host, require_local_origin, require_token, SessionToken};
+use crate::security::{require_local_host_for_port, require_local_origin_for_port, require_token, SessionToken};
 use crate::store::{ChatTurn, DocumentMeta, DocumentStore, StoreError, VersionToken};
 
 pub use crate::http::error::ApiError;

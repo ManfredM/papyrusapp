@@ -20,6 +20,7 @@ pub mod document_screenshot;
 pub(crate) mod document_state;
 pub(crate) mod document_store;
 pub mod document_text;
+pub mod drops;
 pub mod exports;
 pub mod handover;
 pub mod helpers;

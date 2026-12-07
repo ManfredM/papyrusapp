@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+  "revision": "cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681",
+  "files": [
+    {
+      "name": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf",
+      "bytes": 38576714016,
+      "sha256": "3081f7e216cc65e1d07073a7df90917a175cc1d36a00b6f2aac5676d2d3ec683"
+    },
+    {
+      "name": "mmproj-Qwen4-35B-A3B-F16.gguf",
+      "bytes": 899283104,
+      "sha256": "2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855"
+    }
+  ],
+  "total_bytes": 39475997120
+}

@@ -107,6 +107,29 @@ impl WriteFields {
     }
 }
 
+/// Lock placed on a cloned per-recipient document while waiting for a fill-and-return drop.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentDropWait {
+    pub drop_id: String,
+    pub recipient_label: String,
+    pub sent_at: String,
+    pub edit_mode: String,
+    pub expires_ms: u64,
+}
+
+/// Summary of the returned fill-and-return drop kept outside the document body.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentDropReturn {
+    pub drop_id: String,
+    pub recipient_label: String,
+    pub returned_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub entries_count: usize,
+    #[serde(default)]
+    pub dismissed: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DocumentMeta {
     /// Stable, globally-unique document id combined with the node identity
@@ -140,6 +163,12 @@ pub struct DocumentMeta {
     /// inherited by a clone (and any descendant clone). Empty on originals.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inherited_locks: Vec<crate::reader_access::InheritedLock>,
+    /// REQ-PAP-453 (issue #2104): active waiting-for-fill-in lock on a cloned copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_drop: Option<DocumentDropWait>,
+    /// REQ-PAP-453 (issue #2104): returned drop metadata surfaced outside document HTML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_drop: Option<DocumentDropReturn>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -291,6 +320,8 @@ pub enum StoreError {
     /// Deletion attempted on an active document (REQ-PAP-034).
     NotArchived(String),
     Immutable(String),
+    /// Editing or deletion attempted while awaiting an encrypted fill-and-return response.
+    WaitingForDrop(String),
     LockedContent(String),
     HistoryUnavailable(String),
     /// DET-PAP-161: a structurally valid request cannot be applied to the
@@ -330,6 +361,12 @@ impl std::fmt::Display for StoreError {
             ),
             StoreError::Immutable(id) => {
                 write!(f, "document '{id}' is immutable — clone it before editing")
+            }
+            StoreError::WaitingForDrop(_) => {
+                write!(
+                    f,
+                    "This document is locked while waiting for a fill-in response. Revoke the fill-in link first."
+                )
             }
             StoreError::LockedContent(reason) => write!(f, "{reason}"),
             StoreError::HistoryUnavailable(direction) => {

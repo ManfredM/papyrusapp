@@ -642,13 +642,34 @@ pub fn is_global_address(address: IpAddr) -> bool {
             if let Some(mapped) = address.to_ipv4_mapped() {
                 return global_v4(mapped);
             }
-            let [a, b, ..] = address.segments();
+            let [a, b, c, d, e, f, ..] = address.segments();
             !(address.is_unspecified()
                 || address.is_loopback()
                 || address.is_multicast()
+                // ::/96 (deprecated IPv4-compatible)
+                || [a, b, c, d, e, f] == [0, 0, 0, 0, 0, 0]
+                // ::ffff:0:0:0/96 (IPv4-translated SIIT)
+                || [a, b, c, d, e, f] == [0, 0, 0, 0, 0xffff, 0]
+                // 64:ff9b::/96 (NAT64 well-known)
+                || [a, b, c, d, e, f] == [0x0064, 0xff9b, 0, 0, 0, 0]
+                // 64:ff9b:1::/48 (NAT64 local-use)
+                || (a == 0x0064 && b == 0xff9b && c == 0x0001)
+                // 100::/64 (discard-only)
+                || (a == 0x0100 && b == 0 && c == 0 && d == 0)
+                // 2001::/32 (Teredo)
+                || (a == 0x2001 && b == 0x0000)
+                // 2001:2::/48 (benchmarking)
+                || (a == 0x2001 && b == 0x0002 && c == 0x0000)
+                // 2001:db8::/32 (documentation)
+                || (a == 0x2001 && b == 0x0db8)
+                // 2002::/16 (6to4)
+                || a == 0x2002
+                // fc00::/7 (unique local)
                 || (a & 0xfe00) == 0xfc00
+                // fe80::/10 (link-local)
                 || (a & 0xffc0) == 0xfe80
-                || (a == 0x2001 && b == 0x0db8))
+                // fec0::/10 (deprecated site-local)
+                || (a & 0xffc0) == 0xfec0)
         }
     }
 }
@@ -805,6 +826,10 @@ mod tests {
                 .as_str(),
             "https://example.com/page"
         );
+        // CONFORMANCE: REQ-PAP-248 / UT-PAP-428
+        // COUNTEREXAMPLE: NAT64, IPv4-compatible, IPv4-translated, discard,
+        // Teredo, benchmarking, 6to4, deprecated site-local, or mapped
+        // link-local addresses are classified as public Internet targets.
         for private in [
             "0.0.0.0",
             "10.0.0.1",
@@ -820,10 +845,21 @@ mod tests {
             "224.0.0.1",
             "::",
             "::1",
+            "::127.0.0.1",
+            "::ffff:0:127.0.0.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "100::1",
+            "2001::1",
+            "2001:2::1",
+            "2001:db8::1",
+            "2002:7f00:1::1",
             "fc00::1",
             "fe80::1",
-            "2001:db8::1",
+            "fec0::1",
+            "ff02::1",
             "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
         ] {
             assert!(
                 !is_global_address(private.parse().unwrap()),
@@ -1181,11 +1217,17 @@ mod tests {
             assert!(!source.contains("Process.Start"));
         }
         assert!(mac.contains(".nonPersistent()"));
+        assert!(mac.contains("PapyrusPublicHTTPSProxy"));
+        assert!(mac.contains("proxyConfigurations"));
+        assert!(mac.contains("^ws://"));
+        assert!(mac.contains("^wss://"));
         assert!(mac.contains("window.orderOut(nil)"));
         assert!(mac.contains("window.isReleasedWhenClosed = false"));
         assert!(mac.contains("pixelsWide: 1280"));
         assert!(mac.contains("pixelsHigh: 900"));
         assert!(windows.contains("IsInPrivateModeEnabled = true"));
+        assert!(windows.contains("PublicHttpsConnectProxy"));
+        assert!(windows.contains("--proxy-server="));
         assert!(windows.contains("controller.IsVisible = false"));
         assert!(windows.contains("new StringContent(pendingRequestId!), \"request_id\""));
         assert!(authoring.contains("t('consent.deny')"));

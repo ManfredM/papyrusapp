@@ -20,7 +20,9 @@
     const title = model.title || copy.title || "Send";
     if (people.length === 0) {
       const empty = ui.records([], { title: copy.noPeopleTitle || "Nobody to send to yet", supporting: copy.noPeopleSupporting || "Invite someone in People. Once they accept, they appear here." }, { embedded: true });
-      return ui.shell({ id: "send-dialog", title, caption: model.caption || "", feedback: model.feedback || null, content: [empty], actions: [ui.action("manage-people", copy.openPeople || "Open People", "primary", busy)] });
+      const actions = [ui.action("manage-people", copy.openPeople || "Open People", "primary", busy)];
+      if (model.allowFillIn) actions.push(ui.action("send-fill-in", copy.sendFillIn || "Send to fill in…", "secondary", busy));
+      return ui.shell({ id: "send-dialog", title, caption: model.caption || "", feedback: model.feedback || null, content: [empty], actions });
     }
     const threshold = Number.isInteger(model.searchThreshold) ? model.searchThreshold : SEARCH_THRESHOLD;
     const searching = people.length > threshold;
@@ -52,13 +54,16 @@
     // The caller names who receives it (REQ-PAP-398); the fallback is the bare verb.
     const chosen = people.filter((person) => person.available && selected.has(person.identity));
     const confirm = model.confirmLabel || copy.send || "Send";
+    const actions = [ui.action("manage-people", copy.managePeople || "Manage people", "quiet", busy)];
+    if (model.allowFillIn) actions.push(ui.action("send-fill-in", copy.sendFillIn || "Send to fill in…", "secondary", busy));
+    actions.push(ui.action("confirm", confirm, "primary", busy || chosen.length === 0));
     return ui.shell({
       id: "send-dialog",
       title,
       caption: model.caption || "",
       feedback: model.feedback || null,
       content,
-      actions: [ui.action("manage-people", copy.managePeople || "Manage people", "quiet", busy), ui.action("confirm", confirm, "primary", busy || chosen.length === 0)],
+      actions,
     });
   });
 })(typeof window !== "undefined" ? window : globalThis);

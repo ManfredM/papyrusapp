@@ -185,6 +185,7 @@ class OpfsBlobStoreBridge {
     this.rootDir = rootDir;
     this.cache = new Map();
     this.pendingMutations = [];
+    this.flushQueue = Promise.resolve();
   }
 
   async loadExisting() {
@@ -213,36 +214,42 @@ class OpfsBlobStoreBridge {
     return handleCacheRpcSync(this.cache, this.pendingMutations, req);
   }
 
-  async flushMutations() {
-    const batch = this.pendingMutations.splice(0, this.pendingMutations.length);
-    for (const mut of batch) {
-      const parts = mut.key.split('/').filter(Boolean);
-      const leaf = parts[parts.length - 1];
-      let dir = this.rootDir;
-      if (mut.op === 'put') {
-        for (let i = 0; i < parts.length - 1; i += 1) {
-          dir = await dir.getDirectoryHandle(parts[i], { create: true });
-        }
-        const fileHandle = await dir.getFileHandle(leaf, { create: true });
-        const access = await fileHandle.createSyncAccessHandle();
-        try {
-          access.truncate(0);
-          access.write(mut.bytes, { at: 0 });
-          access.flush();
-        } finally {
-          access.close();
-        }
-      } else if (mut.op === 'delete') {
-        try {
-          for (let i = 0; i < parts.length - 1; i += 1) {
-            dir = await dir.getDirectoryHandle(parts[i], { create: false });
+  flushMutations() {
+    const run = this.flushQueue.then(async () => {
+      while (this.pendingMutations.length > 0) {
+        const batch = this.pendingMutations.splice(0, this.pendingMutations.length);
+        for (const mut of batch) {
+          const parts = mut.key.split('/').filter(Boolean);
+          const leaf = parts[parts.length - 1];
+          let dir = this.rootDir;
+          if (mut.op === 'put') {
+            for (let i = 0; i < parts.length - 1; i += 1) {
+              dir = await dir.getDirectoryHandle(parts[i], { create: true });
+            }
+            const fileHandle = await dir.getFileHandle(leaf, { create: true });
+            const access = await fileHandle.createSyncAccessHandle();
+            try {
+              access.truncate(0);
+              access.write(mut.bytes, { at: 0 });
+              access.flush();
+            } finally {
+              access.close();
+            }
+          } else if (mut.op === 'delete') {
+            try {
+              for (let i = 0; i < parts.length - 1; i += 1) {
+                dir = await dir.getDirectoryHandle(parts[i], { create: false });
+              }
+              await dir.removeEntry(leaf);
+            } catch (_) {
+              // Ignore missing paths during idempotent cleanup.
+            }
           }
-          await dir.removeEntry(leaf);
-        } catch (_) {
-          // Ignore missing paths during idempotent cleanup.
         }
       }
-    }
+    });
+    this.flushQueue = run.catch(() => {});
+    return run;
   }
 }
 
@@ -273,7 +280,14 @@ function returnBytesToWasm(bytes) {
   return ptr;
 }
 
-async function ensureReady(wasmUrl, mode = 'persistent') {
+async function sha384Integrity(bytes) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-384', bytes));
+  let bin = '';
+  for (let i = 0; i < digest.length; i += 1) bin += String.fromCharCode(digest[i]);
+  return `sha384-${btoa(bin)}`;
+}
+
+async function ensureReady(wasmUrl, mode = 'persistent', wasmIntegrity = '') {
   if (wasmExports && bridge) return { ok: true };
   if (opfsInitError) return { ok: false, error: opfsInitError };
   if (!initPromise) {
@@ -310,21 +324,100 @@ async function ensureReady(wasmUrl, mode = 'persistent') {
         await bridge.loadExisting();
       }
 
-      const resp = await fetch(wasmUrl || './dist/papyrus_web_wasm.wasm');
-      if (!resp.ok) {
+function getWorkerLocation() {
+  if (typeof self !== 'undefined' && self?.location) return self.location;
+  if (typeof location !== 'undefined' && location) return location;
+  return null;
+}
+
+function validateSameOriginWasmUrl(rawUrl) {
+  const target = typeof rawUrl === 'string' && rawUrl.trim() ? rawUrl.trim() : './dist/papyrus_web_wasm.wasm';
+  const loc = getWorkerLocation();
+  const baseHref = loc?.href;
+  if (typeof baseHref === 'string' && baseHref && typeof URL === 'function') {
+    let resolved;
+    try {
+      resolved = new URL(target, baseHref);
+    } catch (_) {
+      throw Object.assign(new Error('Invalid WASM URL'), { code: 'wasm_origin_forbidden' });
+    }
+    const expectedOrigin = loc.origin || new URL(baseHref).origin;
+    if (
+      (resolved.protocol !== 'https:' && resolved.protocol !== 'http:')
+      || resolved.origin !== expectedOrigin
+    ) {
+      throw Object.assign(new Error('Cross-origin WASM URLs are forbidden'), { code: 'wasm_origin_forbidden' });
+    }
+    return resolved.href;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target) || target.startsWith('//')) {
+    throw Object.assign(new Error('Cross-origin or scheme-prefixed WASM URLs are forbidden'), { code: 'wasm_origin_forbidden' });
+  }
+  return target;
+}
+
+      let safeWasmUrl;
+      try {
+        safeWasmUrl = validateSameOriginWasmUrl(wasmUrl);
+      } catch (err) {
         opfsInitError = {
-          code: 'wasm_load_failed',
-          message: `Failed to fetch WASM core (${resp.status})`,
+          code: err?.code || 'wasm_origin_forbidden',
+          message: String(err?.message || 'Cross-origin WASM URLs are forbidden'),
         };
+        initPromise = null;
         return { ok: false, error: opfsInitError };
       }
+
+      const resp = await fetch(safeWasmUrl, { redirect: 'error' }).catch((err) => ({ ok: false, status: 0, error: err }));
+      if (!resp.ok) {
+        const isRedirectErr = resp.error && resp.status === 0;
+        opfsInitError = {
+          code: isRedirectErr ? 'wasm_origin_forbidden' : 'wasm_load_failed',
+          message: isRedirectErr ? 'WASM fetch redirect or origin policy violation.' : `Failed to fetch WASM core (${resp.status})`,
+        };
+        initPromise = null;
+        return { ok: false, error: opfsInitError };
+      }
+      const respLoc = getWorkerLocation();
+      if (resp.url && typeof respLoc?.href === 'string' && typeof URL === 'function') {
+        const respUrl = new URL(resp.url, respLoc.href);
+        const expectedOrigin = respLoc.origin || new URL(respLoc.href).origin;
+        if (respUrl.origin !== expectedOrigin) {
+          opfsInitError = {
+            code: 'wasm_origin_forbidden',
+            message: 'WASM response resolved to a non-matching origin.',
+          };
+          initPromise = null;
+          return { ok: false, error: opfsInitError };
+        }
+      }
       const bytes = await resp.arrayBuffer();
+      const expected = typeof wasmIntegrity === 'string' ? wasmIntegrity.trim() : '';
+      if (expected) {
+        if (!/^sha384-[A-Za-z0-9+/=]{64}$/.test(expected) || (await sha384Integrity(bytes)) !== expected) {
+          opfsInitError = {
+            code: 'wasm_integrity_mismatch',
+            message: 'WASM core SHA-384 integrity verification failed.',
+          };
+          initPromise = null;
+          return { ok: false, error: opfsInitError };
+        }
+      }
       const { instance } = await WebAssembly.instantiate(bytes, {
         env: {
           host_random_fill(destPtr, len) {
             try {
-              const out = new Uint8Array(wasmExports.memory.buffer, destPtr, len);
-              crypto.getRandomValues(out);
+              const start = destPtr >>> 0;
+              const total = len >>> 0;
+              if (total === 0) return 0;
+              const buf = wasmExports.memory.buffer;
+              if (start > buf.byteLength || total > buf.byteLength - start) {
+                return -1;
+              }
+              for (let offset = 0; offset < total; offset += 65536) {
+                const slice = new Uint8Array(buf, start + offset, Math.min(65536, total - offset));
+                crypto.getRandomValues(slice);
+              }
               return 0;
             } catch (_) {
               return -1;
@@ -350,7 +443,7 @@ self.addEventListener('message', async (event) => {
   const id = msg.id;
   try {
     if (msg.op === 'init' || msg.op === 'health') {
-      const ready = await ensureReady(msg.wasmUrl, msg.mode || 'persistent');
+      const ready = await ensureReady(msg.wasmUrl, msg.mode || 'persistent', msg.wasmIntegrity || '');
       if (!ready.ok) {
         self.postMessage({ id, ok: false, error: ready.error });
         return;
@@ -364,7 +457,7 @@ self.addEventListener('message', async (event) => {
     }
 
     if (msg.op === 'http') {
-      const ready = await ensureReady(msg.wasmUrl, msg.mode || 'persistent');
+      const ready = await ensureReady(msg.wasmUrl, msg.mode || 'persistent', msg.wasmIntegrity || '');
       if (!ready.ok) {
         self.postMessage({ id, ok: false, error: ready.error });
         return;

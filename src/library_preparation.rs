@@ -204,7 +204,61 @@ pub struct LibraryPreparation {
     folder_enrollment_checkpoint: Mutex<Option<EnrollmentCheckpoint>>,
 }
 
+pub(super) fn is_hosted_model(configuration: Option<&Configuration>) -> bool {
+    configuration
+        .and_then(|c| c.model.as_ref())
+        .is_some_and(|m| crate::shield::store::hosted(&m.model.provider))
+}
+
+pub(super) fn is_shielded_choice(choice: Option<crate::shield::store::Choice>) -> bool {
+    matches!(
+        choice,
+        Some(crate::shield::store::Choice::ReplaceAll | crate::shield::store::Choice::KeepNames)
+    )
+}
+
 impl LibraryPreparation {
+    /// Wake preparation and cancel in-flight hosted work if a document's Privacy Shield changed.
+    pub(crate) fn on_privacy_shield_changed(&self, id: &str) {
+        let Ok(_owned) = self.admit() else { return };
+        {
+            let mut state = self.state.lock().expect("preparation state");
+            let excluded = self
+                .shield_excludes(id, state.configuration.as_ref().ok())
+                .unwrap_or(true);
+            if excluded {
+                if state.pending.remove(id).is_some() {
+                    if let Err(err) = persistence::remove_pending(&self.root, id) {
+                        state.last_error = Some(err);
+                    }
+                }
+                state.completed_ids.remove(id);
+                state.eligible_ids.remove(id);
+            }
+            state.discovering = true;
+            state.sequence += 1;
+        }
+        self.wake.notify_one();
+    }
+    pub(super) fn shield_excludes(
+        &self,
+        id: &str,
+        configuration: Option<&Configuration>,
+    ) -> Result<bool, String> {
+        if !is_hosted_model(configuration) {
+            return Ok(false);
+        }
+        crate::shield::store::document_choice(&self.profile, id).map(is_shielded_choice)
+    }
+    pub(super) fn hosted_shield_choices(
+        &self,
+        configuration: Option<&Configuration>,
+    ) -> Result<Option<BTreeMap<String, crate::shield::store::Choice>>, String> {
+        if !is_hosted_model(configuration) {
+            return Ok(None);
+        }
+        crate::shield::store::load_choices(&self.profile).map(Some)
+    }
     pub(crate) fn same_epoch(&self, authority: &crate::search::ProfileAuthority) -> bool {
         self.authority.same_epoch(authority)
     }
@@ -414,15 +468,20 @@ impl LibraryPreparation {
     // REQ-PAP-360 / DET-PAP-353: card cache projection never reads a source body.
     pub(crate) fn summary_metadata(&self, meta: &crate::store::DocumentMeta) -> serde_json::Value {
         let state = self.state.lock().expect("preparation state");
+        let configuration = state.configuration.as_ref().ok();
+        let shield_excluded = self
+            .shield_excludes(&meta.id, configuration)
+            .unwrap_or(true);
+        let eligible = !meta.archived && !shield_excluded;
         let record = persistence::read_summary(&self.root, &meta.id)
             .ok()
             .flatten();
         let current = record.as_ref().is_some_and(|r| {
             r.source_modified == meta.modified
-                && self.matches(r, &meta.id, &r.revision, state.configuration.as_ref().ok())
+                && self.matches(r, &meta.id, &r.revision, configuration)
                 && !state.pending.get(&meta.id).is_some_and(|p| p.body)
         });
-        let phase = if meta.archived {
+        let phase = if !eligible {
             "ineligible"
         } else if current {
             "current"
@@ -433,7 +492,7 @@ impl LibraryPreparation {
         } else {
             "unavailable"
         };
-        serde_json::json!({"document_id":meta.id,"revision":record.as_ref().map(|r|r.revision.clone()),"state":phase,"record":if current&&!meta.archived{record}else{None}})
+        serde_json::json!({"document_id":meta.id,"revision":record.as_ref().map(|r|r.revision.clone()),"state":phase,"record":if current&&eligible{record}else{None}})
     }
 
     pub(crate) fn summary(&self, id: &str) -> Result<serde_json::Value, crate::store::StoreError> {
@@ -442,11 +501,12 @@ impl LibraryPreparation {
         let state = self.state.lock().expect("preparation state");
         let record = persistence::read_summary(&self.root, id).ok().flatten();
         let configuration = state.configuration.as_ref().ok();
+        let shield_excluded = self.shield_excludes(id, configuration).unwrap_or(true);
         let current = record
             .as_ref()
             .is_some_and(|r| self.matches(r, id, &revision, configuration))
             && !state.pending.get(id).is_some_and(|pending| pending.body);
-        let eligible = !document.meta.archived;
+        let eligible = !document.meta.archived && !shield_excluded;
         let phase = if !eligible {
             "ineligible"
         } else if current {

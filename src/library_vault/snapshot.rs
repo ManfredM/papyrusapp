@@ -158,17 +158,8 @@ impl LocalIndex {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(
-            &temporary,
-            serde_json::to_vec(self).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        super::state::owner_only_file(&temporary);
-        std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+        let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
+        crate::private_fs::write_owner_only_atomic(path, &bytes).map_err(|error| error.to_string())
     }
 }
 

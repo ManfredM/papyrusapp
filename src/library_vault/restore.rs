@@ -62,6 +62,16 @@ impl Inspected {
 /// Parse the code, prove the access key, unwrap the vault key and decrypt
 /// the newest manifest. Nothing is written anywhere.
 pub async fn inspect(client: &StoreClient, code: &str) -> Result<Inspected, String> {
+    inspect_with_floor(client, code, None).await
+}
+
+/// Inspect the newest manifest while enforcing any persisted local high-water
+/// generation floor (`generation_seq`, `created_ms`) in `vault/state.json`.
+pub async fn inspect_with_floor(
+    client: &StoreClient,
+    code: &str,
+    support: Option<&Path>,
+) -> Result<Inspected, String> {
     let recovery = RecoverySecret::parse(code).map_err(|_| MISTYPED.to_string())?;
     let (account_id, nonce) = client
         .restore_challenge(&recovery.access_public_key())
@@ -101,6 +111,11 @@ pub async fn inspect(client: &StoreClient, code: &str) -> Result<Inspected, Stri
     })?;
     let manifest = manifest::open(&vault, &account_id, &latest.generation_id, &latest.manifest)
         .map_err(|_| UNREADABLE.to_string())?;
+    if let Some(dir) = support {
+        let floor = state::load(dir).generation_floor(&account_id);
+        manifest::verify_generation_monotonic(&manifest, floor.seq, floor.created_ms)
+            .map_err(|_| UNREADABLE.to_string())?;
+    }
     manifest::case_collision(manifest.files.iter().map(|file| file.path.as_str()))
         .map_err(|_| UNREADABLE.to_string())?;
     Ok(Inspected {
@@ -279,13 +294,20 @@ pub fn remember(support: &Path, client: &StoreClient, inspected: &Inspected) -> 
         &inspected.account_id,
         &inspected.vault.to_secret_string(),
     )?;
+    let existing = state::load(support);
     let mut vault_state = state::VaultState {
         account_id: Some(inspected.account_id.clone()),
         store_origin: Some(client.origin().to_string()),
         writer: false,
         restored: true,
+        seen_generations: existing.seen_generations,
         ..Default::default()
     };
+    vault_state.note_generation(
+        &inspected.account_id,
+        inspected.manifest.generation_seq,
+        inspected.manifest.created_ms,
+    );
     vault_state.last_backup = None;
     state::save(support, &vault_state)
 }
@@ -923,6 +945,7 @@ mod tests {
             manifest: Manifest {
                 format: manifest::FORMAT.into(),
                 generation_id: "gen0000000000000000001".into(),
+                generation_seq: 1,
                 created_ms: 1_762_430_400_000,
                 app_version: "0.21.0".into(),
                 identities: 0,
@@ -949,5 +972,90 @@ mod tests {
             (2..=4).contains(&observed_peak),
             "expected peak concurrent chunk downloads in 2..=4, got {observed_peak}"
         );
+    }
+
+    #[tokio::test]
+    async fn ut_pap_889_inspect_with_floor_rejects_generation_rollback_and_downgrade() {
+        // CONFORMANCE: REQ-PAP-372 / UT-PAP-889
+        // CONFORMANCE: REQ-PAP-374 / UT-PAP-889
+        // COUNTEREXAMPLE: inspect_with_floor accepts a rolled-back generation manifest (lower generation_seq, lower created_ms, or legacy seq=0) once vault/state.json records a higher high-water generation.
+        let r = backed_up().await;
+        {
+            let mut st = state::load(&r.s.support);
+            st.note_generation(&r.s.account_id, 1, 1);
+            state::save(&r.s.support, &st).unwrap();
+        }
+        // Write a second settled backup so generation_seq advances to 2 and state records seq=2.
+        write(
+            &r.s.root,
+            "published/doc-1/v2.html",
+            b"<p>second generation</p>",
+        );
+        let outcome2 = r.s.back_up().await;
+        let Outcome::Committed { backup: b2, .. } = outcome2 else {
+            panic!("expected second committed backup");
+        };
+        assert_eq!(b2.generation_seq, 2);
+
+        let inspected2 = inspect(&r.s.client, &r.code).await.unwrap();
+        assert_eq!(inspected2.manifest.generation_seq, 2);
+        remember(&r.target, &r.s.client, &inspected2).unwrap();
+        assert_eq!(
+            state::load(&r.target).generation_floor(&r.s.account_id).seq,
+            2
+        );
+        // Accepting seq == 2 passes.
+        assert!(inspect_with_floor(&r.s.client, &r.code, Some(&r.target))
+            .await
+            .is_ok());
+
+        // Replace FakeStore's latest committed manifest with a replayed/rolled-back seq=1 or legacy seq=0 manifest.
+        let stale_manifest = Manifest {
+            format: manifest::FORMAT.into(),
+            generation_id: "gen-rolled-back-1".into(),
+            generation_seq: 1,
+            created_ms: inspected2.manifest.created_ms,
+            app_version: "0.21.0".into(),
+            identities: 1,
+            documents: 1,
+            files: inspected2.manifest.files.clone(),
+        };
+        let sealed_stale = manifest::seal(&r.s.vault, &r.s.account_id, &stale_manifest).unwrap();
+        let older_ts_manifest = Manifest {
+            generation_seq: 2,
+            created_ms: inspected2.manifest.created_ms.saturating_sub(1),
+            generation_id: "gen-older-ts".into(),
+            ..stale_manifest.clone()
+        };
+        let sealed_older_ts =
+            manifest::seal(&r.s.vault, &r.s.account_id, &older_ts_manifest).unwrap();
+        let legacy_zero_manifest = Manifest {
+            generation_seq: 0,
+            generation_id: "gen-legacy-zero".into(),
+            ..stale_manifest
+        };
+        let sealed_legacy_zero =
+            manifest::seal(&r.s.vault, &r.s.account_id, &legacy_zero_manifest).unwrap();
+
+        for (gen_id, sealed_blob) in [
+            ("gen-rolled-back-1", sealed_stale),
+            ("gen-older-ts", sealed_older_ts),
+            ("gen-legacy-zero", sealed_legacy_zero),
+        ] {
+            {
+                let mut st = r.s.fake.state.lock().unwrap();
+                let vault = st.vaults.get_mut(&r.s.account_id).unwrap();
+                vault.generations.push((
+                    gen_id.into(),
+                    inspected2.manifest.created_ms,
+                    sealed_blob,
+                    Vec::new(),
+                ));
+            }
+            let err = inspect_with_floor(&r.s.client, &r.code, Some(&r.target))
+                .await
+                .unwrap_err();
+            assert_eq!(err, UNREADABLE, "rollback {gen_id} must be rejected");
+        }
     }
 }

@@ -846,7 +846,7 @@ impl DocumentStore {
         F: Fn(&str) -> Result<String, StoreError>,
     {
         Self::check_id(id)?;
-        self.ensure_mutable(id)?;
+        self.ensure_editable(id)?;
         let guard = self.lock_doc(id);
         let _held = guard
             .lock()

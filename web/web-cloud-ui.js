@@ -16,14 +16,15 @@
     adapter,
     vaultSync,
     custody,
+    coordinator = null,
     getConfig = async () => ({}),
     onSyncPulled = async () => {},
   } = {}) {
     if (!doc || !doc.body) return null;
     if (doc.getElementById('papyrus-web-cloud-bar')) return null;
 
-    const win = doc.defaultView || root;
-    const Signal = win.PapyrusSignal || root.PapyrusSignal || null;
+    const win = doc.defaultView || (typeof globalThis !== 'undefined' ? globalThis : {});
+    const Signal = win.PapyrusSignal || (typeof globalThis !== 'undefined' ? globalThis.PapyrusSignal : null) || null;
     const NAV_PERSIST_CALLED = Symbol('persist');
 
     let currentSync = null;
@@ -43,20 +44,41 @@
     let masterKeyB64 = '';
     let providerKeySyncEnabled = isTemporaryMode ? true : (localStorage.getItem('papyrus-web-pk-sync') !== 'false');
     let activePairing = null;
+    let pendingSasApproval = null;
     let pairStatusText = '';
     let approveStatusText = '';
     let recoveryStatusText = '';
     let connectedDevices = [];
     let pendingLocalMerge = null;
     let isLocalDev = false;
+    let allowPreviewKey = false;
+    let pendingPreviewKey = '';
+    let focusPollHandle = null;
     let pollTimer = null;
     const PREVIEW_KEY_STORAGE = 'papyrus-preview-store-key';
+
+    function isPreviewOrLocalDevEnv(env) {
+      return env === 'preview' || env === 'local-dev';
+    }
+
+    function isLoopbackOrigin(loc) {
+      const hostname = String(loc?.hostname || '').toLowerCase();
+      if (hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') {
+        return true;
+      }
+      try {
+        const parsedHost = new URL(String(loc?.origin || '')).hostname.toLowerCase();
+        return parsedHost === '127.0.0.1' || parsedHost === 'localhost' || parsedHost === '::1' || parsedHost === '[::1]';
+      } catch (_) {
+        return false;
+      }
+    }
 
     function capturePreviewKeyFromHash() {
       const rawHash = String(win.location?.hash || '');
       const m = /(?:^#|&)preview_key=([A-Za-z0-9._~-]+)/.exec(rawHash);
       if (!m) return;
-      try { win.sessionStorage?.setItem(PREVIEW_KEY_STORAGE, m[1]); } catch (_) {}
+      pendingPreviewKey = m[1];
       if (!/^#connect=/.test(rawHash)) {
         try {
           win.history?.replaceState?.(null, '', `${win.location.pathname || '/'}${win.location.search || ''}`);
@@ -65,10 +87,13 @@
     }
 
     function getPreviewStoreKey() {
+      if (!allowPreviewKey) return '';
+      if (pendingPreviewKey) return pendingPreviewKey;
       try { return String(win.sessionStorage?.getItem(PREVIEW_KEY_STORAGE) || '').trim(); } catch (_) { return ''; }
     }
 
-    function storeFetch(input, init = {}) {
+    async function storeFetch(input, init = {}) {
+      await configReady;
       const doFetch = typeof win.fetch === 'function' ? win.fetch.bind(win) : (...args) => globalThis.fetch(...args);
       const key = getPreviewStoreKey();
       if (!key) return doFetch(input, init);
@@ -78,6 +103,22 @@
     }
 
     capturePreviewKeyFromHash();
+    const configReady = Promise.resolve(getConfig?.())
+      .catch(() => ({}))
+      .then((cfg) => {
+        const env = cfg?.environment;
+        allowPreviewKey = isPreviewOrLocalDevEnv(env);
+        isLocalDev = env === 'local-dev' && isLoopbackOrigin(win.location);
+        if (allowPreviewKey) {
+          if (pendingPreviewKey) {
+            try { win.sessionStorage?.setItem(PREVIEW_KEY_STORAGE, pendingPreviewKey); } catch (_) {}
+          }
+        } else {
+          pendingPreviewKey = '';
+          try { win.sessionStorage?.removeItem(PREVIEW_KEY_STORAGE); } catch (_) {}
+        }
+        return cfg || {};
+      });
 
     if (adapter?.mode !== 'temporary' && typeof win.navigator?.storage?.persist === 'function' && !win[NAV_PERSIST_CALLED]) {
       win[NAV_PERSIST_CALLED] = true;
@@ -167,7 +208,7 @@
     });
 
     function isLinked() {
-      return Boolean(currentAccount && currentToken);
+      return Boolean(currentAccount && currentToken && parseValidatedMasterKeyBytes(masterKeyB64));
     }
 
     function openVaultSettings(page = 'vault') {
@@ -177,12 +218,13 @@
 
     statusPillBtn.addEventListener('click', () => openVaultSettings('vault'));
 
-    function renderPairingQrDataUri(shortCode) {
+    function renderPairingQrDataUri(shortCode, pkCommit) {
       if (!shortCode) return null;
       try {
-        const qrLib = win.PapyrusQrSvg || root.PapyrusQrSvg || (typeof module !== 'undefined' && typeof require === 'function' ? require('./qr-svg.js') : null);
+        const qrLib = win.PapyrusQrSvg || (typeof globalThis !== 'undefined' ? globalThis.PapyrusQrSvg : null) || (typeof module !== 'undefined' && typeof require === 'function' ? require('./qr-svg.js') : null);
         if (qrLib && typeof qrLib.renderQrDataUri === 'function') {
-          return qrLib.renderQrDataUri(`papyrus-pair://v1/${shortCode}`, { size: 192 });
+          const payload = pkCommit ? `papyrus-pair://v1/${shortCode}#pk=${pkCommit}` : `papyrus-pair://v1/${shortCode}`;
+          return qrLib.renderQrDataUri(payload, { size: 192 });
         }
       } catch (_) {}
       return null;
@@ -203,7 +245,15 @@
           ? {
               shortCode: activePairing.shortCode,
               pairId: activePairing.pairId,
-              qrDataUri: renderPairingQrDataUri(activePairing.shortCode),
+              sasCode: activePairing.sasCode || null,
+              qrDataUri: renderPairingQrDataUri(activePairing.shortCode, activePairing.requesterPkCommit),
+            }
+          : null,
+        pending_sas_approval: pendingSasApproval
+          ? {
+              pairId: pendingSasApproval.pairId,
+              label: pendingSasApproval.requesterLabel || 'Other device',
+              sasCode: pendingSasApproval.sasCode,
             }
           : null,
         pair_status: pairStatusText || '',
@@ -246,10 +296,22 @@
     }
 
     function base64ToBytes(b64) {
-      const bin = atob(b64);
+      const clean = String(b64 || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+      const pad = clean.length % 4 === 0 ? '' : '='.repeat(4 - (clean.length % 4));
+      const bin = atob(clean + pad);
       const out = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
       return out;
+    }
+
+    function parseValidatedMasterKeyBytes(b64) {
+      if (typeof b64 !== 'string' || !b64.trim()) return null;
+      try {
+        const bytes = base64ToBytes(b64);
+        return bytes instanceof Uint8Array && bytes.byteLength === 32 ? bytes : null;
+      } catch (_) {
+        return null;
+      }
     }
 
     async function refreshConnectedDevices() {
@@ -330,7 +392,16 @@
       await credentialsReady;
       const cfg = (await getConfig()) || {};
       isLocalDev = cfg.environment === 'local-dev';
-      if (!cfg.storeOrigin || !currentAccount || !currentToken || !vaultSync) {
+      const mk = parseValidatedMasterKeyBytes(masterKeyB64);
+      if (!cfg.storeOrigin || !currentAccount || !currentToken || !mk || !vaultSync) {
+        if (currentSync) {
+          currentSync.destroy();
+          currentSync = null;
+        }
+        adapter?.setVaultSyncInstance?.(null);
+        if (currentAccount && currentToken && !mk) {
+          pairStatusText = 'Vault encryption key is missing. Reconnect or unlock with your recovery code to resume sync.';
+        }
         updateBadge();
         emitVaultChanged();
         return null;
@@ -341,7 +412,19 @@
         return null;
       }
       if (currentSync) currentSync.destroy();
-      const mk = masterKeyB64 ? base64ToBytes(masterKeyB64) : null;
+      const seqStorageKey = `papyrus-web-vault-seq-v1:${currentAccount}`;
+      let initialRecordSeqs = null;
+      if (!isTemporaryMode) {
+        try {
+          const savedSeqs = localStorage.getItem(seqStorageKey);
+          if (savedSeqs) {
+            const parsed = JSON.parse(savedSeqs);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              initialRecordSeqs = parsed;
+            }
+          }
+        } catch (_) {}
+      }
       const syncInstance = vaultSync.create({
         storeOrigin: cfg.storeOrigin,
         accountId: currentAccount,
@@ -349,6 +432,13 @@
         masterKeyBytes: mk,
         deviceLabel: 'Papyrus Web',
         providerKeySyncEnabled,
+        initialRecordSeqs,
+        onRecordSeqChange(_key, _seq, allSeqs) {
+          if (isTemporaryMode) return;
+          try {
+            localStorage.setItem(seqStorageKey, JSON.stringify(allSeqs));
+          } catch (_) {}
+        },
         fetchImpl: storeFetch,
         onConflict(notice) {
           conflictTextEl.textContent = notice.notice || 'Conflict copy created from another computer.';
@@ -357,7 +447,8 @@
       });
       currentSync = syncInstance;
       adapter.setVaultSyncInstance(currentSync);
-      currentSync.startFocusAndPollSync({
+      focusPollHandle?.stop?.();
+      focusPollHandle = currentSync.startFocusAndPollSync({
         intervalMs: 30000,
         getLocalRevisions: () => adapter.localRevisions,
         runPull: () => pullWith(syncInstance),
@@ -439,10 +530,13 @@
 
     async function linkExistingVault({ accountId, deviceToken, vaultMasterKeyB64, skipMergePrompt = false }) {
       await credentialsReady;
+      if (!accountId || !deviceToken || !parseValidatedMasterKeyBytes(vaultMasterKeyB64)) {
+        throw new Error('Vault master key is missing or invalid.');
+      }
       const prevAccount = currentAccount;
-      currentAccount = accountId || '';
-      currentToken = deviceToken || '';
-      masterKeyB64 = vaultMasterKeyB64 || '';
+      currentAccount = accountId;
+      currentToken = deviceToken;
+      masterKeyB64 = String(vaultMasterKeyB64).trim();
       await persistSessionCredentials();
       const sameAccountReconnect = Boolean(prevAccount && currentAccount && prevAccount === currentAccount);
       const localCount = (skipMergePrompt || sameAccountReconnect) ? 0 : await countLocalDocuments();
@@ -523,7 +617,13 @@
             pairingSession: activePairing,
             fetchImpl: storeFetch,
           });
-          if (res.status === 'approved') {
+          if (res.status === 'sas_commit') {
+            pairStatusText = 'Verifying connection with the approving device…';
+            emitVaultChanged();
+          } else if (res.status === 'sas_verify') {
+            pairStatusText = 'Confirm that this 6-digit verification code matches the approving device.';
+            emitVaultChanged();
+          } else if (res.status === 'approved') {
             clearInterval(pollTimer);
             pollTimer = null;
             if (res.secretBundle?.providerKeys) {
@@ -536,7 +636,7 @@
             await linkExistingVault({
               accountId: res.accountId,
               deviceToken: res.deviceToken,
-              vaultMasterKeyB64: res.secretBundle?.vaultMasterKeyB64 || '',
+              vaultMasterKeyB64: res.secretBundle?.vaultMasterKeyB64,
             });
           }
         } catch (err) {
@@ -561,7 +661,7 @@
       assertPersistentTrustedSession();
       await credentialsReady;
       const cfg = (await getConfig()) || {};
-      if (!cfg.storeOrigin || !currentToken) {
+      if (!cfg.storeOrigin || !currentToken || !parseValidatedMasterKeyBytes(masterKeyB64)) {
         const err = new Error('Connect or create a Vault first before approving another device.');
         approveStatusText = err.message;
         emitVaultChanged();
@@ -572,10 +672,60 @@
         const k = await adapter.custody.unwrapSecret(prov, 'default').catch(() => null);
         if (k) pks[prov] = k;
       }
-      const res = await vaultSync.approvePairing({
+      const parsedInput = vaultSync.parsePairingInput(code);
+      if (parsedInput.pkCommit) {
+        pendingSasApproval = null;
+        const res = await vaultSync.approvePairing({
+          storeOrigin: cfg.storeOrigin,
+          deviceToken: currentToken,
+          shortCode: code,
+          secretBundle: { vaultMasterKeyB64: masterKeyB64, providerKeys: pks },
+          fetchImpl: storeFetch,
+        });
+        approveStatusText = `Approved device (${res.account_id}).`;
+        await refreshConnectedDevices().catch(() => {});
+        emitVaultChanged();
+        return { status: 'approved', ...res };
+      }
+
+      const sasSession = await vaultSync.beginPairingSas({
         storeOrigin: cfg.storeOrigin,
         deviceToken: currentToken,
         shortCode: code,
+        fetchImpl: storeFetch,
+      });
+      pendingSasApproval = sasSession;
+      approveStatusText = 'Confirm that this 6-digit verification code matches the other device.';
+      emitVaultChanged();
+      return {
+        status: 'sas_pending',
+        pair_id: sasSession.pairId,
+        requester_label: sasSession.requesterLabel,
+        sas_code: sasSession.sasCode,
+      };
+    }
+
+    async function confirmPairingSas(pairId) {
+      assertPersistentTrustedSession();
+      await credentialsReady;
+      const cfg = (await getConfig()) || {};
+      if (!cfg.storeOrigin || !currentToken || !parseValidatedMasterKeyBytes(masterKeyB64)) {
+        throw new Error('Connect a Vault first.');
+      }
+      if (!pendingSasApproval || (pairId && pendingSasApproval.pairId !== pairId)) {
+        throw new Error('No matching pairing verification is waiting.');
+      }
+      const pks = {};
+      for (const prov of ['openai', 'anthropic', 'gemini', 'xai', 'deepseek', 'moonshot', 'ollama-cloud']) {
+        const k = await adapter.custody.unwrapSecret(prov, 'default').catch(() => null);
+        if (k) pks[prov] = k;
+      }
+      const session = pendingSasApproval;
+      pendingSasApproval = null;
+      const res = await vaultSync.completePairingSas({
+        storeOrigin: cfg.storeOrigin,
+        deviceToken: currentToken,
+        sasSession: session,
         secretBundle: { vaultMasterKeyB64: masterKeyB64, providerKeys: pks },
         fetchImpl: storeFetch,
       });
@@ -585,11 +735,17 @@
       return res;
     }
 
+    function cancelPairingSas() {
+      pendingSasApproval = null;
+      approveStatusText = '';
+      emitVaultChanged();
+    }
+
     async function revokeDevice(deviceId) {
       assertPersistentTrustedSession();
       await credentialsReady;
       const cfg = (await getConfig()) || {};
-      if (!cfg.storeOrigin || !currentToken) {
+      if (!cfg.storeOrigin || !currentToken || !parseValidatedMasterKeyBytes(masterKeyB64)) {
         throw new Error('Connect a Vault before managing connected devices.');
       }
       await vaultSync.revokeDevice({
@@ -603,7 +759,13 @@
     }
 
     async function bootstrapDevVault() {
-      const cfg = (await getConfig()) || {};
+      const cfg = await configReady;
+      if (cfg?.environment !== 'local-dev' || !isLoopbackOrigin(win.location)) {
+        throw Object.assign(
+          new Error('Dev vault bootstrap is only available in local-dev on loopback.'),
+          { code: 'dev_only', status: 403 },
+        );
+      }
       const r = await fetch(`${cfg.storeOrigin}/_dev-bootstrap`, { method: 'POST' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const creds = await r.json();
@@ -634,15 +796,54 @@
       win.location.reload();
     }
 
+    function wipeBrowserStorage(store) {
+      if (!store) return;
+      try {
+        if (typeof store.clear === 'function') {
+          store.clear();
+          return;
+        }
+        if (typeof store.length === 'number' && typeof store.key === 'function') {
+          const keys = [];
+          for (let i = 0; i < store.length; i += 1) {
+            const k = store.key(i);
+            if (typeof k === 'string') keys.push(k);
+          }
+          for (const k of keys) store.removeItem?.(k);
+        }
+      } catch (_) {}
+    }
+
+    async function clearLocalOpfsDirectory() {
+      const storage = win?.navigator?.storage || (typeof navigator !== 'undefined' ? navigator.storage : null);
+      if (!storage?.getDirectory) return;
+      try {
+        const rootDir = await storage.getDirectory();
+        for await (const [name] of rootDir.entries()) {
+          await rootDir.removeEntry(name, { recursive: true }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
     async function signOutAndWipe() {
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
       }
+      focusPollHandle?.stop?.();
+      focusPollHandle = null;
       if (currentSync) {
-        await currentSync.signOutAndWipe({ custody: adapter.mode === 'temporary' ? adapter.custody : custody });
+        await currentSync.signOutAndWipe({
+          custody: adapter.mode === 'temporary' ? adapter.custody : custody,
+          coordinator,
+          clearOpfs: clearLocalOpfsDirectory,
+        });
       } else {
         await (adapter.mode === 'temporary' ? adapter.custody : custody)?.deleteAll?.().catch(() => {});
+        if (coordinator && typeof coordinator.close === 'function') {
+          await coordinator.close().catch(() => {});
+        }
+        await clearLocalOpfsDirectory();
       }
       await Promise.all([
         vaultCustody?.deleteSecret?.(VAULT_CUSTODY_SERVICE, 'account-id').catch(() => {}),
@@ -658,7 +859,10 @@
       pairStatusText = '';
       approveStatusText = '';
       recoveryStatusText = '';
+      pendingPreviewKey = '';
       clearLegacyStorageCredentials();
+      wipeBrowserStorage(win.localStorage || (typeof localStorage !== 'undefined' ? localStorage : null));
+      wipeBrowserStorage(win.sessionStorage || (typeof sessionStorage !== 'undefined' ? sessionStorage : null));
       updateBadge();
       emitVaultChanged();
       win.location.reload();
@@ -707,6 +911,8 @@
       syncNow,
       startPairingFlow,
       approvePairingCode,
+      confirmPairingSas,
+      cancelPairingSas,
       unlockWithRecoveryCode,
       revokeDevice,
       resolveLocalDrafts,
@@ -720,50 +926,25 @@
       adapter.setWebVaultController(controller);
     }
 
-    async function claimHashHandoffIfPresent() {
+    function stripRetiredConnectHashIfPresent() {
       const rawHash = String(win.location?.hash || '');
-      const m = /^#connect=([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)(?:&.*)?$/.exec(rawHash);
-      if (!m) return false;
-      const [, pairId, claimSecret, keyB64u] = m;
+      if (!/(?:^#|&)connect=/i.test(rawHash)) return false;
       try {
         win.history?.replaceState?.(null, '', `${win.location.pathname || '/'}${win.location.search || ''}`);
       } catch (_) {}
-      const cfg = (await getConfig()) || {};
-      if (!cfg.storeOrigin || !vaultSync || typeof vaultSync.claimHandoff !== 'function') {
-        pairStatusText = 'Store URL not configured for browser handoff.';
-        emitVaultChanged();
-        return false;
-      }
-      const res = await vaultSync.claimHandoff({
-        storeOrigin: cfg.storeOrigin,
-        pairId,
-        claimSecret,
-        keyB64u,
-        fetchImpl: storeFetch,
-      });
-      if (res.secretBundle?.providerKeys) {
-        for (const [prov, keyVal] of Object.entries(res.secretBundle.providerKeys)) {
-          if (keyVal) await adapter.custody.wrapSecret(prov, 'default', String(keyVal));
-        }
-      }
-      pairStatusText = 'Connected from your desktop app.';
-      await linkExistingVault({
-        accountId: res.accountId,
-        deviceToken: res.deviceToken,
-        vaultMasterKeyB64: res.secretBundle?.vaultMasterKeyB64 || '',
-      });
-      return true;
+      pairStatusText = 'Direct link pairing has been retired. Pair this browser in Settings → Vault using an 8-character code or QR commitment.';
+      emitVaultChanged();
+      return false;
     }
 
-    getConfig().then((cfg) => {
-      isLocalDev = cfg?.environment === 'local-dev';
+    configReady.then(() => {
       emitVaultChanged();
     }).catch(() => {});
 
     credentialsReady
-      .then(() => claimHashHandoffIfPresent())
-      .then((claimed) => {
-        if (!claimed) return activateSyncFromCredentials();
+      .then(() => {
+        stripRetiredConnectHashIfPresent();
+        return activateSyncFromCredentials();
       })
       .catch((err) => {
         pairStatusText = String(err?.message || err);
@@ -779,6 +960,8 @@
       syncNow,
       startPairingFlow,
       approvePairingCode,
+      confirmPairingSas,
+      cancelPairingSas,
       unlockWithRecoveryCode,
       revokeDevice,
       resolveLocalDrafts,
@@ -791,6 +974,8 @@
       destroy() {
         if (barObserver) barObserver.disconnect();
         if (pollTimer) clearInterval(pollTimer);
+        focusPollHandle?.stop?.();
+        focusPollHandle = null;
         if (currentSync) currentSync.destroy();
       },
     };

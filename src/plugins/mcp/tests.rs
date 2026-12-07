@@ -639,7 +639,7 @@ fn ut_pap_245_production_command_is_env_clear_token_exact_and_private() {
     );
     assert_eq!(
         command.get_current_dir().unwrap(),
-        std::path::Path::new("/tmp")
+        std::fs::canonicalize("/tmp").unwrap()
     );
     let projected: BTreeMap<_, _> = command
         .get_envs()
@@ -680,11 +680,7 @@ fn ut_pap_245_resolves_account_local_programs_and_explains_missing_ones() {
     crate::library_fs::set_permissions(&uv, crate::library_fs::Permissions::from_mode(0o700))
         .unwrap();
 
-    let mut launch = template(account.path().join("plugin-data"));
-    launch.env.insert(
-        "PATH".to_string(),
-        "/plugin-controlled-path-must-not-resolve".to_string(),
-    );
+    let launch = template(account.path().join("plugin-data"));
     let environment = build_launch_environment_for_account(
         &launch,
         "0123456789abcdef0123456789abcdef",
@@ -698,6 +694,23 @@ fn ut_pap_245_resolves_account_local_programs_and_explains_missing_ones() {
         resolve_fixed_executable("uv", environment.executable_search_directories()).unwrap(),
         uv
     );
+
+    let mut reserved_launch = launch.clone();
+    reserved_launch.env.insert(
+        "PATH".to_string(),
+        "/plugin-controlled-path-must-not-resolve".to_string(),
+    );
+    let err = build_launch_environment_for_account(
+        &reserved_launch,
+        "0123456789abcdef0123456789abcdef",
+        "springer-nature",
+        &[],
+        &EmptyVault,
+        Some(account.path()),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "environment.visible.reserved");
+    assert_eq!(err.target.as_deref(), Some("PATH"));
 
     let failure = resolve_fixed_executable(
         "missing-springer-program",
@@ -798,11 +811,12 @@ async fn ut_pap_825_a_stdio_first_start_is_retried_and_keeps_its_output() {
     assert_eq!(STDIO_START_ATTEMPTS, 3);
     let data = tempfile::TempDir::new().unwrap();
     let mut failing = template(data.path().join("plugin"));
-    failing.executable = ExecutableToken::PluginRelative(std::path::PathBuf::from("/bin/sh"));
+    failing.executable = ExecutableToken::SearchPath("sh".to_string());
     // A one-character value (the shared template's "/" root) makes every
     // diagnostic category-only, which would hide the output this test reads.
     failing.plugin_root = data.path().join("plugin-root");
     std::fs::create_dir_all(&failing.plugin_root).unwrap();
+    failing.cwd = failing.plugin_root.clone();
     failing.args = vec![
         "-c".to_string(),
         "echo attempt >> \"$TMPDIR/attempts\"; echo 'Downloading mcp (1.2MiB)' >&2; exit 3"

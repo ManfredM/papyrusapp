@@ -17,7 +17,9 @@ pub use crate::peer_transport::protocol::{
     P2pError, ALPN, CONNECT_ALPN, INTRODUCTION_VERSION, MAX_ARTIFACT_BYTES, MAX_CONNECT_BYTES,
     PROTOCOL,
 };
-pub use crate::peer_transport::reception::{ReceivedArtifact, ReceivedGroup, ReceivedVersion};
+pub use crate::peer_transport::reception::{
+    DropReturnSummary, ReceivedArtifact, ReceivedGroup, ReceivedVersion,
+};
 pub use crate::peer_transport::{
     node::{ArrivalNotify, P2pNode},
     use_test_relay,
@@ -606,24 +608,7 @@ pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<
     write_bytes_atomic(path, &serde_json::to_vec_pretty(value)?)
 }
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), P2pError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut nonce = [0u8; 8];
-    let _ = getrandom::fill(&mut nonce);
-    let stem = path.file_name().and_then(|n| n.to_str()).unwrap_or("p2p");
-    let tmp = parent.join(format!(".{stem}.{:016x}.tmp", u64::from_le_bytes(nonce)));
-    fs::write(&tmp, bytes)?;
-    if let Err(err) = crate::private_fs::owner_only_file(&tmp) {
-        let _ = fs::remove_file(&tmp);
-        return Err(P2pError::Io(err));
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(P2pError::Io(err));
-    }
-    Ok(())
+    crate::private_fs::write_owner_only_atomic(path, bytes).map_err(P2pError::Io)
 }
 
 #[cfg(test)]

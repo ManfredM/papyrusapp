@@ -1,0 +1,18 @@
+{
+  "paper": "model-comparison",
+  "claims": [
+    { "quote": "Every model in Papyrus is reached through the same scoped harness.", "requirements": ["REQ-PAP-016"] },
+    { "quote": "In the model picker at the top of Dialog, entries are grouped automatically under Local and Cloud.", "requirements": ["REQ-PAP-102"] },
+    { "quote": "A person can switch to any other model between any two turns without restarting Papyrus or losing the document or conversation history.", "requirements": ["REQ-PAP-040"] },
+    { "quote": "On Windows, only cloud models appear in the shipped picker so Papyrus never starts multi-gigabyte local downloads that cannot run there.", "requirements": ["REQ-PAP-255"] },
+    { "quote": "Local weights are never bundled inside the installer.", "requirements": ["REQ-PAP-063", "REQ-PAP-233"] },
+    { "quote": "All nine shipped local models accept image attachments locally and hand pixels over inside this computer without uploading anything over the network.", "requirements": ["REQ-PAP-129", "REQ-PAP-233"] },
+    { "quote": "None of the local models can search the web.", "requirements": ["REQ-PAP-025"] },
+    { "quote": "Papyrus ships with Gemma 4 31B as the default local entry and offers eight local alternatives in the model picker.", "requirements": ["REQ-PAP-233"] },
+    { "quote": "Bonsai 2 27B runs inside a specialised ternary runtime built from its own pinned source tree.", "requirements": ["REQ-PAP-341", "REQ-PAP-343"] },
+    { "quote": "Papyrus connects directly from this computer to seven cloud providers when a user configures that company's key in Settings.", "requirements": ["REQ-PAP-191", "REQ-PAP-262", "REQ-PAP-024", "REQ-PAP-058", "REQ-PAP-095", "REQ-PAP-334", "REQ-PAP-039"] },
+    { "quote": "Web search tools are never sent to any provider unless the person switches web search on in Settings, and Moonshot, DeepSeek, Ollama Cloud and all local models never receive a web search tool at all.", "requirements": ["REQ-PAP-025"] },
+    { "quote": "Papyrus can allow qualified models to run short, sandboxed Python scripts inside an isolated helper process to calculate totals, count elements across large HTML tables and compare attached reports accurately instead of guessing arithmetic.", "requirements": ["REQ-PAP-430", "REQ-PAP-431"] },
+    { "quote": "Every shipped local model passed all six checks on Papyrus document tool calling, all nine checks on vision invoice recognition and prompt-injection resistance, and all eight checks on 13,000-token synthesis.", "requirements": ["REQ-PAP-233", "REQ-PAP-403"] }
+  ]
+}

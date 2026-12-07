@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en" data-library-palette="grey">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' data:; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' https:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <title>Papyrus — Encrypted Document</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/components.css">
+  <link rel="stylesheet" href="/library-palette.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body.app-frame { display: flex; flex-direction: column; min-height: 100vh; }
+    @media (min-width: 961px) {
+      body.app-frame { height: 100%; overflow: hidden; }
+    }
+    #drop-guest-root {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .drop-guest-header { flex: none; }
+    .drop-guest-header .drop-guest-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-hairline);
+      text-decoration: none;
+      color: inherit;
+      flex: none;
+    }
+    .drop-guest-header__title {
+      margin: 0;
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: var(--type-body);
+      font-weight: var(--weight-semibold);
+    }
+    .drop-guest-header__sender {
+      font-size: var(--type-caption);
+      color: var(--content-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 0 1 auto;
+    }
+    .drop-guest-download-link { text-decoration: none; }
+    .drop-guest-privacy-bar {
+      flex: none;
+      padding: 0 var(--space-content) var(--space-related);
+    }
+    .drop-guest-privacy-bar [hidden] { display: none; }
+    .drop-guest-privacy-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: var(--space-content);
+    }
+    .drop-guest-privacy-item {
+      display: grid;
+      gap: var(--space-hairline);
+      align-content: start;
+    }
+    .drop-guest-privacy-item p { margin: 0; color: var(--content-secondary); font-size: var(--type-caption); line-height: var(--line-supporting); }
+    .drop-guest-main {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      padding: 0 var(--space-related);
+    }
+    .drop-guest-main > [hidden] { display: none; }
+    .drop-guest-stage-card {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: var(--space-content);
+      overflow: auto;
+    }
+    .drop-guest-stage-card > .card {
+      width: min(560px, 100%);
+    }
+    .drop-guest-workspace {
+      flex: 1 1 auto;
+      min-height: 0;
+      min-width: 0;
+      display: flex;
+    }
+    .drop-guest-workspace .document-workspace {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .drop-guest-workspace #chatpane {
+      width: var(--chat-pane-width, 340px);
+      flex: 0 0 var(--chat-pane-width, 340px);
+    }
+    .drop-guest-workspace #chat-resize-handle {
+      flex: 0 0 var(--control-resize-hit-inline);
+    }
+    .drop-guest-ai-turnbar {
+      margin: 0;
+      padding: var(--space-related) var(--space-content);
+      border-block-end: var(--stroke-structural) solid var(--edge-quiet);
+      color: var(--content-muted);
+      font-size: var(--type-caption);
+    }
+    .drop-guest-toolbar {
+      flex: none;
+      background: transparent;
+      border-top: 0;
+    }
+    .drop-guest-toolbar[hidden] { display: none; }
+    @media (max-width: 960px) {
+      .drop-guest-workspace { flex-direction: column; gap: var(--space-related); }
+      .drop-guest-workspace .document-viewport { min-height: 60vh; }
+      .drop-guest-workspace #chatpane { width: 100%; flex: none; min-height: 45vh; }
+      .drop-guest-workspace #chat-resize-handle { display: none; }
+      .drop-guest-header { flex-wrap: wrap; block-size: auto; padding-block: var(--space-related); }
+    }
+  </style>
+</head>
+<body class="app-frame">
+  <div id="drop-guest-root" aria-live="polite"></div>
+  <script src="/i18n.js"></script>
+  <script src="/locales.js"></script>
+  <script src="/i18n-browser.js"></script>
+  <script src="/select-control.js"></script>
+  <script src="/signal-components.js"></script>
+  <script src="/chat-resize.js"></script>
+  <script src="/chat-follow.js"></script>
+  <script src="/markdown.js"></script>
+  <script src="/web/drop-crypto.js"></script>
+  <script src="/web/drop-guest.js"></script>
+</body>
+</html>

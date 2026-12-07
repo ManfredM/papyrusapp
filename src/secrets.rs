@@ -751,8 +751,14 @@ mod tests {
             assert!(launcher.contains("<key>PapyrusDevelopmentEnvironmentSecrets</key>"));
             assert!(launcher.contains("<true/>"));
             let host = include_str!("../packaging/macos/PapyrusApp.swift");
+            let host_env = include_str!("../packaging/macos/PapyrusServerEnvironment.swift");
             assert!(host.contains("PapyrusDevelopmentEnvironmentSecrets"));
-            assert!(host.contains("environment[\"PAPYRUS_DEVELOPMENT_ENV_SECRETS\"] = \"1\""));
+            assert!(host.contains("PapyrusServerEnvironment.sanitized("));
+            assert!(host.contains(
+                "developmentEnvironmentSecretsEnabled: developmentEnvironmentSecretsEnabled"
+            ));
+            assert!(host_env.contains("if developmentEnvironmentSecretsEnabled"));
+            assert!(host_env.contains("environment[\"PAPYRUS_DEVELOPMENT_ENV_SECRETS\"] = \"1\""));
         }
 
         assert_eq!(set("unknown", "secret"), Err("unknown provider key".into()));

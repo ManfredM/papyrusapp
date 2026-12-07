@@ -611,12 +611,16 @@
     const route=libraryRoute||{identityRef:activeFingerprint,documentId,folderId:null,active:true,kind:'document',meta};
     const busy=Boolean(documentTurn(documentId)),title=meta.title||entry?.title||t('docactions.untitled');
     const activity=workspaceData.activityBadge({activity:busy?'busy':entry?.activity||'idle',readOnly:Boolean(meta.immutable)},currentWorkLabels());
+    const nameLocked=Boolean(meta.immutable||meta.waiting_drop);
     const titleNode=Signal.editableLabel({document,text:title,tagName:'h3',typography:'body',kind:'document',commitLabels:{label:t('inlineName.documentLabel'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('inlineName.saving'),emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')},
-      ...(meta.immutable?{readOnly:true}:{onEdited:name=>libraryLive.rename('document',documentId,name,{throwOnFailure:true})}),
-      tooltip:meta.immutable?t('docactions.immutableNameLocked'):t('inlineName.editableHint')});
+      ...(nameLocked?{readOnly:true}:{onEdited:name=>libraryLive.rename('document',documentId,name,{throwOnFailure:true})}),
+      tooltip:meta.waiting_drop?t('drop.waitingNameLocked'):meta.immutable?t('docactions.immutableNameLocked'):t('inlineName.editableHint')});
     const version=workspaceVersions.get(documentId)?.text||referenceVersionBadge(meta)?.text||t('version.initial');
+    const supportingNodes=meta.waiting_drop
+      ?[Signal.node('span',{document,text:version}),Signal.badge({document,text:t('drop.waitingBadge',{recipient:meta.waiting_drop.recipient_label||''}),variant:'caution',attributes:{'data-waiting-drop-badge':meta.waiting_drop.drop_id}})]
+      :version;
     const path=libraryRoute?libraryPathFor(routeId):null;
-    const preview=Signal.referencePreview({document,id:routeId,kind:'document',layout:'flow',title,titleNode,supporting:version,...(path?{path}:{}),size:174,
+    const preview=Signal.referencePreview({document,id:routeId,kind:'document',layout:'flow',title,titleNode,supporting:supportingNodes,...(path?{path}:{}),size:174,
       actionPlacement:'center',actionPresentation:'overlay',summaryPresentation:'overlay',archived:Boolean(meta.archived),
       preview:{state:'pending'},summary:{state:'pending',label:t('library.summaryPending'),text:null},
       ...(activity?{activity}:{}),...(workspaceState.activeDocumentId===documentId?{current:{label:t('currentWork.openNow')}}:{}),
@@ -637,14 +641,18 @@
   }
   function librarySpacePreview(id,ticket,path=null) {
     const route=libraryProjection.routes.get(id),meta=route.meta;
+    const nameLocked=Boolean(meta.immutable||meta.waiting_drop);
     const titleNode=Signal.editableLabel({document,text:meta.title||t('docactions.untitled'),tagName:'h3',typography:'body',kind:'document',commitLabels:{label:t('inlineName.documentLabel'),saveLabel:t('inlineName.save'),cancelLabel:t('inlineName.cancel'),busyLabel:t('inlineName.saving'),emptyError:t('inlineName.errorEmpty'),tooLongError:t('inlineName.errorTooLong')},
-      ...(route.active&&!meta.immutable?{onEdited:name=>renameLibraryTreeEntry(id,name)}:{readOnly:true}),
-      tooltip:route.active&&!meta.immutable?t('inlineName.editableHint'):meta.immutable?t('docactions.immutableNameLocked'):t('inlineName.documentLabel')});
+      ...(route.active&&!nameLocked?{onEdited:name=>renameLibraryTreeEntry(id,name)}:{readOnly:true}),
+      tooltip:route.active&&!nameLocked?t('inlineName.editableHint'):meta.waiting_drop?t('drop.waitingNameLocked'):meta.immutable?t('docactions.immutableNameLocked'):t('inlineName.documentLabel')});
     // Issue #1735 (REQ-PAP-360): the list carries no version, so the line starts
     // from what the open document knows and shows the card's own state once read.
     const versionLine=document.createElement('span');versionLine.dataset.cardVersion='';
     versionLine.textContent=referenceVersionBadge(meta)?.text||(route.active&&typeof workspaceVersions!=='undefined'&&workspaceVersions.get(route.documentId)?.text)||'';
-    const preview=Signal.referencePreview({document,id,kind:'document',layout:'flow',title:meta.title||t('docactions.untitled'),titleNode,supporting:versionLine,path:path?path+' / '+meta.title:null,size:174,
+    const supportingNodes=meta.waiting_drop
+      ?[versionLine,Signal.badge({document,text:t('drop.waitingBadge',{recipient:meta.waiting_drop.recipient_label||''}),variant:'caution',attributes:{'data-waiting-drop-badge':meta.waiting_drop.drop_id}})]
+      :versionLine;
+    const preview=Signal.referencePreview({document,id,kind:'document',layout:'flow',title:meta.title||t('docactions.untitled'),titleNode,supporting:supportingNodes,path:path?path+' / '+meta.title:null,size:174,
       actionPlacement:'center',actionPresentation:'overlay',summaryPresentation:'overlay',archived:meta.archived,readOnly:!route.active,selected:route.active&&typeof librarySelectedIds!=='undefined'&&librarySelectedIds.has(route.documentId),
       preview:{state:'pending'},summary:{state:'pending',label:t('library.summaryPending'),text:null},
       labels:{loadingPreview:t('library.loadingPreview'),unavailablePreview:t('library.previewUnavailable'),retry:t('library.workspaceRetry'),
@@ -657,7 +665,7 @@
         onGraph:route.active?async()=>{if(await openDoc(route.documentId)!==false)await showReferenceWorkspace();}:undefined,
         onArchive:route.active?()=>librarySpaceMutation(id,r=>applyArchiveState(r.meta,true)):undefined,
         onUnarchive:route.active?()=>librarySpaceMutation(id,r=>applyArchiveState(r.meta,false)):undefined,
-        onDelete:route.active?()=>librarySpaceMutation(id,r=>deleteArchivedDocument(r.meta)):undefined,
+        onDelete:route.active&&!meta.waiting_drop?()=>librarySpaceMutation(id,r=>deleteArchivedDocument(r.meta)):undefined,
         onTransfer:route.active?()=>librarySpaceMutation(id,r=>openCopyIdentityDialog(r.documentId,r.meta),false):undefined}});
     attachLibraryCardSource(id,route,preview,ticket,versionLine);
     return preview;

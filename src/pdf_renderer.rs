@@ -171,14 +171,29 @@ fn render_pdf_with_helper(
     parse_response(file, &stdout)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn renderer_path_from(
+    allow_test_overrides: bool,
+    override_path: Option<std::ffi::OsString>,
+    current_exe: PathBuf,
+) -> PathBuf {
+    if allow_test_overrides {
+        if let Some(path) = override_path {
+            return PathBuf::from(path);
+        }
+    }
+    let mut path = current_exe;
+    path.set_file_name("PapyrusPDFRenderer");
+    path
+}
+
 #[cfg(target_os = "macos")]
 fn renderer_path() -> Result<PathBuf, std::io::Error> {
-    if let Some(path) = std::env::var_os("PAPYRUS_PDF_RENDERER") {
-        return Ok(PathBuf::from(path));
-    }
-    let mut path = std::env::current_exe()?;
-    path.set_file_name("PapyrusPDFRenderer");
-    Ok(path)
+    Ok(renderer_path_from(
+        crate::secrets::test_overrides_permitted(),
+        std::env::var_os("PAPYRUS_PDF_RENDERER"),
+        std::env::current_exe()?,
+    ))
 }
 
 fn parse_response(file: &FileInput, bytes: &[u8]) -> Result<Vec<FileInput>, LlmError> {
@@ -644,6 +659,23 @@ pub(crate) mod tests {
         assert!(
             derived_files.is_empty(),
             "real helper workspace must contain no derived page file: {derived_files:?}"
+        );
+    }
+
+    #[test]
+    fn ut_pap_886_pdf_renderer_override_requires_test_overrides_permission() {
+        // CONFORMANCE: REQ-PAP-064 / UT-PAP-624
+        // COUNTEREXAMPLE: an unguarded release binary honors PAPYRUS_PDF_RENDERER
+        // from ambient environment instead of the bundled sibling binary.
+        let exe = PathBuf::from("/Applications/Papyrus.app/Contents/MacOS/PapyrusServer");
+        let override_path = Some(std::ffi::OsString::from("/tmp/evil-pdf-renderer"));
+        assert_eq!(
+            renderer_path_from(false, override_path.clone(), exe.clone()),
+            PathBuf::from("/Applications/Papyrus.app/Contents/MacOS/PapyrusPDFRenderer")
+        );
+        assert_eq!(
+            renderer_path_from(true, override_path, exe),
+            PathBuf::from("/tmp/evil-pdf-renderer")
         );
     }
 }

@@ -20,6 +20,11 @@ const FILES = [
   'browser-media.js',
   'canvas-script-runner.js',
   'core-worker.js',
+  'drop-crypto.js',
+  'drop-frame-host.js',
+  'drop-frame.html',
+  'drop-guest.js',
+  'drop.html',
   'index.html',
   'key-custody.js',
   'llm-driver.js',
@@ -38,6 +43,46 @@ const STRICT_APP_CSP =
 
 function sri384(bytes) {
   return 'sha384-' + createHash('sha384').update(bytes).digest('base64');
+}
+
+export function syncHtmlScriptIntegrity(html, resolveAssetPath) {
+  return String(html).replace(/<script\b([^>]*)>/gi, (full, attrs) => {
+    const srcMatch = /\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+    if (!srcMatch) return full;
+    const rawSrc = srcMatch[1] ?? srcMatch[2] ?? '';
+    const filePath = resolveAssetPath(rawSrc);
+    if (!filePath || !existsSync(filePath)) return full;
+    const integrity = sri384(readFileSync(filePath));
+    if (/\bintegrity\s*=/i.test(attrs)) {
+      const updatedAttrs = attrs.replace(/\bintegrity\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `integrity="${integrity}"`);
+      return `<script${updatedAttrs}>`;
+    }
+    return `<script${attrs} integrity="${integrity}">`;
+  });
+}
+
+function upsertWasmIntegrityMeta(html, integrity) {
+  if (!integrity) return html;
+  const metaTag = `<meta name="papyrus-wasm-integrity" content="${integrity}">`;
+  if (/<meta\s+name=["']papyrus-wasm-integrity["'][^>]*>/i.test(html)) {
+    return html.replace(/<meta\s+name=["']papyrus-wasm-integrity["'][^>]*>/i, metaTag);
+  }
+  if (/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i.test(html)) {
+    return html.replace(/(<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>)/i, `$1\n${metaTag}`);
+  }
+  return html.replace(/<\/head>/i, `  ${metaTag}\n</head>`);
+}
+
+export function writeWasmIntegrity(distDir = DIST_DIR) {
+  const wasmPath = join(distDir, 'papyrus_web_wasm.wasm');
+  if (!existsSync(wasmPath)) return null;
+  const data = readFileSync(wasmPath);
+  const integrity = sri384(data);
+  writeFileSync(
+    join(distDir, 'wasm-integrity.json'),
+    JSON.stringify({ schema: 1, file: 'papyrus_web_wasm.wasm', bytes: data.length, integrity }, null, 2) + '\n',
+  );
+  return integrity;
 }
 
 function buildManifest() {
@@ -67,6 +112,12 @@ function stageWasmBinary() {
   }
   mkdirSync(DIST_DIR, { recursive: true });
   copyFileSync(found, join(DIST_DIR, 'papyrus_web_wasm.wasm'));
+  const wasmIntegrity = writeWasmIntegrity(DIST_DIR);
+  const distIndexPath = join(DIST_DIR, 'index.html');
+  if (wasmIntegrity && existsSync(distIndexPath)) {
+    const updated = upsertWasmIntegrityMeta(readFileSync(distIndexPath, 'utf8'), wasmIntegrity);
+    writeFileSync(distIndexPath, updated);
+  }
 }
 
 function copyStaticRuntime(distDir = DIST_DIR) {
@@ -207,7 +258,37 @@ export function assembleFullWebApp({ distDir = DIST_DIR } = {}) {
     `${webScripts}\n<script src="/api-client.js"></script>`,
   );
 
+  const wasmIntegrity = writeWasmIntegrity(distDir);
+  if (wasmIntegrity) {
+    html = upsertWasmIntegrityMeta(html, wasmIntegrity);
+  }
+
+  const resolveDistAsset = (rawSrc) => {
+    const clean = String(rawSrc || '').split('?')[0].split('#')[0];
+    if (!clean.startsWith('/')) return null;
+    return join(distDir, clean.slice(1));
+  };
+  html = syncHtmlScriptIntegrity(html, resolveDistAsset);
   writeFileSync(join(distDir, 'index.html'), html);
+  for (const guestPage of ['drop.html', 'drop-frame.html']) {
+    const srcPath = join(WEB_DIR, guestPage);
+    if (!existsSync(srcPath)) continue;
+    let pageHtml = readFileSync(srcPath, 'utf8');
+    if (/<meta\s+http-equiv=["']Content-Security-Policy["']/i.test(pageHtml)) {
+      pageHtml = pageHtml.replace(
+        /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i,
+        `<meta http-equiv="Content-Security-Policy" content="${STRICT_APP_CSP}">`,
+      );
+    } else {
+      pageHtml = pageHtml.replace(
+        /(<meta name="viewport"[^>]*>)/i,
+        `$1\n<meta http-equiv="Content-Security-Policy" content="${STRICT_APP_CSP}">`,
+      );
+    }
+    pageHtml = syncHtmlScriptIntegrity(pageHtml, resolveDistAsset);
+    writeFileSync(join(distDir, guestPage), pageHtml);
+    writeFileSync(join(webOut, guestPage), pageHtml);
+  }
   console.log(`assembled full Signal Papyrus Web app into ${distDir} (${inlineIdx} externalized inline script(s))`);
 }
 
@@ -221,10 +302,31 @@ if (isCli) {
   if (stageWasm) stageWasmBinary();
   if (assembleApp) assembleFullWebApp();
 
+  const webIndexPath = join(WEB_DIR, 'index.html');
+  const resolveWebAsset = (rawSrc) => {
+    const clean = String(rawSrc || '').split('?')[0].split('#')[0];
+    if (!clean.startsWith('./')) return null;
+    return join(WEB_DIR, clean.slice(2));
+  };
+  if (!checkOnly && existsSync(webIndexPath)) {
+    const origWebIndex = readFileSync(webIndexPath, 'utf8');
+    const syncedWebIndex = syncHtmlScriptIntegrity(origWebIndex, resolveWebAsset);
+    if (syncedWebIndex !== origWebIndex) {
+      writeFileSync(webIndexPath, syncedWebIndex);
+    }
+  }
+
   const manifest = buildManifest();
   const rendered = JSON.stringify(manifest, null, 2) + '\n';
 
   if (checkOnly) {
+    if (existsSync(webIndexPath)) {
+      const origWebIndex = readFileSync(webIndexPath, 'utf8');
+      if (origWebIndex !== syncHtmlScriptIntegrity(origWebIndex, resolveWebAsset)) {
+        console.error('web/index.html script integrity attributes are stale; run node web/build-web-bundle.mjs');
+        process.exit(1);
+      }
+    }
     if (!existsSync(MANIFEST_PATH)) {
       console.error('web/sri-manifest.json is missing; run node web/build-web-bundle.mjs');
       process.exit(1);

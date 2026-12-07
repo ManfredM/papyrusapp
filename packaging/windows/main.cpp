@@ -358,25 +358,39 @@ bool start_server(HWND window) {
   const auto directory = executable_directory();
   const auto server = directory / L"PapyrusServer.exe";
   std::wstring command = papyrus::quote_argument(server.wstring());
-  const std::wstring host_cmd = GetCommandLineW() ? GetCommandLineW() : L"";
-  const bool test_env_flag = host_cmd.find(L"--test-provider-environment") != std::wstring::npos;
+  bool test_env_flag = false;
+  if (const wchar_t* raw_cmd = GetCommandLineW()) {
+    int argc = 0;
+    if (LPWSTR* argv = CommandLineToArgvW(raw_cmd, &argc)) {
+      for (int i = 1; i < argc; ++i) {
+        if (wcscmp(argv[i], L"--test-provider-environment") == 0) {
+          test_env_flag = true;
+          break;
+        }
+      }
+      LocalFree(argv);
+    }
+  }
   if (test_env_flag) {
     command += L" --test-provider-environment";
   } else {
-    // REQ-PAP-064 / DET-PAP-038 (issue #1845): scrub ambient test/dev overrides
-    // before spawning PapyrusServer.exe in production launches.
-    for (const wchar_t* forbidden : {
-             L"PAPYRUS_DEVELOPMENT_ENV_SECRETS",
-             L"PAPYRUS_STORE_URL",
-             L"PAPYRUS_STORE_TEST_KEY",
-             L"PAPYRUS_TEST_KEYCHAIN",
-             L"PAPYRUS_SCRIPT_HELPER",
-             L"PAPYRUS_LLAMA_SERVER",
-             L"PAPYRUS_PRISM_SERVER",
-             L"PAPYRUS_SHIELD_SERVER",
-             L"PAPYRUS_SHIELD_TEST_PIN",
-         }) {
-      SetEnvironmentVariableW(forbidden, nullptr);
+    // REQ-PAP-064 / DET-PAP-038 (issues #1845, #2009): scrub every ambient
+    // PAPYRUS_* override before spawning PapyrusServer.exe in production launches.
+    if (LPWCH env_block = GetEnvironmentStringsW()) {
+      std::vector<std::wstring> to_unset;
+      for (const wchar_t* cursor = env_block; *cursor != L'\0'; cursor += wcslen(cursor) + 1) {
+        const std::wstring entry(cursor);
+        const size_t eq = entry.find(L'=');
+        if (eq == 0 || eq == std::wstring::npos) continue;
+        const std::wstring name = entry.substr(0, eq);
+        if (name.size() >= 8 && _wcsnicmp(name.c_str(), L"PAPYRUS_", 8) == 0) {
+          to_unset.push_back(name);
+        }
+      }
+      FreeEnvironmentStringsW(env_block);
+      for (const auto& name : to_unset) {
+        SetEnvironmentVariableW(name.c_str(), nullptr);
+      }
     }
   }
   SetEnvironmentVariableW(L"PAPYRUS_SHUTDOWN_EVENT", kShutdownEvent);
@@ -408,6 +422,56 @@ bool start_server(HWND window) {
   return true;
 }
 
+bool authenticate_runtime(const papyrus::RuntimeRecord& record) {
+  constexpr DWORD kAuthTimeoutMs = 2000;
+  constexpr std::size_t kMaxNodeResponseBytes = 64 * 1024;
+
+  WinHttpHandle session{WinHttpOpen(L"Papyrus/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+  if (!session.handle) return false;
+  WinHttpSetTimeouts(session.handle, kAuthTimeoutMs, kAuthTimeoutMs, kAuthTimeoutMs, kAuthTimeoutMs);
+  WinHttpHandle connection{WinHttpConnect(session.handle, L"127.0.0.1", record.port, 0)};
+  if (!connection.handle) return false;
+  WinHttpHandle request{WinHttpOpenRequest(connection.handle, L"GET", L"/api/node", nullptr,
+                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0)};
+  if (!request.handle) return false;
+
+  DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+  WinHttpSetOption(request.handle, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy,
+                   sizeof(redirect_policy));
+
+  const std::wstring auth_header = L"Authorization: Bearer " + record.token + L"\r\n";
+  if (!WinHttpSendRequest(request.handle, auth_header.c_str(),
+                          static_cast<DWORD>(auth_header.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+    return false;
+  }
+  if (!WinHttpReceiveResponse(request.handle, nullptr)) return false;
+
+  DWORD status_code = 0;
+  DWORD status_size = sizeof(status_code);
+  if (!WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                           WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size, WINHTTP_NO_HEADER_INDEX) ||
+      status_code != 200) {
+    return false;
+  }
+
+  std::string body;
+  for (;;) {
+    DWORD available = 0;
+    if (!WinHttpQueryDataAvailable(request.handle, &available)) return false;
+    if (available == 0) break;
+    const std::size_t remaining = kMaxNodeResponseBytes - body.size();
+    if (remaining == 0) return false;
+    const DWORD chunk_size = static_cast<DWORD>(std::min<std::size_t>(available, remaining));
+    std::string chunk(chunk_size, '\0');
+    DWORD read = 0;
+    if (!WinHttpReadData(request.handle, chunk.data(), chunk_size, &read)) return false;
+    if (read == 0) break;
+    body.append(chunk.data(), read);
+  }
+  return papyrus::valid_node_identity_response(body);
+}
+
 // Polls the runtime record of the server this host started; posts the launch
 // URL to the window, or no URL when the server exits or never becomes ready.
 void await_runtime(HWND window) {
@@ -434,7 +498,7 @@ void await_runtime(HWND window) {
       std::ifstream stream(runtime, std::ios::binary);
       const std::string json((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
       const auto record = papyrus::parse_runtime_record(json);
-      if (record && record->pid == server_pid) {
+      if (record && record->pid == server_pid && authenticate_runtime(*record)) {
         auto* url = new std::wstring(L"http://127.0.0.1:" + std::to_wstring(record->port) + L"/#token=" + record->token);
         PostMessageW(window, kRuntimeReady, record->port, reinterpret_cast<LPARAM>(url));
         return;
@@ -461,8 +525,10 @@ void configure_webview(HWND window) {
             const std::wstring uri = raw ? raw : L"";
             CoTaskMemFree(raw);
             if (papyrus::trusted_origin(uri, session_port)) return S_OK;
+            BOOL user_initiated = FALSE;
+            args->get_IsUserInitiated(&user_initiated);
             args->put_Cancel(TRUE);
-            open_externally(uri);
+            if (papyrus::should_open_externally(uri, user_initiated == TRUE)) open_externally(uri);
             return S_OK;
           })
           .Get(),
@@ -474,19 +540,19 @@ void configure_webview(HWND window) {
             args->get_Uri(&raw);
             const std::wstring uri = raw ? raw : L"";
             CoTaskMemFree(raw);
+            BOOL user_initiated = FALSE;
+            args->get_IsUserInitiated(&user_initiated);
             args->put_Handled(TRUE);
-            open_externally(uri);
+            if (papyrus::should_open_externally(uri, user_initiated == TRUE)) open_externally(uri);
             return S_OK;
           })
           .Get(),
       &new_window_token);
-  // REQ-PAP-256: stage 1 has no local speech, so no page gets the microphone.
+  // REQ-PAP-256: stage 1 denies every WebView2 permission request unconditionally.
   webview->add_PermissionRequested(
       Callback<ICoreWebView2PermissionRequestedEventHandler>(
           [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
-            COREWEBVIEW2_PERMISSION_KIND kind{};
-            args->get_PermissionKind(&kind);
-            if (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE) args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
             return S_OK;
           })
           .Get(),

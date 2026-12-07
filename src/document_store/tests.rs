@@ -2181,3 +2181,23 @@ fn ut_pap_1133_chat_turn_library_items_round_trip_and_legacy_compat() {
     let decoded: ChatTurn = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, rich);
 }
+
+/// CONFORMANCE: REQ-PAP-007 / UT-PAP-030
+/// CONFORMANCE: REQ-PAP-442 / UT-PAP-1140
+/// COUNTEREXAMPLE: Desktop `render_standalone` interpolates unescaped quotes or `<script>` from `meta.design` out of `<style data-papyrus-design="...">`.
+#[test]
+fn ut_pap_030_desktop_render_standalone_escapes_design_attribute() {
+    let (_dir, doc_store) = store();
+    let mut meta = doc_store
+        .create("Desktop Escape Test", "plain", "")
+        .expect("create");
+    meta.design = r#"plain"><script>alert(1)</script><style x='"#.into();
+    let rendered = crate::document_store::render::render_standalone(&meta, "<p>Body</p>", "");
+    assert!(
+        !rendered.contains(r#""><script>"#),
+        "meta.design must not break out of data-papyrus-design attribute"
+    );
+    assert!(rendered.contains(
+        r#"data-papyrus-design="plain&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;style x=&#39;""#
+    ));
+}

@@ -1529,7 +1529,9 @@ impl ProtectedLibrary {
                 Err(FirstPublish::HeadExists) => {
                     // The index cache built for the library that was not
                     // published is ours alone; the working cache stays as it was.
-                    let _ = fs::remove_dir_all(index_cache(cache, &library_id));
+                    if let Ok(stale_cache) = index_cache(cache, &library_id) {
+                        let _ = fs::remove_dir_all(stale_cache);
+                    }
                     let _ = fs::remove_dir(cache.join(".papyrus-index"));
                     let summary = discovery::shallow_head(&package).and_then(|manifest| {
                         discovery::summarize(&package, &manifest, cache, support)
@@ -2344,8 +2346,8 @@ fn retain_local_recovery(
         progress::advance_by(1);
     }
     if manifest.schema == INDEX_SCHEMA {
-        let local = std::env::temp_dir().join(format!("papyrus-index-{}", manifest.library_id));
-        let mut index = index_store::IndexStore::new(package, &local)?;
+        let ephemeral = ephemeral_index_cache(Some(&recovery_root))?;
+        let mut index = index_store::IndexStore::new(package, ephemeral.path())?;
         path_index::PathIndex::new(&mut index).entries(manifest.index_root.as_deref())?;
         for (digest, source) in &index.visited {
             copy_atomic(source, &staging.join("index").join(digest)).map_err(|e| e.to_string())?;
@@ -2436,8 +2438,104 @@ fn resume_or_initialize_package(
     Ok(library_id.to_string())
 }
 
-fn index_cache(cache: &Path, library_id: &str) -> PathBuf {
-    cache.join(".papyrus-index").join(library_id)
+pub(super) fn is_valid_library_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
+        && bytes
+            .iter()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+pub(super) fn is_valid_generation_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn validate_head_ids(head: &Head) -> Result<(), String> {
+    if !is_valid_library_id(&head.library_id) || !is_valid_generation_id(&head.generation) {
+        return Err("protected library head contains an invalid identifier".into());
+    }
+    Ok(())
+}
+
+fn validate_manifest_ids(manifest: &Manifest) -> Result<(), String> {
+    if !is_valid_library_id(&manifest.library_id)
+        || !is_valid_generation_id(&manifest.generation)
+        || !manifest
+            .parent
+            .as_deref()
+            .is_none_or(is_valid_generation_id)
+        || !manifest
+            .index_root
+            .as_deref()
+            .is_none_or(path_index::valid_digest)
+        || !manifest
+            .entries
+            .iter()
+            .all(|entry| path_index::valid_digest(&entry.sha256))
+    {
+        return Err("protected library manifest contains an invalid identifier or digest".into());
+    }
+    Ok(())
+}
+
+pub(super) struct EphemeralIndexDir(PathBuf);
+
+impl EphemeralIndexDir {
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for EphemeralIndexDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn ephemeral_index_cache(parent: Option<&Path>) -> Result<EphemeralIndexDir, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let base = match parent {
+        Some(root) => {
+            fs::create_dir_all(root).map_err(|e| e.to_string())?;
+            root.to_path_buf()
+        }
+        None => std::env::temp_dir(),
+    };
+    let rng = SystemRandom::new();
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    for _ in 0..32 {
+        let mut bytes = [0u8; 16];
+        rng.fill(&mut bytes)
+            .map_err(|_| "cannot gather entropy for ephemeral index directory".to_string())?;
+        let suffix: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let candidate = base.join(format!(".papyrus-index-{suffix}"));
+        match builder.create(&candidate) {
+            Ok(()) => {
+                owner_directory(&candidate).map_err(|e| e.to_string())?;
+                return Ok(EphemeralIndexDir(candidate));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("could not allocate a unique ephemeral index directory".into())
+}
+
+fn index_cache(cache: &Path, library_id: &str) -> Result<PathBuf, String> {
+    if !is_valid_library_id(library_id) {
+        return Err("protected library identity is invalid".into());
+    }
+    Ok(cache.join(".papyrus-index").join(library_id))
 }
 
 fn directory_entry(path: &Path) -> Result<Entry, String> {
@@ -2471,11 +2569,15 @@ fn manifest_entries_with_directories(
     if manifest.schema != INDEX_SCHEMA || !manifest.entries.is_empty() {
         return Err("indexed generation has an unsupported or inconsistent shape".into());
     }
-    let local = cache
-        .map(|cache| index_cache(cache, &manifest.library_id))
-        .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("papyrus-index-{}", manifest.library_id))
-        });
+    validate_manifest_ids(manifest)?;
+    let _ephemeral;
+    let local = match cache {
+        Some(cache) => index_cache(cache, &manifest.library_id)?,
+        None => {
+            _ephemeral = ephemeral_index_cache(None)?;
+            _ephemeral.path().to_path_buf()
+        }
+    };
     let mut store = index_store::IndexStore::new(package, &local)?;
     path_index::PathIndex::new(&mut store).entries(manifest.index_root.as_deref())
 }
@@ -2595,7 +2697,8 @@ fn publish_with(
         .filter(|entry| entry.role != "directory")
         .map(|entry| entry.sha256.clone())
         .collect::<BTreeSet<_>>();
-    let mut index = index_store::IndexStore::new(package, &index_cache(cache, library_id))?;
+    let local_cache = index_cache(cache, library_id)?;
+    let mut index = index_store::IndexStore::new(package, &local_cache)?;
     let mut complete = BTreeMap::new();
     for entry in entries {
         for parent in Path::new(&entry.path)
@@ -2612,7 +2715,7 @@ fn publish_with(
         path_index::PathIndex::new(&mut index).build(complete.into_values().collect())?;
     let staged = index.staged.values().cloned().collect::<Vec<_>>();
     progress::begin("verifying", staged.len() + object_digests.len());
-    index_store::publish_batch(&staged, &index_cache(cache, library_id))?;
+    index_store::publish_batch(&staged, &local_cache)?;
     for digest in &object_digests {
         protect_immutable_file(&package.join("objects").join(digest))
             .map_err(|error| format!("cannot protect a published library object: {error}"))?;
@@ -2905,10 +3008,8 @@ fn verified_head_with_cache(
 ) -> Result<Manifest, String> {
     let head: Head = read_json(&package.join("HEAD"))
         .map_err(|error| format!("cannot read protected library head: {error}"))?;
-    if !matches!(head.schema, PACKAGE_SCHEMA | INDEX_SCHEMA)
-        || head.generation.is_empty()
-        || head.library_id.is_empty()
-    {
+    validate_head_ids(&head)?;
+    if !matches!(head.schema, PACKAGE_SCHEMA | INDEX_SCHEMA) {
         return Err("protected library head has an unsupported or incomplete shape".into());
     }
     if expected_library.is_some_and(|expected| expected != head.library_id) {
@@ -2998,12 +3099,16 @@ fn verified_generation_with_cache(
     expected_signer: Option<&str>,
     cache: Option<&Path>,
 ) -> Result<Manifest, String> {
+    if !is_valid_library_id(library_id) || !is_valid_generation_id(generation) {
+        return Err("protected library generation identifier is invalid".into());
+    }
     let manifest: Manifest = read_json(
         &package
             .join("generations")
             .join(format!("{generation}.json")),
     )
     .map_err(|error| format!("cannot read generation {generation}: {error}"))?;
+    validate_manifest_ids(&manifest)?;
     if !matches!(manifest.schema, PACKAGE_SCHEMA | INDEX_SCHEMA)
         || manifest.library_id != library_id
         || manifest.generation != generation
@@ -3018,11 +3123,14 @@ fn verified_generation_with_cache(
         if !manifest.entries.is_empty() {
             return Err("indexed generation has inconsistent entries".into());
         }
-        let local = cache
-            .map(|cache| index_cache(cache, &manifest.library_id))
-            .unwrap_or_else(|| {
-                std::env::temp_dir().join(format!("papyrus-index-{}", manifest.library_id))
-            });
+        let _ephemeral;
+        let local = match cache {
+            Some(cache) => index_cache(cache, &manifest.library_id)?,
+            None => {
+                _ephemeral = ephemeral_index_cache(None)?;
+                _ephemeral.path().to_path_buf()
+            }
+        };
         let mut store = index_store::IndexStore::new(package, &local)?;
         let entries =
             path_index::PathIndex::new(&mut store).entries(manifest.index_root.as_deref())?;
@@ -3919,8 +4027,39 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     crate::library_fs::sync_path_unwrapped(path)
 }
 
+fn resolve_storage_coordinator_with(
+    allow_test_overrides: bool,
+    env_path: Option<&std::ffi::OsStr>,
+    current_exe: Option<&Path>,
+) -> Option<PathBuf> {
+    let helper = env_path.map(PathBuf::from)?;
+    if !helper.is_absolute() || !helper.is_file() {
+        return None;
+    }
+    if allow_test_overrides {
+        return Some(helper);
+    }
+    let sibling = current_exe?.with_file_name(if cfg!(windows) {
+        "PapyrusStorageCoordinator.exe"
+    } else {
+        "PapyrusStorageCoordinator"
+    });
+    let helper_real = fs::canonicalize(&helper).ok()?;
+    let sibling_real = fs::canonicalize(&sibling).ok()?;
+    (helper_real == sibling_real).then_some(helper)
+}
+
+pub(super) fn verified_storage_coordinator() -> Option<PathBuf> {
+    let current_exe = std::env::current_exe().ok();
+    resolve_storage_coordinator_with(
+        crate::secrets::test_overrides_permitted(),
+        std::env::var_os("PAPYRUS_STORAGE_COORDINATOR").as_deref(),
+        current_exe.as_deref(),
+    )
+}
+
 fn cloud_path(path: &Path) -> bool {
-    std::env::var_os("PAPYRUS_STORAGE_COORDINATOR").is_some()
+    verified_storage_coordinator().is_some()
         && path.ancestors().any(|ancestor| {
             accepted_package_basename(ancestor.file_name().and_then(|value| value.to_str()))
         })
@@ -3941,15 +4080,8 @@ fn transfer_temporary() -> io::Result<PathBuf> {
 }
 
 fn coordinated_transfer(operation: &str, source: &Path, destination: &Path) -> io::Result<()> {
-    let helper = std::env::var_os("PAPYRUS_STORAGE_COORDINATOR")
-        .map(PathBuf::from)
+    let helper = verified_storage_coordinator()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "storage coordinator missing"))?;
-    if !helper.is_absolute() || !helper.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "storage coordinator is not an absolute executable file",
-        ));
-    }
     coordinated_transfer_until(&helper, operation, source, destination, COORDINATOR_STALL)
 }
 
@@ -7285,5 +7417,178 @@ else: shutil.copyfile(source,destination)
                 "portable and Privacy Shield metadata must stay included in Vault: {included_rel}"
             );
         }
+    }
+
+    #[test]
+    fn ut_pap_523_rejects_invalid_package_ids_digests_and_predictable_temp_cache() {
+        // CONFORMANCE: REQ-PAP-292 / UT-PAP-523
+        // CONFORMANCE: REQ-PAP-293 / UT-PAP-523
+        // COUNTEREXAMPLE: verified_head, verified_generation, discovery::shallow_head,
+        // discovery::discover, or IndexStore accepts ../, /abs, uppercase/non-hex IDs or digests,
+        // or manifest_entries_with_directories/verified_generation_with_cache creates a predictable
+        // papyrus-index-<library_id> directory in std::env::temp_dir().
+        let _environment = environment();
+        let (root, support, cache, package) = fixture();
+        drop(
+            ProtectedLibrary::prepare_declared(&cache, &support, Some(package.clone()), "icloud")
+                .unwrap(),
+        );
+        let authority: Authority = read_json(&support.join(AUTHORITY_FILE)).unwrap();
+        let valid_manifest = authority.cached_manifest.clone().unwrap();
+        let valid_lib = valid_manifest.library_id.clone();
+        let valid_gen = valid_manifest.generation.clone();
+        let signing_key = library_signing_key(&support).unwrap();
+
+        // 1. Place a valid signed manifest OUTSIDE package/generations at package/../outside.json.
+        let escaped_manifest = Manifest {
+            library_id: valid_lib.clone(),
+            generation: "../../outside".into(),
+            ..valid_manifest.clone()
+        };
+        let mut outside = escaped_manifest.clone();
+        outside.signature = URL_SAFE_NO_PAD.encode(
+            signing_key
+                .sign(&unsigned_manifest(&outside).unwrap())
+                .to_bytes(),
+        );
+        write_json_atomic(&package.parent().unwrap().join("outside.json"), &outside).unwrap();
+
+        // Crafted HEAD cases must all fail in verified_head, shallow_head, and discover.
+        for (bad_lib, bad_gen) in [
+            ("../escaped".to_string(), valid_gen.clone()),
+            ("/tmp/abslib".to_string(), valid_gen.clone()),
+            ("A".repeat(32), valid_gen.clone()),
+            ("".to_string(), valid_gen.clone()),
+            ("-leading".to_string(), valid_gen.clone()),
+            ("bad.dot".to_string(), valid_gen.clone()),
+            ("a".repeat(65), valid_gen.clone()),
+            (valid_lib.clone(), "../../outside".to_string()),
+            (valid_lib.clone(), "/tmp/absgen".to_string()),
+            (valid_lib.clone(), "B".repeat(32)),
+            (valid_lib.clone(), "short".to_string()),
+        ] {
+            let bad_head = Head {
+                schema: INDEX_SCHEMA,
+                library_id: bad_lib.clone(),
+                generation: bad_gen.clone(),
+                lease: valid_manifest.lease.clone(),
+            };
+            fs::write(
+                package.join("HEAD"),
+                serde_json::to_vec_pretty(&bad_head).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                verified_head(&package, None, None).is_err(),
+                "verified_head must reject ({bad_lib}, {bad_gen})"
+            );
+            assert!(
+                discovery::shallow_head(&package).is_err(),
+                "shallow_head must reject ({bad_lib}, {bad_gen})"
+            );
+            assert!(
+                matches!(
+                    discovery::discover(&package, &cache, &support),
+                    discovery::Discovery::Failed(_)
+                ),
+                "discover must fail on ({bad_lib}, {bad_gen})"
+            );
+        }
+
+        // Restore valid HEAD, then verify verified_generation & IndexStore reject invalid IDs/digests.
+        publish_head(
+            &package,
+            &Head {
+                schema: INDEX_SCHEMA,
+                library_id: valid_lib.clone(),
+                generation: valid_gen.clone(),
+                lease: valid_manifest.lease.clone(),
+            },
+        )
+        .unwrap();
+        assert!(verified_generation(&package, &valid_lib, "../../outside", None).is_err());
+        assert!(verified_generation(&package, "../bad", &valid_gen, None).is_err());
+
+        let temp_store_dir = root.path().join("idx-cache");
+        let mut idx_store = index_store::IndexStore::new(&package, &temp_store_dir).unwrap();
+        use path_index::NodeStore;
+        assert!(idx_store.load("../escape").is_err());
+        assert!(idx_store.save("not-a-64-hex-digest", b"bad").is_err());
+        assert!(!temp_store_dir.join("not-a-64-hex-digest").exists());
+
+        // Manifest with invalid index_root / parent / entry.sha256 must also fail validation.
+        let mut bad_root_manifest = valid_manifest.clone();
+        bad_root_manifest.index_root = Some("../badroot".into());
+        bad_root_manifest.signature = URL_SAFE_NO_PAD.encode(
+            signing_key
+                .sign(&unsigned_manifest(&bad_root_manifest).unwrap())
+                .to_bytes(),
+        );
+        let bad_gen_id = "f".repeat(32);
+        bad_root_manifest.generation = bad_gen_id.clone();
+        bad_root_manifest.signature = URL_SAFE_NO_PAD.encode(
+            signing_key
+                .sign(&unsigned_manifest(&bad_root_manifest).unwrap())
+                .to_bytes(),
+        );
+        write_json_atomic(
+            &package
+                .join("generations")
+                .join(format!("{bad_gen_id}.json")),
+            &bad_root_manifest,
+        )
+        .unwrap();
+        assert!(verified_generation(&package, &valid_lib, &bad_gen_id, None).is_err());
+
+        // 2. Ephemeral index checks with cache = None must never create predictable std::env::temp_dir()/papyrus-index-<id>.
+        let predictable = std::env::temp_dir().join(format!("papyrus-index-{valid_lib}"));
+        let _ = fs::remove_dir_all(&predictable);
+        assert!(!predictable.exists());
+        let entries = manifest_entries_with_directories(&package, &valid_manifest, None).unwrap();
+        assert!(!entries.is_empty());
+        assert!(
+            !predictable.exists(),
+            "manifest_entries_with_directories must not create predictable temp dir {}",
+            predictable.display()
+        );
+        let verified =
+            verified_generation_with_cache(&package, &valid_lib, &valid_gen, None, None).unwrap();
+        assert_eq!(verified.generation, valid_gen);
+        assert!(
+            !predictable.exists(),
+            "verified_generation_with_cache must not create predictable temp dir {}",
+            predictable.display()
+        );
+    }
+
+    #[test]
+    fn ut_pap_886_storage_coordinator_override_requires_sibling_or_test_permission() {
+        // CONFORMANCE: REQ-PAP-064 / UT-PAP-528
+        // COUNTEREXAMPLE: an unguarded release binary executes an arbitrary
+        // executable named by ambient PAPYRUS_STORAGE_COORDINATOR.
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("PapyrusServer");
+        let sibling = dir.path().join(if cfg!(windows) {
+            "PapyrusStorageCoordinator.exe"
+        } else {
+            "PapyrusStorageCoordinator"
+        });
+        let decoy = dir.path().join("decoy-coordinator");
+        fs::write(&exe, b"").unwrap();
+        fs::write(&sibling, b"").unwrap();
+        fs::write(&decoy, b"").unwrap();
+
+        assert_eq!(
+            resolve_storage_coordinator_with(false, Some(decoy.as_os_str()), Some(&exe)),
+            None
+        );
+        assert_eq!(
+            resolve_storage_coordinator_with(false, Some(sibling.as_os_str()), Some(&exe)),
+            Some(sibling.clone())
+        );
+        assert_eq!(
+            resolve_storage_coordinator_with(true, Some(decoy.as_os_str()), Some(&exe)),
+            Some(decoy)
+        );
     }
 }

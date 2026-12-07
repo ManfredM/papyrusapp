@@ -59,6 +59,7 @@
     for (const fn of deferredLoadListeners.splice(0)) {
       try { fn.call(window, new Event('load')); } catch (_) {}
     }
+    try { window.dispatchEvent(new Event('papyrus:scripts-ready')); } catch (_) {}
   }
 
   function runNext(index) {

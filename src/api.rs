@@ -9,10 +9,16 @@ include!("http/sharing.rs");
 include!("http/storage.rs");
 include!("http/vault.rs");
 include!("http/store.rs");
+include!("http/drops.rs");
 include!("http/whats_new.rs");
 include!("http/authoring.rs");
-/// Full router: Host, Origin, then `/api` session-token checks.
+/// Full router: Host, Origin, then `/api` session-token checks (port-agnostic for unpinned tests).
 pub fn router(state: AppState) -> Router {
+    router_with_port(state, None)
+}
+
+/// Bound-port router (issue #2008): pins Host, Origin, and shell CSP to `bound_port`.
+pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
     let provider_host = state.provider_host();
     state
         .identities
@@ -134,6 +140,7 @@ pub fn router(state: AppState) -> Router {
         .merge(storage_routes())
         .merge(vault_routes())
         .merge(store_routes())
+        .merge(drop_routes())
         .merge(first_open_guide_routes())
         .merge(whats_new_routes())
         .route("/identity/backup", post(export_identity_backup))
@@ -229,8 +236,7 @@ pub fn router(state: AppState) -> Router {
             require_token,
         ));
     Router::new()
-        .merge(crate::http::assets::router())
-        .merge(crate::http::providers::public_router())
+        .merge(crate::http::assets::router_with_port(bound_port))
         .route("/dictation/stream", get(dictation_stream))
         .route("/health", get(health))
         .nest("/api", api)
@@ -244,8 +250,14 @@ pub fn router(state: AppState) -> Router {
         // Extractors only: `ingest_managed_source` takes `Body` and streams, so
         // attachment ingestion is deliberately untouched here (#126 item 1).
         .layer(DefaultBodyLimit::max(MAX_DOCUMENT_BYTES))
-        .layer(middleware::from_fn(require_local_origin))
-        .layer(middleware::from_fn(require_local_host))
+        .layer(middleware::from_fn_with_state(
+            bound_port,
+            require_local_origin_for_port,
+        ))
+        .layer(middleware::from_fn_with_state(
+            bound_port,
+            require_local_host_for_port,
+        ))
         .with_state(state)
 }
 #[cfg(test)]

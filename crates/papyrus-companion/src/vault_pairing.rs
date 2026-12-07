@@ -10,6 +10,8 @@ const PRODUCTION_WEB_ORIGIN: &str = "https://app.papyrusapp.net";
 pub enum VaultPairingUri {
     ShortCode {
         code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pk_commit: Option<String>,
     },
     Handoff {
         web_origin: String,
@@ -41,7 +43,23 @@ impl VaultPairingUri {
             (trimmed.len() >= 18 && trimmed[..18].eq_ignore_ascii_case("papyrus-pair://v1/"))
                 .then(|| &trimmed[18..])
         }) {
-            let compact: String = rest
+            let (code_part, pk_commit) = match rest.split_once('#') {
+                Some((left, frag)) => {
+                    let Some(pk) = frag.trim().strip_prefix("pk=") else {
+                        return Err("Invalid Vault pairing QR code");
+                    };
+                    if pk.len() != 43
+                        || !pk
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        return Err("Invalid Vault pairing QR code");
+                    }
+                    (left, Some(pk.to_string()))
+                }
+                None => (rest, None),
+            };
+            let compact: String = code_part
                 .to_ascii_uppercase()
                 .chars()
                 .filter(|c| *c != '-' && !c.is_whitespace())
@@ -51,6 +69,7 @@ impl VaultPairingUri {
             }
             return Ok(Self::ShortCode {
                 code: format!("{}-{}", &compact[..4], &compact[4..]),
+                pk_commit,
             });
         }
 
@@ -136,9 +155,22 @@ mod tests {
         assert_eq!(
             VaultPairingUri::parse("papyrus-pair://v1/abcd-efgh").unwrap(),
             VaultPairingUri::ShortCode {
-                code: "ABCD-EFGH".into()
+                code: "ABCD-EFGH".into(),
+                pk_commit: None,
             }
         );
+        let sample_commit = "abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE";
+        assert_eq!(sample_commit.len(), 43);
+        assert_eq!(
+            VaultPairingUri::parse(&format!("papyrus-pair://v1/abcd-efgh#pk={sample_commit}"))
+                .unwrap(),
+            VaultPairingUri::ShortCode {
+                code: "ABCD-EFGH".into(),
+                pk_commit: Some(sample_commit.into()),
+            }
+        );
+        assert!(VaultPairingUri::parse("papyrus-pair://v1/abcd-efgh#pk=short").is_err());
+        assert!(VaultPairingUri::parse("papyrus-pair://v1/abcd-efgh#other=abc").is_err());
         assert_eq!(
             VaultPairingUri::parse("https://app.papyrusapp.net/#connect=pairId1234.claimSecret1234567890.keyMaterial12345678901234567890123456")
                 .unwrap(),

@@ -389,6 +389,25 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             && originPort == expectedPort
     }
 
+    /// REQ-PAP-030 / REQ-PAP-256 / DET-PAP-041: microphone access is granted
+    /// exclusively to the main frame at the exact bound loopback editor origin.
+    static func shouldGrantMediaCapturePermission(
+        isMainFrame: Bool,
+        originProtocol: String,
+        originHost: String,
+        originPort: Int,
+        isMicrophone: Bool,
+        editorURL: URL?
+    ) -> Bool {
+        return isMicrophone && acceptsEditorScriptMessage(
+            isMainFrame: isMainFrame,
+            originProtocol: originProtocol,
+            originHost: originHost,
+            originPort: originPort,
+            editorURL: editorURL
+        )
+    }
+
     /// Chrome/titlebar bridges accept either the exact loopback editor main
     /// frame or the bundled `file://` startup page while startup is active.
     static func acceptsChromeScriptMessage(
@@ -415,10 +434,7 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         return originProtocol.lowercased() == "file" && originHost.isEmpty
     }
 
-    /// REQ-PAP-048 / DET-PAP-041 (issue #1844): inject a `<base>` element for
-    /// relative assets outside HTML comments while keeping `<!doctype html>`
-    /// intact so `printWebView` can load with `baseURL: nil` (opaque origin).
-    static func isolatedPrintHTML(_ html: String, editorURL: URL?) -> String {
+    private static func validatedLoopbackEditorPort(_ editorURL: URL?) -> Int? {
         guard let editorURL,
               !editorURL.isFileURL,
               let parts = URLComponents(url: editorURL, resolvingAgainstBaseURL: false),
@@ -426,9 +442,48 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
               parts.host == "127.0.0.1",
               let port = parts.port,
               port > 0 else {
-            return html
+            return nil
         }
-        return insertIntoHeadOutsideComments(html, tag: "<base href=\"http://127.0.0.1:\(port)/\">")
+        return port
+    }
+
+    static func printContentSecurityPolicy(editorURL: URL?) -> String {
+        if let port = validatedLoopbackEditorPort(editorURL) {
+            let origin = "http://127.0.0.1:\(port)"
+            return "default-src 'none'; script-src 'unsafe-inline' \(origin); style-src 'unsafe-inline' \(origin); img-src data: blob: \(origin); font-src data: \(origin); media-src data: blob: \(origin); connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'"
+        }
+        return "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'"
+    }
+
+    static func printContentRuleListJSON(editorURL: URL?) -> String {
+        var rules: [[String: Any]] = [
+            [
+                "trigger": ["url-filter": ".*"],
+                "action": ["type": "block"],
+            ]
+        ]
+        if let port = validatedLoopbackEditorPort(editorURL) {
+            rules.append([
+                "trigger": ["url-filter": "^http://127\\.0\\.0\\.1:\(port)/"],
+                "action": ["type": "ignore-previous-rules"],
+            ])
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys]),
+              let encoded = String(data: data, encoding: .utf8) else {
+            return "[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"block\"}}]"
+        }
+        return encoded
+    }
+
+    /// REQ-PAP-048 / DET-PAP-041 (issues #1844, #1998): always inject strict
+    /// local-only CSP outside HTML comments (alongside `<base>` when bound) so
+    /// `printWebView` can load with `baseURL: nil` (opaque origin).
+    static func isolatedPrintHTML(_ html: String, editorURL: URL?) -> String {
+        let metaTag = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(printContentSecurityPolicy(editorURL: editorURL))\">"
+        if let port = validatedLoopbackEditorPort(editorURL) {
+            return insertIntoHeadOutsideComments(html, tag: "<base href=\"http://127.0.0.1:\(port)/\">\(metaTag)")
+        }
+        return insertIntoHeadOutsideComments(html, tag: metaTag)
     }
 
     private static func insertIntoHeadOutsideComments(_ html: String, tag: String) -> String {
@@ -553,7 +608,10 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     private var downloads: [WKDownload] = []
     private var printCompletion: (() -> Void)?
     private var printWebView: WKWebView?
+    private var printRuleStoreURL: URL?
+    private var printPreparing = false
     private var printReady = false
+    private let printUIDelegate = PapyrusPrintUIDelegate()
     private let websiteBrowser = PapyrusWebsiteBrowser()
     private let documentScreenshot = PapyrusDocumentScreenshot()
     /// WKUserContentController does not keep the handler alive; we must.
@@ -645,10 +703,7 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         window.center()
         window.setFrameAutosaveName("PapyrusEditor")
 
-        let config = WKWebViewConfiguration()
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        config.websiteDataStore = .default()
+        let config = Self.makeEditorWebViewConfiguration()
         config.userContentController.add(printMessageHandler, contentWorld: .page, name: "papyrusPrint")
         config.userContentController.add(websiteMessageHandler, contentWorld: .page, name: "papyrusWebsiteBrowser")
         config.userContentController.addUserScript(WKUserScript(
@@ -706,23 +761,97 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         webView.evaluateJavaScript(PapyrusWindowChrome.configuration(PapyrusWindowChrome.reservedExtent(window: window)))
     }
 
-    private func isLoopback(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        return (host == "127.0.0.1" || host == "localhost" || host == "::1")
-            && (url.scheme == "http" || url.scheme == "https")
+    static func makeEditorWebViewConfiguration() -> WKWebViewConfiguration {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.websiteDataStore = .default()
+        return config
+    }
+
+    static func isLoopbackURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              var host = url.host?.lowercased() else {
+            return false
+        }
+        if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 2 {
+            host = String(host.dropFirst().dropLast())
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        if host.isEmpty { return false }
+        return host == "localhost"
+            || host.hasSuffix(".localhost")
+            || host == "::1"
+            || host == "::"
+            || host == "0.0.0.0"
+            || host.hasPrefix("127.")
+    }
+
+    static func isExternalLaunchURL(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "mailto" || scheme == "tel" {
+            return true
+        }
+        if scheme == "http" || scheme == "https" {
+            return !isLoopbackURL(url)
+        }
+        return false
+    }
+
+    static func shouldOpenExternalNavigation(_ url: URL, navigationType: WKNavigationType) -> Bool {
+        navigationType == .linkActivated && isExternalLaunchURL(url)
+    }
+
+    static func matchesEditorOrigin(_ url: URL, editorURL: URL?) -> Bool {
+        guard let editorURL,
+              !editorURL.isFileURL,
+              let expectedParts = URLComponents(url: editorURL, resolvingAgainstBaseURL: false),
+              expectedParts.scheme?.lowercased() == "http",
+              expectedParts.host == "127.0.0.1",
+              let expectedPort = expectedParts.port,
+              expectedPort > 0,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        return parts.scheme?.lowercased() == "http"
+            && parts.host == "127.0.0.1"
+            && parts.port == expectedPort
+    }
+
+    static func allowsEditorNavigation(
+        url: URL,
+        isMainFrame: Bool,
+        shouldPerformDownload: Bool,
+        currentURL: URL?,
+        startupURL: URL?
+    ) -> WKNavigationActionPolicy {
+        if let currentURL, matchesStartupPage(currentURL, startupURL), matchesStartupPage(url, startupURL) {
+            return .allow
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if !isMainFrame,
+           (scheme == "http" || scheme == "https" || scheme == "blob" || scheme == "data" || scheme == "about") {
+            return .allow
+        }
+        if isExternalLaunchURL(url) {
+            return .cancel
+        }
+        if shouldPerformDownload {
+            return .download
+        }
+        if matchesEditorOrigin(url, editorURL: currentURL) {
+            return .allow
+        }
+        return .cancel
     }
 
     private func handleExternal(_ url: URL) -> Bool {
-        let scheme = url.scheme?.lowercased() ?? ""
-        if scheme == "mailto" || scheme == "tel" {
-            NSWorkspace.shared.open(url)
-            return true
-        }
-        if (scheme == "http" || scheme == "https") && !isLoopback(url) {
-            NSWorkspace.shared.open(url)
-            return true
-        }
-        return false
+        guard Self.isExternalLaunchURL(url) else { return false }
+        NSWorkspace.shared.open(url)
+        return true
     }
 
     func webView(
@@ -749,27 +878,25 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         // cross the operating-system browser boundary below.
         if let targetFrame = navigationAction.targetFrame,
            !targetFrame.isMainFrame,
-           (scheme == "http" || scheme == "https") {
+           (scheme == "http" || scheme == "https" || scheme == "blob" || scheme == "data" || scheme == "about") {
             decisionHandler(.allow)
             return
         }
-        if handleExternal(url) {
+        if Self.isExternalLaunchURL(url) {
+            if Self.shouldOpenExternalNavigation(url, navigationType: navigationAction.navigationType) {
+                _ = handleExternal(url)
+            }
             decisionHandler(.cancel)
             return
         }
-        if navigationAction.shouldPerformDownload {
-            decisionHandler(.download)
-            return
-        }
-        if isLoopback(url) {
-            decisionHandler(.allow)
-            return
-        }
-        if scheme == "blob" || scheme == "data" || scheme == "about" {
-            decisionHandler(.allow)
-            return
-        }
-        decisionHandler(.cancel)
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        decisionHandler(Self.allowsEditorNavigation(
+            url: url,
+            isMainFrame: isMainFrame,
+            shouldPerformDownload: navigationAction.shouldPerformDownload,
+            currentURL: currentURL,
+            startupURL: startupURL
+        ))
     }
 
     func webView(
@@ -812,12 +939,7 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         if let url = navigationAction.request.url {
             // REQ-PAP-030 / UT-PAP-202: document popups never replace the
             // editor, even when an invalid SVG URL resolves against loopback.
-            let scheme = url.scheme?.lowercased() ?? ""
-            if scheme == "http" || scheme == "https" {
-                NSWorkspace.shared.open(url)
-            } else {
-                _ = handleExternal(url)
-            }
+            _ = handleExternal(url)
         }
         return nil
     }
@@ -872,7 +994,13 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             return
         }
         if message.name == "papyrusDocumentScreenshot" {
-            guard message.frameInfo.isMainFrame else { return }
+            guard Self.acceptsEditorScriptMessage(
+                isMainFrame: message.frameInfo.isMainFrame,
+                originProtocol: origin.protocol,
+                originHost: origin.host,
+                originPort: origin.port,
+                editorURL: currentURL
+            ) else { return }
             documentScreenshot.handle(message.body, webView: webView)
             return
         }
@@ -948,42 +1076,86 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         if webView === printWebView { finishStandalonePrint() }
     }
 
-    /// DET-PAP-041 / REQ-PAP-048: print the standalone document HTML the editor
-    /// posted, not the editor chrome.
+    /// DET-PAP-041 / REQ-PAP-048 (issue #1998): print the standalone document HTML
+    /// with offline CSP, a fail-closed non-loopback content rule list, and a
+    /// restricted UI delegate.
     private func printStandaloneHTML(_ html: String) {
-        guard let window, printWebView == nil else { return }
-        let paper = NSPrintInfo.shared.paperSize
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        let printer = WKWebView(
-            frame: NSRect(x: -10000, y: 0, width: max(paper.width, 1), height: max(paper.height, 1)),
-            configuration: config
-        )
-        printer.navigationDelegate = self
-        printer.uiDelegate = self
-        window.contentView?.addSubview(printer)
-        printWebView = printer
-        printReady = false
-        let isolated = Self.isolatedPrintHTML(html, editorURL: currentURL)
-        printer.loadHTMLString(isolated, baseURL: nil)
-        // If didFinish never arrives, still try to print rather than stay silent.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, let printer = self.printWebView, !self.printReady else { return }
-            self.printReady = true
-            self.runPrint(printer) { [weak self] in
-                self?.finishStandalonePrint()
+        guard let window, printWebView == nil, !printPreparing else { return }
+        printPreparing = true
+        let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("papyrus-print-rules-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(
+            at: storeURL,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )) != nil,
+              let store = WKContentRuleListStore(url: storeURL) else {
+            try? FileManager.default.removeItem(at: storeURL)
+            printPreparing = false
+            return
+        }
+        printRuleStoreURL = storeURL
+        let capturedURL = currentURL
+        let encodedRules = Self.printContentRuleListJSON(editorURL: capturedURL)
+        store.compileContentRuleList(
+            forIdentifier: "papyrus-print-offline-v1",
+            encodedContentRuleList: encodedRules
+        ) { [weak self] rules, error in
+            DispatchQueue.main.async {
+                guard let self,
+                      let window = self.window,
+                      self.printWebView == nil,
+                      self.printPreparing,
+                      let rules,
+                      error == nil else {
+                    if let self, self.printRuleStoreURL == storeURL {
+                        self.printRuleStoreURL = nil
+                        self.printPreparing = false
+                    }
+                    try? FileManager.default.removeItem(at: storeURL)
+                    return
+                }
+                self.printPreparing = false
+                let paper = NSPrintInfo.shared.paperSize
+                let config = WKWebViewConfiguration()
+                config.websiteDataStore = .nonPersistent()
+                config.defaultWebpagePreferences.allowsContentJavaScript = true
+                config.preferences.javaScriptCanOpenWindowsAutomatically = false
+                config.userContentController.add(rules)
+                let printer = WKWebView(
+                    frame: NSRect(x: -10000, y: 0, width: max(paper.width, 1), height: max(paper.height, 1)),
+                    configuration: config
+                )
+                printer.navigationDelegate = self
+                printer.uiDelegate = self.printUIDelegate
+                window.contentView?.addSubview(printer)
+                self.printWebView = printer
+                self.printReady = false
+                let isolated = Self.isolatedPrintHTML(html, editorURL: capturedURL)
+                printer.loadHTMLString(isolated, baseURL: nil)
+                // If didFinish never arrives, still try to print rather than stay silent.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    guard let self, let printer = self.printWebView, !self.printReady else { return }
+                    self.printReady = true
+                    self.runPrint(printer) { [weak self] in
+                        self?.finishStandalonePrint()
+                    }
+                }
             }
         }
     }
 
     private func finishStandalonePrint() {
+        printPreparing = false
         printWebView?.navigationDelegate = nil
         printWebView?.uiDelegate = nil
         printWebView?.removeFromSuperview()
         printWebView = nil
         printReady = false
+        if let storeURL = printRuleStoreURL {
+            try? FileManager.default.removeItem(at: storeURL)
+            printRuleStoreURL = nil
+        }
     }
 
     /// DET-PAP-041 / REQ-PAP-048: WebKit paginates only on the
@@ -1031,9 +1203,14 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        let host = origin.host.lowercased()
-        let loopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
-        if type == .microphone && loopback {
+        if Self.shouldGrantMediaCapturePermission(
+            isMainFrame: frame.isMainFrame,
+            originProtocol: origin.protocol,
+            originHost: origin.host,
+            originPort: origin.port,
+            isMicrophone: type == .microphone,
+            editorURL: currentURL
+        ) {
             decisionHandler(.grant)
             return
         }
@@ -1106,5 +1283,66 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         } else {
             completion(alert.runModal())
         }
+    }
+}
+
+/// REQ-PAP-048 / DET-PAP-041 (issue #1998): dedicated UI delegate for
+/// `printWebView` denying JavaScript panels, popups, file panels, and media
+/// capture requests so untrusted document scripts cannot block or escape.
+final class PapyrusPrintUIDelegate: NSObject, WKUIDelegate {
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(false)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        decisionHandler(.deny)
     }
 }

@@ -97,7 +97,7 @@
   // REQ-PAP-375 / DET-PAP-373 (issue #1461): Settings › Vault. The recovery
   // code lives only in this page's memory between Turn on and the
   // confirmation; no route returns it again.
-  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, approveInput: '', webRecoveryInput: '', desktopApproveInput: '', desktopApproveStatus: '', desktopPairQr: null, error: null, poll: null, restoring: false };
+  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, approveInput: '', webRecoveryInput: '', desktopApproveInput: '', desktopApproveStatus: '', desktopPendingSas: null, error: null, poll: null, restoring: false };
   const vaultRender = () => {
     if (settingsPages.isOpen('vault')) settingsPages.rerender('vault');
     else if (settingsPages.isOpen('connectivity')) settingsPages.rerender('connectivity');
@@ -140,7 +140,7 @@
     }
   }
   settingsPages.owners.vault = {
-    model: () => ({ vault: { ...(vaultPage.view || {}), approveInput: vaultPage.approveInput || '', webRecoveryInput: vaultPage.webRecoveryInput || '', desktopApproveInput: vaultPage.desktopApproveInput || '', desktopApproveStatus: vaultPage.desktopApproveStatus || '', desktopPairQr: vaultPage.desktopPairQr, recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
+    model: () => ({ vault: { ...(vaultPage.view || {}), approveInput: vaultPage.approveInput || '', webRecoveryInput: vaultPage.webRecoveryInput || '', desktopApproveInput: vaultPage.desktopApproveInput || '', desktopApproveStatus: vaultPage.desktopApproveStatus || '', desktopPendingSas: vaultPage.desktopPendingSas || null, recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
     actions: {
       'vault-web-approve-input'({ value }) { vaultPage.approveInput = String(value || ''); },
       async 'vault-web-approve-code'() {
@@ -197,24 +197,47 @@
         }
       },
       async 'vault-open-browser'() { await vaultCall('/vault/pair/open-browser', {}); },
-      async 'vault-desktop-show-qr'() {
-        const res = await vaultCall('/vault/pair/qr', {});
-        if (res && res.svg) vaultPage.desktopPairQr = res;
-        vaultRender();
-      },
-      'vault-desktop-hide-qr'() {
-        vaultPage.desktopPairQr = null;
-        vaultRender();
-      },
       'vault-desktop-approve-input'({ value }) { vaultPage.desktopApproveInput = String(value || ''); },
       async 'vault-desktop-approve'() {
         const code = String(document.getElementById('settings-vault-desktop-approve-input')?.value ?? vaultPage.desktopApproveInput ?? '').trim();
         vaultPage.desktopApproveStatus = '';
+        vaultPage.desktopPendingSas = null;
         const res = await vaultCall('/vault/pair/approve', { code });
         if (res && !vaultPage.error) {
+          if (res.status === 'sas_pending') {
+            vaultPage.desktopPendingSas = { pairId: res.pair_id, label: res.requester_label, sasCode: res.sas_code };
+            vaultPage.desktopApproveStatus = 'Check that this 6-digit code matches the other device before confirming.';
+          } else {
+            vaultPage.desktopApproveInput = '';
+            vaultPage.desktopApproveStatus = 'Approved ' + (res.approved_label || 'device') + '.';
+          }
+        }
+        vaultRender();
+      },
+      async 'vault-desktop-confirm-sas'({ dataset }) {
+        const pairId = dataset?.pairId || vaultPage.desktopPendingSas?.pairId || '';
+        if (!pairId) return;
+        const res = await vaultCall('/vault/pair/confirm', { pair_id: pairId });
+        if (res && !vaultPage.error) {
+          vaultPage.desktopPendingSas = null;
           vaultPage.desktopApproveInput = '';
           vaultPage.desktopApproveStatus = 'Approved ' + (res.approved_label || 'device') + '.';
         }
+        vaultRender();
+      },
+      async 'vault-desktop-cancel-sas'() {
+        vaultPage.desktopPendingSas = null;
+        vaultPage.desktopApproveStatus = '';
+        await vaultCall('/vault/pair/cancel', {});
+        vaultRender();
+      },
+      async 'vault-web-confirm-sas'({ dataset }) {
+        const pairId = dataset?.pairId || vaultPage.view?.pending_sas_approval?.pairId || '';
+        await vaultCall('/vault/web/confirm-pair', { pair_id: pairId });
+        vaultRender();
+      },
+      async 'vault-web-cancel-sas'() {
+        await vaultCall('/vault/web/cancel-pair', {});
         vaultRender();
       },
       async 'vault-desktop-revoke-device'({ dataset }) {

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+  "revision": "d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e",
+  "files": [
+    {
+      "name": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+      "bytes": 10948032,
+      "sha256": "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c"
+    },
+    {
+      "name": "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+      "bytes": 27989660224,
+      "sha256": "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634"
+    },
+    {
+      "name": "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+      "bytes": 4897230240,
+      "sha256": "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7"
+    },
+    {
+      "name": "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+      "bytes": 614194208,
+      "sha256": "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491"
+    }
+  ],
+  "total_bytes": 33512032704
+}

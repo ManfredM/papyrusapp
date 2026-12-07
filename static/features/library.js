@@ -979,6 +979,7 @@
         await loadReaderEntries(doc.id);
         if (!ownsPresentation()) return;
         renderReceivedCanvas(doc.source_html);
+        if (typeof renderDropStatusBanner === 'function') renderDropStatusBanner();
         currentPublication = null;
         if (typeof refreshReceivedVersionBadge === 'function') refreshReceivedVersionBadge();
         else {
@@ -996,6 +997,7 @@
         document.getElementById('design-style').textContent = css;
         if (!ownsPresentation()) return;
         renderCanvas(false);
+        if (typeof renderDropStatusBanner === 'function') renderDropStatusBanner();
         refreshSelfStyled();
         chatinput.placeholder = CHAT_PLACEHOLDER;
         await loadHistory(id, null, history);
@@ -1014,7 +1016,7 @@
       }
       // REQ-PAP-346 / DET-PAP-341: opening is a scoped read. Re-fetching the
       // complete library here kept context dragging disabled after hydration.
-      if (!doc.immutable) setChatEnabled(!selectedTurnActive());
+      if (!doc.immutable && !doc.waiting_drop) setChatEnabled(!selectedTurnActive());
       reconcileTurnComposer();
       // DET-PAP-009 3l: recorded once the document is genuinely open, so a
       // document that could not be opened is never the one Papyrus tries again
@@ -1190,6 +1192,7 @@
       renderCanvas(false);
       refreshSelfStyled();
     }
+    if (typeof renderDropStatusBanner === 'function') renderDropStatusBanner();
     updateHeader({ title: doc.title });
     updateWorkspaceEntry(id, { title: doc.title });
     updateHeader({ designSelect: { value: doc.design } });

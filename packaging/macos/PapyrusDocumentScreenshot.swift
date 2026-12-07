@@ -89,6 +89,17 @@ final class PapyrusDocumentScreenshot {
         URLSession.shared.dataTask(with: request).resume()
     }
 
+    static func isValidPathIdentifier(_ value: String) -> Bool {
+        guard (1...128).contains(value.count) else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || scalar.value == 0x5F
+                || scalar.value == 0x2D
+        }
+    }
+
     func handle(_ body: Any, webView: WKWebView?, backingScaleOverride: CGFloat? = nil) {
         guard let message = body as? [String: Any],
               let type = message["type"] as? String else { return }
@@ -100,7 +111,9 @@ final class PapyrusDocumentScreenshot {
               let request = message["request"] as? [String: Any],
               (request["protocol_version"] as? NSNumber)?.intValue == Self.protocolVersion,
               let requestID = request["request_id"] as? String,
-              let documentID = request["document_id"] as? String else { return }
+              let documentID = request["document_id"] as? String,
+              Self.isValidPathIdentifier(requestID),
+              Self.isValidPathIdentifier(documentID) else { return }
         guard let webView,
               let rectDict = request["rect"] as? [String: Any],
               let x = (rectDict["x"] as? NSNumber)?.doubleValue,
@@ -157,6 +170,8 @@ final class PapyrusDocumentScreenshot {
 
     private func postResult(documentID: String, requestID: String, payload: [String: Any]) {
         guard let origin = serverOrigin, let bearerToken,
+              Self.isValidPathIdentifier(documentID),
+              Self.isValidPathIdentifier(requestID),
               let endpoint = URL(string: "/api/documents/\(documentID)/canvas-screenshots/\(requestID)", relativeTo: origin),
               let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
         var request = URLRequest(url: endpoint)

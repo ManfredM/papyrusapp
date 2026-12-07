@@ -46,6 +46,7 @@ pub struct PluginAuthoringSnapshot {
     catalogs: Vec<Arc<SkillCatalog>>,
     supervisor: Arc<McpSupervisor>,
     indeterminate_calls: Arc<Mutex<BTreeSet<String>>>,
+    shield_excluded_servers: BTreeSet<(String, String)>,
 }
 
 impl Default for PluginAuthoringSnapshot {
@@ -63,6 +64,7 @@ impl PluginAuthoringSnapshot {
             catalogs: Vec::new(),
             supervisor: Arc::new(McpSupervisor::new(Arc::new(RmcpConnector))),
             indeterminate_calls: Arc::new(Mutex::new(BTreeSet::new())),
+            shield_excluded_servers: BTreeSet::new(),
         }
     }
 
@@ -117,7 +119,39 @@ impl PluginAuthoringSnapshot {
             catalogs,
             supervisor,
             indeterminate_calls: Arc::new(Mutex::new(BTreeSet::new())),
+            shield_excluded_servers: BTreeSet::new(),
         }
+    }
+
+    pub(crate) fn with_shield_excluded_servers(
+        mut self,
+        excluded: BTreeSet<(String, String)>,
+    ) -> Self {
+        self.shield_excluded_servers = excluded;
+        self
+    }
+
+    pub fn is_mcp_tool_excluded_from_privacy_shield(&self, name: &str) -> bool {
+        self.tools.iter().any(|tool| {
+            tool.spec.name == name
+                && self.shield_excluded_servers.contains(&(
+                    tool.route.key.installation_id.clone(),
+                    tool.route.key.server_id.clone(),
+                ))
+        })
+    }
+
+    pub fn shield_excluded_mcp_tools(&self) -> BTreeSet<String> {
+        self.tools
+            .iter()
+            .filter(|tool| {
+                self.shield_excluded_servers.contains(&(
+                    tool.route.key.installation_id.clone(),
+                    tool.route.key.server_id.clone(),
+                ))
+            })
+            .map(|tool| tool.spec.name.clone())
+            .collect()
     }
 
     pub fn tool_specs(&self) -> Vec<ToolSpec> {

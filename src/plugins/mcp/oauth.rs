@@ -618,17 +618,14 @@ impl OAuthClient {
                 continue;
             }
             let request = std::str::from_utf8(&bytes).unwrap_or("");
-            let first = request
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split_whitespace()
-                .collect::<Vec<_>>();
-            if first.len() != 3 || first[0] != "GET" {
+            let Some(callback) = parse_callback_request_target(request, port) else {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\nCache-Control: no-store\r\n\r\nInvalid callback request.",
+                    )
+                    .await;
                 continue;
-            }
-            let callback = Url::parse(&format!("http://127.0.0.1:{port}{}", first[1]))
-                .map_err(|_| "Invalid callback URL".to_string())?;
+            };
             if callback.path() != path {
                 let _ = stream
                     .write_all(
@@ -764,6 +761,20 @@ fn apply_token(stored: &mut StoredToken, response: &Value) -> Result<()> {
     }
     stored.expires_at = now().saturating_add(expires);
     Ok(())
+}
+
+fn parse_callback_request_target(request: &str, port: u16) -> Option<Url> {
+    let first = request
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    if first.len() != 3 || first[0] != "GET" || !first[1].starts_with('/') {
+        return None;
+    }
+    let parsed = Url::parse(&format!("http://127.0.0.1:{port}{}", first[1])).ok()?;
+    (parsed.host_str() == Some("127.0.0.1") && parsed.port() == Some(port)).then_some(parsed)
 }
 
 fn callback_has_expected_state(url: &Url, expected_state: &str) -> bool {
@@ -1432,6 +1443,100 @@ mod tests {
         assert!(client.disconnect().await.unwrap().contains("not performed"));
         assert!(!client.configured());
         assert!(client.token().await.is_err());
+        server.abort();
+    }
+
+    // CONFORMANCE: REQ-PAP-339 / UT-PAP-612
+    // COUNTEREXAMPLE: a single malformed loopback request-target (e.g. `GET :bad`,
+    // `GET @evil.com/cb`, or `POST /cb`) aborts OAuth sign-in instead of
+    // replying 400 and keeping the callback listener alive.
+    #[tokio::test]
+    async fn ut_pap_612_malformed_callback_request_returns_400_and_continues() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let fixture = Fixture {
+            origin: origin.clone(),
+            challenge: Arc::new(std::sync::Mutex::new(String::new())),
+            refreshes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        };
+        let router = axum::Router::new()
+            .route(
+                "/mcp",
+                axum::routing::post(|| async { axum::http::StatusCode::UNAUTHORIZED }),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                axum::routing::get(resource_metadata),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server/issuer",
+                axum::routing::get(auth_metadata),
+            )
+            .route("/register", axum::routing::post(register))
+            .route("/authorize", axum::routing::get(authorization))
+            .route("/token", axum::routing::post(token_response))
+            .with_state(fixture);
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let vault = Arc::new(Vault::default());
+        let client = OAuthClient::new(
+            &format!("{origin}/mcp"),
+            "0123456789abcdef0123456789abcdef",
+            "remote",
+            vault,
+            OAuthConfig::default(),
+        )
+        .unwrap();
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            client.authorize_with_browser(|url| async move {
+                let auth_url = Url::parse(&url).unwrap();
+                let params = auth_url
+                    .query_pairs()
+                    .into_owned()
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                let redirect_uri = Url::parse(&params["redirect_uri"]).unwrap();
+                let port = redirect_uri.port().unwrap();
+
+                tokio::spawn(async move {
+                    for raw_req in [
+                        "GET :bad HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                        "GET @evil.example/oauth/callback HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                        "POST /oauth/callback HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                    ] {
+                        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                            .await
+                            .unwrap();
+                        stream.write_all(raw_req.as_bytes()).await.unwrap();
+                        let mut resp = Vec::new();
+                        stream.read_to_end(&mut resp).await.unwrap();
+                        let resp_text = String::from_utf8_lossy(&resp);
+                        assert!(
+                            resp_text.starts_with("HTTP/1.1 400 Bad Request"),
+                            "expected 400 for malformed callback {raw_req:?}, got: {resp_text}"
+                        );
+                    }
+                    crate::http_client::client()
+                        .get(auth_url)
+                        .send()
+                        .await
+                        .unwrap();
+                });
+                Ok(())
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("sign-in must survive malformed probes and succeed on the genuine callback");
+        assert_eq!(
+            client.token().await.unwrap().unwrap().as_str(),
+            "access-one"
+        );
         server.abort();
     }
 }

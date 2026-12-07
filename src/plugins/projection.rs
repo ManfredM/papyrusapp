@@ -135,6 +135,10 @@ pub struct ServerDto {
     pub valid: bool,
     pub preferred_enabled: bool,
     pub effective_enabled: bool,
+    /// REQ-PAP-378 / DET-PAP-377 (issue #2000): fail-safe default `false`
+    /// keeps Privacy Shield active for this server unless explicitly excluded.
+    #[serde(default)]
+    pub exclude_from_privacy_shield: bool,
     pub state: ServerState,
     pub last_attempt_at: Option<String>,
     pub diagnostic: Option<RuntimeDiagnostic>,

@@ -102,6 +102,11 @@ impl LibraryPreparation {
         let Some(model) = configuration.model.as_ref() else {
             return Err(CardSentenceError::NoModel);
         };
+        match self.shield_excludes(id, Some(&configuration)) {
+            Ok(false) => {}
+            Ok(true) => return Err(CardSentenceError::NoSummary),
+            Err(error) => return Err(CardSentenceError::ModelFailed(error)),
+        }
         let (system, user) = card_sentence_request(&meta.title, &text, &configuration.language);
         let (reply, _usage) = Self::generate_reading(models, model, system, user, None)
             .await
@@ -303,5 +308,85 @@ mod tests {
             Err(CardSentenceError::NoSummary)
         );
         assert_eq!(client.requests().len(), asked);
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1077_privacy_shield_blocks_hosted_card_sentence() {
+        // CONFORMANCE: REQ-PAP-378 / UT-PAP-1077
+        // COUNTEREXAMPLE: card_sentence forwards a Privacy-Shielded document's
+        // cached summary to a hosted model, or fails open when choices.json is damaged.
+        use super::super::tests::{fixture, registry, test_model_parts};
+        use crate::shield::store::{set_document_choice, Choice};
+
+        let (root, service, id) = fixture();
+        let profile = root.path().join("profile");
+        service
+            .store
+            .update(
+                &id,
+                Some("Patient Care Plan"),
+                Some("<p>Follow-up for Ruth Keller scheduled.</p>"),
+                "",
+                None,
+            )
+            .unwrap();
+        let local_client = Arc::new(ScriptedClient::with_tools(vec![
+            ToolChatResponse::Message("Ruth Keller follow-up summary.".into()),
+            ToolChatResponse::Message("Track follow-up visits for Ruth Keller.".into()),
+        ]));
+        let hosted_client = Arc::new(ScriptedClient::with_tools(vec![ToolChatResponse::Message(
+            "Hosted leaked sentence.".into(),
+        )]));
+        let mut local_entry = registry("ollama").snapshot().remove(0);
+        local_entry.client = Some(local_client.clone());
+        let mut hosted_entry = registry("gemini").snapshot().remove(0);
+        hosted_entry.client = Some(hosted_client.clone());
+        let models = ModelRegistry::fixed(vec![local_entry, hosted_entry]);
+
+        service
+            .configure(
+                Configuration {
+                    enabled: true,
+                    model: Some(test_model_parts("ollama", "chosen")),
+                    ..Default::default()
+                },
+                &models,
+            )
+            .unwrap();
+        service.step(&models).await.unwrap();
+        set_document_choice(&profile, &id, Some(Choice::ReplaceAll)).unwrap();
+
+        // Local ollama succeeds even with ReplaceAll.
+        let local_sentence = service.card_sentence(&models, &id).await.unwrap();
+        assert_eq!(local_sentence, "Track follow-up visits for Ruth Keller.");
+
+        // Hosted gemini must refuse both ReplaceAll and KeepNames without sending any request.
+        service
+            .configure(
+                Configuration {
+                    enabled: true,
+                    model: Some(test_model_parts("gemini", "chosen")),
+                    ..Default::default()
+                },
+                &models,
+            )
+            .unwrap();
+        for choice in [Choice::ReplaceAll, Choice::KeepNames] {
+            set_document_choice(&profile, &id, Some(choice)).unwrap();
+            assert_eq!(
+                service.card_sentence(&models, &id).await,
+                Err(CardSentenceError::NoSummary)
+            );
+            assert!(hosted_client.requests().is_empty());
+        }
+
+        // Unshielded document fails closed if choices.json is damaged.
+        std::fs::write(
+            profile.join("privacy-shield").join("choices.json"),
+            b"{damaged",
+        )
+        .unwrap();
+        assert!(service.card_sentence(&models, &id).await.is_err());
+        assert!(hosted_client.requests().is_empty());
     }
 }

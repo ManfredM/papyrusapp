@@ -38,10 +38,30 @@ pub struct Preference {
 }
 
 fn valid_host(host: &str) -> bool {
-    (1..=253).contains(&host.len())
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    if !(1..=253).contains(&host.len()) {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    if labels
+        .last()
+        .is_some_and(|tld| !tld.is_empty() && tld.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    labels.iter().all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
 }
 
 /// Absent means nothing is permitted; any other shape is refused.
@@ -110,6 +130,10 @@ pub type LoadFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, FetchFailu
 /// Where font bytes come from: the public network in production, a script in tests.
 pub trait FontLoader: Send + Sync {
     fn load<'a>(&'a self, url: &'a str) -> LoadFuture<'a>;
+
+    fn load_permitted<'a>(&'a self, _preference: &'a Preference, url: &'a str) -> LoadFuture<'a> {
+        self.load(url)
+    }
 }
 
 pub struct PublicLoader;
@@ -117,6 +141,15 @@ pub struct PublicLoader;
 impl FontLoader for PublicLoader {
     fn load<'a>(&'a self, url: &'a str) -> LoadFuture<'a> {
         Box::pin(fetch_public(url, FONT_LIMITS))
+    }
+
+    fn load_permitted<'a>(&'a self, preference: &'a Preference, url: &'a str) -> LoadFuture<'a> {
+        let preference = preference.clone();
+        Box::pin(crate::remote_images::fetch_public_with_host_check(
+            url,
+            FONT_LIMITS,
+            move |host| valid_host(host) && permitted(&preference, host),
+        ))
     }
 }
 
@@ -170,9 +203,12 @@ impl<L: FontLoader> WebFontService<L> {
         }
         let bytes = self
             .loader
-            .load(raw)
+            .load_permitted(preference, raw)
             .await
-            .map_err(|_| FontError::Unavailable)?;
+            .map_err(|failure| match failure {
+                FetchFailure::NotPermitted => FontError::NotPermitted,
+                _ => FontError::Unavailable,
+            })?;
         let media_type = font_type(&bytes).ok_or(FontError::Unavailable)?;
         std::fs::create_dir_all(&directory).map_err(|_| FontError::Unavailable)?;
         let temporary = directory.join(format!(".{}.partial", cache_name(raw)));
@@ -315,6 +351,10 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        let over_label = format!(
+            r#"{{"always":false,"sources":["{}.example"]}}"#,
+            "a".repeat(64)
+        );
         for bad in [
             "[]",
             "true",
@@ -326,7 +366,18 @@ mod tests {
             r#"{"always":false,"sources":["CDN.jsdelivr.net"]}"#,
             r#"{"always":false,"sources":["cdn.jsdelivr.net:443"]}"#,
             r#"{"always":false,"sources":[""]}"#,
+            r#"{"always":false,"sources":["."]}"#,
+            r#"{"always":false,"sources":[".."]}"#,
+            r#"{"always":false,"sources":["a..b.example"]}"#,
+            r#"{"always":false,"sources":[".fonts.example"]}"#,
+            r#"{"always":false,"sources":["fonts.example."]}"#,
+            r#"{"always":false,"sources":["-a.example"]}"#,
+            r#"{"always":false,"sources":["a-.example"]}"#,
+            r#"{"always":false,"sources":["localhost"]}"#,
+            r#"{"always":false,"sources":["127.0.0.1"]}"#,
+            r#"{"always":false,"sources":["192.168.1.1"]}"#,
             r#"{"always":false,"sources":["a.example","a.example"]}"#,
+            over_label.as_str(),
             too_many.as_str(),
         ] {
             assert!(parse(Some(bad)).is_err(), "{bad}");
@@ -427,6 +478,19 @@ mod tests {
         // The address is not part of any file name.
         assert!(!cache_name(FONT).contains("woff2"));
         assert_eq!(cache_name(FONT).len(), 64);
+
+        // Loader redirect/permission refusal maps to NotPermitted and caches nothing.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (loader, calls) = scripted(Err(FetchFailure::NotPermitted));
+            let service = WebFontService::with_loader(dir.path(), loader);
+            assert_eq!(
+                service.get(&allowed, FONT).await,
+                Err(FontError::NotPermitted)
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(files(service.root()).is_empty());
+        }
 
         // Loader failure and non-font bytes answer unavailable and keep nothing.
         for answer in [

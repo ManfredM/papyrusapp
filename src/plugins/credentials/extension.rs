@@ -442,23 +442,7 @@ pub(crate) fn valid_target_env(value: &str) -> bool {
 }
 
 pub(crate) fn reserved_target(value: &str) -> bool {
-    let upper = value.to_ascii_uppercase();
     crate::plugins::mcp::reserved_environment_name(value)
-        || matches!(
-            upper.as_str(),
-            "HOME"
-                | "PATH"
-                | "TMPDIR"
-                | "TEMP"
-                | "TMP"
-                | "USERPROFILE"
-                | "XDG_CONFIG_HOME"
-                | "XDG_CACHE_HOME"
-                | "XDG_DATA_HOME"
-                | "LANG"
-                | "LC_ALL"
-        )
-        || upper.starts_with("PYTHON")
 }
 
 pub(crate) fn equivalent_name(value: &str) -> String {

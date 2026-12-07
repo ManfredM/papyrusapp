@@ -181,14 +181,16 @@ pub struct BrowserContext<'a> {
     pub provider: &'a str,
 }
 
-/// DET-PAP-072 / DET-PAP-453: what the inspection and live screenshot tools
-/// need to reach the browser canvas and native screenshot host.
+/// DET-PAP-072 / DET-PAP-453 / DET-PAP-478: what the inspection, live
+/// screenshot, and finish-time JS diagnostic tools need to reach the browser
+/// canvas and native screenshot host.
 #[derive(Clone, Copy)]
 pub struct InspectContext<'a> {
     pub store: &'a crate::canvas_inspect::CanvasInspectStore,
     pub screenshot: Option<&'a crate::document_screenshot::DocumentScreenshotStore>,
     pub document_id: &'a str,
     pub turn_id: &'a str,
+    pub auto_verify_scripts: bool,
 }
 
 /// REQ-PAP-021 / issue #448: the document-bound decision store that can pause
@@ -379,6 +381,47 @@ async fn run_inspection(
                 Err(InspectError::TimedOut),
             );
             (format!("error: {}", InspectError::TimedOut), false)
+        }
+    }
+}
+
+/// DET-PAP-478 (issue #2115): query the live canvas for captured JavaScript
+/// runtime diagnostics at turn finish, bounded to `SCRIPT_VERIFY_TIMEOUT_SECS`.
+/// Unavailable, painting, cancelled, or timed-out canvases degrade cleanly.
+async fn collect_script_diagnostics(
+    inspect: InspectContext<'_>,
+    events: &UnboundedSender<serde_json::Value>,
+) -> Option<crate::canvas_inspect::InspectReport> {
+    use crate::canvas_inspect::{
+        bound_report, new_request_id, InspectError, SCRIPT_VERIFY_TIMEOUT_SECS,
+    };
+
+    let request_id = new_request_id();
+    let receiver = inspect
+        .store
+        .begin(inspect.document_id, inspect.turn_id, request_id.clone());
+    let _ = events.send(json!({
+        "type": "canvas_inspect_required",
+        "request_id": request_id,
+        "document_id": inspect.document_id,
+        "action": "inspect",
+    }));
+
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(SCRIPT_VERIFY_TIMEOUT_SECS),
+        receiver,
+    )
+    .await
+    {
+        Ok(Ok(Ok(report))) => Some(bound_report(report)),
+        Ok(Ok(Err(_))) | Ok(Err(_)) => None,
+        Err(_) => {
+            let _ = inspect.store.resolve(
+                inspect.document_id,
+                &request_id,
+                Err(InspectError::TimedOut),
+            );
+            None
         }
     }
 }
@@ -676,6 +719,7 @@ pub(crate) async fn run_conversation_tool_loop(
     // noncompliant finished document. The bound is deliberately independent
     // of the general loop watchdog so a model cannot create an endless cycle.
     let mut state_correction_attempts = 0usize;
+    let mut script_runtime_correction_attempts = 0usize;
     let mut report_correction_attempts = 0usize;
     let mut native_call_correction_attempts = 0usize;
     let mut unknown_id_correction_attempts = 0usize;
@@ -845,23 +889,96 @@ pub(crate) async fn run_conversation_tool_loop(
                             });
                         }
                     } else {
-                        return Ok(ToolLoopResult {
-                            changes: changes_for(&initial_body, &working),
-                            body,
-                            reply: text,
-                            write_attempted,
-                            locked_refused,
-                            watchdog_stopped: false,
-                            usage,
-                            usage_calls,
-                            design: design_choice,
-                            title: title_choice,
-                            state_operations: state_operations.clone(),
-                            interrupted: false,
-                            failed: None,
-                            failed_cause: None,
-                            failed_retryable: false,
-                        });
+                        // DET-PAP-478 (issue #2115): when a live-canvas turn adds or
+                        // modifies executable <script> elements, verify the rendered
+                        // frame once before finishing and prompt up to two repairs
+                        // on error-level diagnostics.
+                        let current_scripts = crate::javascript_state::executable_scripts(&body);
+                        let scripts_changed = !current_scripts.is_empty()
+                            && current_scripts
+                                != crate::javascript_state::executable_scripts(&initial_body);
+                        let runtime_failure = if scripts_changed {
+                            if let Some(inspect_ctx) = inspect.filter(|ctx| ctx.auto_verify_scripts)
+                            {
+                                collect_script_diagnostics(inspect_ctx, events)
+                                    .await
+                                    .filter(crate::canvas_inspect::has_script_errors)
+                                    .map(|report| {
+                                        crate::canvas_inspect::format_script_diagnostics_summary(
+                                            &report,
+                                        )
+                                    })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(summary) = runtime_failure {
+                            if script_runtime_correction_attempts < 2 {
+                                script_runtime_correction_attempts += 1;
+                                if chain.is_none() {
+                                    messages.push(ToolMessage::Assistant(text));
+                                }
+                                let remaining = 2 - script_runtime_correction_attempts;
+                                let attempt_word = if remaining == 1 {
+                                    "attempt remains"
+                                } else {
+                                    "attempts remain"
+                                };
+                                messages.push(ToolMessage::User(format!(
+                                    "Papyrus verified your edited JavaScript in the live rendered canvas when you said you were finished and found runtime errors:\n{summary}\n\nYou are not finished. Read or inspect if needed, repair every reported JavaScript error using edit_script or the element editing tools while preserving the user's requested content and saved document state, then give a final answer again. {remaining} correction {attempt_word}."
+                                )));
+                                let _ =
+                                    events.send(json!({ "type": "tool", "name": "edit_script" }));
+                            } else {
+                                let _ = events.send(json!({
+                                    "type": "loop_watchdog",
+                                    "reason": "script_runtime",
+                                    "changed": true,
+                                    "setting": "script_runtime_corrections",
+                                    "limit": 2,
+                                    "attempts": script_runtime_correction_attempts,
+                                }));
+                                return Ok(ToolLoopResult {
+                                    changes: changes_for(&initial_body, &working),
+                                    body,
+                                    reply: format!(
+                                        "I kept the edits, but Papyrus still detected JavaScript runtime errors in the live canvas after two automatic correction attempts:\n{summary}\n\nReview or repair the script before relying on interactive behavior."
+                                    ),
+                                    write_attempted,
+                                    locked_refused,
+                                    watchdog_stopped: true,
+                                    usage,
+                                    usage_calls,
+                                    design: design_choice,
+                                    title: title_choice,
+                                    state_operations: state_operations.clone(),
+                                    interrupted: false,
+                                    failed: None,
+                                    failed_cause: None,
+                                    failed_retryable: false,
+                                });
+                            }
+                        } else {
+                            return Ok(ToolLoopResult {
+                                changes: changes_for(&initial_body, &working),
+                                body,
+                                reply: text,
+                                write_attempted,
+                                locked_refused,
+                                watchdog_stopped: false,
+                                usage,
+                                usage_calls,
+                                design: design_choice,
+                                title: title_choice,
+                                state_operations: state_operations.clone(),
+                                interrupted: false,
+                                failed: None,
+                                failed_cause: None,
+                                failed_retryable: false,
+                            });
+                        }
                     }
                 } else {
                     let reply = if text.trim().is_empty() && empty_answer_attempts > 0 {
@@ -1070,6 +1187,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             plugins,
                             events,
                             read_tools,
+                            privacy_shield_active: llm.is_privacy_shielded(),
                             sources,
                             library,
                             calls: 0,

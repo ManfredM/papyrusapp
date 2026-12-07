@@ -705,8 +705,9 @@ fn ut_pap_1144_durable_turn_cursor_event_tailing_and_corrupt_refusal() {
 #[test]
 fn ut_pap_1153_portable_sync_hydration_conflict_and_crypto() {
     use crate::library_vault::sync::{
-        build_conflict_copy, open_sync_record, plan_index_hydration, seal_sync_record,
-        ProviderKeySyncPolicy, SyncRecordDescriptor, SyncRecordKind,
+        build_conflict_copy, open_sync_record, open_sync_record_v3, plan_index_hydration,
+        seal_sync_record, seal_sync_record_v3, sync_body_hash, verify_linked_body_hash,
+        ProviderKeySyncPolicy, SyncRecordDescriptor, SyncRecordKind, SYNC_RECORD_MAGIC_V3,
     };
 
     let remote = vec![
@@ -762,10 +763,19 @@ fn ut_pap_1153_portable_sync_hydration_conflict_and_crypto() {
 
     let key = [9u8; 32];
     let nonce = [3u8; 12];
-    let sealed = seal_sync_record(&key, "acct-1", "doc/doc-1/meta", &nonce, b"{}").unwrap();
+    let sealed = seal_sync_record_v3(&key, "acct-1", "doc/doc-1/meta", 2, &nonce, b"{}").unwrap();
+    assert_eq!(&sealed[..4], SYNC_RECORD_MAGIC_V3);
     assert_eq!(
-        open_sync_record(&key, "acct-1", "doc/doc-1/meta", &sealed).unwrap(),
+        open_sync_record_v3(&key, "acct-1", "doc/doc-1/meta", 2, &sealed)
+            .unwrap()
+            .plaintext,
         b"{}"
     );
     assert!(open_sync_record(&key, "acct-1", "doc/doc-2/meta", &sealed).is_err());
+    assert!(open_sync_record_v3(&key, "acct-1", "doc/doc-1/meta", 3, &sealed).is_err());
+    let s1 = seal_sync_record(&key, "acct-1", "doc/doc-1/meta", &nonce, b"{}").unwrap();
+    assert!(open_sync_record_v3(&key, "acct-1", "doc/doc-1/meta", 2, &s1).is_err());
+    let body_hash = sync_body_hash(b"<p>ok</p>");
+    assert!(verify_linked_body_hash(Some(&body_hash), b"<p>ok</p>").is_ok());
+    assert!(verify_linked_body_hash(Some(&body_hash), b"<p>stale</p>").is_err());
 }

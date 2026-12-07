@@ -4,8 +4,8 @@
 //! Every route and response header remains the existing DET-PAP-009 contract.
 
 use axum::{
-    extract::Path,
-    http::{header, StatusCode},
+    extract::{Path, State},
+    http::{header, HeaderValue, StatusCode},
     response::{Html, IntoResponse},
     routing::get,
     Router,
@@ -14,6 +14,7 @@ use axum::{
 use super::dialog_assets::{dialog_controller_asset, dialog_module_asset};
 
 const EDITOR_HTML: &str = include_str!("../../static/index.html");
+pub(crate) const BOOT_JS: &str = include_str!("../../static/boot.js");
 pub(crate) const APP_JS: &str = include_str!("../../static/app.js");
 // DET-PAP-203: compile the shipping runtime directly from canonical fragments.
 // The checked-in aggregate is review evidence, never the binary source.
@@ -174,28 +175,34 @@ fn editor_html(
 /// from the internet (owner decision: local only); `ws:` serves dictation. The
 /// loopback sources beside `'self'` serve sandboxed preview frames, whose opaque
 /// origin WebKit does not match against `'self'`.
-pub(crate) const SHELL_CONTENT_SECURITY_POLICY: &str = "default-src 'self' http://127.0.0.1:* http://localhost:*; \
-    script-src 'self' http://127.0.0.1:* http://localhost:* 'unsafe-inline'; \
-    style-src 'self' http://127.0.0.1:* http://localhost:* 'unsafe-inline' data:; \
-    img-src 'self' http://127.0.0.1:* http://localhost:* data: blob:; \
-    font-src 'self' http://127.0.0.1:* http://localhost:* data:; \
-    media-src 'self' http://127.0.0.1:* http://localhost:* data: blob:; \
-    connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* data: blob:; \
-    frame-src 'self' http://127.0.0.1:* http://localhost:* blob:; \
-    worker-src 'self' http://127.0.0.1:* http://localhost:* blob:; \
-    object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+pub(crate) fn shell_content_security_policy(bound_port: Option<u16>) -> String {
+    let suffix = bound_port
+        .map(|port| port.to_string())
+        .unwrap_or_else(|| "*".to_string());
+    format!(
+        "default-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix}; \
+         script-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix} 'unsafe-inline'; \
+         style-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix} 'unsafe-inline' data:; \
+         img-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix} data: blob:; \
+         font-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix} data:; \
+         media-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix} data: blob:; \
+         connect-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix} ws://127.0.0.1:{suffix} ws://localhost:{suffix} data: blob:; \
+         frame-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix} blob:; \
+         worker-src 'self' http://127.0.0.1:{suffix} http://localhost:{suffix} blob:; \
+         object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+}
 
-async fn editor_ui() -> impl IntoResponse {
+async fn editor_ui(State(bound_port): State<Option<u16>>) -> impl IntoResponse {
     // No-store on the editor document (DET-PAP-009): the app ships embedded in
     // the binary, so a cached page must not survive a Papyrus update.
     let theme = std::env::var("PAPYRUS_DEV_THEME").ok();
+    let csp = HeaderValue::try_from(shell_content_security_policy(bound_port))
+        .expect("shell CSP must be a valid HTTP header value");
     (
         [
-            (header::CACHE_CONTROL, "no-store"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                SHELL_CONTENT_SECURITY_POLICY,
-            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::CONTENT_SECURITY_POLICY, csp),
         ],
         Html(editor_html(
             cfg!(feature = "development-build"),
@@ -315,6 +322,7 @@ macro_rules! javascript_handler {
     };
 }
 
+javascript_handler!(boot_js, BOOT_JS, "text/javascript; charset=utf-8");
 javascript_handler!(app_js, APP_JS, "text/javascript; charset=utf-8");
 javascript_handler!(startup_js, STARTUP_JS, "text/javascript; charset=utf-8");
 javascript_handler!(
@@ -628,12 +636,24 @@ async fn dialog_controller(Path(name): Path<String>) -> axum::response::Response
 
 /// Static asset routes remain independent of the application state they are
 /// merged into, making the root router a composition boundary.
+#[allow(dead_code)]
 pub(crate) fn router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    Router::new()
+    router_with_port(None)
+}
+
+pub(crate) fn router_with_port<S>(bound_port: Option<u16>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let editor = Router::new()
         .route("/", get(editor_ui))
+        .with_state(bound_port);
+    Router::new()
+        .merge(editor)
+        .route("/boot.js", get(boot_js))
         .route("/app.js", get(app_js))
         .route("/startup.js", get(startup_js))
         .route("/startup-recovery.js", get(startup_recovery_js))

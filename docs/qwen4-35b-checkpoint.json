@@ -24,5 +24,6 @@
       "sha256": "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491"
     }
   ],
-  "total_bytes": 33512032704
+  "total_bytes": 33512032704,
+  "cache_type": "q8_0"
 }

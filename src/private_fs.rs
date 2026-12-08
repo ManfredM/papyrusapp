@@ -135,6 +135,17 @@ pub fn is_owner_only(path: &Path) -> io::Result<bool> {
     imp::is_owner_only(path)
 }
 
+/// Decide whether an NTFS owner SID is acceptable for a private file.
+#[cfg(any(windows, test))]
+fn windows_owner_is_allowed(
+    has_owner: bool,
+    matches_token_user: bool,
+    matches_token_owner: bool,
+    matches_system: bool,
+) -> bool {
+    has_owner && (matches_token_user || matches_token_owner || matches_system)
+}
+
 #[cfg(unix)]
 mod imp {
     use std::io;
@@ -171,10 +182,11 @@ mod imp {
     };
     use windows_sys::Win32::Security::{
         AclSizeInformation, CreateWellKnownSid, EqualSid, GetAce, GetAclInformation,
-        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation, TokenUser,
-        WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
+        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation, TokenOwner,
+        TokenUser, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
         DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_INFORMATION_CLASS, TOKEN_OWNER,
+        TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -210,18 +222,38 @@ mod imp {
         value
     }
 
+    /// Convert a valid SID pointer into its string form (`S-1-5-...`).
+    ///
+    /// # Safety
+    /// `sid` must point to a valid SID for the duration of this call.
+    unsafe fn sid_to_string(sid: PSID) -> io::Result<String> {
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: caller guarantees `sid` is valid; `ConvertSidToStringSidW`
+        // allocates `text` with LocalAlloc on success.
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: ConvertSidToStringSidW allocated the string with LocalAlloc.
+        Ok(unsafe { take_local_string(text) })
+    }
+
     /// The string SID of the user this process runs as.
     pub(super) fn current_user_sid() -> io::Result<String> {
         let buffer = token_user()?;
         // SAFETY: `token_user` filled a TOKEN_USER at the start of the buffer.
         let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-        let mut text: *mut u16 = std::ptr::null_mut();
         // SAFETY: the SID points into `buffer`, which is still alive.
-        if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: ConvertSidToStringSidW allocated the string with LocalAlloc.
-        Ok(unsafe { take_local_string(text) })
+        unsafe { sid_to_string(user.User.Sid) }
+    }
+
+    /// The string SID of the token's default owner (`TokenOwner`).
+    #[cfg(test)]
+    pub(super) fn current_token_owner_sid() -> io::Result<String> {
+        let buffer = token_owner()?;
+        // SAFETY: `token_owner` filled a TOKEN_OWNER at the start of the buffer.
+        let owner = unsafe { &*buffer.as_ptr().cast::<TOKEN_OWNER>() };
+        // SAFETY: the SID points into `buffer`, which is still alive.
+        unsafe { sid_to_string(owner.Owner) }
     }
 
     /// The protected access list for this user: `D:P(A;<inherit>;FA;;;<user>)(A;<inherit>;FA;;;SY)`.
@@ -325,8 +357,8 @@ mod imp {
         Ok(unsafe { take_local_string(text) })
     }
 
-    /// The token's TOKEN_USER, kept in an aligned buffer the SID points into.
-    fn token_user() -> io::Result<Vec<u64>> {
+    /// Query one variable-sized `TOKEN_INFORMATION_CLASS` buffer for this process.
+    fn token_information(class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
         let mut token: HANDLE = std::ptr::null_mut();
         // SAFETY: the pseudo handle needs no closing; `token` receives a real handle.
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -334,13 +366,13 @@ mod imp {
         }
         let mut needed = 0u32;
         // SAFETY: the sizing call writes only `needed`.
-        unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed) };
+        unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut needed) };
         let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
         // SAFETY: the buffer holds at least `needed` bytes.
         let read = unsafe {
             GetTokenInformation(
                 token,
-                TokenUser,
+                class,
                 buffer.as_mut_ptr().cast::<c_void>(),
                 (buffer.len() * 8) as u32,
                 &mut needed,
@@ -355,10 +387,23 @@ mod imp {
         Ok(buffer)
     }
 
-    /// Whether the file's access list is protected and allows only the
-    /// process user and SYSTEM. SIDs are compared with `EqualSid`, never as
-    /// text: Windows prints some accounts as aliases (`LA` for the built-in
-    /// Administrator the GitHub runner runs as).
+    /// The token's TOKEN_USER, kept in an aligned buffer the SID points into.
+    fn token_user() -> io::Result<Vec<u64>> {
+        token_information(TokenUser)
+    }
+
+    /// The token's TOKEN_OWNER, kept in an aligned buffer the SID points into.
+    fn token_owner() -> io::Result<Vec<u64>> {
+        token_information(TokenOwner)
+    }
+
+    /// Whether the file is owned by the process user, its default NTFS owner
+    /// (`TokenOwner`, equal to `BUILTIN\Administrators` for elevated tokens),
+    /// or `SYSTEM`, and its access list is protected (or purely inherited from
+    /// an owner-only folder) and allows only the process user and `SYSTEM`.
+    /// SIDs are compared with `EqualSid`, never as text: Windows prints some
+    /// accounts as aliases (`LA` for the built-in Administrator the GitHub
+    /// runner runs as).
     pub(super) fn is_owner_only(path: &Path) -> io::Result<bool> {
         const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
         const ACCESS_DENIED_ACE_TYPE: u8 = 1;
@@ -372,6 +417,9 @@ mod imp {
         let buffer = token_user()?;
         // SAFETY: `token_user` filled a TOKEN_USER at the start of the buffer.
         let user = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let owner_buffer = token_owner()?;
+        // SAFETY: `token_owner` filled a TOKEN_OWNER at the start of `owner_buffer`.
+        let default_owner = unsafe { (*owner_buffer.as_ptr().cast::<TOKEN_OWNER>()).Owner };
         let mut system = [0u64; 12];
         let mut system_size = (system.len() * 8) as u32;
         // SAFETY: the buffer is larger than SECURITY_MAX_SID_SIZE (68 bytes).
@@ -409,9 +457,15 @@ mod imp {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
         let verdict = (|| {
-            if owner.is_null()
-                || unsafe { EqualSid(owner, user) == 0 && EqualSid(owner, system_sid) == 0 }
-            {
+            let owner_ok = super::windows_owner_is_allowed(
+                !owner.is_null(),
+                !owner.is_null() && unsafe { EqualSid(owner, user) != 0 },
+                !owner.is_null()
+                    && !default_owner.is_null()
+                    && unsafe { EqualSid(owner, default_owner) != 0 },
+                !owner.is_null() && unsafe { EqualSid(owner, system_sid) != 0 },
+            );
+            if !owner_ok {
                 return Ok(false);
             }
             let mut control = 0u16;
@@ -609,6 +663,60 @@ mod tests {
             assert!(
                 !is_owner_only(&probe).unwrap(),
                 "an unprotected list inherits the folder's"
+            );
+        }
+    }
+
+    /// UT-PAP-1193 (traces to DET-PAP-236, REQ-PAP-252; issue #2149)
+    #[test]
+    fn ut_pap_1193_windows_token_owner_sid_accepted_without_relaxing_dacl() {
+        // CONFORMANCE: REQ-PAP-252 / UT-PAP-1193
+        // COUNTEREXAMPLE: an elevated Windows process's private file owned by TokenOwner (BUILTIN\Administrators) is rejected by is_owner_only, or a foreign owner / BUILTIN\Administrators DACL allow entry is accepted.
+        assert!(!windows_owner_is_allowed(false, true, true, true));
+        assert!(!windows_owner_is_allowed(false, false, false, false));
+        assert!(!windows_owner_is_allowed(true, false, false, false));
+        assert!(windows_owner_is_allowed(true, true, false, false));
+        assert!(windows_owner_is_allowed(true, false, true, false));
+        assert!(windows_owner_is_allowed(true, false, false, true));
+
+        let temp = tempfile::tempdir().unwrap();
+        let atomic_file = temp.path().join("atomic.json");
+        write_owner_only_atomic(&atomic_file, b"{\"secret\":true}").unwrap();
+        assert_eq!(std::fs::read(&atomic_file).unwrap(), b"{\"secret\":true}");
+        assert!(
+            is_owner_only(&atomic_file).unwrap(),
+            "{}",
+            describe_access(&atomic_file)
+        );
+
+        #[cfg(windows)]
+        {
+            let user = imp::current_user_sid().unwrap();
+            let token_owner = imp::current_token_owner_sid().unwrap();
+            assert!(user.starts_with("S-1-5-"), "{user}");
+            assert!(token_owner.starts_with("S-1-5-"), "{token_owner}");
+
+            let atomic_acl = imp::access_list_sddl(&atomic_file).unwrap();
+            assert!(atomic_acl.starts_with("D:P"), "{atomic_acl}");
+            assert_eq!(atomic_acl.matches("(A;").count(), 2, "{atomic_acl}");
+
+            let folder = temp.path().join("elevated-dir");
+            std::fs::create_dir(&folder).unwrap();
+            owner_only_directory(&folder).unwrap();
+            let child = folder.join("inherited.json");
+            std::fs::write(&child, b"{}").unwrap();
+            assert!(
+                is_owner_only(&child).unwrap(),
+                "{}",
+                describe_access(&child)
+            );
+
+            let probe = temp.path().join("ba-dacl.json");
+            std::fs::write(&probe, b"{}").unwrap();
+            set_sddl(&probe, &format!("D:P(A;;FA;;;{user})(A;;FA;;;BA)"), true);
+            assert!(
+                !is_owner_only(&probe).unwrap(),
+                "BUILTIN\\Administrators must not be allowed in the DACL"
             );
         }
     }

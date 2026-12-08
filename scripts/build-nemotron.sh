@@ -36,7 +36,8 @@ cmake -S "$cache/source" -B "$cache/build" -G 'Unix Makefiles' \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
   -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_PREFIX_PATH="$cache/prefix" \
   -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF \
-  -DNEMO_SPEECH_GGML_PATCHED=OFF -DNEMO_SPEECH_BUILD_ASR=OFF \
+  -DNEMO_SPEECH_GGML_PATCHED=OFF -DNEMO_SPEECH_BUILD_ASR=ON \
+  -DNEMO_SPEECH_BUILD_CLI=OFF -DNEMO_SPEECH_BUILD_MIC_CAPTURE=OFF \
   -DNEMO_SPEECH_BUILD_DIAR=ON -DNEMO_SPEECH_BUILD_TTS=OFF -DNEMO_SPEECH_BUILD_NMT=OFF \
   -DNEMO_SPEECH_BUILD_EXAMPLES=OFF -DNEMO_SPEECH_BUILD_TESTS=OFF -DNEMO_SPEECH_BUILD_TOOLS=OFF
 cmake --build "$cache/build" -j4
@@ -50,8 +51,10 @@ cp "$cache/source/THIRD_PARTY_NOTICES.md" "$notices/NeMo-THIRD-PARTY-NOTICES.md"
 cp "$cache/source/ggml/LICENSE" "$notices/ggml-LICENSE"
 cp "$cache/sentencepiece/LICENSE" "$notices/SentencePiece-LICENSE"
 cp "$root/docs/nemotron-model-license.txt" "$root/docs/nemotron-model-card.md" "$notices/"
-cp "$root/docs/nemotron-checkpoint.json" "$notices/"
+cp "$root/docs/nemotron-checkpoint.json" "$root/docs/nemotron-asr-checkpoint.json" "$notices/"
 test -f "$out/libnemo_speech_asr_c.dylib"
+nm -gU "$out/libnemo_speech_asr_c.dylib" | grep -q '_nemo_speech_diar_create'
+nm -gU "$out/libnemo_speech_asr_c.dylib" | grep -q '_nemo_speech_asr_create'
 for library in "$out/"*.dylib; do
   lipo -verify_arch "$arch" "$library"
   # All non-system load commands must resolve beside the library, never to the build checkout.

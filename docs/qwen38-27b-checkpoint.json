@@ -8,6 +8,6 @@
     { "name": "dflash-Qwen3.8-27B-Q4_0.gguf", "bytes": 1094346272 }
   ],
   "total_bytes": 21127277760,
-  "separate_slots": { "min_bytes": 68719476736, "parallel": 2 },
+  "separate_slots": { "min_bytes": 103079215104, "parallel": 2 },
   "cache_type": "q8_0"
 }

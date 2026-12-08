@@ -1310,6 +1310,7 @@ mod tests {
                 name: "report.pdf".into(),
                 mime_type: "application/pdf".into(),
                 bytes: std::sync::Arc::new(b"%PDF-1.7 private".to_vec()),
+                page_range: None,
             },
         };
         let chained = std::sync::Arc::new(
@@ -1499,6 +1500,7 @@ mod tests {
                         name: "notes.txt".into(),
                         mime_type: "text/plain".into(),
                         bytes: std::sync::Arc::new(b"private notes".to_vec()),
+                        page_range: None,
                     },
                 }],
                 &[],

@@ -691,6 +691,7 @@ input.switch:disabled { opacity: var(--state-disabled-opacity); cursor: default;
 .snackbar[data-kind="success"] { background: var(--success-soft); border-color: var(--border-success); }
 .snackbar[data-kind="error"] { background: var(--error); border-color: var(--border-error); color: var(--on-error); }
 .snackbar > .card__supporting { color: inherit; }
+.snackbar .card__title { color: inherit; }
 .snackbar[hidden] { display: none; }
 
 /* ---------- app header (assembled) ---------- */
@@ -1113,11 +1114,14 @@ body.library-workspace-open .md th, body.library-workspace-open .md td { overflo
 .dialog { box-sizing: border-box; width: min(calc(var(--viewport-inline-full) - var(--space-section)), var(--measure-dialog)); max-inline-size: 100%; max-height: calc(var(--viewport-block-full) - var(--space-section)); overflow: auto; padding: var(--space-related); color: var(--content-primary); background: var(--overlay-surface); -webkit-backdrop-filter: var(--overlay-blur); backdrop-filter: var(--overlay-blur); border: var(--stroke-structural) solid var(--overlay-edge); border-radius: var(--radius-surface); box-shadow: var(--elevation-overlay); animation: scale-in var(--motion-state-duration) var(--motion-enter-easing) both; }
 /* REQ-PAP-368 / DET-PAP-363 (issue #1191): a Dialog composition presented as a
    workspace region. Its size follows the workspace, never its content. */
-.dialog.dialog--workspace-presentation { inline-size: min(100%, calc(var(--measure-dialog-master-max) + var(--space-related) + var(--measure-dialog-wide) + 2 * var(--space-content))); max-inline-size: 100%; block-size: 100%; max-height: none; margin-inline: auto; padding: var(--space-content); background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; border: 0; border-radius: 0; box-shadow: none; animation: none; }
+.dialog.dialog--workspace-presentation,
+.dialog.dialog--managed-scroll.dialog--workspace-presentation { inline-size: min(100%, calc(var(--measure-dialog-master-max) + var(--space-related) + var(--measure-dialog-wide) + 2 * var(--space-content))); min-inline-size: 0; max-inline-size: 100%; block-size: 100%; max-height: none; margin-inline: auto; padding: var(--space-content); background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; border: 0; border-radius: 0; box-shadow: none; animation: none; }
 .dialog--workspace-presentation .dialog-split-view { grid-template-columns: minmax(var(--measure-dialog-master-min), var(--measure-dialog-master-max)) minmax(0, var(--measure-dialog-wide)); }
 .dialog--workspace-presentation [data-settings-compact-back] { display: none; }
 @media (max-width: 960px) {
   .dialog--workspace-presentation { padding: var(--space-related); }
+  .dialog--workspace-presentation[data-settings-compact-view] .dialog-split-view { grid-template-columns: minmax(0, 1fr); }
+  .dialog--workspace-presentation[data-settings-compact-view] .dialog-split-view__navigation { border-inline-end: 0; }
   .dialog--workspace-presentation[data-settings-compact-view="list"] .dialog-split-view__detail,
   .dialog--workspace-presentation[data-settings-compact-view="page"] .dialog-split-view__navigation { display: none; }
   .dialog--workspace-presentation [data-settings-compact-back] { display: flex; }

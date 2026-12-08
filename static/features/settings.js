@@ -97,7 +97,7 @@
   // REQ-PAP-375 / DET-PAP-373 (issue #1461): Settings › Vault. The recovery
   // code lives only in this page's memory between Turn on and the
   // confirmation; no route returns it again.
-  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, approveInput: '', webRecoveryInput: '', desktopApproveInput: '', desktopApproveStatus: '', desktopPendingSas: null, error: null, poll: null, restoring: false };
+  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, approveInput: '', webRecoveryInput: '', desktopApproveInput: '', desktopApproveStatus: '', desktopPendingSas: null, error: null, poll: null, restoring: false, busy: false };
   const vaultRender = () => {
     if (settingsPages.isOpen('vault')) settingsPages.rerender('vault');
     else if (settingsPages.isOpen('connectivity')) settingsPages.rerender('connectivity');
@@ -125,6 +125,8 @@
   }
   async function vaultCall(path, body) {
     vaultPage.error = null;
+    vaultPage.busy = true;
+    vaultRender();
     try {
       const result = await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
       const page = result?.page || (result && result.state ? result : null);
@@ -135,12 +137,13 @@
       try { vaultPage.view = await api('/vault'); } catch (ignored) { /* keep the last view */ }
       return null;
     } finally {
+      vaultPage.busy = false;
       vaultRender();
       vaultSchedulePoll();
     }
   }
   settingsPages.owners.vault = {
-    model: () => ({ vault: { ...(vaultPage.view || {}), approveInput: vaultPage.approveInput || '', webRecoveryInput: vaultPage.webRecoveryInput || '', desktopApproveInput: vaultPage.desktopApproveInput || '', desktopApproveStatus: vaultPage.desktopApproveStatus || '', desktopPendingSas: vaultPage.desktopPendingSas || null, recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
+    model: () => ({ vault: { ...(vaultPage.view || {}), approveInput: vaultPage.approveInput || '', webRecoveryInput: vaultPage.webRecoveryInput || '', desktopApproveInput: vaultPage.desktopApproveInput || '', desktopApproveStatus: vaultPage.desktopApproveStatus || '', desktopPendingSas: vaultPage.desktopPendingSas || null, recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring, busy: Boolean(vaultPage.busy) } }),
     actions: {
       'vault-web-approve-input'({ value }) { vaultPage.approveInput = String(value || ''); },
       async 'vault-web-approve-code'() {
@@ -425,6 +428,19 @@
       noProviders: t('settings.noProviders'),
       defaultHelp: t('settings.defaultHelp'),
       defaultSaveFailed: t('settings.defaultSaveFailed'),
+      speechModelTitle: t('settings.speechModelTitle'),
+      speechModelLabel: t('settings.speechModelLabel'),
+      speechModelHelp: t('settings.speechModelHelp'),
+      speechModelVoxtral: t('settings.speechModelVoxtral'),
+      speechModelNemotron: t('settings.speechModelNemotron'),
+      speechModelPreparing: t('settings.speechModelPreparing', { done: '{done}', total: '{total}' }),
+      speechModelLoading: t('settings.speechModelLoading'),
+      speechModelReady: t('settings.speechModelReady'),
+      speechModelFailed: t('settings.speechModelFailed', { fact: '{fact}' }),
+      speechSwitchFailed: t('settings.speechSwitchFailed'),
+      speechNemotronNoticeTitle: t('settings.speechNemotronNoticeTitle'),
+      speechNemotronNoticeDetail: t('settings.speechNemotronNoticeDetail'),
+      speechNemotronNoticeAction: t('settings.speechNemotronNoticeAction'),
       caption: t('settings.caption'),
       api: t('settings.api'),
       plugins: t('settings.plugins'),
@@ -449,6 +465,8 @@
       ambientRevisionTitle: t('ambient.revisionTitle'),
       ambientRevision: t('ambient.revision'),
       ambientRevisionHelp: t('ambient.revisionHelp'),
+      ambientNemotronRevisionTitle: t('ambient.nemotronRevisionTitle'),
+      ambientNemotronRevisionDetail: t('ambient.nemotronRevisionDetail'),
       ambientInstructionsTitle: t('ambient.instructionsTitle'),
       ambientInstructions: t('ambient.instructions'),
       ambientInstructionsHelp: t('ambient.instructionsHelp'),
@@ -577,6 +595,11 @@
       vaultNoVault: t('settings.vaultNoVault'),
       vaultNotBackedUp: t('settings.vaultNotBackedUp'),
       vaultNotOpen: t('settings.vaultNotOpen'),
+      vaultMissing: t('settings.vaultMissing'),
+      vaultUnauthorized: t('settings.vaultUnauthorized'),
+      vaultPairingNotFound: t('settings.vaultPairingNotFound'),
+      vaultPairingExpired: t('settings.vaultPairingExpired'),
+      vaultPairingTimeout: t('settings.vaultPairingTimeout'),
       store: t('settings.store'),
       storeTitle: t('settings.storeTitle'),
       storeLoading: t('settings.storeLoading'),
@@ -672,6 +695,27 @@
       await Promise.all(fns.map(fn => loadModelListing(fn).catch(() => null)));
       return fns.some((fn, i) => JSON.stringify(modelListings[fn] || null) !== before[i]);
     }
+    let speechPollTimer = null;
+    function stopSpeechPoll() {
+      if (speechPollTimer) {
+        clearTimeout(speechPollTimer);
+        speechPollTimer = null;
+      }
+    }
+    async function pollSpeechStatus() {
+      stopSpeechPoll();
+      if (typeof dictationStatus !== 'object' || typeof renderDictationStatus !== 'function') return;
+      try {
+        const payload = await api('/dictation');
+        if (payload && typeof payload.state === 'string') renderDictationStatus(payload);
+      } catch (_) {}
+      if (!settingsVisible) return;
+      const page = controller.snapshot().page;
+      const live = typeof dictationStatus === 'object' ? dictationStatus : null;
+      if ((page === 'models' || page === 'ambient') && live && (live.state === 'preparing' || live.state === 'loading')) {
+        speechPollTimer = setTimeout(() => { pollSpeechStatus(); }, 1000);
+      }
+    }
     let modelPickerSavesInFlight = 0;
     const runModelPickerSave = async (task) => {
       modelPickerSavesInFlight += 1;
@@ -733,6 +777,16 @@
         try { await setDefaultModelChoice(choice); if (!dialog.querySelector('.cselect-menu:not([hidden])')) render(controller.snapshot()); }
         catch (error) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.defaultSaveFailed } }); }
       },
+      'set-speech-model': async ({ value }) => {
+        if (!['voxtral', 'nemotron'].includes(value)) return;
+        try {
+          const result = await controller.setSpeechModel(value);
+          if (result && typeof renderDictationStatus === 'function') renderDictationStatus(result);
+          pollSpeechStatus();
+        }
+        catch (_) { /* error surfaced inline via state.speechError */ }
+      },
+      'open-ambient-settings': () => actions.navigate({ dataset: { settingsPage: 'ambient' } }),
       'set-provider-visible': async ({ dataset, checked }) => {
         try { await setModelProviderVisible(dataset.modelProvider, checked); render(controller.snapshot()); }
         catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.providerSaveFailed } }); }
@@ -776,6 +830,8 @@
         compactView = 'page';
         const leaving = page !== previous ? settingsPages.owners[previous]?.close?.() : null;
         const navigated = controller.navigate(page);
+        if (page === 'models' || page === 'ambient') pollSpeechStatus();
+        else stopSpeechPoll();
         // Choosing the current page from the compact list changes nothing in the
         // controller, so show that page here (issue #1191).
         if (page === previous) render(controller.snapshot());
@@ -871,6 +927,19 @@
         whatsNewAvailable: whatsNewReleases.length > 0,
         writingListing: state.page === 'models' ? (modelListings.writing || { function: 'writing', catalogue_loading: false, providers: [] }) : null,
         defaultChoice: newDocumentDefault,
+        speechSettings: (state.page === 'models' || state.page === 'ambient') ? (() => {
+          const hasGlobal = typeof dictationStatus === 'object';
+          const live = (hasGlobal && dictationStatus) ? dictationStatus
+            : state.speech ? state.speech
+            : (hasGlobal && state.page === 'models')
+              ? { model: 'voxtral', state: 'loading', available_models: [{ id: 'voxtral', supported: true }, { id: 'nemotron', supported: true }] }
+              : null;
+          return live ? {
+            ...live,
+            revisionEnabled: Boolean(state.ambient && state.ambient.revision && state.ambient.revision.enabled),
+            error: state.speechError || null,
+          } : null;
+        })() : null,
         preparationListing: state.page === 'preparation' ? (modelListings.library_preparation || { function: 'library_preparation', catalogue_loading: false, providers: [] }) : null,
         preparationChoice: state.page === 'preparation' ? (() => {
           const cfg = state.preparation?.status?.configuration;
@@ -960,6 +1029,7 @@
     // Leaving performs what closing the Dialog did: pairing is cancelled and the
     // page's owner closes.
     async function close() {
+      stopSpeechPoll();
       if (closing) return closing;
       const page = controller.snapshot().page;
       closing = controller.close().then(async () => {
@@ -985,6 +1055,9 @@
       compactView = page ? 'page' : 'list';
       const pending = controller.open(page);
       if (!settingsVisible) showSettingsWorkspace(true);
+      const target = page || previous;
+      if (target === 'models' || target === 'ambient') pollSpeechStatus();
+      else stopSpeechPoll();
       await pending;
     }
     headerHooks.settings = () => open();
@@ -1016,6 +1089,15 @@
         if (changedCount === 0) return;
         if (typeof refreshList === 'function') await refreshList().catch(() => {});
         else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      });
+    }
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('papyrus:dictation', () => {
+        if (!settingsVisible) return;
+        const page = controller.snapshot().page;
+        if ((page === 'models' || page === 'ambient') && !dialog.querySelector('.cselect-menu:not([hidden])')) {
+          render(controller.snapshot());
+        }
       });
     }
     return { open, close, controller, getDialog: () => dialog };

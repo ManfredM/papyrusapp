@@ -110,9 +110,9 @@ pub fn client_from_config(cfg: &crate::config::LlmConfig) -> Result<Arc<dyn LlmC
             .with_thinking_level(cfg.thinking_level.clone())
             .with_context_window(window),
         ),
-        "prism" => Arc::new(
-            llamacpp::LlamaCppClient::prism(cfg.model.clone()).with_context_window(Some(32768)),
-        ),
+        "prism" => {
+            Arc::new(llamacpp::LlamaCppClient::prism(cfg.model.clone()).with_context_window(window))
+        }
         "mistralrs" => match crate::native_engine::selected() {
             crate::native_engine::NativeEngineKind::LlamaCpp => Arc::new(
                 llamacpp::LlamaCppClient::new(

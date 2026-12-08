@@ -18,6 +18,73 @@ use std::path::PathBuf;
 
 use acquire::{SpeechPhase, SpeechStatus};
 
+/// Global UI preference key selecting the active speech recognition model.
+pub const MODEL_PREFERENCE_KEY: &str = "speech.model";
+
+/// Supported speech-recognition model choices exposed under Settings -> AI defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeechModelKind {
+    #[default]
+    Voxtral,
+    Nemotron,
+}
+
+impl SpeechModelKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Voxtral => "voxtral",
+            Self::Nemotron => "nemotron",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "voxtral" => Ok(Self::Voxtral),
+            "nemotron" => Ok(Self::Nemotron),
+            _ => Err(format!(
+                "unsupported speech model '{raw}'; expected 'voxtral' or 'nemotron'"
+            )),
+        }
+    }
+}
+
+/// Whether NVIDIA Nemotron 3.5 ASR can run in this build and platform.
+pub fn nemotron_supported() -> bool {
+    cfg!(all(feature = "native-inference", target_os = "macos"))
+}
+
+/// Validate a stored or requested `speech.model` preference value (`None` resets to Voxtral).
+pub fn parse_model_preference(value: Option<&str>) -> Result<SpeechModelKind, String> {
+    match value {
+        None => Ok(SpeechModelKind::Voxtral),
+        Some(raw) => SpeechModelKind::parse(raw.trim()),
+    }
+}
+
+/// Resolve the active speech model from persisted preferences, falling back to Voxtral
+/// on platforms/builds where Nemotron is unsupported.
+pub(crate) fn selected_model(prefs: &crate::ui_preferences::UiPreferenceStore) -> SpeechModelKind {
+    let raw = prefs
+        .all()
+        .ok()
+        .and_then(|map| map.get(MODEL_PREFERENCE_KEY).cloned());
+    let parsed = parse_model_preference(raw.as_deref()).unwrap_or(SpeechModelKind::Voxtral);
+    if parsed == SpeechModelKind::Nemotron && !nemotron_supported() {
+        SpeechModelKind::Voxtral
+    } else {
+        parsed
+    }
+}
+
+/// Machine-readable speech model catalogue returned alongside `/api/dictation` status.
+pub fn available_models_payload() -> serde_json::Value {
+    serde_json::json!([
+        { "id": SpeechModelKind::Voxtral.as_str(), "supported": true },
+        { "id": SpeechModelKind::Nemotron.as_str(), "supported": nemotron_supported() },
+    ])
+}
+
 /// The readiness resource's exact shape (DET-PAP-151): the phase as one
 /// token, the per-phase facts, and `can_dictate` — whether a session may
 /// start right now, which is the one bit the microphone's visibility
@@ -202,5 +269,47 @@ mod tests {
             !payload_region.contains("mistralai") && !payload_region.contains("gemma"),
             "the payload path must not special-case any repository id"
         );
+    }
+
+    #[test]
+    fn ut_pap_193_speech_model_selection_and_available_models() {
+        // CONFORMANCE: REQ-PAP-164 / UT-PAP-193
+        // COUNTEREXAMPLE: unknown model strings pass parse_model_preference or available_models drops Voxtral or Nemotron.
+        assert_eq!(
+            SpeechModelKind::parse("voxtral"),
+            Ok(SpeechModelKind::Voxtral)
+        );
+        assert_eq!(
+            SpeechModelKind::parse("nemotron"),
+            Ok(SpeechModelKind::Nemotron)
+        );
+        assert!(SpeechModelKind::parse("canary").is_err());
+        assert_eq!(parse_model_preference(None), Ok(SpeechModelKind::Voxtral));
+        assert_eq!(
+            parse_model_preference(Some("nemotron")),
+            Ok(SpeechModelKind::Nemotron)
+        );
+        assert!(parse_model_preference(Some("")).is_err());
+
+        let models = available_models_payload();
+        let arr = models.as_array().expect("array of models");
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["id"], "voxtral");
+        assert_eq!(arr[0]["supported"], true);
+        assert_eq!(arr[1]["id"], "nemotron");
+        assert_eq!(arr[1]["supported"], nemotron_supported());
+
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = crate::ui_preferences::UiPreferenceStore::open(dir.path());
+        assert_eq!(selected_model(&prefs), SpeechModelKind::Voxtral);
+        prefs
+            .set(MODEL_PREFERENCE_KEY, Some("nemotron".into()))
+            .unwrap();
+        let expected = if nemotron_supported() {
+            SpeechModelKind::Nemotron
+        } else {
+            SpeechModelKind::Voxtral
+        };
+        assert_eq!(selected_model(&prefs), expected);
     }
 }

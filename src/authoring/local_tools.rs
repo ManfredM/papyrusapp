@@ -1,12 +1,11 @@
-//! REQ-PAP-344 / DET-PAP-339: lossless definitions stay outside local prompts.
+//! REQ-PAP-344 / DET-PAP-339 & REQ-PAP-455 / DET-PAP-479: lossless definitions
+//! stay outside opening prompts via cache-safe `find_tools` + `call_tool`.
 use crate::llm::{ToolCall, ToolMessage, ToolSpec};
 use serde_json::json;
+use std::collections::HashSet;
 
 pub(crate) const SEARCH: &str = "find_tools";
-/// REQ-PAP-414 / DET-PAP-339 (issue #1687): only tools of connected
-/// integrations are deferred. Loading a tool changes the tool list at the
-/// start of a local prompt and makes the engine read the whole conversation
-/// again; Papyrus's own tools are few enough to offer from the start.
+pub(crate) const CALL_TOOL: &str = "call_tool";
 const INTEGRATION_PREFIX: &str = "mcp__";
 const LIMIT: usize = 4;
 
@@ -14,12 +13,19 @@ pub(crate) fn is_local(name: &str) -> bool {
     name.starts_with("llamacpp/") || name.starts_with("mistralrs/") || name.starts_with("prism/")
 }
 
-const LOCAL_GUIDANCE: &str = "You are Papyrus, an assistant for inspecting, discussing and creating documents. Infer the user intent from their request and conversation. Answer questions and analyse sources without changing the document unless the user requests or clearly implies edits. Never edit document content to report progress, thoughts or status.\n\nBefore working on a request that needs more than one change — for example building something with several parts, or changing every chapter — call plan_steps with 2 to 12 small steps before doing any of the work. Make each step one feature, section or chapter that one or two edits finish (for a game: the board, the moving pieces, the controls, the scoring, the look — never the whole game in one step), and give each an instruction of one or two sentences naming exactly what it adds or changes and where. Papyrus then gives you one step at a time and saves each finished step.\n\nThe listed tools are a small opening catalogue. Before calling a tool of a connected integration that is not currently listed, call find_tools with the exact tool name or a specific purpose. Wait for its result, then use the newly listed tool name and schema. Call tools through the native tool-call channel. Never print a tool call as your answer.";
+/// REQ-PAP-455 / DET-PAP-479 (issue #2152): every non-OpenAI tool-loop provider
+/// uses the immutable progressive-disclosure opening catalogue.
+pub(crate) fn uses_progressive_catalogue(name: &str) -> bool {
+    !name.starts_with("openai/")
+}
+
+const LOCAL_GUIDANCE: &str = "You are Papyrus, an assistant for inspecting, discussing and creating documents. Infer the user intent from their request and conversation. Answer questions and analyse sources without changing the document unless the user requests or clearly implies edits. The currently open document's content is not included in your context; read it with get_outline, find_in_document, and read_element whenever the user asks about or works on it. Never edit document content to report progress, thoughts or status.\n\nThe listed tools are a compact opening catalogue. Before calling a tool not currently listed (specialized Papyrus tools or connected integrations), call find_tools with the tool name or purpose, then invoke it via call_tool(name, arguments). Call tools through the native tool-call channel. Never print a tool call as your answer.";
 const EDITING_HEADER: &str =
     "You are Papyrus, a document authoring assistant. You edit an HTML document by calling tools through the native tool-call channel. Never print a tool call as your answer.";
 
-/// REQ-PAP-344 / DET-PAP-339: model-owned intent and discovery accompany
-/// the same opening/continuation catalogue in document, adapter and helper turns.
+/// REQ-PAP-344 / DET-PAP-339 & REQ-PAP-455 / DET-PAP-479: model-owned intent
+/// and discovery accompany local openings/continuations without duplicating the
+/// shared progressive opening prompt.
 pub(crate) fn prepare_messages(model: &str, messages: &mut Vec<ToolMessage>) {
     if !is_local(model) {
         return;
@@ -32,24 +38,30 @@ pub(crate) fn prepare_messages(model: &str, messages: &mut Vec<ToolMessage>) {
         if prompt.starts_with(LOCAL_GUIDANCE) {
             return;
         }
-        let framework = [
+        let compact_opening = [
             crate::authoring::prompt::tool_system_prompt(),
             crate::authoring::prompt::tool_system_prompt_with_history(
                 crate::llm::HistoryAvailability::Included,
             ),
         ]
         .into_iter()
-        .find(|base| prompt.starts_with(base));
-        *prompt = if let Some(base) = framework {
-            let guided = base.replacen(EDITING_HEADER, LOCAL_GUIDANCE, 1)
-                .replacen("1. Call get_outline first.", "1. When document structure is relevant to the request, call get_outline before reading or editing its elements.", 1)
-                .replacen("11. When the requested changes are complete,", "11. When the user request is satisfied,", 1)
-                // DET-PAP-432: a local model is always offered the crop tool.
-                .replacen(CROP_PRESENCE, CROP_LOCAL, 1);
-            format!("{guided}{}", &prompt[base.len()..])
+        .any(|base| prompt.starts_with(&base));
+        if compact_opening {
+            if prompt.contains(CROP_PRESENCE) {
+                *prompt = prompt.replacen(CROP_PRESENCE, CROP_LOCAL, 1);
+            }
+            return;
+        }
+        if prompt.starts_with(EDITING_HEADER) {
+            let guided = prompt.replacen(EDITING_HEADER, LOCAL_GUIDANCE, 1).replacen(
+                CROP_PRESENCE,
+                CROP_LOCAL,
+                1,
+            );
+            *prompt = guided;
         } else {
-            format!("{LOCAL_GUIDANCE}\n\n{prompt}")
-        };
+            *prompt = format!("{LOCAL_GUIDANCE}\n\n{prompt}");
+        }
     } else {
         messages.insert(0, ToolMessage::System(LOCAL_GUIDANCE.into()));
     }
@@ -68,27 +80,131 @@ pub(crate) const USER_REQUEST: &str = "User request:";
 const CROP_PRESENCE: &str = "Where cut_and_paste is available, it means this document contains a crop-capable raster picture: use";
 const CROP_LOCAL: &str = "cut_and_paste works only when this document contains a crop-capable raster picture, which a papyrus-image reference shows: use";
 
-fn core(spec: &ToolSpec) -> bool {
-    !spec.name.starts_with(INTEGRATION_PREFIX)
+pub(crate) fn is_deferred(spec: &ToolSpec) -> bool {
+    spec.name.starts_with(INTEGRATION_PREFIX)
+        || matches!(
+            spec.name.as_str(),
+            "inspect_style"
+                | "list_components"
+                | "read_component"
+                | "apply_design"
+                | "set_reader_access"
+                | "rename_document"
+                | "set_document_state"
+                | "plan_steps"
+                | "prepare_listening"
+                | "cut_and_paste"
+                | "insert_image"
+                | "insert_image_from_url"
+                | "generate_illustration"
+                | "view_image"
+                | "scroll_document"
+                | "inspect_viewport"
+                | "screenshot_document"
+                | "open_website"
+                | "inspect_website"
+                | "search_library"
+                | "read_library_context"
+        )
 }
 
 pub(crate) fn opening(model: &str, all: &[ToolSpec]) -> Vec<ToolSpec> {
-    if !is_local(model) {
+    if !uses_progressive_catalogue(model) {
         return all.to_vec();
     }
-    let mut active: Vec<_> = all.iter().filter(|spec| core(spec)).cloned().collect();
-    if all.iter().any(|spec| !core(spec)) {
+    let mut active: Vec<_> = all
+        .iter()
+        .filter(|spec| !is_deferred(spec))
+        .cloned()
+        .collect();
+    if all.iter().any(|spec| spec.name == "get_outline")
+        && !active
+            .iter()
+            .any(|spec| spec.name == crate::authoring::guides::TOOL)
+    {
+        active.push(super::guides::spec());
+    }
+    if all.iter().any(is_deferred) {
         active.push(ToolSpec {
             name: SEARCH.into(),
-            description: "Find available tools by integration name, tool name or purpose (for example: Linear list_teams). Before using a tool not listed here, call find_tools. Loads up to four complete tool definitions for your next request, replacing the previous selection. Search is read-only and does not execute the tools. Use the newly listed tool names and schemas exactly. If no match, try a different specific query.".into(),
-            parameters: json!({"type":"object", "properties":{"query":{"type":"string", "minLength":1, "maxLength":256}}, "required":["query"], "additionalProperties":false}),
+            description: "Load schemas for additional Papyrus or connected integration capabilities (permissions/reader access, rename, document state, styles/components, design switching, images, layout/viewport/screenshots, web browser, planning, listening, Library search, mcp__* integrations). Returns complete definitions here so you can invoke them via call_tool without mutating the tool list.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "minLength": 1, "maxLength": 256 }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+        });
+        active.push(ToolSpec {
+            name: CALL_TOOL.into(),
+            description: "Invoke any capability discovered with find_tools by exact tool name and JSON arguments object.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "exact deferred tool name from find_tools" },
+                    "arguments": { "type": "object", "description": "arguments matching that tool's parameters" }
+                },
+                "required": ["name", "arguments"],
+                "additionalProperties": false
+            }),
         });
     }
     active
 }
 
-/// Query selection is independent of provider serialization and never dispatches.
-pub(crate) fn discover(call: &ToolCall, all: &[ToolSpec], active: &mut Vec<ToolSpec>) -> String {
+fn synonym_bonus(word: &str, name: &str) -> usize {
+    let hit = match word {
+        "lock" | "unlock" | "permission" | "permissions" | "reader" | "recipient"
+        | "recipients" => name == "set_reader_access",
+        "title" | "rename" => name == "rename_document",
+        "component" | "components" | "style" | "styles" | "css" | "info-box" | "callout" => {
+            name == "inspect_style"
+        }
+        "design" | "theme" => matches!(name, "apply_design" | "inspect_style"),
+        "crop" => name == "cut_and_paste",
+        "image" | "images" | "illustration" | "picture" => matches!(
+            name,
+            "insert_image"
+                | "insert_image_from_url"
+                | "generate_illustration"
+                | "cut_and_paste"
+                | "view_image"
+        ),
+        "browser" | "web" | "website" | "url" => {
+            matches!(name, "open_website" | "inspect_website")
+        }
+        "viewport" | "layout" | "scroll" => {
+            matches!(
+                name,
+                "inspect_viewport" | "scroll_document" | "screenshot_document"
+            )
+        }
+        "screenshot" => matches!(
+            name,
+            "screenshot_document" | "open_website" | "inspect_website"
+        ),
+        "plan" | "steps" => name == "plan_steps",
+        "listen" | "listening" | "mic" | "microphone" => name == "prepare_listening",
+        "state" => name == "set_document_state",
+        "library" => matches!(name, "search_library" | "read_library_context"),
+        _ => false,
+    };
+    if hit {
+        5
+    } else {
+        0
+    }
+}
+
+/// Cache-safe discovery: returns complete matching definitions in the tool
+/// result while leaving `active_specs` untouched for the whole turn/session.
+pub(crate) fn discover(
+    call: &ToolCall,
+    all: &[ToolSpec],
+    discovered: &mut HashSet<String>,
+) -> String {
     let query = call
         .arguments
         .as_object()
@@ -100,25 +216,34 @@ pub(crate) fn discover(call: &ToolCall, all: &[ToolSpec], active: &mut Vec<ToolS
     };
     let words: Vec<_> = query
         .to_lowercase()
-        .split_whitespace()
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|w| !w.is_empty())
         .map(str::to_owned)
         .collect();
+    let allow_legacy_component_aliases = words
+        .iter()
+        .any(|w| w.contains("list_components") || w.contains("read_component"));
     let mut ranked: Vec<_> = all
         .iter()
-        .filter(|spec| !core(spec))
+        .filter(|spec| is_deferred(spec))
+        .filter(|spec| {
+            allow_legacy_component_aliases
+                || !matches!(spec.name.as_str(), "list_components" | "read_component")
+        })
         .filter_map(|spec| {
             let name = spec.name.to_lowercase();
             let description = spec.description.to_lowercase();
             let score: usize = words
                 .iter()
                 .map(|word| {
-                    if name.contains(word) {
+                    let base = if name.contains(word) {
                         10
                     } else if description.contains(word) {
                         1
                     } else {
                         0
-                    }
+                    };
+                    base + synonym_bonus(word, &name)
                 })
                 .sum();
             (score > 0).then_some((score, spec))
@@ -129,14 +254,32 @@ pub(crate) fn discover(call: &ToolCall, all: &[ToolSpec], active: &mut Vec<ToolS
             .cmp(left_score)
             .then_with(|| left.name.cmp(&right.name))
     });
-    active.retain(|spec| core(spec) || spec.name == SEARCH);
-    active.extend(ranked.into_iter().take(LIMIT).map(|(_, spec)| spec.clone()));
-    let loaded: Vec<_> = active
-        .iter()
-        .filter(|spec| !core(spec) && spec.name != SEARCH)
-        .map(|spec| spec.name.as_str())
+    let selected: Vec<&ToolSpec> = ranked
+        .into_iter()
+        .take(LIMIT)
+        .map(|(_, spec)| spec)
         .collect();
-    json!({"loaded_names":loaded,"count":loaded.len(),"instruction":"Use the newly advertised complete tool definitions. If empty, search again with a specific integration and tool name."}).to_string()
+    for spec in &selected {
+        discovered.insert(spec.name.clone());
+    }
+    let loaded_tools: Vec<_> = selected
+        .iter()
+        .map(|spec| {
+            json!({
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.parameters,
+            })
+        })
+        .collect();
+    let loaded_names: Vec<_> = selected.iter().map(|spec| spec.name.as_str()).collect();
+    json!({
+        "loaded_tools": loaded_tools,
+        "loaded_names": loaded_names,
+        "count": loaded_names.len(),
+        "instruction": "Invoke any loaded tool via call_tool(name=..., arguments={...}). If empty, search again with a specific name or purpose."
+    })
+    .to_string()
 }
 
 #[cfg(test)]
@@ -191,6 +334,15 @@ mod tests {
         );
         let message = user_message(&none, "Hello");
         assert!(message.starts_with("Attached sources: none."), "{message}");
+        // CONFORMANCE: REQ-PAP-426 / UT-PAP-1071
+        // COUNTEREXAMPLE: the empty-sources prefix unconditionally tells the
+        // model to ask for `@`/attachments before reading the open document.
+        assert!(!message.contains("Attached sources: none. Ask the user to"));
+        assert!(message.contains("The currently open document's content is not pasted here"));
+        assert!(message.contains("get_outline"));
+        assert!(message.contains("find_in_document"));
+        assert!(message.contains("read_element"));
+        assert!(message.contains("Only if the requested material is not in the open document"));
         assert!(message.ends_with("\n\nUser request:\nHello"));
 
         let tricky = "Explain the line\nUser request:\nin my notes";
@@ -202,11 +354,28 @@ mod tests {
         );
 
         let framework = crate::authoring::prompt::tool_system_prompt();
-        assert!(
-            framework.contains(CROP_PRESENCE),
-            "the sentence to replace exists"
+        let mut local_compact = vec![ToolMessage::System(framework.clone())];
+        prepare_messages("llamacpp/ggml-org/Inkling-2-Mini-GGUF", &mut local_compact);
+        assert_eq!(
+            local_compact[0],
+            ToolMessage::System(framework.clone()),
+            "compact progressive opening avoids duplicating local guidance"
         );
-        let mut local = vec![ToolMessage::System(framework.clone())];
+        prepare_messages("llamacpp/ggml-org/Inkling-2-Mini-GGUF", &mut local_compact);
+        assert_eq!(
+            local_compact[0],
+            ToolMessage::System(framework.clone()),
+            "idempotent"
+        );
+
+        let guide_hosted = crate::authoring::guides::guide_for("images-and-media", false).unwrap();
+        let guide_local = crate::authoring::guides::guide_for("images-and-media", true).unwrap();
+        assert!(guide_hosted.contains(CROP_PRESENCE));
+        assert!(!guide_local.contains(CROP_PRESENCE));
+        assert!(guide_local.contains(CROP_LOCAL));
+
+        let legacy = format!("{EDITING_HEADER}\n\n{CROP_PRESENCE} the handle.");
+        let mut local = vec![ToolMessage::System(legacy.clone())];
         prepare_messages("llamacpp/ggml-org/Inkling-2-Mini-GGUF", &mut local);
         let ToolMessage::System(prompt) = &local[0] else {
             unreachable!()
@@ -220,13 +389,13 @@ mod tests {
         };
         assert_eq!(prompt, &once, "idempotent");
 
-        let mut hosted = vec![ToolMessage::System(framework.clone())];
+        let mut hosted = vec![ToolMessage::System(legacy.clone())];
         prepare_messages("anthropic/claude", &mut hosted);
         let ToolMessage::System(prompt) = &hosted[0] else {
             unreachable!()
         };
         assert_eq!(
-            prompt, &framework,
+            prompt, &legacy,
             "a hosted model's system message is unchanged"
         );
     }
@@ -263,14 +432,14 @@ mod tests {
             .expect("defined");
         assert_eq!(defined.parameters["required"], json!(["query"]));
         // Independent expectation, not the production classifier.
-        for (model, local) in [
+        for (model, progressive) in [
             ("llamacpp/ggml-org/Inkling-2-Mini-GGUF", true),
             ("mistralrs/gemma", true),
             ("prism/bonsai", true),
-            ("anthropic/claude", false),
-            ("gemini/gemini-3", false),
+            ("anthropic/claude", true),
+            ("gemini/gemini-3", true),
+            ("ollama/llama", true),
             ("openai/gpt", false),
-            ("ollama/llama", false),
         ] {
             let active = opening(model, &all);
             let offered = active.iter().find(|s| s.name == "find_in_document");
@@ -278,35 +447,51 @@ mod tests {
                 offered.unwrap_or_else(|| panic!("{model} lacks find_in_document")),
                 defined,
             );
-            if local {
-                // Every Papyrus tool from the start, and no discovery tool
-                // when no integration tool exists.
-                assert_eq!(active.len(), all.len(), "{model}");
-                for spec in &all {
-                    exact(active.iter().find(|s| s.name == spec.name).unwrap(), spec);
-                }
-                assert!(!active.iter().any(|s| s.name == SEARCH));
-                // Integration tools stay deferred; discovery never lists a
-                // Papyrus tool.
+            if progressive {
+                // Non-deferred tools + read_guide + find_tools + call_tool stay immutable;
+                // deferred tools (including mcp__ and specialized Papyrus tools) stay outside opening.
+                assert!(
+                    active
+                        .iter()
+                        .any(|s| s.name == crate::authoring::guides::TOOL),
+                    "{model}"
+                );
+                assert!(active.iter().any(|s| s.name == SEARCH), "{model}");
+                assert!(active.iter().any(|s| s.name == CALL_TOOL), "{model}");
+                assert!(
+                    active.iter().all(|s| !is_deferred(s)),
+                    "{model} leaked deferred tool into opening"
+                );
                 let mut with_integrations = all.clone();
                 with_integrations
                     .extend((0..128).map(|i| spec(&format!("mcp__linear__tool_{i:03}"))));
                 let opened = opening(model, &with_integrations);
-                assert_eq!(opened.len(), all.len() + 1);
-                assert_eq!(opened.last().unwrap().name, SEARCH);
-                let mut selection = opened.clone();
+                assert_eq!(
+                    opened.len(),
+                    active.len(),
+                    "{model} opening grew with integrations"
+                );
+                let mut discovered = HashSet::new();
                 let result = discover(
                     &call(json!({"query": "find_in_document"})),
                     &with_integrations,
-                    &mut selection,
+                    &mut discovered,
                 );
                 assert!(
-                    selection
-                        .iter()
-                        .filter(|s| !opened.iter().any(|o| o.name == s.name))
-                        .all(|s| s.name.starts_with("mcp__")),
+                    !result.contains("\"name\":\"find_in_document\"")
+                        && !result.contains("\"name\": \"find_in_document\""),
                     "{result}"
                 );
+                let reordered = opening(model, &with_integrations);
+                assert_eq!(opened.len(), reordered.len());
+                for (a, b) in opened.iter().zip(&reordered) {
+                    exact(a, b);
+                }
+            } else {
+                assert_eq!(active.len(), all.len(), "{model}");
+                for spec in &all {
+                    exact(active.iter().find(|s| s.name == spec.name).unwrap(), spec);
+                }
             }
         }
         // Every catalogue that offers get_outline offers find_in_document too.
@@ -368,39 +553,18 @@ mod tests {
                     let ToolMessage::System(policy) = &messages[0] else {
                         panic!("missing system policy")
                     };
-                    assert!(policy.starts_with(LOCAL_GUIDANCE));
                     assert!(!policy.contains(EDITING_HEADER));
-                    for obligation in [
-                        "Infer the user intent",
-                        "Call tools through the native tool-call channel",
-                        "Never print a tool call as your answer",
-                        "Answer questions and analyse sources without changing the document",
-                        "Never edit document content to report progress, thoughts or status",
-                        "Before calling a tool of a connected integration that is not currently listed",
-                        "call find_tools with the exact tool name",
-                        "Wait for its result",
-                    ] {
-                        assert!(policy.contains(obligation), "missing {obligation}");
-                    }
-                    assert!(!policy.contains("You edit an HTML document by calling tools."));
-                    assert!(!policy.contains("1. Call get_outline first."));
-                    assert!(!policy.contains("11. When the requested changes are complete,"));
+                    assert!(
+                        policy.contains("find_tools") && policy.contains("call_tool"),
+                        "missing discovery/call_tool guidance: {policy}"
+                    );
                     if with_system {
-                        assert!(
-                            policy.contains("When document structure is relevant to the request")
-                        );
-                        assert!(policy.contains("When the user request is satisfied"));
+                        assert!(!policy.starts_with(LOCAL_GUIDANCE), "should not duplicate");
                         assert!(policy.ends_with("\nDOMAIN_CONTEXT_AND_HISTORY"));
-                        for obligation in [
-                            "never invent or increment an id",
-                            "fresh opaque ids",
-                            "HTML arguments contain only the authored HTML fragment",
-                        ] {
-                            assert!(
-                                policy.contains(obligation),
-                                "missing shared native rule {obligation}"
-                            );
-                        }
+                        assert!(policy.contains("open document"));
+                        assert!(policy.contains("get_outline"));
+                        assert!(policy.contains("find_in_document"));
+                        assert!(policy.contains("read_element"));
                         assert!(policy.contains(if included {
                             "Recent earlier user and assistant messages are already included in your context"
                         } else {
@@ -409,6 +573,7 @@ mod tests {
                         assert_eq!(messages.len(), original.len());
                         assert_eq!(&messages[1..], &original[1..]);
                     } else {
+                        assert!(policy.starts_with(LOCAL_GUIDANCE));
                         assert_eq!(messages.len(), original.len() + 1);
                         assert_eq!(&messages[1..], &original[..]);
                     }
@@ -442,7 +607,7 @@ mod tests {
             }
         }
         // CONFORMANCE: REQ-PAP-344 / UT-PAP-621
-        // COUNTEREXAMPLE: native document-end insertion disappears from local core.
+        // COUNTEREXAMPLE: native document-end insertion disappears from core opening.
         for model in ["llamacpp/gemma", "mistralrs/gemma", "prism/bonsai"] {
             let all = crate::authoring::tool_specs();
             let active = opening(model, &all);
@@ -455,12 +620,22 @@ mod tests {
             .chain((0..128).map(|i| spec(&format!("mcp__linear__tool_{i:03}"))))
             .collect();
         // CONFORMANCE: REQ-PAP-344 / UT-PAP-621
-        // COUNTEREXAMPLE: dedicated Prism leaks all 128 deferred schemas on opening.
-        for engine in ["llamacpp/qwen", "mistralrs/gemma", "prism/bonsai"] {
-            let mut active = opening(engine, &all);
-            assert_eq!(active.len(), 2);
+        // COUNTEREXAMPLE: Prism leaks 128 deferred schemas or mutates active_specs on discovery.
+        for engine in [
+            "llamacpp/qwen",
+            "mistralrs/gemma",
+            "prism/bonsai",
+            "xai/grok",
+            "anthropic/auto",
+            "gemini/flash",
+            "ollama/qwen",
+        ] {
+            let active = opening(engine, &all);
+            assert_eq!(active.len(), 4);
             exact(&active[0], &all[0]);
-            assert_eq!(active[1].name, SEARCH);
+            assert_eq!(active[1].name, crate::authoring::guides::TOOL);
+            assert_eq!(active[2].name, SEARCH);
+            assert_eq!(active[3].name, CALL_TOOL);
             let first = serde_json::to_string(
                 &active
                     .iter()
@@ -469,27 +644,33 @@ mod tests {
             )
             .unwrap();
             assert!(!first.contains("mcp__linear"));
-            assert!(first.len() < all[0].description.len() + 2000);
+            assert!(first.len() < all[0].description.len() + 3000);
+            let mut discovered = HashSet::new();
             for query in ["linear", "tool_090", "missing-tool-no-match"] {
                 let result: serde_json::Value = serde_json::from_str(&discover(
                     &call(json!({"query":query})),
                     &all,
-                    &mut active,
+                    &mut discovered,
                 ))
                 .unwrap();
-                let selected: Vec<_> = active
-                    .iter()
-                    .filter(|s| s.name.starts_with("mcp__"))
-                    .collect();
-                assert!(selected.len() <= 4);
-                assert_eq!(result["count"], selected.len());
+                let loaded_tools = result["loaded_tools"].as_array().unwrap();
+                assert!(loaded_tools.len() <= 4);
+                assert_eq!(result["count"], loaded_tools.len());
                 assert_eq!(
                     result["loaded_names"],
-                    json!(selected.iter().map(|s| &s.name).collect::<Vec<_>>())
+                    json!(loaded_tools.iter().map(|s| &s["name"]).collect::<Vec<_>>())
                 );
-                assert_eq!(result["instruction"],"Use the newly advertised complete tool definitions. If empty, search again with a specific integration and tool name.");
-                for s in &selected {
-                    exact(s, all.iter().find(|a| a.name == s.name).unwrap());
+                assert_eq!(
+                    result["instruction"],
+                    "Invoke any loaded tool via call_tool(name=..., arguments={...}). If empty, search again with a specific name or purpose."
+                );
+                for s in loaded_tools {
+                    let orig = all
+                        .iter()
+                        .find(|a| a.name == s["name"].as_str().unwrap())
+                        .unwrap();
+                    assert_eq!(s["description"], orig.description);
+                    assert_eq!(s["parameters"], orig.parameters);
                 }
                 if query == "linear" {
                     assert_eq!(
@@ -507,12 +688,16 @@ mod tests {
                 }
                 if query == "missing-tool-no-match" {
                     assert_eq!(result["loaded_names"], json!([]));
-                    assert_eq!(active.len(), 2);
+                }
+                // Opening/active catalogue never mutated!
+                let unchanged = opening(engine, &all);
+                assert_eq!(active.len(), unchanged.len());
+                for (a, b) in active.iter().zip(&unchanged) {
+                    exact(a, b);
                 }
             }
-            discover(&call(json!({"query":"tool_090"})), &all, &mut active);
             for query in ["x".repeat(256), "🔍".repeat(256)] {
-                let mut boundary = active.clone();
+                let mut boundary = HashSet::new();
                 let result: serde_json::Value = serde_json::from_str(&discover(
                     &call(json!({"query":query})),
                     &all,
@@ -522,7 +707,7 @@ mod tests {
                 assert_eq!(result["count"], 0);
                 assert_eq!(result["loaded_names"], json!([]));
             }
-            let before = active.clone();
+            let before = discovered.clone();
             for args in [
                 json!([]),
                 json!("query"),
@@ -534,30 +719,187 @@ mod tests {
                 json!({"query":"x".repeat(257)}),
                 json!({"query":"linear","extra":true}),
             ] {
-                assert!(discover(&call(args), &all, &mut active).starts_with("error:"));
-                assert_eq!(active.len(), before.len());
-                for (a, b) in active.iter().zip(&before) {
-                    exact(a, b);
-                }
+                assert!(discover(&call(args), &all, &mut discovered).starts_with("error:"));
+                assert_eq!(discovered, before);
             }
         }
-        for hosted in [
-            "xai/grok",
-            "anthropic/auto",
-            "openai/auto",
-            "gemini/flash",
-            "ollama/qwen",
-        ] {
-            let active = opening(hosted, &all);
-            assert_eq!(active.len(), all.len());
-            for (a, b) in active.iter().zip(&all) {
-                exact(a, b);
-            }
+        let openai_active = opening("openai/auto", &all);
+        assert_eq!(openai_active.len(), all.len());
+        for (a, b) in openai_active.iter().zip(&all) {
+            exact(a, b);
         }
         assert!(opening("llamacpp/qwen", &[]).is_empty());
         let only_core = vec![spec("get_outline")];
         let active = opening("llamacpp/qwen", &only_core);
-        assert_eq!(active.len(), 1);
+        assert_eq!(active.len(), 2);
         exact(&active[0], &only_core[0]);
+        assert_eq!(active[1].name, crate::authoring::guides::TOOL);
+    }
+
+    /// UT-PAP-1194 (issue #2151): empty-sources prefix and compact opening direct
+    /// open-document inspection before requesting @ references.
+    #[test]
+    fn ut_pap_1194_empty_sources_directs_open_document_inspection() {
+        // CONFORMANCE: REQ-PAP-426 / UT-PAP-1194
+        // COUNTEREXAMPLE: an unattached local turn unconditionally tells
+        // MedGemma 2 or MiniCPM-V 4.7 to ask for files, folders, or @
+        // references before inspecting the open document, or local guidance
+        // omits that open-document content is absent from context.
+        let none = crate::authoring::prompt::source_prompt_section(
+            &crate::local_sources::ChatSources::default(),
+            true,
+            &Default::default(),
+        );
+        for (model, request) in [
+            (
+                "llamacpp/ggml-org/medgemma-2-26B-A4B-it-GGUF",
+                "Wie ist der Gesamtzustand des Patienten",
+            ),
+            (
+                "llamacpp/openbmb/MiniCPM-V-4.7-35B-A3B-gguf",
+                "Nutze die Tools um mir einen Gesamtstatus in zwei Sätzen zu geben",
+            ),
+        ] {
+            let prompt_user = user_message(&none, request);
+            assert!(
+                prompt_user.starts_with("Attached sources: none."),
+                "{prompt_user}"
+            );
+            assert!(!prompt_user.contains("Attached sources: none. Ask the user to"));
+            assert!(prompt_user
+                .contains("No external files, folders, or @-referenced documents are attached"));
+            assert!(
+                prompt_user.contains("The currently open document's content is not pasted here")
+            );
+            assert!(prompt_user.contains("get_outline"));
+            assert!(prompt_user.contains("find_in_document"));
+            assert!(prompt_user.contains("read_element"));
+            assert!(
+                prompt_user.contains("Only if the requested material is not in the open document")
+            );
+            assert!(prompt_user.ends_with(&format!("\n\nUser request:\n{request}")));
+
+            let mut messages = vec![
+                ToolMessage::System(crate::authoring::prompt::tool_system_prompt()),
+                ToolMessage::User(prompt_user),
+            ];
+            prepare_messages(model, &mut messages);
+            let ToolMessage::System(policy) = &messages[0] else {
+                panic!("missing prepared system prompt")
+            };
+            assert!(
+                policy.contains("The currently open document's content is NOT in your context"),
+                "{policy}"
+            );
+            assert!(
+                policy.contains("Whenever the request asks about the document's content or structure, inspect it with get_outline, find_in_document, and read_element"),
+                "{policy}"
+            );
+            assert!(!policy.contains("1. Call get_outline first."));
+        }
+    }
+
+    #[test]
+    fn ut_pap_1196_immutable_opening_and_find_tools_schemas() {
+        // CONFORMANCE: REQ-PAP-455 / UT-PAP-1196
+        // COUNTEREXAMPLE: unattached document opening exceeds 15 tools, legacy aliases
+        // shadow inspect_style, find_tools truncates schemas, or call_tool allows
+        // meta-tool recursion or unauthorized tools outside `specs`.
+        let mut base = crate::authoring::tool_specs();
+        base.retain(|s| {
+            !matches!(
+                s.name.as_str(),
+                "list_directory"
+                    | "file_read"
+                    | "line_count"
+                    | "search_files"
+                    | "use_skill"
+                    | "read_skill_file"
+                    | "plan_work"
+                    | "assign_helpers"
+                    | "list_helper_jobs"
+                    | "read_report"
+            )
+        });
+        base.push(crate::authoring::cut_and_paste_tool_spec());
+        base.extend(crate::authoring::inspection_tool_specs());
+        let with_sources = {
+            let mut v = base.clone();
+            v.extend(crate::authoring::tool_specs().into_iter().filter(|s| {
+                matches!(
+                    s.name.as_str(),
+                    "list_directory" | "file_read" | "line_count" | "search_files"
+                )
+            }));
+            v
+        };
+
+        for model in [
+            "llamacpp/gemma",
+            "mistralrs/gemma",
+            "prism/bonsai",
+            "gemini/gemini-4-hydrogen",
+            "xai/grok-4.7",
+            "anthropic/claude",
+        ] {
+            let unattached = opening(model, &base);
+            assert_eq!(
+                unattached.len(),
+                15,
+                "{model}: {:?}",
+                unattached.iter().map(|s| &s.name).collect::<Vec<_>>()
+            );
+            let attached = opening(model, &with_sources);
+            assert_eq!(attached.len(), 19, "{model}");
+            assert!(!unattached.iter().any(|s| s.name == "cut_and_paste"));
+        }
+        assert_eq!(opening("openai/gpt-6", &base).len(), base.len());
+
+        let mut discovered = HashSet::new();
+        let comp: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({"query": "component info-box"})),
+            &base,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(comp["loaded_names"], json!(["inspect_style"]));
+        let legacy: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({"query": "list_components"})),
+            &base,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(legacy["loaded_names"], json!(["list_components"]));
+
+        // `call_tool` unwrapping validates authorization and forbids recursion.
+        let valid_raw = ToolCall {
+            id: "c1".into(),
+            name: CALL_TOOL.into(),
+            arguments: json!({"name": "rename_document", "arguments": {"title": "Next"}}),
+            meta: None,
+        };
+        let unwrapped = crate::authoring::turn::unwrap_call_tool(&valid_raw, &base).unwrap();
+        assert_eq!(unwrapped.name, "rename_document");
+        assert_eq!(unwrapped.arguments, json!({"title": "Next"}));
+
+        for bad_args in [
+            json!("rename_document"),
+            json!({"name": "rename_document"}),
+            json!({"name": "", "arguments": {}}),
+            json!({"name": "rename_document", "arguments": "str"}),
+            json!({"name": "rename_document", "arguments": {}, "extra": 1}),
+            json!({"name": CALL_TOOL, "arguments": {}}),
+            json!({"name": SEARCH, "arguments": {"query": "x"}}),
+            json!({"name": crate::authoring::guides::TOOL, "arguments": {"topic": "parallel-languages"}}),
+            json!({"name": "unauthorized_tool", "arguments": {}}),
+        ] {
+            let bad = ToolCall {
+                id: "c2".into(),
+                name: CALL_TOOL.into(),
+                arguments: bad_args,
+                meta: None,
+            };
+            assert!(crate::authoring::turn::unwrap_call_tool(&bad, &base).is_err());
+        }
     }
 }

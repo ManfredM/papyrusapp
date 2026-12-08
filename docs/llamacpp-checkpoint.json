@@ -7,6 +7,6 @@
     { "name": "mmproj-gemma-4-31B-it-Q8_0.gguf", "bytes": 809541728 }
   ],
   "total_bytes": 18801854816,
-  "separate_slots": { "min_bytes": 68719476736, "parallel": 2 },
+  "separate_slots": { "min_bytes": 103079215104, "parallel": 2 },
   "cache_type": "q8_0"
 }

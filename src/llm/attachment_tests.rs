@@ -94,6 +94,7 @@ pub fn file(mime: &str, size: usize) -> ToolMessage {
             name: "approved-file".into(),
             mime_type: mime.into(),
             bytes: Arc::new(bytes),
+            page_range: None,
         },
     }
 }

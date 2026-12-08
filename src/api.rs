@@ -29,6 +29,7 @@ pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
     let api = Router::new()
         .merge(companion_routes())
         .route("/dictation", get(dictation_status))
+        .route("/dictation/model", put(set_dictation_model))
         .route("/dictation/ticket", post(mint_dictation_ticket))
         .merge(library_search_routes(&state))
         .route(

@@ -472,6 +472,14 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         // unavailable (stage 1 of Windows), whatever the configuration says.
         let enabled = config.dictation_enabled && papyrus::platform::dictation_available();
         let data_dir = config.server.data_dir.clone();
+        let speech_model = if papyrus::secrets::test_overrides_permitted()
+            && std::env::var_os("PAPYRUS_SPEECH_TEST_PIN").is_some()
+        {
+            papyrus::speech::SpeechModelKind::Voxtral
+        } else {
+            identities.selected_speech_model()
+        };
+        let generation = engine.begin_switch();
         tokio::spawn(async move {
             let hub_cache = papyrus::speech::hub_cache_dir();
             // Warm what is servable THIS INSTANT concurrently with the
@@ -482,7 +490,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             // stated fact, never a control that would not work.
             let pre = papyrus::speech::acquire::currently_servable(
                 &(if enabled {
-                    papyrus::speech::acquire::pin_from_env_or_shipped()
+                    papyrus::speech::acquire::pin_for_model(speech_model)
                 } else {
                     Err("dictation is off".into())
                 }),
@@ -491,22 +499,33 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             );
             let pre_warm = async {
                 if let Some(serving) = pre {
+                    if !engine.is_current_switch(generation) {
+                        return;
+                    }
                     if let Err(fact) = engine.warm(serving).await {
                         eprintln!("[papyrus] speech pre-warm failed: {fact}");
                     }
                 }
             };
-            let pass = papyrus::speech::acquire::acquire_once(
+            let pass = papyrus::speech::acquire::acquire_once_for(
                 enabled,
+                speech_model,
                 data_dir.clone(),
                 hub_cache.clone(),
                 papyrus::speech::acquire::endpoint_from_env(),
                 state.clone(),
             );
             tokio::join!(pre_warm, pass);
+            if !engine.is_current_switch(generation) {
+                return;
+            }
             let status = papyrus::speech::acquire::snapshot_of(&state);
             if let Some(serving) = status.serving {
-                if let Err(fact) = engine.warm(serving).await {
+                let warm_result = engine.warm(serving).await;
+                if !engine.is_current_switch(generation) {
+                    return;
+                }
+                if let Err(fact) = warm_result {
                     if let Ok(mut guard) = state.write() {
                         guard.phase = papyrus::speech::acquire::SpeechPhase::Failed { fact };
                         guard.serving = None;

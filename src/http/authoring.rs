@@ -3319,8 +3319,9 @@ async fn chat_with_tools_stream(
     }
     prompt_suffix.push_str(&authoring::skills_prompt_section(&plugins.skills));
     // The plan rule is an instruction, so it comes before the source section,
-    // which ends with the sources' JSON.
-    if delivery_eligible {
+    // which ends with the sources' JSON. Progressive-catalogue turns keep
+    // plan_steps discoverable via find_tools + call_tool and omit the inline prose.
+    if delivery_eligible && !crate::authoring::local_tools::uses_progressive_catalogue(&llm.name()) {
         prompt_suffix.push_str("\n\n");
         prompt_suffix.push_str(crate::authoring::prompt::PLAN_STEPS_RULE);
     }

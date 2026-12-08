@@ -180,6 +180,11 @@ pub(crate) type CompanionWriteTarget = (
 pub(crate) type DocumentChangedHook = Arc<dyn Fn(Arc<IdentityRuntime>, &str, &str) + Send + Sync>;
 
 impl IdentityRegistry {
+    /// Active speech recognition model persisted in global preferences.
+    pub fn selected_speech_model(&self) -> crate::speech::SpeechModelKind {
+        crate::speech::selected_model(&self.ui_preferences)
+    }
+
     /// Bind one non-active profile's inbound endpoint from its own key and
     /// insert it into the supervised set. `Transport::Disabled` binds nothing.
     async fn bind_background(&self, fingerprint: &str) -> Result<(), IdentitiesError> {

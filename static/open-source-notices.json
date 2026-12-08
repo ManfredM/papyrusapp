@@ -92,7 +92,7 @@
    "id": "nemo-speech-cpp",
    "license": "Apache-2.0",
    "name": "NeMo-Speech.cpp",
-   "purpose": "Runs the speaker-recognition model on your Mac.",
+   "purpose": "Runs NVIDIA speech-recognition and speaker-separation models on your Mac.",
    "textKey": "LICENSES/Apache-2.0.txt",
    "url": "https://github.com/NVIDIA/NeMo-Speech.cpp"
   },
@@ -103,6 +103,14 @@
    "purpose": "Tells speakers apart when Papyrus listens to a conversation.",
    "textKey": "docs/nemotron-model-license.txt",
    "url": "https://huggingface.co/nvidia/Nemotron-3-Diarization"
+  },
+  {
+   "id": "nemotron-asr",
+   "license": "OpenMDW-1.1",
+   "name": "NVIDIA Nemotron 3.5 ASR Streaming 0.6B",
+   "purpose": "A faster, lighter speech-to-text model you can choose for dictation and ambient listening.",
+   "textKey": "docs/nemotron-model-license.txt",
+   "url": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b"
   },
   {
    "id": "papyrus-shield",
@@ -3417,7 +3425,7 @@
   {
    "license": "MIT OR Apache-2.0",
    "name": "serde_json",
-   "version": "1.0.154"
+   "version": "1.0.157"
   },
   {
    "license": "MIT OR Apache-2.0",

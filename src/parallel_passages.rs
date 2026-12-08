@@ -124,6 +124,109 @@ fn nodes(body: &str) -> Result<Vec<Node>, String> {
         .into_inner())
 }
 
+fn container_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "section" | "div" | "article" | "main" | "aside" | "header" | "footer" | "nav"
+    )
+}
+
+/// DET-PAP-479 (REQ-PAP-455, issue #2152): deterministic end-of-turn check
+/// for broken parallel-language linking (`data-papyrus-parallel` on containers,
+/// duplicate keys within one language, or unlinked/mismatched multilingual sections).
+pub(crate) fn markup_violation(body_html: &str) -> Option<String> {
+    if body_html.trim().is_empty() {
+        return None;
+    }
+    #[derive(Default)]
+    struct MarkupScanState {
+        container_viol: bool,
+        duplicate_viol: bool,
+        doc_langs: HashSet<String>,
+        keys_by_lang: std::collections::HashMap<String, HashSet<String>>,
+        all_keys: HashSet<String>,
+        ancestors: Vec<Option<String>>,
+    }
+    let state = std::rc::Rc::new(RefCell::new(MarkupScanState::default()));
+    let handler_state = state.clone();
+
+    let parsed = rewrite_str(
+        body_html,
+        RewriteStrSettings::new().append_element_content_handler(element!(
+            "*",
+            move |el: &mut lol_html::html_content::Element| {
+                let tag = el.tag_name();
+                let own_lang = el.get_attribute("lang").and_then(|raw| language(&raw));
+                let effective_lang = {
+                    let mut st = handler_state.borrow_mut();
+                    let depth = st.ancestors.len();
+                    let inherited_lang = st.ancestors.last().cloned().flatten();
+                    let effective_lang = own_lang.clone().or(inherited_lang);
+
+                    if let Some(lang) = &own_lang {
+                        if container_tag(&tag) || depth == 0 {
+                            st.doc_langs.insert(lang.clone());
+                        }
+                    }
+
+                    if let Some(raw_key) = el.get_attribute("data-papyrus-parallel") {
+                        let key = raw_key.trim().to_string();
+                        if container_tag(&tag) {
+                            st.container_viol = true;
+                        } else if !key.is_empty() {
+                            st.all_keys.insert(key.clone());
+                            let lang_bucket = effective_lang.clone().unwrap_or_default();
+                            let inserted =
+                                st.keys_by_lang.entry(lang_bucket).or_default().insert(key);
+                            if !inserted {
+                                st.duplicate_viol = true;
+                            }
+                        }
+                    }
+                    effective_lang
+                };
+
+                if el.can_have_content() {
+                    handler_state.borrow_mut().ancestors.push(effective_lang);
+                    let pop_state = handler_state.clone();
+                    el.on_end_tag(Box::new(move |_| {
+                        pop_state.borrow_mut().ancestors.pop();
+                        Ok(())
+                    }))?;
+                }
+                Ok(())
+            }
+        )),
+    );
+    if parsed.is_err() {
+        return None;
+    }
+    drop(parsed);
+    let st = state.borrow();
+    if st.container_viol {
+        return Some("Put data-papyrus-parallel on corresponding leaf passages (headings, paragraphs, list items, table cells), never on container elements (<section>/<div>).".into());
+    }
+    if st.duplicate_viol {
+        return Some(
+            "Each data-papyrus-parallel key must appear at most once per language.".into(),
+        );
+    }
+    let langs = &st.doc_langs;
+    let keys = &st.all_keys;
+    let map = &st.keys_by_lang;
+    if langs.len() >= 2 {
+        if keys.is_empty() {
+            return Some("Corresponding leaf passages (headings, paragraphs, list items, table cells) must share matching data-papyrus-parallel keys across all languages.".into());
+        }
+        for lang in langs {
+            if map.get(lang).is_none_or(|present| present != keys) {
+                return Some("Corresponding leaf passages (headings, paragraphs, list items, table cells) must share matching data-papyrus-parallel keys across all languages.".into());
+            }
+        }
+    }
+    None
+}
+
 fn language(value: &str) -> Option<String> {
     let mut parts = value.split('-');
     let first = parts.next()?;
@@ -519,6 +622,7 @@ impl CapturedParallelScope {
                     | "inspect_style"
                     | "use_skill"
                     | "read_skill_file"
+                    | "read_guide"
                     | "search_library"
                     | "read_library_context"
                     | "plan_work"
@@ -528,6 +632,7 @@ impl CapturedParallelScope {
                     | "inspect_viewport"
                     | "scroll_document"
                     | "find_tools"
+                    | "call_tool"
                     | "upload_file"
                     | "view_image"
                     | "open_website"
@@ -1254,5 +1359,40 @@ mod tests {
             json!({"offer":null,"reason":"unsupported"}),
             "a really linked group still reports its unsupported member"
         );
+    }
+
+    #[test]
+    fn ut_pap_1197_parallel_markup_violation() {
+        // CONFORMANCE: REQ-PAP-455 / UT-PAP-1197
+        // COUNTEREXAMPLE: container-level parallel attributes, duplicate keys
+        // per language, or unlinked multilingual sections pass finish validation.
+        assert_eq!(markup_violation("<p>Monolingual body only.</p>"), None);
+        assert_eq!(markup_violation(BODY), None);
+        assert_eq!(
+            markup_violation(
+                "<section lang='de'><h2 data-papyrus-parallel='title'>Projektstatus</h2><p data-papyrus-parallel='body'>Phase eins.</p></section><section lang='fr'><h2 data-papyrus-parallel='title'>Statut</h2><p data-papyrus-parallel='body'>Phase un.</p></section>"
+            ),
+            None
+        );
+
+        assert!(markup_violation(
+            "<section lang='de' data-papyrus-parallel='sec'><p>Hallo</p></section>"
+        )
+        .is_some_and(|m| m.contains("never on container elements")));
+
+        assert!(markup_violation(
+            "<section lang='de'><h2 data-papyrus-parallel='k'>A</h2><p data-papyrus-parallel='k'>B</p></section><section lang='fr'><h2 data-papyrus-parallel='k'>C</h2></section>"
+        )
+        .is_some_and(|m| m.contains("at most once per language")));
+
+        assert!(markup_violation(
+            "<section lang='de'><h2>A</h2></section><section lang='fr'><h2>B</h2></section>"
+        )
+        .is_some_and(|m| m.contains("share matching data-papyrus-parallel")));
+
+        assert!(markup_violation(
+            "<section lang='de'><h2 data-papyrus-parallel='k1'>A</h2></section><section lang='fr'><h2 data-papyrus-parallel='k2'>B</h2></section>"
+        )
+        .is_some_and(|m| m.contains("share matching data-papyrus-parallel")));
     }
 }

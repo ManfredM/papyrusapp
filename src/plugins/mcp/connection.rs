@@ -610,12 +610,25 @@ mod tests {
         let bin_real = plugin_root.join("bin").join("server");
         std::fs::write(&bin_real, b"#!/bin/sh\n").unwrap();
 
-        // Valid subdirectory inside plugin_data succeeds.
+        // Valid subdirectory inside plugin_data passes canonical containment;
+        // on macOS Seatbelt confinement succeeds, while on other platforms
+        // confinement::apply intentionally refuses as unsupported (issue #1165).
         let (tpl_ok, env_ok) = make_env(
             plugin_data.join("valid-subdir"),
             ExecutableToken::PluginRelative(bin_real.clone()),
         );
+        #[cfg(target_os = "macos")]
         assert!(build_command(&tpl_ok, &env_ok).is_ok());
+        #[cfg(not(target_os = "macos"))]
+        {
+            let err = build_command(&tpl_ok, &env_ok).unwrap_err();
+            assert!(
+                err.message
+                    .contains("local MCP library confinement is unavailable on this platform"),
+                "expected platform confinement refusal after containment passed, got: {}",
+                err.message
+            );
+        }
 
         #[cfg(unix)]
         {

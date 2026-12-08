@@ -7,6 +7,6 @@
     { "name": "mmproj-model-f16.gguf", "bytes": 1119575840, "sha256": "bff3b688e14c300eca273092c37c50a0ddfcc2054e079af1a0480edeed5d20f1" }
   ],
   "total_bytes": 22285830848,
-  "separate_slots": { "min_bytes": 68719476736, "parallel": 2 },
+  "separate_slots": { "min_bytes": 103079215104, "parallel": 2 },
   "cache_type": "q8_0"
 }

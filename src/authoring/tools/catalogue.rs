@@ -57,109 +57,108 @@ pub fn configure_skill_tool_specs(specs: &mut Vec<ToolSpec>, skills: &[SkillDisc
 
 /// DET-PAP-020: the editing tools advertised to the model.
 pub fn tool_specs() -> Vec<ToolSpec> {
-    let id_param = json!({ "type": "string", "description": "copy the exact id from the current get_outline result; never invent or increment an id" });
-    let html_param =
-        json!({ "type": "string", "description": crate::authoring::prompt::AUTHORED_HTML_RULE });
+    let id_param = json!({ "type": "string", "description": "copy the exact id from get_outline; never invent or increment" });
+    let html_param = json!({ "type": "string", "description": "authored HTML fragment only (real tags, no native tool transport wrappers, markdown, code fences, or <html>/<body>; never entity-encode a whole fragment)" });
     vec![
         ToolSpec {
             name: "get_outline".into(),
-            description: "List every element of the document as id, tag, nesting depth and a short text preview. Call this first to see the document and to get element ids. Pass a kind=document source_id — or the source_id list_directory or search_files gave a document inside a kind=library_folder source — to outline a referenced document instead: its design is named, each block carries the line number file_read/search_files use, and its ids work with read_element on the same source_id. A referenced document is read-only.".into(),
+            description: "List elements of the document as id, tag, nesting depth, and a text preview. Omit source_id for the open document; pass a kind=document source_id to inspect a read-only referenced document.".into(),
             parameters: json!({ "type": "object", "properties": {
-                "source_id": { "type": "string", "description": "optional: a referenced document's source id, to see how THAT document is structured and styled; omit for the document being edited" },
-                "after": { "type": "string", "description": "optional: continue a long outline after this element id, as the previous part's last line tells you" }
+                "source_id": { "type": "string", "description": "optional referenced document source id" },
+                "after": { "type": "string", "description": "optional element id to continue a paged outline" }
             }, "required": [] }),
         },
         ToolSpec {
             name: "read_element".into(),
-            description: "Return the exact HTML of one element by id. With a kind=document source_id (including a document's source_id from a kind=library_folder source), the id comes from get_outline on that same reference and the result is the referenced document's markup — classes and structure intact, images as papyrus-image references you can copy into an editing tool to carry the part across (Papyrus restores the real bytes). The referenced document is read-only.".into(),
+            description: "Return exact HTML of one element by id (optionally from a read-only referenced source_id, or paged with offset).".into(),
             parameters: json!({ "type": "object", "properties": {
                 "id": id_param,
-                "source_id": { "type": "string", "description": "optional: a referenced document's source id; omit for the document being edited" },
-                "offset": { "type": "integer", "minimum": 0, "description": "optional: for a large element, the position of the next part, as the previous part's first line tells you" }
+                "source_id": { "type": "string", "description": "optional referenced document source id" },
+                "offset": { "type": "integer", "minimum": 0, "description": "optional pagination offset" }
             }, "required": ["id"] }),
         },
         // REQ-PAP-414 / DET-PAP-418 (issue #1687): go straight to the part a
         // question is about instead of paging through the outline.
         ToolSpec {
             name: "find_in_document".into(),
-            description: "Find the elements of the document being edited whose text contains a phrase or, failing that, all of its words (case and spacing ignored). Returns each match's id, tag and a short snippet, innermost elements only, in document order. It also searches script and style code and attribute values, marking such matches code: — that is how to find a constant, an id or a size in an interactive part. Use it to go straight to the part a question is about, then read_element for the full text.".into(),
+            description: "Search visible text, inline script and style code and attribute values (including <template>, marked as code: matches) in the open document by phrase or all words.".into(),
             parameters: json!({ "type": "object", "properties": {
-                "query": { "type": "string", "description": "the words or phrase to find, 1 to 256 characters" },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "optional: how many matches to list (default 10, at most 20)" }
+                "query": { "type": "string", "description": "words or phrase to find (1-256 chars)" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "max matches (default 10, max 20)" }
             }, "required": ["query"] }),
         },
         ToolSpec {
             name: "read_chat_history".into(),
-            description: "Return the most recent entries of this document's dialog history (earlier user instructions and assistant replies). The conversation is NOT in your context - call this when the user refers to it (\"like before\", \"the same as last time\").".into(),
+            description: "Return recent dialog turns when the user refers to earlier messages (\"like before\", \"as discussed\").".into(),
             parameters: json!({ "type": "object", "properties": {
-                "count": { "type": "integer", "description": "how many of the most recent entries to return (default 10, max 50)" }
+                "count": { "type": "integer", "description": "most recent entries to return (default 10, max 50)" }
             }, "required": [] }),
         },
         ToolSpec {
             name: "list_directory".into(),
-            description: "List one directory inside a folder the user attached to this chat. Use a folder source_id from the attached-sources section and a relative path. For a kind=library_folder source — a folder of the user's own Papyrus library — the entries are its subfolders and its documents, and each document carries a source_id that reads like a kind=document source with file_read, line_count, search_files, get_outline and read_element; the path is subfolder names joined by /. Managed file/image sources are read directly with file_read instead. Every access is disclosed to the user.".into(),
+            description: "List subfolders/files or documents in an attached folder or kind=library_folder source.".into(),
             parameters: json!({ "type": "object", "properties": {
                 "source_id": { "type": "string", "description": "attached folder capability id" },
-                "path": { "type": "string", "description": "relative directory path inside the attached folder; empty means its root" }
+                "path": { "type": "string", "description": "relative directory path inside folder (empty for root)" }
             }, "required": ["source_id"] }),
         },
         ToolSpec {
             name: "file_read".into(),
-            description: format!("Read a bounded byte or line range from an attached file. Use this for text and source contents, not visual inspection: file_read does not show what an image looks like. For a folder source, path is relative to that folder; for a managed file/image source, use an empty path or its display name; for a kind=document source — another of the user's own documents, referenced into this chat — use an empty path and you receive its text as the author sees it; a document inside a kind=library_folder source reads the same way with the source_id list_directory gave it. Valid complete calls: {}. Each result is capped at 256 KiB; continue with another call for large files. Every access is disclosed to the user.", super::FILE_READ_VALID_ARGUMENTS),
+            description: format!("Read a bounded byte or line slice from an attached text/document source (not images). Valid calls: {}. Capped at 256 KiB.", super::FILE_READ_VALID_ARGUMENTS),
             parameters: json!({ "type": "object", "properties": {
                 "source_id": { "type": "string", "description": "attached source capability id" },
-                "path": { "type": "string", "description": "relative file path inside the attached folder; empty for a managed file or a referenced document" },
-                "range_mode": { "type": "string", "enum": ["bytes", "lines"], "description": "bytes for a zero-based byte offset; lines for a one-based line offset" },
-                "offset": { "type": "integer", "minimum": 0, "description": "zero-based when range_mode=bytes; one-based when range_mode=lines" },
-                "count": { "type": "integer", "minimum": 1, "description": "positive number of bytes or complete lines to return" }
+                "path": { "type": "string", "description": "relative path in folder, or empty for managed file/reference" },
+                "range_mode": { "type": "string", "enum": ["bytes", "lines"], "description": "bytes (0-based) or lines (1-based)" },
+                "offset": { "type": "integer", "minimum": 0, "description": "0-based byte offset or 1-based line offset" },
+                "count": { "type": "integer", "minimum": 1, "description": "number of bytes or lines to read" }
             }, "required": ["source_id", "path", "range_mode", "offset", "count"], "additionalProperties": false }),
         },
         ToolSpec {
             name: "line_count".into(),
-            description: "Count logical lines in one readable text file without returning its contents. Use this instead of paging through file_read merely to measure a file. For a folder source, path is relative to that folder; for a managed file source or kind=document reference, use an empty path or its display name. Empty text is 0 lines; each LF ends one line (including CRLF); a final non-empty segment counts as one line, while a trailing LF adds no empty line. Binary files are refused. Every access is disclosed to the user.".into(),
+            description: "Count lines in a readable text file or referenced document without returning its contents.".into(),
             parameters: json!({ "type": "object", "properties": {
                 "source_id": { "type": "string", "description": "attached source capability id" },
-                "path": { "type": "string", "description": "relative file path inside the attached folder; empty for a managed file or referenced document" }
+                "path": { "type": "string", "description": "relative folder path, or empty for managed file/reference" }
             }, "required": ["source_id", "path"], "additionalProperties": false }),
         },
         ToolSpec {
             name: "search_files".into(),
-            description: "Find where something occurs across what the user attached to this chat, without reading it first. Attached sources are possible task context: search when a source name, type, or the user's request makes its contents plausibly relevant, even when the user did not repeat a filename. Do not search unrelated historical material. Omit source_id to search EVERY attached source at once — folders, files, referenced documents, and the documents of library folders — which is how to answer \"where is this mentioned?\" in one call; each match then names the source it came from. Give a source_id to search only that one; a kind=library_folder source searches all of its documents, and each match names that document's source_id. Give query to search contents, name_pattern to match paths, or both; add modified_after/min_size and similar to narrow by file facts. Returns each match with its line number and surrounding lines. Prefer this over listing directories and reading candidates whenever you are looking for something rather than reading something you already located. If the answer says it is incomplete, call again with the cursor it returned and the same arguments. Generated and hidden directories such as node_modules, build output and .git are not walked into; the result says how many were passed over, and naming one as path searches it. Every search is disclosed to the user.".into(),
+            description: "Search contents and/or path patterns across attached sources (omit source_id to search all attached sources). Returns matching files, line numbers, and snippets.".into(),
             parameters: json!({ "type": "object", "properties": {
-                "source_id": { "type": "string", "description": "attached source capability id; omit to search every attached source at once" },
-                "path": { "type": "string", "description": "relative directory to search inside one attached folder; empty means its root, and it must be omitted when no source_id is given" },
-                "query": { "type": "string", "description": "what to find inside the files" },
-                "name_pattern": { "type": "string", "description": "matched against the file's path relative to the folder, using the same mode as query. This is NOT a shell glob in any mode: \"**/notes*\" matches nothing. Use \"notes\" to match the name anywhere in the path, or mode=regex with an expression such as \"notes.*\\\\.md$\"" },
-                "mode": { "type": "string", "enum": ["literal", "case_insensitive", "regex"], "description": "how query and name_pattern are matched; default literal, which treats | * . ( ) [ ] as ordinary characters. Alternation and wildcards need mode=regex — in literal mode \"cat|dog\" looks for the eleven characters c-a-t-|-d-o-g and finds nothing" },
-                "context_lines": { "type": "integer", "description": "lines of context to return around each match" },
-                "max_results": { "type": "integer", "description": "most matches to return in this call" },
-                "modified_after": { "type": "string", "description": "only files modified at or after this RFC 3339 time" },
-                "modified_before": { "type": "string", "description": "only files modified at or before this RFC 3339 time" },
-                "min_size": { "type": "integer", "description": "only files of at least this many bytes" },
-                "max_size": { "type": "integer", "description": "only files of at most this many bytes" },
-                "cursor": { "type": "string", "description": "continue an incomplete search; pass the cursor from its result unchanged, with the same arguments" }
+                "source_id": { "type": "string", "description": "optional source id; omit to search all attached sources" },
+                "path": { "type": "string", "description": "optional subfolder inside one attached folder (omit when source_id is omitted)" },
+                "query": { "type": "string", "description": "content text or pattern to find" },
+                "name_pattern": { "type": "string", "description": "path substring or regex filter (not shell glob)" },
+                "mode": { "type": "string", "enum": ["literal", "case_insensitive", "regex"], "description": "match mode (default literal)" },
+                "context_lines": { "type": "integer", "description": "surrounding context lines per match" },
+                "max_results": { "type": "integer", "description": "max matches to return" },
+                "modified_after": { "type": "string", "description": "RFC 3339 minimum mtime" },
+                "modified_before": { "type": "string", "description": "RFC 3339 maximum mtime" },
+                "min_size": { "type": "integer", "description": "minimum byte size" },
+                "max_size": { "type": "integer", "description": "maximum byte size" },
+                "cursor": { "type": "string", "description": "pagination cursor from previous incomplete result" }
             }, "required": [] }),
         },
         ToolSpec {
             name: "list_components".into(),
-            description: "List the reusable content elements (components) the document's design system defines, as name and purpose. Call this when the user asks for something the design might define (an info box, a figure, a title block, ...).".into(),
+            description: "List reusable components in the document's design system.".into(),
             parameters: json!({ "type": "object", "properties": {}, "required": [] }),
         },
         ToolSpec {
             name: "read_component".into(),
-            description: "Return the HTML template of one design component by name. Instantiate it with the user's content using the editing tools — keep the template's structure and class attributes exactly, replace only the example text.".into(),
+            description: "Return exact HTML template of one design component by name (prefer inspect_style).".into(),
             parameters: json!({ "type": "object", "properties": {
                 "name": { "type": "string", "description": "component name from list_components" }
             }, "required": ["name"] }),
         },
         ToolSpec {
             name: "inspect_style".into(),
-            description: "Inspect the effective saved style selected by this document. Call with no arguments first for a compact overview of its key, label, description, CSS length, saved shared-example length and component metadata. Then request only the needed bounded source: field=css; field=exampleHtml; or field=component with a component name from the overview. Component source includes its exact HTML and embedded JavaScript. The call cannot select another style and never exposes unsaved style-workspace drafts. Offsets and lengths count Unicode characters.".into(),
+            description: "Inspect the document's active saved style and reusable components. Call with no arguments for style key, label, description, lengths, and component list; pass field='css', 'exampleHtml', or 'component' (with exact component name) for bounded source.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "field": { "type": "string", "enum": ["css", "exampleHtml", "component"] },
-                    "name": { "type": "string", "description": "exact component name from the overview; valid only with field=component" },
+                    "name": { "type": "string", "description": "exact component name (valid only with field=component)" },
                     "offset": { "type": "integer", "minimum": 0 },
                     "limit": { "type": "integer", "minimum": 0, "maximum": 32768 }
                 },
@@ -183,12 +182,12 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "replace_element".into(),
-            description: "Replace the element with the given id with new HTML. Use this to edit one element (e.g. a single table cell or row) in place.".into(),
+            description: "Replace element id in place with new HTML.".into(),
             parameters: json!({ "type": "object", "properties": { "id": id_param, "html": html_param }, "required": ["id", "html"] }),
         },
         ToolSpec {
             name: "edit_script".into(),
-            description: "Precisely edit executable JavaScript inside one inline <script> without rewriting the element. Read the script first. Supply 1 to 32 exact old_code/new_code replacements; each old_code must occur exactly once and replacements must not overlap. The complete call is atomic: stale, missing, ambiguous, unsafe, or invalid edits change nothing. Before giving a final answer, make every state access use only direct papyrus.state.get(), papyrus.state.set(path, value), or papyrus.state.delete(path) calls; an older form may be repaired across multiple tool steps.".into(),
+            description: "Patch JavaScript inside inline <script> id using 1-32 unique exact old_code/new_code replacements atomically (read script first). Keep papyrus.state calls direct (get(), set(path,value), delete(path)).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -200,7 +199,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                             "type": "object",
                             "properties": {
                                 "old_code": { "type": "string", "description": "exact current JavaScript fragment; include context so it occurs once" },
-                                "new_code": { "type": "string", "description": "replacement JavaScript; may be empty to delete the matched fragment" }
+                                "new_code": { "type": "string", "description": "replacement JavaScript; may be empty to delete" }
                             },
                             "required": ["old_code", "new_code"],
                             "additionalProperties": false
@@ -213,54 +212,54 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "insert_before".into(),
-            description: "Insert new HTML immediately before the element with the given id (a sibling).".into(),
+            description: "Insert HTML as a sibling immediately before element id.".into(),
             parameters: json!({ "type": "object", "properties": { "id": id_param, "html": html_param }, "required": ["id", "html"] }),
         },
         ToolSpec {
             name: "insert_after".into(),
-            description: "Insert new HTML immediately after the element with the given id (a sibling).".into(),
+            description: "Insert HTML as a sibling immediately after element id.".into(),
             parameters: json!({ "type": "object", "properties": { "id": id_param, "html": html_param }, "required": ["id", "html"] }),
         },
         // REQ-PAP-020 / DET-PAP-020: root append has no inferred element target.
         ToolSpec {
             name: "append_document".into(),
-            description: "Append new HTML at the END of the document, after all existing top-level elements. Use this for a new paragraph or section at the document end, including an empty document. Preserves all existing content. No element id is needed. Do not use append_child on a heading to add a paragraph to the document.".into(),
+            description: "Append HTML at the end of the document body (no id needed).".into(),
             parameters: json!({ "type": "object", "properties": { "html": html_param }, "required": ["html"], "additionalProperties": false }),
         },
         ToolSpec {
             name: "append_child".into(),
-            description: "Append new HTML as the last child INSIDE the element with the given id. Use this to add a row to a table (append a <tr> into the <tbody> or <table> id) or an item to a list.".into(),
+            description: "Append HTML as the last child inside container id (e.g. <tr> into <tbody> or <li> into <ul>).".into(),
             parameters: json!({ "type": "object", "properties": { "id": id_param, "html": html_param }, "required": ["id", "html"] }),
         },
         ToolSpec {
             name: "delete_element".into(),
-            description: "Delete the element with the given id.".into(),
+            description: "Delete element id.".into(),
             parameters: json!({ "type": "object", "properties": { "id": id_param }, "required": ["id"] }),
         },
         ToolSpec {
             name: "insert_image".into(),
-            description: "Use this tool to transfer a picture—including SVG—from an attached source or a website capture made in this turn directly into this document as a base64 data: URI. After locating/viewing an attached picture, call insert_image with the same source_id and path. After open_website or inspect_website, use the exact insert_image source_id and empty path returned with that capture; do not search folders for it. Do not use file_read to copy, page through, or reconstruct picture bytes: Papyrus reads the source locally, validates it, and embeds the real bytes itself. Do not generate or pass base64, and do not use an HTML editing tool to invent the image src. External image links and active or externally dependent SVG are refused, so the document remains self-contained. Nothing is transmitted anywhere. Works with every model. alt is required: describe what the picture shows for a reader who cannot see it.".into(),
+            description: "Embed an attached picture (including SVG) or website capture directly into this document as a base64 data: URI using the same source_id and path (alt required) so the document remains self-contained. Do not generate or pass base64. Do not use file_read.".into(),
             parameters: json!({ "type": "object", "properties": {
-                "source_id": { "type": "string", "description": "attached source id, or the exact website capture source_id returned by open_website/inspect_website in this turn" },
-                "path": { "type": "string", "description": "relative file path inside an attached folder; empty for a managed file/image source or website capture" },
-                "alt": { "type": "string", "description": "what the picture shows (required, non-empty)" },
-                "id": { "type": "string", "description": "element id from get_outline the placement is relative to; omit id and position to append at the end of the document" },
-                "position": { "type": "string", "enum": ["before", "after", "append", "replace"], "description": "where relative to id: before/after as a sibling, append as its last child, or replace the element" }
+                "source_id": { "type": "string", "description": "attached source id or website capture source_id" },
+                "path": { "type": "string", "description": "relative path in folder, or empty for managed file/capture" },
+                "alt": { "type": "string", "description": "accessible description (required, non-empty)" },
+                "id": { "type": "string", "description": "target element id; omit with position to append" },
+                "position": { "type": "string", "enum": ["before", "after", "append", "replace"], "description": "placement relative to id" }
             }, "required": ["source_id", "alt"] }),
         },
         ToolSpec {
             name: "insert_image_from_url".into(),
-            description: "Download a picture from a direct public HTTPS image link, validate its real bytes, and insert it into this document as a base64 data: URI. Use this after web research provides an image URL. Papyrus performs the download; do not generate base64, headers, credentials, or HTML img markup. Private-network destinations, unsafe SVG, oversized files, and non-images are refused. alt is required: describe what the picture shows for a reader who cannot see it.".into(),
+            description: "Download and embed a public HTTPS image URL directly into the document as a base64 data: URI (alt required).".into(),
             parameters: json!({ "type": "object", "properties": {
                 "url": { "type": "string", "description": "direct public HTTPS URL of the image" },
-                "alt": { "type": "string", "description": "what the picture shows (required, non-empty)" },
-                "id": { "type": "string", "description": "element id from get_outline the placement is relative to; omit id and position to append at the end" },
-                "position": { "type": "string", "enum": ["before", "after", "append", "replace"], "description": "where relative to id" }
+                "alt": { "type": "string", "description": "accessible description (required, non-empty)" },
+                "id": { "type": "string", "description": "target element id; omit with position to append" },
+                "position": { "type": "string", "enum": ["before", "after", "append", "replace"], "description": "placement relative to id" }
             }, "required": ["url", "alt"] }),
         },
         ToolSpec {
             name: "replace_document".into(),
-            description: "Replace the entire document body with one complete HTML fragment in the html argument; no element id. Use for a brand-new/empty document or when the user explicitly requests replacing the entire document. For a large document, put only the opening part here and add the rest with append_document in further calls. For a targeted change, use replace_element instead.".into(),
+            description: "Replace the entire document body with html (for empty docs or explicit full rewrites). For a large document, put only the opening part here and add the rest with append_document.".into(),
             parameters: json!({ "type": "object", "properties": { "html": html_param }, "required": ["html"] }),
         },
         crate::authoring::delivery_plan::tool_spec(),
@@ -325,42 +324,42 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         read_report_tool_spec(),
         ToolSpec {
             name: "apply_design".into(),
-            description: "Change THIS document's design (stylesheet) to a named catalog design — the same act as the design picker, applied when the turn completes and reversible by applying the previous design back. Honesty first: if the new design defines no components while this document uses pap-* classed elements, tell the user those will stop being styled BEFORE applying; a document carrying its own imported styling is refused, because its styling would keep winning. Never restructure the document as part of a design change — offer restructuring separately, with the ordinary editing tools. This never changes a referenced document.".into(),
+            description: "Switch THIS document's design (stylesheet) to a named catalog design without restructuring content (applied on turn finish).".into(),
             parameters: json!({ "type": "object", "properties": {
-                "design": { "type": "string", "description": "catalog design name, e.g. from a referenced document's outline header" }
+                "design": { "type": "string", "description": "catalog design name" }
             }, "required": ["design"] }),
         },
         // Issues #1484, #1515, #951, #1960 / REQ-PAP-386 / DET-PAP-381: what recipients may fill in or write in, and what stays locked in clones.
         ToolSpec {
             name: "set_reader_access".into(),
-            description: "Open parts of THIS document for its recipients, or lock them again. When the author shares this document, recipients can never change it; they can only write in the parts opened here and fill in their fields. ANY part can be opened or locked by its outline id: a paragraph, heading, list item, table cell, whole table, section, figure, field, or <script>. Opening a part lets recipients write their own text in it (for example a Notes paragraph or Answer cells) and fill in its fields; it needs no slices. Give slices only to name the top-level papyrus.state keys the part's fields write, when you know them from the document's scripts. Locking a part marks it `data-papyrus-locked` so everything in it stays fixed for recipients, fields included, and also stays non-editable in any clone of this document (while unmarked parts remain editable in clones). With no choice made, fields are open and all text is fixed; opening text never locks a field. In the original author's document this limits nothing; in a clone, inherited locks from the original author cannot be unlocked or modified.".into(),
+            description: "Open or lock document parts by outline id for recipients (open=true lets recipients edit/fill; open=false locks with data-papyrus-locked).".into(),
             parameters: json!({ "type": "object", "additionalProperties": false, "properties": {
-                "ids": { "type": "array", "minItems": 1, "items": id_param.clone(), "description": "the parts to open or lock, by their exact ids from get_outline" },
-                "open": { "type": "boolean", "description": "true opens the parts for recipients; false locks them" },
-                "slices": { "type": "array", "items": { "type": "string" }, "description": "optional when opening: the top-level papyrus.state keys these parts' fields write, e.g. [\"hours\"]; leave out for text" }
+                "ids": { "type": "array", "minItems": 1, "items": id_param.clone(), "description": "parts to open or lock by get_outline id" },
+                "open": { "type": "boolean", "description": "true opens for recipients; false locks" },
+                "slices": { "type": "array", "items": { "type": "string" }, "description": "optional papyrus.state root keys when opening fields" }
             }, "required": ["ids", "open"] }),
         },
         // Issue #1443 / REQ-PAP-369 / DET-PAP-367: rename THIS document only.
         ToolSpec {
             name: "rename_document".into(),
-            description: "Rename THIS document — the same act as the author renaming it. Use it when the author asks for a new name, or when a document created for a request has a name that no longer says what it is. It never renames a referenced document or any other document. The new title applies when this turn completes; if the author renamed the document meanwhile, their name stays.".into(),
+            description: "Rename THIS document (one line, max 200 characters; applied when this turn completes).".into(),
             parameters: json!({ "type": "object", "additionalProperties": false, "properties": {
-                "title": { "type": "string", "description": "the new title: one line, at most 200 characters" }
+                "title": { "type": "string", "description": "new title: one line, at most 200 characters" }
             }, "required": ["title"] }),
         },
         // Issue #1533 / REQ-PAP-406 / DET-PAP-409: the conversation records a
         // turn's outcome in the document's saved state.
         ToolSpec {
             name: "set_document_state".into(),
-            description: "Write values into THIS document's saved state: the values its own scripts read with papyrus.state.get() and write with papyrus.state.set(path, value) or papyrus.state.delete(path). Use it to record the outcome of a request the document's button sent to this conversation with papyrus.chat.send(text), under the key the document's script reads (for example set [\"cme\",\"submitted\"] to \"2026-11-12\"), and when the author asks to change a value a reader entered. Each operation sets or deletes one key path; all operations apply together or none does. Other keys keep their values, including those the reader entered meanwhile. The values are written when this turn finishes; the document then re-renders and its script shows them from papyrus.state.get() on load. Never edit the <script data-papyrus-state> element itself.".into(),
+            description: "Update THIS document's saved papyrus.state key paths (values are written when this turn finishes and read by scripts with papyrus.state.get() on load; never edit <script data-papyrus-state>).".into(),
             parameters: json!({ "type": "object", "additionalProperties": false, "properties": {
                 "operations": { "type": "array", "minItems": 1, "maxItems": 32, "description": "applied in order", "items": {
                     "type": "object", "additionalProperties": false, "properties": {
                         "op": { "type": "string", "enum": ["set", "delete"] },
-                        "path": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "the key path, e.g. [\"cme\",\"points\"]" },
+                        "path": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "key path, e.g. [\"cme\",\"points\"]" },
                         // OpenAI strict mode needs a typed schema (UT-PAP-221);
                         // nested objects are written key path by key path.
-                        "value": { "description": "the value to set with op set: text, a number, true/false, or a list of those; leave it out (or null) for op delete. Write an object one key path at a time", "anyOf": [
+                        "value": { "description": "value for op=set (omit or null for delete; write objects one key path at a time)", "anyOf": [
                             { "type": "string" }, { "type": "number" }, { "type": "boolean" },
                             { "type": "array", "items": { "anyOf": [ { "type": "string" }, { "type": "number" }, { "type": "boolean" } ] } }
                         ] }
@@ -375,18 +374,18 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 pub fn cut_and_paste_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "cut_and_paste".into(),
-        description: "Crop an exact rectangular region from a raster picture already embedded in this document and insert the result at an existing element. Coordinates are source-image pixels. The original picture remains unchanged. Use a papyrus-image handle from get_outline or read_element; Papyrus resolves and processes the bytes locally. Do not pass base64 or image bytes.".into(),
+        description: "Crop a rectangular region (source pixels) from an embedded papyrus-image handle and insert at element id; the original picture remains unchanged.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
-                "handle": { "type": "string", "description": "16-character handle from a papyrus-image reference" },
-                "x": { "type": "integer", "minimum": 0, "description": "left edge in source-image pixels" },
-                "y": { "type": "integer", "minimum": 0, "description": "top edge in source-image pixels" },
-                "width": { "type": "integer", "minimum": 1, "description": "crop width in source-image pixels" },
-                "height": { "type": "integer", "minimum": 1, "description": "crop height in source-image pixels" },
-                "alt": { "type": "string", "description": "what the cropped picture shows (required, non-empty)" },
-                "id": { "type": "string", "description": "existing target element id from get_outline" },
-                "position": { "type": "string", "enum": ["before", "after", "append", "replace"], "description": "where to insert relative to the target" }
+                "handle": { "type": "string", "description": "16-char handle from papyrus-image reference" },
+                "x": { "type": "integer", "minimum": 0, "description": "left edge in source pixels" },
+                "y": { "type": "integer", "minimum": 0, "description": "top edge in source pixels" },
+                "width": { "type": "integer", "minimum": 1, "description": "crop width in source pixels" },
+                "height": { "type": "integer", "minimum": 1, "description": "crop height in source pixels" },
+                "alt": { "type": "string", "description": "accessible description (required, non-empty)" },
+                "id": { "type": "string", "description": "target element id from get_outline" },
+                "position": { "type": "string", "enum": ["before", "after", "append", "replace"], "description": "placement relative to id" }
             },
             "required": ["handle", "x", "y", "width", "height", "alt", "id", "position"],
             "additionalProperties": false
@@ -398,7 +397,7 @@ pub fn listening_tool_spec() -> Option<ToolSpec> {
     // Issue #1257: offered in every build now that listening ships.
     Some(ToolSpec {
         name: "prepare_listening".into(),
-        description: "Prepare speaker-aware local listening for the next microphone capture in this conversation. Use when the author asks to listen to a meeting or conversation with speaker attribution. Downloads the local speaker model if needed. Does not start recording: tell the author to press the microphone, then Stop, review the timestamped transcript in the composer and Send it for document creation. Speaker labels identify session voices, not named people; timestamps are approximate and overlap may be uncertain. Ordinary microphone use remains dictation.".into(),
+        description: "Prepare speaker-aware local listening for the next microphone capture (downloads local model if needed). Does not start recording; the user must press the microphone to begin.".into(),
         parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
         })
 }
@@ -552,12 +551,14 @@ pub fn upload_tool_spec(mime_types: &[String], in_process: bool) -> ToolSpec {
     ToolSpec {
         name: "upload_file".into(),
         description: format!(
-            "Give this model one file from an attached source. {purpose}. For a managed file or image, use its source_id with an empty path or its display name; for a folder, use its source_id with a relative file path. {delivery}. Accepted MIME types: {}.",
+            "Give this model one file from an attached source. {purpose}. For a managed file or image, use its source_id with an empty path or its display name; for a folder, use its source_id with a relative file path. When uploading a multi-page PDF on a local vision model, you may pass optional 1-based start_page and end_page bounds to read long PDFs in page ranges. {delivery}. Accepted MIME types: {}.",
             mime_types.join(", ")
         ),
         parameters: json!({ "type": "object", "properties": {
             "source_id": { "type": "string", "description": "attached source capability id (folder, managed file, or managed image)" },
-            "path": { "type": "string", "description": "empty or the display name for a managed file/image; relative file path for a folder" }
+            "path": { "type": "string", "description": "empty or the display name for a managed file/image; relative file path for a folder" },
+            "start_page": { "type": "integer", "minimum": 1, "description": "optional 1-based first PDF page to render on local vision models" },
+            "end_page": { "type": "integer", "minimum": 1, "description": "optional 1-based inclusive last PDF page to render on local vision models" }
         }, "required": ["source_id", "path"] }),
     }
 }
@@ -650,11 +651,11 @@ pub fn inspection_tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "scroll_document".into(),
-            description: "Move the rendered document view to an element or a position, and report what is visible there. Use this to look at a part of the document you cannot currently see. Pass exactly one of id or position.".into(),
+            description: "Scroll the rendered document to element id or position ('start', 'end', or 0..1) and report what is visible.".into(),
             parameters: json!({ "type": "object", "properties": {
                 "id": { "type": "string", "description": "stable element id from get_outline" },
                 "position": {
-                    "description": "\"start\", \"end\", or a number giving a position through the document; numbers outside 0 to 1 are clamped and reported as clamped",
+                    "description": "\"start\", \"end\", or 0..1 position fraction",
                     "oneOf": [
                         { "type": "string", "enum": ["start", "end"] },
                         { "type": "number" }
@@ -664,7 +665,7 @@ pub fn inspection_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "inspect_viewport".into(),
-            description: "Measure how the currently visible part of the document actually rendered: the position and size of each visible block, whether anything is clipped or overlapping, resolved text size, weight and colour, and any captured JavaScript runtime errors, unhandled promise rejections, or console warnings/errors (`script_diagnostics`). Use this to check how an edit came out — it reports real measured layout and live script diagnostics, not the HTML you wrote. It cannot judge how something looks aesthetically.".into(),
+            description: "Measure rendered layout geometry, clipping/overlap, typography, and live JS script_diagnostics in the visible viewport.".into(),
             parameters: json!({ "type": "object", "properties": {} }),
         },
     ]
@@ -675,21 +676,21 @@ pub fn inspection_tool_specs() -> Vec<ToolSpec> {
 pub fn generate_illustration_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "generate_illustration".into(),
-        description: "Generate a custom illustration (or revise an existing document illustration) and embed it directly into the document as a self-contained image, returning its papyrus-image: handle. Pass edit_handle to revise an existing illustration, and/or pass up to 4 reference_handles from prior document illustrations to match style, palette, and character appearance. Omit id and position to append at the end of the document, or pass id and position (for example position \"replace\" on an existing img id) to place or replace an element. alt is required: describe what the illustration shows for a reader who cannot see it.".into(),
+        description: "Generate or revise a custom illustration (edit_handle / up to 4 reference_handles) and embed it directly into the document (alt required).".into(),
         parameters: json!({
             "type": "object",
             "properties": {
-                "prompt": { "type": "string", "description": "detailed visual description of the illustration to generate or edit" },
-                "alt": { "type": "string", "description": "accessible description of what the illustration shows (required, non-empty)" },
-                "id": { "type": "string", "description": "optional element id from get_outline to place relative to; omit id and position to append at the end" },
+                "prompt": { "type": "string", "description": "visual description of the illustration to generate or edit" },
+                "alt": { "type": "string", "description": "accessible description (required, non-empty)" },
+                "id": { "type": "string", "description": "optional element id to place relative to" },
                 "position": { "type": "string", "enum": ["before", "after", "append", "replace"], "description": "optional placement relative to id" },
-                "aspect_ratio": { "type": "string", "enum": ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"], "description": "optional output aspect ratio" },
-                "edit_handle": { "type": "string", "description": "optional 16-hex papyrus-image handle of an existing document illustration to revise" },
+                "aspect_ratio": { "type": "string", "enum": ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"], "description": "optional aspect ratio" },
+                "edit_handle": { "type": "string", "description": "optional 16-hex papyrus-image handle to revise" },
                 "reference_handles": {
                     "type": "array",
                     "items": { "type": "string" },
                     "maxItems": 4,
-                    "description": "optional list of up to 4 16-hex papyrus-image handles from this document to match visual style and characters"
+                    "description": "optional list of up to 4 16-hex papyrus-image handles to match style"
                 }
             },
             "required": ["prompt", "alt"]

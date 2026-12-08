@@ -17,7 +17,7 @@ struct Config {
     update: i32,
 }
 type Handle = *mut c_void;
-struct Diarizer {
+pub(crate) struct Diarizer {
     library: Handle,
     model: Handle,
     stream: Handle,
@@ -45,7 +45,7 @@ impl Drop for Diarizer {
     }
 }
 impl Diarizer {
-    fn open(path: &Path) -> Result<Self, String> {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
         crate::speech::listening::verify(path)?;
         let library_path = crate::speech::listening::library_path()?;
         let name =
@@ -120,7 +120,7 @@ impl Diarizer {
             Ok(this)
         }
     }
-    fn frames(&self, accepted: usize) -> Result<Frames, String> {
+    pub(crate) fn frames(&self, accepted: usize) -> Result<Frames, String> {
         unsafe {
             let end = (self.count)(self.stream);
             let base = (self.base)(self.stream);
@@ -142,6 +142,12 @@ impl Diarizer {
             frames.validate(accepted)?;
             Ok(frames)
         }
+    }
+    pub(crate) fn push_audio(&mut self, pcm: &[f32]) -> Result<(), String> {
+        unsafe { check((self.push)(self.stream, pcm.as_ptr(), pcm.len(), 16_000)) }
+    }
+    pub(crate) fn finish_audio(&mut self) -> Result<(), String> {
+        unsafe { check((self.finish)(self.stream)) }
     }
 }
 fn check(code: i32) -> Result<(), String> {

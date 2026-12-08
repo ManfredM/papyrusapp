@@ -872,6 +872,9 @@ async fn ut_pap_653_saved_snapshot_uses_shared_readers_and_unbounded_continuatio
     assert_eq!(result["record"]["usage"]["total"], 14 * request_count);
     let requests = client.requests();
     assert_eq!(requests.len(), request_count);
+    // CONFORMANCE: REQ-PAP-455 / UT-PAP-653
+    // COUNTEREXAMPLE: progressive authoring disclosure injects `read_guide` or
+    // authoring guidance into a background summary domain's read-only tool catalogue.
     assert!(client
         .offered_tools()
         .iter()

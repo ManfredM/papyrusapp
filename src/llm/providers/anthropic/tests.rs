@@ -1799,6 +1799,7 @@ fn ut_pap_389_anthropic_content_files_and_server_tools_are_gated() {
         name: "pixel.png".into(),
         mime_type: "image/png".into(),
         bytes: Arc::new(b"\x89PNG\r\n\x1a\nfixture".to_vec()),
+        page_range: None,
     };
     let (_, messages) = project_messages(
         vec![
@@ -1865,6 +1866,7 @@ fn ut_pap_389_anthropic_content_files_and_server_tools_are_gated() {
         name: "spoof.png".into(),
         mime_type: "image/png".into(),
         bytes: Arc::new(b"not a png".to_vec()),
+        page_range: None,
     };
     assert!(attachment_kind(&spoofed_png).is_err());
     let mut original = vec![b'x'; 23 * 1024 * 1024 + 1];
@@ -1873,12 +1875,14 @@ fn ut_pap_389_anthropic_content_files_and_server_tools_are_gated() {
         name: "large.pdf".into(),
         mime_type: "application/pdf".into(),
         bytes: Arc::new(original),
+        page_range: None,
     };
     assert_eq!(attachment_kind(&oversized).unwrap(), "document");
     let bad = super::super::FileInput {
         name: "raw.bin".into(),
         mime_type: "application/octet-stream".into(),
         bytes: Arc::new(vec![0xff]),
+        page_range: None,
     };
     assert!(project_messages(
         vec![
@@ -2746,6 +2750,7 @@ async fn it_pap_175_anthropic_attachments_and_search_reach_native_wire() {
                         name: "report.pdf".into(),
                         mime_type: "application/pdf".into(),
                         bytes: Arc::new(b"%PDF-1.7".to_vec()),
+                        page_range: None,
                     },
                 },
             ],

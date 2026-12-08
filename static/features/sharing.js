@@ -18,6 +18,7 @@
   let sentDrops = [];
   let dropAiModels = [];
   let dropStoreConnected = false;
+  let dropStoreError = null;
   let dropSenderName = null;
   let dropPollBusy = false;
 
@@ -641,6 +642,7 @@
       sentDrops = Array.isArray(dropData.drops) ? dropData.drops : [];
       dropAiModels = Array.isArray(dropData.ai_models) ? dropData.ai_models : [];
       dropStoreConnected = Boolean(dropData.store_connected);
+      dropStoreError = typeof dropData.store_error === 'string' ? dropData.store_error : null;
       dropSenderName = typeof dropData.sender_name === 'string' && dropData.sender_name.trim()
         ? dropData.sender_name.trim()
         : null;
@@ -1541,6 +1543,7 @@
     ]);
     if (dropsMeta) {
       dropStoreConnected = Boolean(dropsMeta.store_connected);
+      dropStoreError = typeof dropsMeta.store_error === 'string' ? dropsMeta.store_error : null;
       dropAiModels = Array.isArray(dropsMeta.ai_models) ? dropsMeta.ai_models : [];
       dropSenderName = typeof dropsMeta.sender_name === 'string' && dropsMeta.sender_name.trim()
         ? dropsMeta.sender_name.trim()
@@ -1746,8 +1749,29 @@
     });
     const setFeedback = (kind, message) => {
       Signal.dialogTitlebar.configure(titlebar, {
-        feedback: message ? { kind: kind || 'info', title: message } : null,
+        feedback: message ? { kind: kind || 'info', text: message } : null,
       });
+    };
+    const dropErrorMessage = (errorOrCode) => {
+      const problem = errorOrCode && typeof errorOrCode === 'object' ? errorOrCode.problem : null;
+      const code = typeof errorOrCode === 'string'
+        ? errorOrCode
+        : (problem?.error || errorOrCode?.code || '');
+      const translated = {
+        vault_not_open: t('drop.vaultNotOpen'),
+        unauthorized: t('drop.vaultUnauthorized'),
+        not_connected: t('drop.vaultUnauthorized'),
+        vault_required: t('drop.storeNotConnected'),
+        vault_missing: t('drop.storeNotConnected'),
+        vault_full: t('settings.vaultFull'),
+        ai_lease_unavailable: t('drop.aiLeaseUnavailable'),
+        missing_sender_name: t('drop.missingSenderName'),
+      }[code];
+      if (translated) return translated;
+      if (errorOrCode && typeof errorOrCode === 'object' && typeof errorOrCode.message === 'string' && errorOrCode.message.trim()) {
+        return errorOrCode.message;
+      }
+      return t('drop.storeNotConnected');
     };
 
     const createBtn = Signal.button({
@@ -1760,7 +1784,7 @@
     const cancelBtn = Signal.button({ document, text: t('action.cancel'), variant: 'quiet', onClick: close });
 
     if (!dropStoreConnected) {
-      setFeedback('error', t('drop.storeNotConnected'));
+      setFeedback('error', dropErrorMessage(dropStoreError || 'vault_required'));
     } else if (!hasSenderName) {
       setFeedback('error', t('drop.missingSenderName'));
     }
@@ -1950,7 +1974,7 @@
         progressHost.hidden = true;
         createBtn.disabled = false;
         cancelBtn.disabled = false;
-        setFeedback('error', error.message);
+        setFeedback('error', dropErrorMessage(error));
       }
     });
 

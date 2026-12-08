@@ -10,7 +10,7 @@ use std::{
 const FILE: &str = "ui-preferences.json";
 const MAX_VALUE: usize = 262_144;
 const MAX_TOTAL: usize = 4_194_304;
-const GLOBAL_KEYS: [&str; 11] = [
+const GLOBAL_KEYS: [&str; 12] = [
     crate::ambient::settings::TIMING_KEY,
     crate::ambient::settings::DIARIZATION_KEY,
     crate::ambient::settings::INSTRUCTIONS_KEY,
@@ -25,6 +25,8 @@ const GLOBAL_KEYS: [&str; 11] = [
     crate::llm::web_search::PREFERENCE_KEY,
     // REQ-PAP-388 (issue #1485): consent to web fonts in documents.
     crate::web_fonts::PREFERENCE_KEY,
+    // REQ-PAP-164 / SYS-PAP-087 (issue #2159): active speech recognition model.
+    crate::speech::MODEL_PREFERENCE_KEY,
 ];
 
 /// Exactly the browser keys this store replaces; their scoping is unchanged.
@@ -86,6 +88,9 @@ impl UiPreferenceStore {
         if key == crate::web_fonts::PREFERENCE_KEY {
             crate::web_fonts::parse(value.as_deref())?;
         }
+        if key == crate::speech::MODEL_PREFERENCE_KEY {
+            crate::speech::parse_model_preference(value.as_deref())?;
+        }
         let mut guard = self.values.lock().expect("ui preferences");
         let current = guard.as_ref().map_err(Clone::clone)?;
         let mut next = current.clone();
@@ -123,6 +128,8 @@ mod tests {
                     && *k != crate::llm::web_search::PREFERENCE_KEY
                     // UT-PAP-913 covers the web-font consent value.
                     && *k != crate::web_fonts::PREFERENCE_KEY
+                    // UT-PAP-701 below covers validated speech.model values.
+                    && *k != crate::speech::MODEL_PREFERENCE_KEY
         });
         for key in plain.chain([workspace]) {
             store.set(key, Some(format!("value of {key}"))).unwrap();
@@ -198,5 +205,46 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         std::fs::create_dir(directory.path().join(FILE)).unwrap();
         assert!(UiPreferenceStore::open(directory.path()).all().is_err());
+    }
+
+    #[test]
+    fn ut_pap_701_speech_model_preference_validation() {
+        // CONFORMANCE: REQ-PAP-164 / UT-PAP-701
+        // COUNTEREXAMPLE: an unknown speech model name is persisted in speech.model, or valid voxtral/nemotron choices fail to persist.
+        let dir = tempfile::tempdir().unwrap();
+        let store = UiPreferenceStore::open(dir.path());
+        store
+            .set(crate::speech::MODEL_PREFERENCE_KEY, Some("nemotron".into()))
+            .unwrap();
+        assert_eq!(
+            store
+                .all()
+                .unwrap()
+                .get(crate::speech::MODEL_PREFERENCE_KEY)
+                .map(String::as_str),
+            Some("nemotron")
+        );
+        store
+            .set(crate::speech::MODEL_PREFERENCE_KEY, Some("voxtral".into()))
+            .unwrap();
+        assert_eq!(
+            store
+                .all()
+                .unwrap()
+                .get(crate::speech::MODEL_PREFERENCE_KEY)
+                .map(String::as_str),
+            Some("voxtral")
+        );
+        assert!(store
+            .set(crate::speech::MODEL_PREFERENCE_KEY, Some("parakeet".into()))
+            .is_err());
+        assert_eq!(
+            store
+                .all()
+                .unwrap()
+                .get(crate::speech::MODEL_PREFERENCE_KEY)
+                .map(String::as_str),
+            Some("voxtral")
+        );
     }
 }

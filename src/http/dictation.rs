@@ -20,7 +20,144 @@ async fn dictation_status(State(state): State<AppState>) -> Json<serde_json::Val
         scripted_listening_held(),
     )
     .into();
+    // Issue #2159 / REQ-PAP-164 / SYS-PAP-087: selected speech model and catalogue.
+    payload["model"] = crate::speech::selected_model(&state.identities.ui_preferences)
+        .as_str()
+        .into();
+    payload["available_models"] = crate::speech::available_models_payload();
     Json(payload)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetDictationModelRequest {
+    model: String,
+}
+
+fn speech_model_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "error": code, "message": message.into() })),
+    )
+        .into_response()
+}
+
+/// PUT /api/dictation/model — switch the active speech-recognition model
+/// between Voxtral and NVIDIA Nemotron 3.5 ASR (REQ-PAP-164 / SYS-PAP-087).
+async fn set_dictation_model(
+    State(state): State<AppState>,
+    Json(body): Json<SetDictationModelRequest>,
+) -> Response {
+    let Ok(kind) = crate::speech::SpeechModelKind::parse(body.model.trim()) else {
+        return speech_model_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_speech_model",
+            "Unknown speech recognition model.",
+        );
+    };
+    if kind == crate::speech::SpeechModelKind::Nemotron && !crate::speech::nemotron_supported() {
+        return speech_model_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_speech_model",
+            "Nemotron speech recognition is supported on Apple Silicon Mac builds.",
+        );
+    }
+    if state.speech_engine.is_busy() {
+        return speech_model_error(
+            StatusCode::CONFLICT,
+            "speech_busy",
+            "Stop dictation or ambient listening before switching the speech model.",
+        );
+    }
+
+    let current_status = crate::speech::acquire::snapshot_of(&state.speech);
+    let current_model = crate::speech::selected_model(&state.identities.ui_preferences);
+    if kind == current_model
+        && !matches!(
+            current_status.phase,
+            crate::speech::acquire::SpeechPhase::Failed { .. }
+        )
+    {
+        return dictation_status(State(state)).await.into_response();
+    }
+
+    if let Err(err) = state
+        .identities
+        .ui_preferences
+        .set(crate::speech::MODEL_PREFERENCE_KEY, Some(kind.as_str().to_string()))
+    {
+        return speech_model_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "speech_preference_failed",
+            format!("Could not save speech model preference: {err}"),
+        );
+    }
+
+    let generation = state.speech_engine.begin_switch();
+    state.speech_engine.invalidate_warm();
+
+    let enabled = !matches!(
+        current_status.phase,
+        crate::speech::acquire::SpeechPhase::Off
+    ) && crate::platform::dictation_available();
+    if !enabled {
+        if let Ok(mut guard) = state.speech.write() {
+            guard.phase = crate::speech::acquire::SpeechPhase::Off;
+            guard.serving = None;
+        }
+        return dictation_status(State(state)).await.into_response();
+    }
+
+    let data_dir = state.identities.data_dir().to_path_buf();
+    let hub_cache = crate::speech::hub_cache_dir();
+    let pin = crate::speech::acquire::pin_for_model(kind);
+    let serving = crate::speech::acquire::currently_servable(&pin, &hub_cache, &data_dir);
+    if let Ok(mut guard) = state.speech.write() {
+        guard.phase = match &pin {
+            Ok(pin) => crate::speech::acquire::SpeechPhase::Preparing {
+                done_bytes: 0,
+                total_bytes: pin.total_bytes,
+            },
+            Err(fact) => crate::speech::acquire::SpeechPhase::Failed { fact: fact.clone() },
+        };
+        guard.serving = serving;
+    }
+
+    let speech_state = state.speech.clone();
+    let engine = state.speech_engine.clone();
+    tokio::spawn(async move {
+        engine.unload().await;
+        if !engine.is_current_switch(generation) {
+            return;
+        }
+        crate::speech::acquire::acquire_once_for(
+            true,
+            kind,
+            data_dir,
+            hub_cache,
+            crate::speech::acquire::endpoint_from_env(),
+            speech_state.clone(),
+        )
+        .await;
+        if !engine.is_current_switch(generation) {
+            return;
+        }
+        let status = crate::speech::acquire::snapshot_of(&speech_state);
+        if let Some(serving) = status.serving {
+            let warm_result = engine.warm(serving).await;
+            if !engine.is_current_switch(generation) {
+                return;
+            }
+            if let Err(fact) = warm_result {
+                if let Ok(mut guard) = speech_state.write() {
+                    guard.phase = crate::speech::acquire::SpeechPhase::Failed { fact };
+                    guard.serving = None;
+                }
+            }
+        }
+    });
+
+    dictation_status(State(state)).await.into_response()
 }
 
 /// Issue #1380 / DET-PAP-151: whether an ambient listening stream could open

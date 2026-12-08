@@ -641,12 +641,12 @@ async fn ut_pap_654_settled_lifecycle_scope_and_persistence() {
         .find(|tool| tool.name == "create_library_document")
         .unwrap()
         .parameters;
-    let core_html = crate::authoring::tool_specs()
-        .into_iter()
-        .find(|tool| tool.name == "append_document")
-        .unwrap()
-        .parameters["properties"]["html"]
-        .clone();
+    let core_html = json!({
+        "type": "string",
+        "description": crate::authoring::prompt::AUTHORED_HTML_RULE,
+    });
+    assert!(crate::authoring::prompt::tool_system_prompt()
+        .contains(crate::authoring::prompt::AUTHORED_HTML_RULE));
     assert_eq!(create_schema["properties"]["html"], core_html);
     assert_eq!(core_html["type"], "string");
     assert_eq!(

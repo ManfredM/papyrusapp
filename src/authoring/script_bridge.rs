@@ -78,9 +78,9 @@ impl ScriptBridge<'_> {
         }
         // 2. Offered to this model in this turn. A connected tool needs only
         // the turn's catalogue: the helper is handed names, not definitions,
-        // so a local model's deferred connected tools need no find_tools.
+        // and deferred Papyrus tools remain authorized in `self.specs`.
         let offered = |specs: &[ToolSpec]| specs.iter().any(|spec| spec.name == function);
-        if !offered(self.specs) || (!connected && !offered(self.advertised)) {
+        if !offered(self.specs) {
             return Err(format!("{function} is not offered in this conversation"));
         }
         self.calls += 1;
@@ -97,7 +97,7 @@ impl ScriptBridge<'_> {
             meta: None,
         };
         // 3. The loop's validation of the arguments against the schema.
-        let schemas = if connected {
+        let schemas = if connected || offered(self.specs) {
             self.specs
         } else {
             self.advertised

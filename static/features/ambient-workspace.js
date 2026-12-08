@@ -601,6 +601,9 @@
     else if (['listening', 'paused'].includes(phase) && view.catchingUp) notices.push({ id: 'ambient-catching-up', title: t('ambient.catchingUpTitle'), detail: t('ambient.catchingUpHelp') });
     if (phase === 'recovered') notices.push({ id: 'ambient-recovered', title: t('ambient.recoveredTitle'), detail: t('ambient.recoveredHelp') });
     if (state.feedback === 'needs_model' && phase !== 'recovered') notices.push({ id: 'ambient-needs-model', title: t('ambient.needsModelTitle'), detail: t('ambient.needsModelHelp'), action: 'open-settings', actionLabel: t('ambient.openSettings') });
+    if (typeof dictationStatus === 'object' && dictationStatus && dictationStatus.model === 'nemotron' && !(state.revisionReady && state.revisionOn !== false) && phase !== 'recovered') {
+      notices.push({ id: 'ambient-nemotron-revision', title: t('ambient.nemotronRevisionTitle'), detail: t('ambient.nemotronRevisionDetail'), action: 'open-settings', actionLabel: t('ambient.nemotronRevisionAction') });
+    }
     if (view.speakersFiltered && phase !== 'recovered') notices.push({ id: 'ambient-speakers-filtered', title: t('ambient.speakersFilteredTitle'), detail: t('ambient.speakersFilteredHelp') });
     const correcting = Boolean(state.revision && state.revision.correcting) && phase === 'paused';
     // Issue #1131: a pause the author did not choose says why, in plain words.

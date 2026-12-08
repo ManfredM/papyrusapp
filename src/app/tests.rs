@@ -1288,9 +1288,10 @@ editing:
             value["llm"]["tool_loop"]["max_stale_reads"],
             shipped["llm"]["tool_loop"]["max_stale_reads"]
         );
-        assert!(value["llm"]["tool_loop"]["max_request_chars"]
-            .as_u64()
-            .is_some_and(|chars| chars > 0));
+        assert_eq!(
+            value["llm"]["tool_loop"]["max_request_chars"].as_u64(),
+            Some(0)
+        );
     }
 
     /// UT-PAP-127 step 5: a fresh first-launch copy of the bundle already
@@ -1534,7 +1535,7 @@ fn ut_pap_615_prism_host_availability_projection_is_complete() {
         web_search: false,
         thinking_level: None,
         chaining: false,
-        context_window: Some(32768),
+        context_window: None,
         native: None,
         file_upload: Some(FileUploadCapability {
             mime_types: vec![
@@ -1579,7 +1580,7 @@ fn ut_pap_615_prism_host_availability_projection_is_complete() {
         assert_eq!(entry.client.is_some(), supported);
         if let Some(client) = entry.client {
             assert_eq!(client.name(), "prism/prism-ml/Ternary-Bonsai-2-27B-gguf");
-            assert_eq!(client.context_window(), Some(32768));
+            assert_eq!(client.context_window(), None);
         }
     }
     let actual = model_entry("bonsai", "Bonsai 2 27B", None, &config).unwrap();

@@ -184,6 +184,8 @@ pub struct SpeechEngine {
     /// Issue #1092: whether listening needs the pinned REQ-PAP-351 speaker
     /// model fetched first (the production engine; never a test seam).
     listening_preparation: bool,
+    /// Monotonic generation bumped when switching between Voxtral and Nemotron.
+    switch_gen: std::sync::atomic::AtomicU64,
 }
 
 impl SpeechEngine {
@@ -194,7 +196,35 @@ impl SpeechEngine {
             session: Arc::new(Semaphore::new(1)),
             warm_key: std::sync::RwLock::new(None),
             listening_preparation: false,
+            switch_gen: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.session.available_permits() == 0
+    }
+
+    pub fn begin_switch(&self) -> u64 {
+        self.switch_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    pub fn is_current_switch(&self, generation: u64) -> bool {
+        self.switch_gen.load(std::sync::atomic::Ordering::SeqCst) == generation
+    }
+
+    pub fn invalidate_warm(&self) {
+        if let Ok(mut key) = self.warm_key.write() {
+            *key = None;
+        }
+    }
+
+    pub async fn unload(&self) {
+        self.invalidate_warm();
+        let mut slot = self.slot.lock().await;
+        *slot = None;
+        self.invalidate_warm();
     }
 
     pub fn prepares_listening(&self) -> bool {

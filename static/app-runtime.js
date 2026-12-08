@@ -3441,6 +3441,7 @@ window.PapyrusApp = {
   let sentDrops = [];
   let dropAiModels = [];
   let dropStoreConnected = false;
+  let dropStoreError = null;
   let dropSenderName = null;
   let dropPollBusy = false;
 
@@ -4064,6 +4065,7 @@ window.PapyrusApp = {
       sentDrops = Array.isArray(dropData.drops) ? dropData.drops : [];
       dropAiModels = Array.isArray(dropData.ai_models) ? dropData.ai_models : [];
       dropStoreConnected = Boolean(dropData.store_connected);
+      dropStoreError = typeof dropData.store_error === 'string' ? dropData.store_error : null;
       dropSenderName = typeof dropData.sender_name === 'string' && dropData.sender_name.trim()
         ? dropData.sender_name.trim()
         : null;
@@ -4964,6 +4966,7 @@ window.PapyrusApp = {
     ]);
     if (dropsMeta) {
       dropStoreConnected = Boolean(dropsMeta.store_connected);
+      dropStoreError = typeof dropsMeta.store_error === 'string' ? dropsMeta.store_error : null;
       dropAiModels = Array.isArray(dropsMeta.ai_models) ? dropsMeta.ai_models : [];
       dropSenderName = typeof dropsMeta.sender_name === 'string' && dropsMeta.sender_name.trim()
         ? dropsMeta.sender_name.trim()
@@ -5169,8 +5172,29 @@ window.PapyrusApp = {
     });
     const setFeedback = (kind, message) => {
       Signal.dialogTitlebar.configure(titlebar, {
-        feedback: message ? { kind: kind || 'info', title: message } : null,
+        feedback: message ? { kind: kind || 'info', text: message } : null,
       });
+    };
+    const dropErrorMessage = (errorOrCode) => {
+      const problem = errorOrCode && typeof errorOrCode === 'object' ? errorOrCode.problem : null;
+      const code = typeof errorOrCode === 'string'
+        ? errorOrCode
+        : (problem?.error || errorOrCode?.code || '');
+      const translated = {
+        vault_not_open: t('drop.vaultNotOpen'),
+        unauthorized: t('drop.vaultUnauthorized'),
+        not_connected: t('drop.vaultUnauthorized'),
+        vault_required: t('drop.storeNotConnected'),
+        vault_missing: t('drop.storeNotConnected'),
+        vault_full: t('settings.vaultFull'),
+        ai_lease_unavailable: t('drop.aiLeaseUnavailable'),
+        missing_sender_name: t('drop.missingSenderName'),
+      }[code];
+      if (translated) return translated;
+      if (errorOrCode && typeof errorOrCode === 'object' && typeof errorOrCode.message === 'string' && errorOrCode.message.trim()) {
+        return errorOrCode.message;
+      }
+      return t('drop.storeNotConnected');
     };
 
     const createBtn = Signal.button({
@@ -5183,7 +5207,7 @@ window.PapyrusApp = {
     const cancelBtn = Signal.button({ document, text: t('action.cancel'), variant: 'quiet', onClick: close });
 
     if (!dropStoreConnected) {
-      setFeedback('error', t('drop.storeNotConnected'));
+      setFeedback('error', dropErrorMessage(dropStoreError || 'vault_required'));
     } else if (!hasSenderName) {
       setFeedback('error', t('drop.missingSenderName'));
     }
@@ -5373,7 +5397,7 @@ window.PapyrusApp = {
         progressHost.hidden = true;
         createBtn.disabled = false;
         cancelBtn.disabled = false;
-        setFeedback('error', error.message);
+        setFeedback('error', dropErrorMessage(error));
       }
     });
 
@@ -13636,7 +13660,7 @@ window.PapyrusApp = {
   // REQ-PAP-375 / DET-PAP-373 (issue #1461): Settings › Vault. The recovery
   // code lives only in this page's memory between Turn on and the
   // confirmation; no route returns it again.
-  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, approveInput: '', webRecoveryInput: '', desktopApproveInput: '', desktopApproveStatus: '', desktopPendingSas: null, error: null, poll: null, restoring: false };
+  const vaultPage = { view: null, recoveryCode: null, inspect: { code: '', summary: null, busy: false }, approveInput: '', webRecoveryInput: '', desktopApproveInput: '', desktopApproveStatus: '', desktopPendingSas: null, error: null, poll: null, restoring: false, busy: false };
   const vaultRender = () => {
     if (settingsPages.isOpen('vault')) settingsPages.rerender('vault');
     else if (settingsPages.isOpen('connectivity')) settingsPages.rerender('connectivity');
@@ -13664,6 +13688,8 @@ window.PapyrusApp = {
   }
   async function vaultCall(path, body) {
     vaultPage.error = null;
+    vaultPage.busy = true;
+    vaultRender();
     try {
       const result = await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
       const page = result?.page || (result && result.state ? result : null);
@@ -13674,12 +13700,13 @@ window.PapyrusApp = {
       try { vaultPage.view = await api('/vault'); } catch (ignored) { /* keep the last view */ }
       return null;
     } finally {
+      vaultPage.busy = false;
       vaultRender();
       vaultSchedulePoll();
     }
   }
   settingsPages.owners.vault = {
-    model: () => ({ vault: { ...(vaultPage.view || {}), approveInput: vaultPage.approveInput || '', webRecoveryInput: vaultPage.webRecoveryInput || '', desktopApproveInput: vaultPage.desktopApproveInput || '', desktopApproveStatus: vaultPage.desktopApproveStatus || '', desktopPendingSas: vaultPage.desktopPendingSas || null, recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring } }),
+    model: () => ({ vault: { ...(vaultPage.view || {}), approveInput: vaultPage.approveInput || '', webRecoveryInput: vaultPage.webRecoveryInput || '', desktopApproveInput: vaultPage.desktopApproveInput || '', desktopApproveStatus: vaultPage.desktopApproveStatus || '', desktopPendingSas: vaultPage.desktopPendingSas || null, recoveryCode: vaultPage.recoveryCode, inspect: vaultPage.inspect, error: vaultPage.error, restoring: vaultPage.restoring, busy: Boolean(vaultPage.busy) } }),
     actions: {
       'vault-web-approve-input'({ value }) { vaultPage.approveInput = String(value || ''); },
       async 'vault-web-approve-code'() {
@@ -13964,6 +13991,19 @@ window.PapyrusApp = {
       noProviders: t('settings.noProviders'),
       defaultHelp: t('settings.defaultHelp'),
       defaultSaveFailed: t('settings.defaultSaveFailed'),
+      speechModelTitle: t('settings.speechModelTitle'),
+      speechModelLabel: t('settings.speechModelLabel'),
+      speechModelHelp: t('settings.speechModelHelp'),
+      speechModelVoxtral: t('settings.speechModelVoxtral'),
+      speechModelNemotron: t('settings.speechModelNemotron'),
+      speechModelPreparing: t('settings.speechModelPreparing', { done: '{done}', total: '{total}' }),
+      speechModelLoading: t('settings.speechModelLoading'),
+      speechModelReady: t('settings.speechModelReady'),
+      speechModelFailed: t('settings.speechModelFailed', { fact: '{fact}' }),
+      speechSwitchFailed: t('settings.speechSwitchFailed'),
+      speechNemotronNoticeTitle: t('settings.speechNemotronNoticeTitle'),
+      speechNemotronNoticeDetail: t('settings.speechNemotronNoticeDetail'),
+      speechNemotronNoticeAction: t('settings.speechNemotronNoticeAction'),
       caption: t('settings.caption'),
       api: t('settings.api'),
       plugins: t('settings.plugins'),
@@ -13988,6 +14028,8 @@ window.PapyrusApp = {
       ambientRevisionTitle: t('ambient.revisionTitle'),
       ambientRevision: t('ambient.revision'),
       ambientRevisionHelp: t('ambient.revisionHelp'),
+      ambientNemotronRevisionTitle: t('ambient.nemotronRevisionTitle'),
+      ambientNemotronRevisionDetail: t('ambient.nemotronRevisionDetail'),
       ambientInstructionsTitle: t('ambient.instructionsTitle'),
       ambientInstructions: t('ambient.instructions'),
       ambientInstructionsHelp: t('ambient.instructionsHelp'),
@@ -14116,6 +14158,11 @@ window.PapyrusApp = {
       vaultNoVault: t('settings.vaultNoVault'),
       vaultNotBackedUp: t('settings.vaultNotBackedUp'),
       vaultNotOpen: t('settings.vaultNotOpen'),
+      vaultMissing: t('settings.vaultMissing'),
+      vaultUnauthorized: t('settings.vaultUnauthorized'),
+      vaultPairingNotFound: t('settings.vaultPairingNotFound'),
+      vaultPairingExpired: t('settings.vaultPairingExpired'),
+      vaultPairingTimeout: t('settings.vaultPairingTimeout'),
       store: t('settings.store'),
       storeTitle: t('settings.storeTitle'),
       storeLoading: t('settings.storeLoading'),
@@ -14211,6 +14258,27 @@ window.PapyrusApp = {
       await Promise.all(fns.map(fn => loadModelListing(fn).catch(() => null)));
       return fns.some((fn, i) => JSON.stringify(modelListings[fn] || null) !== before[i]);
     }
+    let speechPollTimer = null;
+    function stopSpeechPoll() {
+      if (speechPollTimer) {
+        clearTimeout(speechPollTimer);
+        speechPollTimer = null;
+      }
+    }
+    async function pollSpeechStatus() {
+      stopSpeechPoll();
+      if (typeof dictationStatus !== 'object' || typeof renderDictationStatus !== 'function') return;
+      try {
+        const payload = await api('/dictation');
+        if (payload && typeof payload.state === 'string') renderDictationStatus(payload);
+      } catch (_) {}
+      if (!settingsVisible) return;
+      const page = controller.snapshot().page;
+      const live = typeof dictationStatus === 'object' ? dictationStatus : null;
+      if ((page === 'models' || page === 'ambient') && live && (live.state === 'preparing' || live.state === 'loading')) {
+        speechPollTimer = setTimeout(() => { pollSpeechStatus(); }, 1000);
+      }
+    }
     let modelPickerSavesInFlight = 0;
     const runModelPickerSave = async (task) => {
       modelPickerSavesInFlight += 1;
@@ -14272,6 +14340,16 @@ window.PapyrusApp = {
         try { await setDefaultModelChoice(choice); if (!dialog.querySelector('.cselect-menu:not([hidden])')) render(controller.snapshot()); }
         catch (error) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.defaultSaveFailed } }); }
       },
+      'set-speech-model': async ({ value }) => {
+        if (!['voxtral', 'nemotron'].includes(value)) return;
+        try {
+          const result = await controller.setSpeechModel(value);
+          if (result && typeof renderDictationStatus === 'function') renderDictationStatus(result);
+          pollSpeechStatus();
+        }
+        catch (_) { /* error surfaced inline via state.speechError */ }
+      },
+      'open-ambient-settings': () => actions.navigate({ dataset: { settingsPage: 'ambient' } }),
       'set-provider-visible': async ({ dataset, checked }) => {
         try { await setModelProviderVisible(dataset.modelProvider, checked); render(controller.snapshot()); }
         catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.providerSaveFailed } }); }
@@ -14315,6 +14393,8 @@ window.PapyrusApp = {
         compactView = 'page';
         const leaving = page !== previous ? settingsPages.owners[previous]?.close?.() : null;
         const navigated = controller.navigate(page);
+        if (page === 'models' || page === 'ambient') pollSpeechStatus();
+        else stopSpeechPoll();
         // Choosing the current page from the compact list changes nothing in the
         // controller, so show that page here (issue #1191).
         if (page === previous) render(controller.snapshot());
@@ -14410,6 +14490,19 @@ window.PapyrusApp = {
         whatsNewAvailable: whatsNewReleases.length > 0,
         writingListing: state.page === 'models' ? (modelListings.writing || { function: 'writing', catalogue_loading: false, providers: [] }) : null,
         defaultChoice: newDocumentDefault,
+        speechSettings: (state.page === 'models' || state.page === 'ambient') ? (() => {
+          const hasGlobal = typeof dictationStatus === 'object';
+          const live = (hasGlobal && dictationStatus) ? dictationStatus
+            : state.speech ? state.speech
+            : (hasGlobal && state.page === 'models')
+              ? { model: 'voxtral', state: 'loading', available_models: [{ id: 'voxtral', supported: true }, { id: 'nemotron', supported: true }] }
+              : null;
+          return live ? {
+            ...live,
+            revisionEnabled: Boolean(state.ambient && state.ambient.revision && state.ambient.revision.enabled),
+            error: state.speechError || null,
+          } : null;
+        })() : null,
         preparationListing: state.page === 'preparation' ? (modelListings.library_preparation || { function: 'library_preparation', catalogue_loading: false, providers: [] }) : null,
         preparationChoice: state.page === 'preparation' ? (() => {
           const cfg = state.preparation?.status?.configuration;
@@ -14499,6 +14592,7 @@ window.PapyrusApp = {
     // Leaving performs what closing the Dialog did: pairing is cancelled and the
     // page's owner closes.
     async function close() {
+      stopSpeechPoll();
       if (closing) return closing;
       const page = controller.snapshot().page;
       closing = controller.close().then(async () => {
@@ -14524,6 +14618,9 @@ window.PapyrusApp = {
       compactView = page ? 'page' : 'list';
       const pending = controller.open(page);
       if (!settingsVisible) showSettingsWorkspace(true);
+      const target = page || previous;
+      if (target === 'models' || target === 'ambient') pollSpeechStatus();
+      else stopSpeechPoll();
       await pending;
     }
     headerHooks.settings = () => open();
@@ -14555,6 +14652,15 @@ window.PapyrusApp = {
         if (changedCount === 0) return;
         if (typeof refreshList === 'function') await refreshList().catch(() => {});
         else if (typeof refreshLibraryWorkspace === 'function') await refreshLibraryWorkspace().catch(() => {});
+      });
+    }
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('papyrus:dictation', () => {
+        if (!settingsVisible) return;
+        const page = controller.snapshot().page;
+        if ((page === 'models' || page === 'ambient') && !dialog.querySelector('.cselect-menu:not([hidden])')) {
+          render(controller.snapshot());
+        }
       });
     }
     return { open, close, controller, getDialog: () => dialog };
@@ -15162,6 +15268,9 @@ window.PapyrusApp = {
     else if (['listening', 'paused'].includes(phase) && view.catchingUp) notices.push({ id: 'ambient-catching-up', title: t('ambient.catchingUpTitle'), detail: t('ambient.catchingUpHelp') });
     if (phase === 'recovered') notices.push({ id: 'ambient-recovered', title: t('ambient.recoveredTitle'), detail: t('ambient.recoveredHelp') });
     if (state.feedback === 'needs_model' && phase !== 'recovered') notices.push({ id: 'ambient-needs-model', title: t('ambient.needsModelTitle'), detail: t('ambient.needsModelHelp'), action: 'open-settings', actionLabel: t('ambient.openSettings') });
+    if (typeof dictationStatus === 'object' && dictationStatus && dictationStatus.model === 'nemotron' && !(state.revisionReady && state.revisionOn !== false) && phase !== 'recovered') {
+      notices.push({ id: 'ambient-nemotron-revision', title: t('ambient.nemotronRevisionTitle'), detail: t('ambient.nemotronRevisionDetail'), action: 'open-settings', actionLabel: t('ambient.nemotronRevisionAction') });
+    }
     if (view.speakersFiltered && phase !== 'recovered') notices.push({ id: 'ambient-speakers-filtered', title: t('ambient.speakersFilteredTitle'), detail: t('ambient.speakersFilteredHelp') });
     const correcting = Boolean(state.revision && state.revision.correcting) && phase === 'paused';
     // Issue #1131: a pause the author did not choose says why, in plain words.

@@ -232,7 +232,8 @@ impl SpawnPlan {
             "32768".into(),
         ];
         if runtime == RuntimeKind::Prism {
-            // REQ-PAP-343: validated candidate profile; upstream profile stays unchanged.
+            // REQ-PAP-343 (issue #2156): fit context to available memory with a
+            // 32768-token floor and 8-bit KV cache; upstream profile stays unchanged.
             args.truncate(9); // common host/port/key/model pairs and Jinja
             args.extend(
                 [
@@ -242,12 +243,18 @@ impl SpawnPlan {
                     "1",
                     "-fa",
                     "on",
-                    "-c",
+                    "--fit",
+                    "on",
+                    "--fit-ctx",
                     "32768",
+                    "-ctk",
+                    "q8_0",
+                    "-ctv",
+                    "q8_0",
                     "-n",
                     "-1",
                     "--reasoning-budget",
-                    "4096",
+                    "32768",
                     "--image-max-tokens",
                     "4096",
                     "--temp",
@@ -537,6 +544,7 @@ struct ResidentChild {
     child: LlamaChild,
     reads: Option<SharedReads>,
     slots: Option<SharedSlots>,
+    n_ctx: Option<u64>,
 }
 
 /// DET-PAP-416: one helper's saved-read state, shared with the client.
@@ -549,6 +557,8 @@ pub struct Acquired {
     pub reads: Option<SharedReads>,
     /// DET-PAP-451: present when the helper holds two or more slots.
     pub slots: Option<SharedSlots>,
+    /// REQ-PAP-123 (issue #2156): live per-slot context window told by the helper.
+    pub n_ctx: Option<u64>,
 }
 
 /// DET-PAP-451: which slot each opening holds in one helper, shared with the client.
@@ -604,6 +614,7 @@ pub async fn acquire_with_reads(plan: SpawnPlan) -> Result<Acquired, LlmError> {
                 api_key: resident.child.api_key.clone(),
                 reads: resident.reads.clone(),
                 slots: resident.slots.clone(),
+                n_ctx: resident.n_ctx,
             });
         }
     }
@@ -617,46 +628,84 @@ pub async fn acquire_with_reads(plan: SpawnPlan) -> Result<Acquired, LlmError> {
         )))
     });
     let child = spawn_and_wait(plan.clone()).await?;
+    let info = inspect_server(&child.base_url, &child.api_key).await;
     // DET-PAP-451: the Prism runtime keeps its validated one-slot profile.
     let slots = if plan.runtime == RuntimeKind::Prism {
         None
     } else {
-        slot_count(&child.base_url, &child.api_key)
-            .await
+        info.slot_count
             .and_then(crate::llm::llama_saved_reads::SlotBook::new)
             .map(|book| Arc::new(Mutex::new(book)))
     };
+    let n_ctx = info.n_ctx;
     let acquired = Acquired {
         base_url: child.base_url.clone(),
         api_key: child.api_key.clone(),
         reads: reads.clone(),
         slots: slots.clone(),
+        n_ctx,
     };
     *slot = Some(ResidentChild {
         identity,
         child,
         reads,
         slots,
+        n_ctx,
     });
     Ok(acquired)
 }
 
-/// DET-PAP-451: how many slots a started helper holds; `None` when it does
-/// not say, and every request then leaves the choice to the engine as before.
-async fn slot_count(base_url: &str, api_key: &str) -> Option<usize> {
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ServerInfo {
+    slot_count: Option<usize>,
+    n_ctx: Option<u64>,
+}
+
+/// DET-PAP-451 & REQ-PAP-123 (issue #2156): inspect a started helper once for
+/// its slot count (`/slots`) and live per-slot context window (`/slots`,
+/// falling back to `/props` `default_generation_settings.n_ctx`).
+async fn inspect_server(base_url: &str, api_key: &str) -> ServerInfo {
     let client =
         loopback_http_client(crate::http_client::builder().timeout(Duration::from_secs(5)));
-    let response = client
+    let mut info = ServerInfo::default();
+    if let Ok(response) = client
         .get(format!("{base_url}/slots"))
         .bearer_auth(api_key)
         .send()
         .await
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
+    {
+        if response.status().is_success() {
+            if let Ok(slots) = response.json::<serde_json::Value>().await {
+                if let Some(arr) = slots.as_array() {
+                    info.slot_count = Some(arr.len());
+                    info.n_ctx = arr
+                        .first()
+                        .and_then(|slot| slot.get("n_ctx"))
+                        .and_then(|value| value.as_u64())
+                        .filter(|&n| n > 0);
+                }
+            }
+        }
     }
-    let slots: serde_json::Value = response.json().await.ok()?;
-    slots.as_array().map(Vec::len)
+    if info.n_ctx.is_none() {
+        if let Ok(response) = client
+            .get(format!("{base_url}/props"))
+            .bearer_auth(api_key)
+            .send()
+            .await
+        {
+            if response.status().is_success() {
+                if let Ok(props) = response.json::<serde_json::Value>().await {
+                    info.n_ctx = props
+                        .get("default_generation_settings")
+                        .and_then(|settings| settings.get("n_ctx"))
+                        .and_then(|value| value.as_u64())
+                        .filter(|&n| n > 0);
+                }
+            }
+        }
+    }
+    info
 }
 
 pub async fn spawn_and_wait(plan: SpawnPlan) -> Result<LlamaChild, LlmError> {
@@ -1286,6 +1335,19 @@ mod tests {
             .any(|pair| pair == ["--spec-type", "ngram-map-k"]));
         assert!(!gemma_args.iter().any(|arg| arg == "-md"));
         assert!(gemma_args
+            .windows(6)
+            .any(|w| w == ["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]));
+        assert!(!gemma_args.windows(2).any(|w| w == ["-np", "2"]));
+        let gemma_96_args = SpawnPlan::for_pin(
+            RuntimeKind::Upstream,
+            "helper".into(),
+            "model.gguf".into(),
+            Some("mmproj.gguf".into()),
+            &gemma.launch_args_for(96 << 30),
+        )
+        .expect("loopback plan")
+        .args;
+        assert!(gemma_96_args
             .windows(8)
             .any(|w| w == ["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]));
 
@@ -1299,7 +1361,7 @@ mod tests {
             "model.gguf".into(),
             Some("mmproj.gguf".into()),
             Some(qwen_dflash.clone()),
-            &qwen.launch_args_for(64 << 30),
+            &qwen.launch_args_for(96 << 30),
         )
         .unwrap()
         .args;
@@ -1320,15 +1382,16 @@ mod tests {
             .any(|w| w == ["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]));
         let muse = GgufPin::for_model("meta-models/Muse-Glimmer-30B-GGUF").unwrap();
         let muse_args = plan(RuntimeKind::Upstream, &muse);
-        let default = SpawnPlan::for_runtime(
+        let expected_muse = SpawnPlan::for_pin(
             RuntimeKind::Upstream,
             "helper".into(),
             "model.gguf".into(),
             Some("mmproj.gguf".into()),
+            &["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"].map(str::to_owned),
         )
         .unwrap()
         .args;
-        assert_eq!(without_ports(muse_args), without_ports(default));
+        assert_eq!(without_ports(muse_args), without_ports(expected_muse));
 
         let prism_default = SpawnPlan::for_runtime(
             RuntimeKind::Prism,
@@ -1520,12 +1583,18 @@ http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
             "1",
             "-fa",
             "on",
-            "-c",
+            "--fit",
+            "on",
+            "--fit-ctx",
             "32768",
+            "-ctk",
+            "q8_0",
+            "-ctv",
+            "q8_0",
             "-n",
             "-1",
             "--reasoning-budget",
-            "4096",
+            "32768",
             "--image-max-tokens",
             "4096",
             "--temp",
@@ -1755,17 +1824,98 @@ http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
         );
         let gemma = GgufPin::for_model("ggml-org/gemma-4-31B-it-GGUF").unwrap();
         // No batch for Gemma at any size; its own two-slot + Q8 KV cache start is UT-PAP-1118.
-        for bytes in [0, 32 << 30] {
+        for bytes in [0, 32 << 30, 64 << 30] {
             assert_eq!(
                 gemma.launch_args_for(bytes),
                 ["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
             );
         }
-        for bytes in [64 << 30, 512 << 30] {
+        for bytes in [96 << 30, 512 << 30] {
             assert_eq!(
                 gemma.launch_args_for(bytes),
                 ["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
             );
         }
+    }
+
+    /// CONFORMANCE: REQ-PAP-123 / UT-PAP-304
+    /// COUNTEREXAMPLE: live n_ctx from /slots or /props fallback is discarded.
+    #[tokio::test]
+    async fn ut_pap_304_inspect_server_reads_live_n_ctx_from_slots_and_props() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn serve_once(
+            slots_body: Option<&'static str>,
+            props_body: Option<&'static str>,
+        ) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                for _ in 0..2 {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, body) = match path {
+                        "/slots" => match slots_body {
+                            Some(b) => ("200 OK", b),
+                            None => ("404 Not Found", "{}"),
+                        },
+                        "/props" => match props_body {
+                            Some(b) => ("200 OK", b),
+                            None => ("404 Not Found", "{}"),
+                        },
+                        _ => ("404 Not Found", "{}"),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                    if slots_body.is_some() && path == "/slots" && props_body.is_none() {
+                        break;
+                    }
+                }
+            });
+            format!("http://{addr}")
+        }
+
+        // /slots carries n_ctx directly.
+        let url1 = serve_once(
+            Some(r#"[{"id":0,"n_ctx":196608},{"id":1,"n_ctx":196608}]"#),
+            None,
+        )
+        .await;
+        let info1 = inspect_server(&url1, "test-key").await;
+        assert_eq!(info1.slot_count, Some(2));
+        assert_eq!(info1.n_ctx, Some(196_608));
+
+        // /slots omits n_ctx; falls back to /props default_generation_settings.n_ctx.
+        let url2 = serve_once(
+            Some(r#"[{"id":0}]"#),
+            Some(r#"{"default_generation_settings":{"n_ctx":524288}}"#),
+        )
+        .await;
+        let info2 = inspect_server(&url2, "test-key").await;
+        assert_eq!(info2.slot_count, Some(1));
+        assert_eq!(info2.n_ctx, Some(524_288));
+
+        // /slots fails; /props still supplies live n_ctx.
+        let url3 = serve_once(
+            None,
+            Some(r#"{"default_generation_settings":{"n_ctx":131072}}"#),
+        )
+        .await;
+        let info3 = inspect_server(&url3, "test-key").await;
+        assert_eq!(info3.slot_count, None);
+        assert_eq!(info3.n_ctx, Some(131_072));
     }
 }

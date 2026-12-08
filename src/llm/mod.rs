@@ -52,6 +52,9 @@ pub mod speech_listening;
 #[cfg(feature = "native-inference")]
 #[path = "speech/native.rs"]
 pub mod speech_native;
+#[cfg(any(test, all(feature = "native-inference", target_os = "macos")))]
+#[path = "speech/nemotron.rs"]
+pub mod speech_nemotron;
 #[path = "speech/worker.rs"]
 pub mod speech_worker;
 #[path = "core/thinking.rs"]
@@ -160,11 +163,20 @@ pub struct ChatRequest {
     pub user: String,
 }
 
+/// Optional 1-based inclusive page range requested when rendering a local PDF
+/// attachment (REQ-PAP-127 / DET-PAP-099).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PdfPageRange {
+    pub start_page: Option<usize>,
+    pub end_page: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileInput {
     pub name: String,
     pub mime_type: String,
     pub bytes: Arc<Vec<u8>>,
+    pub page_range: Option<PdfPageRange>,
 }
 
 /// The input modality a declared media type belongs to (DET-PAP-099). Declared
@@ -255,6 +267,12 @@ pub enum LlmError {
     Inference(String),
     /// A provider request completed with stated usage, then failed a local check.
     Accounted(String, Option<Box<TokenUsage>>),
+    /// Local engine rejected the request because the prompt exceeded its live context window.
+    ContextOverflow {
+        prompt_tokens: Option<u64>,
+        context_window: Option<u64>,
+        detail: String,
+    },
     /// REQ-PAP-402 / DET-PAP-403 (issue #1597): the inner failure is
     /// temporary (network, timeout, busy, server error). The marker changes
     /// nothing the author reads: wording, usage and cause are the inner
@@ -352,6 +370,7 @@ impl LlmError {
             LlmError::Protocol(message)
             | LlmError::Inference(message)
             | LlmError::Unavailable(message) => Self::accounted(message, usage),
+            LlmError::ContextOverflow { detail, .. } => Self::accounted(detail, usage),
             LlmError::Transient(inner) => Self::transient(inner.with_stated_usage(usage)),
         }
     }
@@ -379,6 +398,7 @@ impl std::fmt::Display for LlmError {
                 write!(f, "LLM protocol error: {msg}")
             }
             LlmError::Inference(msg) => write!(f, "LLM inference error: {msg}"),
+            LlmError::ContextOverflow { detail, .. } => write!(f, "{detail}"),
             LlmError::Transient(inner) => inner.fmt(f),
         }
     }

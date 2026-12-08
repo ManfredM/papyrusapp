@@ -3,6 +3,10 @@
 
 use futures::StreamExt;
 use serde_json::json;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
 use super::{
     ChatRequest, LlmClient, LlmError, TokenStream, TokenUsage, ToolCall, ToolChatResponse,
@@ -26,6 +30,11 @@ pub struct OllamaClient {
     /// Declared capacity (REQ-PAP-123). Papyrus pins Ollama's window itself, so
     /// this is the value *sent* as `options.num_ctx`, not merely a report.
     context_window: Option<u64>,
+    /// Discovered active context window from local `/api/show` (`0` = unknown / fallback).
+    live_context: Arc<AtomicU64>,
+    /// Guards one-shot probing once `/api/show` returns HTTP 2xx; transient startup
+    /// failures leave this false so a later call after `ollama serve` starts can discover.
+    show_probed: Arc<tokio::sync::Mutex<bool>>,
     http: reqwest::Client,
     file_types: Vec<String>,
 }
@@ -39,6 +48,34 @@ async fn ut_pap_020_ollama_generation_deadline() {
     crate::llm::generation_deadline_tests::assert_two_hour_stream(client.http).await;
 }
 
+/// Extract an Ollama model's configured or architectural context length from
+/// `POST /api/show`: explicit Modelfile `parameters` `num_ctx` first, then the
+/// largest positive `model_info["*.context_length"]` entry.
+fn parse_show_context_length(value: &serde_json::Value) -> Option<u64> {
+    if let Some(params) = value.get("parameters").and_then(|v| v.as_str()) {
+        for line in params.lines() {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some("num_ctx") {
+                if let Some(n) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
+                    if n > 0 {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+    }
+    value
+        .get("model_info")
+        .and_then(|v| v.as_object())
+        .and_then(|map| {
+            map.iter()
+                .filter(|(k, _)| *k == "context_length" || k.ends_with(".context_length"))
+                .filter_map(|(_, v)| v.as_u64())
+                .filter(|&n| n > 0)
+                .max()
+        })
+}
+
 impl OllamaClient {
     /// Local Ollama: `base_url`/`model` from the resolved `Config`
     /// (DET-PAP-021). No key, no environment reads.
@@ -48,6 +85,8 @@ impl OllamaClient {
             model,
             api_key: None,
             context_window: None,
+            live_context: Arc::new(AtomicU64::new(0)),
+            show_probed: Arc::new(tokio::sync::Mutex::new(false)),
             http: super::generation_http_client(),
             file_types: vec!["text/plain".into()],
         }
@@ -61,6 +100,8 @@ impl OllamaClient {
             model,
             api_key: Some(api_key),
             context_window: None,
+            live_context: Arc::new(AtomicU64::new(0)),
+            show_probed: Arc::new(tokio::sync::Mutex::new(false)),
             http: super::generation_http_client(),
             file_types: vec!["text/plain".into()],
         }
@@ -92,7 +133,46 @@ impl OllamaClient {
         match (self.context_window, self.api_key.is_some()) {
             (Some(window), _) => Some(window),
             (None, true) => None,
-            (None, false) => Some(NUM_CTX),
+            (None, false) => {
+                let live = self.live_context.load(Ordering::Relaxed);
+                Some(if live > 0 { live } else { NUM_CTX })
+            }
+        }
+    }
+
+    /// Query local Ollama's `POST /api/show` once to discover the model's live
+    /// context length (Modelfile `parameters` `num_ctx` first, then maximum
+    /// positive `model_info["*.context_length"]`), falling back cleanly to `NUM_CTX`.
+    async fn ensure_context_discovered(&self) {
+        if self.context_window.is_some()
+            || self.api_key.is_some()
+            || self.live_context.load(Ordering::Relaxed) > 0
+            || self.base_url.trim().is_empty()
+        {
+            return;
+        }
+        let mut probed = self.show_probed.lock().await;
+        if *probed {
+            return;
+        }
+        let url = format!("{}/api/show", self.base_url.trim_end_matches('/'));
+        let Ok(resp) = self
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(2))
+            .json(&json!({ "model": self.model }))
+            .send()
+            .await
+        else {
+            return;
+        };
+        if !resp.status().is_success() {
+            return;
+        }
+        *probed = true;
+        if let Ok(value) = resp.json::<serde_json::Value>().await {
+            if let Some(ctx) = parse_show_context_length(&value) {
+                self.live_context.store(ctx, Ordering::Relaxed);
+            }
         }
     }
 
@@ -394,6 +474,7 @@ impl LlmClient for OllamaClient {
         messages: Vec<ToolMessage>,
         tools: &[ToolSpec],
     ) -> Result<ToolChatStep, LlmError> {
+        self.ensure_context_discovered().await;
         let url = format!("{}/api/chat", self.base_url.trim_end_matches('/'));
         let body = self.tool_body(&messages, tools)?;
         if crate::debug_enabled() {
@@ -457,6 +538,7 @@ impl LlmClient for OllamaClient {
         tools: &[ToolSpec],
         streams: ToolStreamSinks<'_>,
     ) -> Result<ToolChatStep, LlmError> {
+        self.ensure_context_discovered().await;
         let url = format!("{}/api/chat", self.base_url.trim_end_matches('/'));
         let mut body = self.tool_body(&messages, tools)?;
         body["stream"] = json!(true);
@@ -572,6 +654,7 @@ impl LlmClient for OllamaClient {
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<TokenStream, LlmError> {
+        self.ensure_context_discovered().await;
         let url = format!("{}/api/chat", self.base_url.trim_end_matches('/'));
         let body = self.stream_body(&request);
         if crate::debug_enabled() {
@@ -1057,6 +1140,164 @@ mod tests {
         assert!(
             local_error.ends_with("Is `ollama serve` running?"),
             "{local_error}"
+        );
+    }
+
+    // CONFORMANCE: REQ-PAP-123 / UT-PAP-108
+    // CONFORMANCE: REQ-PAP-039 / UT-PAP-765
+    // COUNTEREXAMPLE: local Ollama ignores `/api/show` `context_length` and clamps `num_ctx` to 16384, Modelfile `num_ctx` loses to `model_info`, or explicit `context_window`/cloud clients probe `/api/show`.
+    #[tokio::test]
+    async fn ut_pap_108_ollama_live_show_context_discovery() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Clone)]
+        struct ShowState {
+            mode: std::sync::Arc<AtomicUsize>,
+            show_hits: std::sync::Arc<AtomicUsize>,
+            seen_ctx: std::sync::Arc<std::sync::Mutex<Vec<Option<u64>>>>,
+        }
+        async fn show(
+            axum::extract::State(state): axum::extract::State<ShowState>,
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            state.show_hits.fetch_add(1, Ordering::SeqCst);
+            assert!(body["model"].is_string());
+            match state.mode.load(Ordering::SeqCst) {
+                0 => axum::response::Response::builder()
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        json!({"model_info": {"qwen3.context_length": 131072}}).to_string(),
+                    ))
+                    .unwrap(),
+                1 => axum::response::Response::builder()
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        json!({
+                            "parameters": "temperature 0.7\nnum_ctx 65536",
+                            "model_info": {"llama.context_length": 131072}
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+                _ => axum::response::Response::builder()
+                    .status(500)
+                    .body(axum::body::Body::from("down"))
+                    .unwrap(),
+            }
+        }
+        async fn chat(
+            axum::extract::State(state): axum::extract::State<ShowState>,
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            state
+                .seen_ctx
+                .lock()
+                .unwrap()
+                .push(body["options"]["num_ctx"].as_u64());
+            let ndjson = json!({"message":{"content":"ok"},"done":true}).to_string() + "\n";
+            axum::response::Response::builder()
+                .header("content-type", "application/x-ndjson")
+                .body(axum::body::Body::from(ndjson))
+                .unwrap()
+        }
+        let state = ShowState {
+            mode: std::sync::Arc::new(AtomicUsize::new(0)),
+            show_hits: std::sync::Arc::new(AtomicUsize::new(0)),
+            seen_ctx: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let app = axum::Router::new()
+            .route("/api/show", axum::routing::post(show))
+            .route("/api/chat", axum::routing::post(chat))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("http://{address}");
+
+        let discovered = OllamaClient::new(url.clone(), "qwen3:32b".into());
+        let ignore = |_: &str| {};
+        discovered
+            .chat_tools_stream(
+                vec![ToolMessage::User("hi".into())],
+                &[],
+                ToolStreamSinks::output_only(&ignore),
+            )
+            .await
+            .unwrap();
+        assert_eq!(discovered.context_window(), Some(131_072));
+        discovered
+            .chat_tools_stream(
+                vec![ToolMessage::User("again".into())],
+                &[],
+                ToolStreamSinks::output_only(&ignore),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state.show_hits.load(Ordering::SeqCst),
+            1,
+            "cached after 2xx"
+        );
+
+        state.mode.store(1, Ordering::SeqCst);
+        let modelfile = OllamaClient::new(url.clone(), "custom:latest".into());
+        modelfile
+            .chat_tools_stream(
+                vec![ToolMessage::User("hi".into())],
+                &[],
+                ToolStreamSinks::output_only(&ignore),
+            )
+            .await
+            .unwrap();
+        assert_eq!(modelfile.context_window(), Some(65_536));
+        assert_eq!(state.show_hits.load(Ordering::SeqCst), 2);
+
+        state.mode.store(2, Ordering::SeqCst);
+        let fallback = OllamaClient::new(url.clone(), "down:latest".into());
+        fallback
+            .chat_tools_stream(
+                vec![ToolMessage::User("hi".into())],
+                &[],
+                ToolStreamSinks::output_only(&ignore),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fallback.context_window(), Some(16_384));
+        assert_eq!(state.show_hits.load(Ordering::SeqCst), 3);
+
+        let explicit =
+            OllamaClient::new(url.clone(), "explicit".into()).with_context_window(Some(32_768));
+        explicit
+            .chat_tools_stream(
+                vec![ToolMessage::User("hi".into())],
+                &[],
+                ToolStreamSinks::output_only(&ignore),
+            )
+            .await
+            .unwrap();
+        let cloud = OllamaClient::with_api_key(url, "cloud:latest".into(), "k".into());
+        cloud
+            .chat_tools_stream(
+                vec![ToolMessage::User("hi".into())],
+                &[],
+                ToolStreamSinks::output_only(&ignore),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state.show_hits.load(Ordering::SeqCst),
+            3,
+            "explicit context_window and cloud must skip /api/show"
+        );
+        assert_eq!(
+            *state.seen_ctx.lock().unwrap(),
+            vec![
+                Some(131_072),
+                Some(131_072),
+                Some(65_536),
+                Some(16_384),
+                Some(32_768),
+                None
+            ]
         );
     }
 

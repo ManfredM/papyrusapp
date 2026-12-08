@@ -1,5 +1,8 @@
 //! Source-aware authoring turn orchestration and trust-boundary exchanges.
 
+use super::tool_loop::{
+    effective_request_char_budget, messages_total_chars, overflow_recovery_char_budget,
+};
 use super::*;
 
 /// REQ-PAP-414 / DET-PAP-419 (issue #1687): the one extra request after an
@@ -7,6 +10,47 @@ use super::*;
 pub(crate) const EMPTY_ANSWER_PROMPT: &str = "You ended without an answer. Answer the question now in plain text, using what you have already read. Do not change the document.";
 pub(crate) const EMPTY_ANSWER_REPLY: &str =
     "The model gave no answer. Ask again, or try another model.";
+
+pub(super) fn unwrap_call_tool(
+    raw_call: &ToolCall,
+    specs: &[ToolSpec],
+) -> Result<ToolCall, String> {
+    let Some(obj) = raw_call.arguments.as_object() else {
+        return Err("error: call_tool expects {\"name\": ..., \"arguments\": {...}}".into());
+    };
+    if !obj.keys().all(|k| k == "name" || k == "arguments") {
+        return Err("error: call_tool accepts only 'name' and 'arguments'".into());
+    }
+    let Some(inner_name) = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Err("error: call_tool requires non-empty string 'name'".into());
+    };
+    let Some(inner_args) = obj.get("arguments").filter(|v| v.is_object()) else {
+        return Err("error: call_tool requires an object 'arguments'".into());
+    };
+    if matches!(
+        inner_name,
+        local_tools::CALL_TOOL | local_tools::SEARCH | super::guides::TOOL
+    ) {
+        return Err(format!(
+            "error: '{inner_name}' must be invoked directly, not via call_tool"
+        ));
+    }
+    if !specs.iter().any(|spec| spec.name == inner_name) {
+        return Err(format!(
+            "error: tool '{inner_name}' is not authorized in this conversation; use find_tools to discover available tools"
+        ));
+    }
+    Ok(ToolCall {
+        id: raw_call.id.clone(),
+        name: inner_name.to_string(),
+        arguments: inner_args.clone(),
+        meta: raw_call.meta.clone(),
+    })
+}
 
 pub(super) fn local_tool_argument_error(call: &ToolCall, specs: &[ToolSpec]) -> Option<String> {
     let spec = specs.iter().find(|spec| spec.name == call.name)?;
@@ -651,10 +695,22 @@ pub(crate) async fn run_conversation_tool_loop(
     if let Some(domain) = domain {
         domain.attach_events(events.clone());
     }
-    // REQ-PAP-344 / DET-PAP-339: retain full authority outside model context.
-    local_tools::prepare_messages(&llm.name(), &mut messages);
+    // REQ-PAP-344 / DET-PAP-339 & REQ-PAP-455 / DET-PAP-479: immutable
+    // progressive opening catalogue for author-facing conversations only;
+    // background summary domains keep their exact read-only `specs` verbatim.
+    let authoring_catalogue = domain.is_none_or(|domain| domain.answers_author());
+    let progressive_catalogue =
+        authoring_catalogue && local_tools::uses_progressive_catalogue(&llm.name());
+    if authoring_catalogue {
+        local_tools::prepare_messages(&llm.name(), &mut messages);
+    }
     let local_catalogue = local_tools::is_local(&llm.name());
-    let mut active_specs = local_tools::opening(&llm.name(), specs);
+    let active_specs = if authoring_catalogue {
+        local_tools::opening(&llm.name(), specs)
+    } else {
+        specs.to_vec()
+    };
+    let mut discovered_tools = std::collections::HashSet::<String>::new();
     // Work on an annotated copy for the whole turn so element ids stay stable
     // across edits (DET-PAP-020); strip ids for canvas events and the result.
     let mut working = tools::annotate(&initial_body);
@@ -695,6 +751,8 @@ pub(crate) async fn run_conversation_tool_loop(
         record_usage_call(&mut usage_calls, first.call_id.clone(), first.usage.clone());
     }
     let mut response = first.response;
+    let mut last_prompt_tokens = first.usage.as_ref().and_then(|u| u.input);
+    let mut last_messages_chars = messages_total_chars(&messages);
     let mut iterations = 0usize;
     let mut write_attempted = false;
     let mut locked_refused = false;
@@ -719,6 +777,7 @@ pub(crate) async fn run_conversation_tool_loop(
     // noncompliant finished document. The bound is deliberately independent
     // of the general loop watchdog so a model cannot create an endless cycle.
     let mut state_correction_attempts = 0usize;
+    let mut parallel_correction_attempts = 0usize;
     let mut script_runtime_correction_attempts = 0usize;
     let mut report_correction_attempts = 0usize;
     let mut native_call_correction_attempts = 0usize;
@@ -854,7 +913,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 "attempts remain"
                             };
                             messages.push(ToolMessage::User(format!(
-                                "Papyrus checked the complete provisional document when you said you were finished and found a JavaScript document-state violation: {finding}. You are not finished. Continue editing this same document with the available tools, repair every such finding, preserve the reader's saved values and the user's requested changes, then give a final answer again. The only allowed state calls are direct papyrus.state.get(), papyrus.state.set(path, value), and papyrus.state.delete(path). {remaining} correction {attempt_word}."
+                                "Papyrus checked the complete provisional document when you said you were finished and found a JavaScript document-state violation: {finding}. You are not finished. Continue editing this same document with the available tools, repair every such finding, preserve the reader's saved values and the user's requested changes, then give a final answer again. The only allowed state calls are direct papyrus.state.get(), papyrus.state.set(path, value), and papyrus.state.delete(path). Call read_guide(\"interactive-state\") if you need the full rules. {remaining} correction {attempt_word}."
                             )));
                             // The browser treats any tool activity as the boundary
                             // that clears streamed provisional answer text.
@@ -886,6 +945,53 @@ pub(crate) async fn run_conversation_tool_loop(
                             failed: None,
                             failed_cause: None,
                             failed_retryable: false,
+                            });
+                        }
+                    } else if let Some(finding) = crate::parallel_passages::markup_violation(&body)
+                    {
+                        if parallel_correction_attempts < 2 {
+                            parallel_correction_attempts += 1;
+                            if chain.is_none() {
+                                messages.push(ToolMessage::Assistant(text));
+                            }
+                            let remaining = 2 - parallel_correction_attempts;
+                            let attempt_word = if remaining == 1 {
+                                "attempt remains"
+                            } else {
+                                "attempts remain"
+                            };
+                            messages.push(ToolMessage::User(format!(
+                                "Papyrus checked the complete provisional document when you said you were finished and found a parallel-language markup violation: {finding} Call read_guide(\"parallel-languages\") if needed, repair the language containers and leaf data-papyrus-parallel attributes, then give a final answer again. {remaining} correction {attempt_word}."
+                            )));
+                            let _ =
+                                events.send(json!({ "type": "tool", "name": "replace_element" }));
+                        } else {
+                            let _ = events.send(json!({
+                                "type": "loop_watchdog",
+                                "reason": "parallel_language_compliance",
+                                "changed": true,
+                                "setting": "parallel_compliance_corrections",
+                                "limit": 2,
+                                "attempts": parallel_correction_attempts,
+                            }));
+                            return Ok(ToolLoopResult {
+                                changes: changes_for(&initial_body, &working),
+                                body,
+                                reply: format!(
+                                    "I kept the edits, but Papyrus still found incomplete parallel-language linking after two automatic correction attempts: {finding}."
+                                ),
+                                write_attempted,
+                                locked_refused,
+                                watchdog_stopped: true,
+                                usage,
+                                usage_calls,
+                                design: design_choice,
+                                title: title_choice,
+                                state_operations: state_operations.clone(),
+                                interrupted: false,
+                                failed: None,
+                                failed_cause: None,
+                                failed_retryable: false,
                             });
                         }
                     } else {
@@ -1016,13 +1122,72 @@ pub(crate) async fn run_conversation_tool_loop(
                 // Record the assistant's tool-call turn before its results so the
                 // model can correlate them and doesn't re-issue the same calls.
                 messages.push(ToolMessage::AssistantToolCalls(calls.clone()));
-                for call in &calls {
+                for raw_call in &calls {
+                    let wire_name = raw_call.name.clone();
                     if let Some(domain) = domain {
                         domain.check_live()?;
+                    }
+                    if raw_call.name == super::guides::TOOL
+                        && active_specs
+                            .iter()
+                            .any(|spec| spec.name == super::guides::TOOL)
+                    {
+                        let _ = events.send(json!({ "type": "tool", "name": raw_call.name }));
+                        let content = super::guides::dispatch(raw_call, local_catalogue);
+                        messages.push(ToolMessage::ToolResult {
+                            call_id: raw_call.id.clone(),
+                            name: wire_name,
+                            content,
+                        });
+                        continue;
+                    }
+                    if progressive_catalogue
+                        && raw_call.name == local_tools::SEARCH
+                        && active_specs
+                            .iter()
+                            .any(|spec| spec.name == local_tools::SEARCH)
+                    {
+                        let _ = events.send(json!({ "type": "tool", "name": raw_call.name }));
+                        let content = local_tools::discover(raw_call, specs, &mut discovered_tools);
+                        messages.push(ToolMessage::ToolResult {
+                            call_id: raw_call.id.clone(),
+                            name: wire_name,
+                            content,
+                        });
+                        continue;
+                    }
+                    let unwrapped = if progressive_catalogue
+                        && raw_call.name == local_tools::CALL_TOOL
+                        && active_specs
+                            .iter()
+                            .any(|spec| spec.name == local_tools::CALL_TOOL)
+                    {
+                        match unwrap_call_tool(raw_call, specs) {
+                            Ok(inner) => Some(inner),
+                            Err(content) => {
+                                let _ =
+                                    events.send(json!({ "type": "tool", "name": raw_call.name }));
+                                messages.push(ToolMessage::ToolResult {
+                                    call_id: raw_call.id.clone(),
+                                    name: wire_name,
+                                    content,
+                                });
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let call = unwrapped.as_ref().unwrap_or(raw_call);
+                    acted |= matches!(
+                        call.name.as_str(),
+                        "submit_report" | "assign_helpers" | "plan_work" | "plan_steps"
+                    );
+                    if let Some(domain) = domain {
                         if let Err(message) = domain.authorize_call(call, &working) {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: format!("error: {message}"),
                             });
                             continue;
@@ -1034,12 +1199,30 @@ pub(crate) async fn run_conversation_tool_loop(
                     // COUNTEREXAMPLE: A complete, locally invalid provider call
                     // reaches built-in/MCP dispatch or becomes a terminal LLM
                     // protocol error before the model can correct it.
-                    if local_catalogue && !active_specs.iter().any(|spec| spec.name == call.name) {
-                        messages.push(ToolMessage::ToolResult {
-                            call_id: call.id.clone(), name: call.name.clone(),
-                            content: "error: this tool is not currently advertised; use find_tools with its name or purpose before calling it".into(),
-                        });
-                        continue;
+                    if progressive_catalogue
+                        && unwrapped.is_none()
+                        && !active_specs.iter().any(|spec| spec.name == call.name)
+                    {
+                        if call.name.starts_with("mcp__") && !discovered_tools.contains(&call.name)
+                        {
+                            messages.push(ToolMessage::ToolResult {
+                                call_id: call.id.clone(),
+                                name: wire_name.clone(),
+                                content: "error: this tool is not currently advertised; use find_tools with its name or purpose first, then invoke it with call_tool(name, arguments)".into(),
+                            });
+                            continue;
+                        }
+                        if !specs.is_empty() && !specs.iter().any(|spec| spec.name == call.name) {
+                            messages.push(ToolMessage::ToolResult {
+                                call_id: call.id.clone(),
+                                name: wire_name.clone(),
+                                content: format!(
+                                    "error: tool '{}' is outside this conversation's tool catalogue",
+                                    call.name
+                                ),
+                            });
+                            continue;
+                        }
                     }
                     // REQ-PAP-422 / DET-PAP-427 (issue #1702): the plan tool is
                     // answered by the turn's delivery state; recording a plan in
@@ -1049,7 +1232,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         let content = super::delivery_plan::dispatch(&call.arguments, events);
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content,
                         });
                         if super::delivery_plan::opening_recorded() {
@@ -1073,19 +1256,10 @@ pub(crate) async fn run_conversation_tool_loop(
                         }
                         continue;
                     }
-                    if local_catalogue && call.name == local_tools::SEARCH {
-                        let content = local_tools::discover(call, specs, &mut active_specs);
+                    if let Some(content) = local_tool_argument_error(call, specs) {
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
-                            content,
-                        });
-                        continue;
-                    }
-                    if let Some(content) = local_tool_argument_error(call, &active_specs) {
-                        messages.push(ToolMessage::ToolResult {
-                            call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content: content.clone(),
                         });
                         let source_stop = monitor.note_source_outcome(call, false);
@@ -1131,7 +1305,7 @@ pub(crate) async fn run_conversation_tool_loop(
                     if domain.is_some() && !specs.iter().any(|spec| spec.name == call.name) {
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content: format!(
                                 "error: tool '{}' is outside this conversation's tool catalogue",
                                 call.name
@@ -1149,7 +1323,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             write_attempted = true;
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: format!("error: {message}"),
                             });
                             continue;
@@ -1163,7 +1337,7 @@ pub(crate) async fn run_conversation_tool_loop(
                     {
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content: format!("error: {message}"),
                         });
                         continue;
@@ -1200,7 +1374,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         write_attempted |= bridge.write_attempted;
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content,
                         });
                         continue;
@@ -1213,7 +1387,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         };
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content,
                         });
                         continue;
@@ -1225,7 +1399,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         write_attempted |= domain.is_write(&call.name);
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content: content.clone(),
                         });
 
@@ -1235,7 +1409,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         let Some(context) = upload.as_ref() else {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content:
                                     "error: selected model has no configured file-upload capability"
                                         .into(),
@@ -1251,7 +1425,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             Err(error) => {
                                 messages.push(ToolMessage::ToolResult {
                                     call_id: call.id.clone(),
-                                    name: call.name.clone(),
+                                    name: wire_name.clone(),
                                     content: format!("error: {error}"),
                                 });
                                 continue;
@@ -1262,7 +1436,18 @@ pub(crate) async fn run_conversation_tool_loop(
                             Err(error) => {
                                 messages.push(ToolMessage::ToolResult {
                                     call_id: call.id.clone(),
-                                    name: call.name.clone(),
+                                    name: wire_name.clone(),
+                                    content: format!("error: {error}"),
+                                });
+                                continue;
+                            }
+                        };
+                        let page_range = match parse_upload_page_range(call) {
+                            Ok(range) => range,
+                            Err(error) => {
+                                messages.push(ToolMessage::ToolResult {
+                                    call_id: call.id.clone(),
+                                    name: wire_name.clone(),
                                     content: format!("error: {error}"),
                                 });
                                 continue;
@@ -1300,7 +1485,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 .send(json!({ "type": "model_file_upload", "upload": disclosure }));
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: refusal.result_text,
                             });
                             continue;
@@ -1342,7 +1527,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 );
                                 messages.push(ToolMessage::ToolResult {
                                     call_id: call.id.clone(),
-                                    name: call.name.clone(),
+                                    name: wire_name.clone(),
                                     content: format!("error: {error}"),
                                 });
                                 continue;
@@ -1437,7 +1622,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 .send(json!({ "type": "model_file_upload", "upload": disclosure }));
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: "error: user did not approve this file upload".into(),
                             });
                             continue;
@@ -1467,7 +1652,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 );
                                 messages.push(ToolMessage::ToolResult {
                                     call_id: call.id.clone(),
-                                    name: call.name.clone(),
+                                    name: wire_name.clone(),
                                     content: "error: file changed before transmission; ask again"
                                         .into(),
                                 });
@@ -1484,7 +1669,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         pending_uploads.push((disclosure.id.clone(), disclosure));
                         messages.push(ToolMessage::FileResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content: format!(
                                 "approved file '{}' ({}, {} bytes) attached",
                                 current.name, current.mime_type, current.size
@@ -1493,6 +1678,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 name: current.name,
                                 mime_type: current.mime_type,
                                 bytes: current.bytes,
+                                page_range,
                             },
                         });
                         continue;
@@ -1511,7 +1697,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         if !image_capable {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: "error: the selected model cannot look at pictures".into(),
                             });
                             continue;
@@ -1522,7 +1708,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             Err(error) => {
                                 messages.push(ToolMessage::ToolResult {
                                     call_id: call.id.clone(),
-                                    name: call.name.clone(),
+                                    name: wire_name.clone(),
                                     content: format!("error: {error}"),
                                 });
                                 continue;
@@ -1535,7 +1721,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         let Some(uri) = map.get(&handle) else {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: format!(
                                     "error: {}",
                                     crate::doc_images::UnknownHandle(handle)
@@ -1547,7 +1733,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         else {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: "error: this image's embedded data could not be decoded"
                                     .into(),
                             });
@@ -1561,7 +1747,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         if !context.capability.mime_types.contains(&media_type) {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: format!(
                                     "error: the selected model does not accept {media_type} images"
                                 ),
@@ -1650,7 +1836,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 .send(json!({ "type": "model_file_upload", "upload": disclosure }));
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: "error: user did not approve sending this image".into(),
                             });
                             continue;
@@ -1665,7 +1851,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         pending_uploads.push((disclosure.id.clone(), disclosure));
                         messages.push(ToolMessage::FileResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content: format!(
                                 "document image {scheme}{handle} ({media_type}, {size} bytes) attached"
                             ),
@@ -1673,6 +1859,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 name: display_name,
                                 mime_type: media_type,
                                 bytes: std::sync::Arc::new(bytes),
+                                page_range: None,
                             },
                         });
                         continue;
@@ -1681,7 +1868,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         let Some(context) = upload.as_ref() else {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: "error: the selected model cannot view images".into(),
                             });
                             continue;
@@ -1694,7 +1881,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content:
                                     "error: the selected model does not accept image/png images"
                                         .into(),
@@ -1704,7 +1891,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         let Some(inspect_ctx) = inspect else {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: format!(
                                     "error: {}",
                                     crate::document_screenshot::ScreenshotError::CanvasUnavailable
@@ -1715,7 +1902,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         let Some(screenshot_store) = inspect_ctx.screenshot else {
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: format!(
                                     "error: {}",
                                     crate::document_screenshot::ScreenshotError::HostUnavailable
@@ -1736,7 +1923,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             Err(error) => {
                                 messages.push(ToolMessage::ToolResult {
                                     call_id: call.id.clone(),
-                                    name: call.name.clone(),
+                                    name: wire_name.clone(),
                                     content: format!("error: {error}"),
                                 });
                                 continue;
@@ -1824,7 +2011,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 .send(json!({ "type": "model_file_upload", "upload": disclosure }));
                             messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content:
                                     "error: user did not approve sending this document screenshot"
                                         .into(),
@@ -1843,12 +2030,13 @@ pub(crate) async fn run_conversation_tool_loop(
                             .unwrap_or_else(|_| "document screenshot attached".into());
                         messages.push(ToolMessage::FileResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content: metadata_json,
                             file: crate::llm::FileInput {
                                 name: "document-screenshot.png".into(),
                                 mime_type: media_type,
                                 bytes: capture.bytes,
+                                page_range: None,
                             },
                         });
                         continue;
@@ -1857,7 +2045,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         match run_website_browser(call, browser.as_ref(), events).await {
                             Ok(capture) => messages.push(ToolMessage::FileResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: serde_json::to_string(&json!({
                                     "capture_id": capture.metadata.capture_id,
                                     "final_url": capture.metadata.final_url,
@@ -1877,11 +2065,12 @@ pub(crate) async fn run_conversation_tool_loop(
                                     name: format!("website-{}.png", capture.metadata.capture_id),
                                     mime_type: "image/png".into(),
                                     bytes: capture.bytes,
+                                    page_range: None,
                                 },
                             }),
                             Err(error) => messages.push(ToolMessage::ToolResult {
                                 call_id: call.id.clone(),
-                                name: call.name.clone(),
+                                name: wire_name.clone(),
                                 content: format!("error: {error}"),
                             }),
                         }
@@ -1891,7 +2080,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         let content = model_tools::listening::prepare(specs, events).await;
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
-                            name: call.name.clone(),
+                            name: wire_name.clone(),
                             content,
                         });
                         continue;
@@ -1919,7 +2108,7 @@ pub(crate) async fn run_conversation_tool_loop(
                                 super::call_path::SourceAnswer::Refused(content) => {
                                     messages.push(ToolMessage::ToolResult {
                                         call_id: call.id.clone(),
-                                        name: call.name.clone(),
+                                        name: wire_name.clone(),
                                         content,
                                     });
                                     continue;
@@ -2206,7 +2395,7 @@ pub(crate) async fn run_conversation_tool_loop(
                     }
                     messages.push(ToolMessage::ToolResult {
                         call_id: call.id.clone(),
-                        name: call.name.clone(),
+                        name: wire_name.clone(),
                         content: result_text.clone(),
                     });
                     // REQ-PAP-240 / DET-PAP-227: accepted report submission is terminal;
@@ -2272,21 +2461,26 @@ pub(crate) async fn run_conversation_tool_loop(
             }
         }
         iterations += 1;
-        // DET-PAP-020 3c: bound what the loop resends. Whole completed
-        // exchanges are elided oldest-first once the conversation exceeds the
-        // selected model's `tool_loop.max_request_chars` (0 = disabled; the
-        // shipped registry enables it only for the native entry — issue #350
-        // owns provider-general call optimization). A chained turn is exempt:
-        // the provider already holds the history, only the new suffix travels,
-        // and eliding local messages would shift the indices `ChainState.covered`
-        // counts (DET-PAP-020 3d). A retained Gemini session is exempt for the
-        // same cursor reason even while supports_chaining() is false (#809).
+        // DET-PAP-020 3c (issue #2156): bound what the loop resends. When
+        // `max_request_chars == 0`, local models with a live `context_window()`
+        // elide oldest completed exchanges only once estimated prompt tokens
+        // approach the live window, keeping KV-cache prefixes intact. Chained
+        // turns and retained Gemini sessions remain exempt (DET-PAP-020 3d).
         if local_catalogue && chain.is_none() && !llm.retains_document_context() {
-            elide_oldest_exchanges(&mut messages, loop_config.max_request_chars);
+            let current_chars = messages_total_chars(&messages);
+            let budget = effective_request_char_budget(
+                loop_config.max_request_chars,
+                llm.context_window(),
+                last_prompt_tokens,
+                current_chars,
+                last_messages_chars,
+            );
+            elide_oldest_exchanges(&mut messages, budget);
         }
         // DET-PAP-020 3d: an opted-in entry steps against the turn's stored
         // chain; everyone else takes the ordinary streamed step.
-        let step = match chain.as_deref_mut() {
+        let mut sent_chars = messages_total_chars(&messages);
+        let mut step = match chain.as_deref_mut() {
             Some(chain) => {
                 llm.chat_tools_chained(messages.clone(), &active_specs, chain, streams)
                     .await
@@ -2296,8 +2490,29 @@ pub(crate) async fn run_conversation_tool_loop(
                     .await
             }
         };
+        if let Err(LlmError::ContextOverflow {
+            prompt_tokens,
+            context_window,
+            ..
+        }) = &step
+        {
+            if chain.is_none() && !llm.retains_document_context() {
+                let target_chars =
+                    overflow_recovery_char_budget(sent_chars, *prompt_tokens, *context_window);
+                elide_oldest_exchanges(&mut messages, target_chars);
+                let after_chars = messages_total_chars(&messages);
+                if after_chars < sent_chars {
+                    sent_chars = after_chars;
+                    step = llm
+                        .chat_tools_stream(messages.clone(), &active_specs, streams)
+                        .await;
+                }
+            }
+        }
         match step {
             Ok(next) => {
+                last_prompt_tokens = next.usage.as_ref().and_then(|u| u.input);
+                last_messages_chars = sent_chars;
                 emit_request_telemetry(events, &next);
                 if let Some(context) = upload.as_ref() {
                     for (id, mut disclosure) in pending_uploads.drain(..) {
@@ -2546,6 +2761,42 @@ fn upload_prompt(
         model_label: context.model_label.to_string(),
         provider: context.provider.to_string(),
     }
+}
+
+pub(super) fn parse_upload_page_range(
+    call: &crate::llm::ToolCall,
+) -> Result<Option<crate::llm::PdfPageRange>, String> {
+    let parse_bound = |key: &str| -> Result<Option<usize>, String> {
+        let Some(value) = call.arguments.get(key) else {
+            return Ok(None);
+        };
+        if value.is_null() {
+            return Ok(None);
+        }
+        let n = value
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&v| v >= 1)
+            .ok_or_else(|| format!("{key} must be a positive 1-based integer"))?;
+        Ok(Some(n))
+    };
+    let start_page = parse_bound("start_page")?;
+    let end_page = parse_bound("end_page")?;
+    if let (Some(start), Some(end)) = (start_page, end_page) {
+        if start > end {
+            return Err(format!(
+                "start_page ({start}) must be less than or equal to end_page ({end})"
+            ));
+        }
+    }
+    Ok(if start_page.is_some() || end_page.is_some() {
+        Some(crate::llm::PdfPageRange {
+            start_page,
+            end_page,
+        })
+    } else {
+        None
+    })
 }
 
 fn same_upload(before: &PreparedUpload, after: &PreparedUpload) -> bool {

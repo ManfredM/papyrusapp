@@ -6,5 +6,6 @@
     { "name": "Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf", "bytes": 16756683904 },
     { "name": "mmproj-Muse-Glimmer-30B-Q4_K_M.gguf", "bytes": 1400328928 }
   ],
-  "total_bytes": 18157012832
+  "total_bytes": 18157012832,
+  "cache_type": "q8_0"
 }

@@ -515,9 +515,19 @@ impl DesignCatalog {
             }
             "component" => {
                 let component_name = component_name.and_then(Value::as_str).ok_or_else(|| {
-                    DesignError::InvalidInspection(
-                        "component reads require a string name from the overview".into(),
-                    )
+                    let available: Vec<_> =
+                        system.components.iter().map(|c| c.name.as_str()).collect();
+                    let hint = if available.is_empty() {
+                        "this style defines no components".to_string()
+                    } else {
+                        format!(
+                            "Available components: [{}]. Call inspect_style with {{\"field\": \"component\", \"name\": \"<name>\"}}",
+                            available.join(", ")
+                        )
+                    };
+                    DesignError::InvalidInspection(format!(
+                        "component reads require a string name from the overview. {hint}"
+                    ))
                 })?;
                 let component = system
                     .components
@@ -1046,6 +1056,22 @@ mod tests {
                 Err(DesignError::InvalidInspection(_))
             ));
         }
+        // CONFORMANCE: REQ-PAP-455 / UT-PAP-1197
+        // COUNTEREXAMPLE: omitting `name` on field="component" returns an opaque
+        // error instead of listing available components and invocation syntax.
+        let Err(DesignError::InvalidInspection(msg)) =
+            catalog.inspect("pop-art", &json!({"field":"component"}))
+        else {
+            panic!("expected InvalidInspection");
+        };
+        assert!(
+            msg.contains("Available components:") && msg.contains("bar-chart"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("\"field\": \"component\"") && msg.contains("\"name\""),
+            "{msg}"
+        );
         assert!(matches!(
             catalog.inspect("missing", &json!({})),
             Err(DesignError::UnknownDesign(_))

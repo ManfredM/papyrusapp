@@ -3,20 +3,23 @@ import Foundation
 import PDFKit
 
 private let protocolVersion = 1
-private let maxSourceBytes = 32 * 1024 * 1024
-private let maxPages = 8
+private let maxSourceBytes = 64 * 1024 * 1024
 private let maxEdge: CGFloat = 1800
 private let maxScale: CGFloat = 2
-private let maxAggregatePixels = 24_000_000
-private let maxAggregatePNGBytes = 40 * 1024 * 1024
+private let maxAggregatePixels = 48_000_000
+private let maxAggregatePNGBytes = 64 * 1024 * 1024
 
 private struct RenderRequest: Decodable {
     let protocolVersion: Int
     let dataBase64: String
+    let startPage: Int?
+    let endPage: Int?
 
     enum CodingKeys: String, CodingKey {
         case protocolVersion = "protocol_version"
         case dataBase64 = "data_base64"
+        case startPage = "start_page"
+        case endPage = "end_page"
     }
 }
 
@@ -64,7 +67,7 @@ private struct PapyrusPDFRenderer {
             }
             guard let source = Data(base64Encoded: request.dataBase64),
                   !source.isEmpty, source.count <= maxSourceBytes else {
-                throw RenderFailure.message("PDF must be nonempty and at most 32 MiB")
+                throw RenderFailure.message("PDF must be nonempty and at most 64 MiB")
             }
             guard let document = PDFDocument(data: source) else {
                 throw RenderFailure.message("PDFKit could not open this document")
@@ -72,14 +75,21 @@ private struct PapyrusPDFRenderer {
             guard !document.isLocked else {
                 throw RenderFailure.message("the PDF is locked")
             }
-            guard (1...maxPages).contains(document.pageCount) else {
-                throw RenderFailure.message("PDF must contain between 1 and 8 pages")
+            guard document.pageCount >= 1 else {
+                throw RenderFailure.message("PDF contains no pages")
+            }
+            let start = request.startPage ?? 1
+            let end = request.endPage ?? document.pageCount
+            guard start >= 1, end >= 1, start <= end, end <= document.pageCount else {
+                throw RenderFailure.message(
+                    "requested page range \(start)-\(end) is outside this PDF's \(document.pageCount) pages"
+                )
             }
 
             var pages: [RenderedPage] = []
             var aggregatePixels = 0
             var aggregateBytes = 0
-            for index in 0..<document.pageCount {
+            for index in (start - 1)..<end {
                 guard let page = document.page(at: index) else {
                     throw RenderFailure.message("PDFKit could not load page \(index + 1)")
                 }
@@ -104,7 +114,9 @@ private struct PapyrusPDFRenderer {
                 aggregatePixels += width * height
                 guard width <= Int(maxEdge), height <= Int(maxEdge),
                       aggregatePixels <= maxAggregatePixels else {
-                    throw RenderFailure.message("rendered pages exceed the 24-megapixel limit")
+                    throw RenderFailure.message(
+                        "rendered pages exceed the 48-megapixel single-call limit (this PDF has \(document.pageCount) pages; call upload_file again with start_page and end_page to read it in page ranges)"
+                    )
                 }
                 guard let bitmap = NSBitmapImageRep(
                     bitmapDataPlanes: nil,
@@ -142,7 +154,9 @@ private struct PapyrusPDFRenderer {
                 }
                 aggregateBytes += png.count
                 guard aggregateBytes <= maxAggregatePNGBytes else {
-                    throw RenderFailure.message("rendered PNGs exceed the 40 MiB limit")
+                    throw RenderFailure.message(
+                        "rendered PNGs exceed the 64 MiB single-call limit (this PDF has \(document.pageCount) pages; call upload_file again with start_page and end_page to read it in page ranges)"
+                    )
                 }
                 pages.append(RenderedPage(
                     number: index + 1,

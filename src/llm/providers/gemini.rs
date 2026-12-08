@@ -2484,6 +2484,7 @@ mod tests {
                 name: "tiny.png".into(),
                 mime_type: "image/png".into(),
                 bytes: std::sync::Arc::new(vec![1, 2, 3]),
+                page_range: None,
             },
         }]);
         assert_eq!(file_steps[0]["type"], "function_result");
@@ -2504,6 +2505,7 @@ mod tests {
                 name: "doc.pdf".into(),
                 mime_type: "application/pdf".into(),
                 bytes: std::sync::Arc::new(vec![4]),
+                page_range: None,
             },
         }]);
         assert_eq!(
@@ -2525,6 +2527,7 @@ mod tests {
                     name: "sentinel".into(),
                     mime_type: mime_type.into(),
                     bytes: std::sync::Arc::new(vec![9]),
+                    page_range: None,
                 },
             }]);
             assert_eq!(family_steps[1]["content"][0]["type"], part_type);
@@ -3078,6 +3081,7 @@ mod tests {
                 name: format!("{call_id}.txt"),
                 mime_type: "text/plain".into(),
                 bytes: bulk.clone(),
+                page_range: None,
             },
         };
         let messages = vec![
@@ -3153,6 +3157,7 @@ mod tests {
                 name: "huge.pdf".into(),
                 mime_type: "application/pdf".into(),
                 bytes: bulk.clone(),
+                page_range: None,
             },
         }];
         let step = client
@@ -3690,6 +3695,7 @@ mod tests {
                 name: format!("{id}.png"),
                 mime_type: "image/png".into(),
                 bytes: std::sync::Arc::new(bytes),
+                page_range: None,
             },
         };
         let ordinary = |id: &str| ToolMessage::ToolResult {

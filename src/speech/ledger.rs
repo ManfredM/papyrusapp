@@ -140,11 +140,12 @@ pub fn forget(data_dir: &Path, repo: &str, revision: &str) -> Result<(), String>
     write(data_dir, remaining)
 }
 
-/// The removal rule of REQ-PAP-167: exactly the ledger rows that are not
-/// the current pin. Nothing outside the ledger is ever a candidate.
+/// The removal rule of REQ-PAP-167: superseded revisions of the *same* repo,
+/// so distinct speech backends (Voxtral and Nemotron) never evict each other.
+/// Nothing outside the ledger is ever a candidate.
 pub fn removal_candidates(rows: &[LedgerRow], pin: &SpeechPin) -> Vec<LedgerRow> {
     rows.iter()
-        .filter(|row| !(row.repo == pin.repo && row.revision == pin.revision))
+        .filter(|row| row.repo == pin.repo && row.revision != pin.revision)
         .cloned()
         .collect()
 }
@@ -213,5 +214,22 @@ mod tests {
         )
         .unwrap();
         assert!(read(temp.path()).unwrap_err().contains("schema 9"));
+
+        // REQ-PAP-164 / issue #2159: rows for another speech repo (Voxtral vs Nemotron)
+        // are never eviction candidates when checking a different repo's pin.
+        // CONFORMANCE: REQ-PAP-164 / UT-PAP-191
+        // COUNTEREXAMPLE: activating Nemotron treats the resident Voxtral ledger row as a removal candidate and deletes Voxtral's weights.
+        let iso = tempfile::TempDir::new().unwrap();
+        let mut other = SpeechPin::shipped().unwrap();
+        other.repo = "nvidia/nemotron-3.5-asr-streaming-0.6b".into();
+        other.revision = rev_a.clone();
+        record(iso.path(), &pin_at(&rev_a)).unwrap();
+        record(iso.path(), &pin_at(&rev_b)).unwrap();
+        record(iso.path(), &other).unwrap();
+        let rows = read(iso.path()).unwrap();
+        let candidates = removal_candidates(&rows, &pin_at(&rev_b));
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].repo, "acme/tiny-asr");
+        assert_eq!(candidates[0].revision, rev_a);
     }
 }

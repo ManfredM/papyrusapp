@@ -187,11 +187,14 @@ async fn vault_approve_pair(
     let include_keys = body.sync_keys.unwrap_or(true);
     let current = current_fingerprint(&state);
     match service.approve_browser_pairing(&body.code, include_keys).await {
-        Ok(crate::library_vault::service::PairingApprovalOutcome::Approved { label }) => Json(serde_json::json!({
-            "status": "approved",
-            "approved_label": label,
-            "page": service.page_as(&current),
-        })).into_response(),
+        Ok(crate::library_vault::service::PairingApprovalOutcome::Approved { label }) => {
+            service.spawn_background_record_sync();
+            Json(serde_json::json!({
+                "status": "approved",
+                "approved_label": label,
+                "page": service.page_as(&current),
+            })).into_response()
+        }
         Ok(crate::library_vault::service::PairingApprovalOutcome::SasPending {
             pair_id,
             label,
@@ -219,11 +222,14 @@ async fn vault_confirm_pair_sas(
     let service = match vault_service() { Ok(s) => s, Err(r) => return *r };
     let current = current_fingerprint(&state);
     match service.confirm_browser_pairing_sas(&body.pair_id).await {
-        Ok(label) => Json(serde_json::json!({
-            "status": "approved",
-            "approved_label": label,
-            "page": service.page_as(&current),
-        })).into_response(),
+        Ok(label) => {
+            service.spawn_background_record_sync();
+            Json(serde_json::json!({
+                "status": "approved",
+                "approved_label": label,
+                "page": service.page_as(&current),
+            })).into_response()
+        }
         Err(refusal) => vault_refusal(refusal),
     }
 }
@@ -249,6 +255,7 @@ async fn vault_open_browser(State(state): State<AppState>) -> Response {
             message: err,
         });
     }
+    service.spawn_background_record_sync();
     Json(serde_json::json!({
         "opened": true,
         "pairing_required": true,

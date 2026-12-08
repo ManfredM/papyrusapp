@@ -504,6 +504,7 @@ async fn it_pap_268_gemini_auto_native_branch_matrix() {
                                     name: "original-file".into(),
                                     mime_type: mime_type.into(),
                                     bytes: Arc::new(vec![0, 4, 255, 11]),
+                                    page_range: None,
                                 },
                             },
                         ],

@@ -7,7 +7,7 @@
   'use strict';
   const routes = Object.freeze(['models', 'preparation', 'usage', 'store', 'providers', 'api', 'plugins', 'connectivity', 'storage', 'vault', 'tools', 'ambient', 'appearance', 'language', 'introduction', 'licenses']);
   function create({ api, render, now = () => Date.now(), schedule = setTimeout, cancel = clearTimeout, copy = {} }) {
-    let state = { page: 'api', started: false, devices: [], pairing: null, busy: false, feedback: null, usage: null, tools: null };
+    let state = { page: 'api', started: false, devices: [], pairing: null, busy: false, feedback: null, usage: null, tools: null, speech: null, speechError: null };
     let visible = false, epoch = 0, timer = null, tail = Promise.resolve(), rendered = null;
     const say = (key, fallback) => copy[key] || fallback;
     const emit = () => {
@@ -203,7 +203,36 @@
       ambientTail = task.catch(() => {});
       return task;
     };
-    return { open, close, navigate, refresh, setPreparation, retryPreparation, setAmbient, setLibrarySearch, setIllustrations, pair, cancelPairing, disconnect, snapshot: () => ({ ...state, devices: state.devices.map(d => ({ ...d })) }) };
+    let speechTail = Promise.resolve();
+    const setSpeechModel = model => {
+      if (!visible) return Promise.resolve();
+      const task = speechTail.then(async () => {
+        const current = epoch;
+        state.busy = true;
+        state.speechError = null;
+        emit();
+        try {
+          const value = await queue(() => api('/dictation/model', { method: 'PUT', body: JSON.stringify({ model }) }));
+          if (visible && epoch === current && value && typeof value.state === 'string') {
+            state.speech = value;
+          }
+          return value;
+        } catch (error) {
+          if (visible && epoch === current) {
+            state.speechError = (error && error.message) || say('speechSwitchFailed', 'Could not switch the speech model.');
+          }
+          throw error;
+        } finally {
+          if (visible && epoch === current) {
+            state.busy = false;
+            emit();
+          }
+        }
+      });
+      speechTail = task.catch(() => {});
+      return task;
+    };
+    return { open, close, navigate, refresh, setSpeechModel, setPreparation, retryPreparation, setAmbient, setLibrarySearch, setIllustrations, pair, cancelPairing, disconnect, snapshot: () => ({ ...state, devices: state.devices.map(d => ({ ...d })) }) };
   }
   return Object.freeze({ create, routes });
 });

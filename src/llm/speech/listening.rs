@@ -1,7 +1,7 @@
 //! REQ-PAP-351 / DET-PAP-344: continuous transcript attribution on the audio clock.
 use std::collections::VecDeque;
 
-const RATE: usize = 16_000;
+pub(crate) const RATE: usize = 16_000;
 const MAX_PENDING_SAMPLES: usize = RATE * 10;
 /// Issue #1097 / DET-PAP-344: a short uncertain start continues the next speaker.
 const MERGE_WORDS: usize = 3;
@@ -33,7 +33,7 @@ pub(crate) fn span_shift() -> usize {
 /// Issue #1098 / DET-PAP-344: a pause this long starts a new unlabelled paragraph.
 const PARAGRAPH_SAMPLES: usize = RATE;
 
-fn is_punctuation(text: &str) -> bool {
+pub(crate) fn is_punctuation(text: &str) -> bool {
     text.chars().all(|c| {
         c.is_whitespace()
             || c.is_ascii_punctuation()
@@ -97,21 +97,21 @@ fn run_prefix(voice: Voice, start: Option<usize>) -> String {
 }
 
 #[derive(Default)]
-struct Transcript {
+pub(crate) struct Transcript {
     pending: VecDeque<Piece>,
     last: Option<Voice>,
-    accepted: usize,
+    pub(crate) accepted: usize,
     word_continuation: bool,
     held: Option<Held>,
     /// Issue #1100: samples every span moves earlier before attribution.
-    shift: usize,
+    pub(crate) shift: usize,
     /// Issue #1098: end of the last unlabelled piece with a known span.
     last_end: Option<usize>,
     /// Issue #1371: the end of the latest span taken from `pending`.
     drained_end: usize,
 }
 impl Transcript {
-    fn accept_audio(&mut self, count: usize) -> Result<(), String> {
+    pub(crate) fn accept_audio(&mut self, count: usize) -> Result<(), String> {
         self.accepted = self
             .accepted
             .checked_add(count)
@@ -124,7 +124,7 @@ impl Transcript {
     /// pending piece, else the end of the last piece drained. Spans are
     /// already moved earlier by the timing shift, so a resume repeats a
     /// little rather than skipping.
-    fn committed_through(&self) -> usize {
+    pub(crate) fn committed_through(&self) -> usize {
         if let Some(first) = self
             .held
             .as_ref()
@@ -137,7 +137,7 @@ impl Transcript {
             .find_map(|piece| piece.samples.as_ref().map(|span| span.start))
             .unwrap_or(self.drained_end)
     }
-    fn push(
+    pub(crate) fn push(
         &mut self,
         text: String,
         samples: Option<std::ops::Range<usize>>,
@@ -162,7 +162,7 @@ impl Transcript {
         self.pending.push_back(Piece { text, samples });
         Ok(())
     }
-    fn drain(&mut self, frames: &Frames, finished: bool) -> Result<Vec<String>, String> {
+    pub(crate) fn drain(&mut self, frames: &Frames, finished: bool) -> Result<Vec<String>, String> {
         frames.validate(self.accepted)?;
         let mut output = Vec::new();
         while let Some(piece) = self.pending.front() {
@@ -286,7 +286,7 @@ impl Transcript {
     /// Issue #1098 / DET-PAP-344: diarization off. Every piece is emitted at
     /// once; the first piece and one after a pause of `PARAGRAPH_SAMPLES` open
     /// a timed paragraph without a label.
-    fn drain_unlabelled(&mut self) -> Vec<String> {
+    pub(crate) fn drain_unlabelled(&mut self) -> Vec<String> {
         let mut output = Vec::new();
         while let Some(piece) = self.pending.pop_front() {
             let continues = is_punctuation(&piece.text)
@@ -316,7 +316,7 @@ impl Transcript {
 
     /// Issue #1098 / DET-PAP-344: the recognised text not yet attributed — the
     /// held start, then every pending piece — byte for byte.
-    fn waiting(&self) -> String {
+    pub(crate) fn waiting(&self) -> String {
         let mut text = self
             .held
             .as_ref()
@@ -394,9 +394,9 @@ impl Transcript {
     }
 }
 
-struct Frames {
+pub(crate) struct Frames {
     base: usize,
-    end: usize,
+    pub(crate) end: usize,
     probabilities: Vec<f32>,
 }
 impl Frames {
@@ -427,7 +427,7 @@ impl Frames {
     }
     /// Issue #1371 / DET-PAP-357: frames from `from` on in which any speaker
     /// has an activity of at least 0.5.
-    fn voiced_from(&self, from: usize) -> usize {
+    pub(crate) fn voiced_from(&self, from: usize) -> usize {
         (from.max(self.base)..self.end)
             .filter(|frame| {
                 self.probabilities[(frame - self.base) * 8..(frame - self.base + 1) * 8]
@@ -477,7 +477,7 @@ impl Frames {
 #[path = "listening/native.rs"]
 mod native;
 #[cfg(all(target_os = "macos", feature = "native-inference"))]
-pub(crate) use native::ListeningStream;
+pub(crate) use native::{Diarizer, ListeningStream};
 
 #[cfg(test)]
 mod tests {

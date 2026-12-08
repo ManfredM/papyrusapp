@@ -1300,6 +1300,7 @@ impl OpenAiAutoClient {
                                     "invalid_response"
                                 }
                                 LlmError::Inference(_) => "refused",
+                                LlmError::ContextOverflow { .. } => "context_overflow",
                             }),
                         ),
                     },

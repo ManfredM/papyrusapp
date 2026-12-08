@@ -885,18 +885,18 @@ mod tests {
         for pin in [GgufPin::shipped().unwrap(), GgufPin::qwen().unwrap()] {
             assert_eq!(pin.launch, None, "{}", pin.repo);
             // CONFORMANCE: REQ-PAP-426 / UT-PAP-1118
-            // COUNTEREXAMPLE: a 64 GiB Mac misses `-np 2` or a 32 GiB Mac gets `-np 2`.
+            // COUNTEREXAMPLE: a 96 GiB Mac misses `-np 2` or a 64 GiB Mac gets `-np 2`.
             assert_eq!(
                 pin.separate_slots,
                 Some(SeparateSlots {
-                    min_bytes: 64 * GIB,
+                    min_bytes: 96 * GIB,
                     parallel: 2
                 }),
                 "{}",
                 pin.repo
             );
             assert_eq!(pin.cache_type.as_deref(), Some("q8_0"), "{}", pin.repo);
-            for at_or_above in [64 * GIB, 96 * GIB, 128 * GIB] {
+            for at_or_above in [96 * GIB, 128 * GIB] {
                 assert_eq!(
                     pin.launch_args_for(at_or_above),
                     ["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"],
@@ -904,7 +904,7 @@ mod tests {
                     pin.repo
                 );
             }
-            for below in [0, 16 * GIB, 32 * GIB, 64 * GIB - 1] {
+            for below in [0, 16 * GIB, 32 * GIB, 64 * GIB, 96 * GIB - 1] {
                 assert_eq!(
                     pin.launch_args_for(below),
                     ["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"],
@@ -913,20 +913,28 @@ mod tests {
                 );
             }
         }
-        // Inkling's profile sets its own slot; Muse and Bonsai are unchanged.
+        // Inkling's profile sets its own slot; Muse enables q8_0 KV cache without separate_slots; Bonsai stays empty.
         let inkling = GgufPin::inkling().unwrap();
         assert_eq!(inkling.separate_slots, None);
         assert_eq!(inkling.cache_type, None);
         assert_eq!(inkling.launch_args_for(128 * GIB)[..2], ["-np", "1"]);
-        for other in [GgufPin::muse().unwrap(), GgufPin::parse(PRISM_PIN).unwrap()] {
-            assert_eq!(other.separate_slots, None, "{}", other.repo);
-            assert_eq!(other.cache_type, None, "{}", other.repo);
-            assert!(
-                other.launch_args_for(128 * GIB).is_empty(),
-                "{}",
-                other.repo
-            );
-        }
+        let muse = GgufPin::muse().unwrap();
+        assert_eq!(muse.separate_slots, None, "{}", muse.repo);
+        assert_eq!(muse.cache_type.as_deref(), Some("q8_0"), "{}", muse.repo);
+        assert_eq!(
+            muse.launch_args_for(128 * GIB),
+            ["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"],
+            "{}",
+            muse.repo
+        );
+        let prism = GgufPin::parse(PRISM_PIN).unwrap();
+        assert_eq!(prism.separate_slots, None, "{}", prism.repo);
+        assert_eq!(prism.cache_type, None, "{}", prism.repo);
+        assert!(
+            prism.launch_args_for(128 * GIB).is_empty(),
+            "{}",
+            prism.repo
+        );
         // Refused: beside a launch profile, fewer than two slots, no threshold, bad cache_type, unknown key.
         let with = |edit: &dyn Fn(&mut serde_json::Value)| {
             let mut pin: serde_json::Value = serde_json::from_str(SHIPPED_PIN).unwrap();
@@ -1051,10 +1059,7 @@ mod tests {
             mimes,
             ["image/png", "image/jpeg", "image/webp", "image/gif"]
         );
-        assert_eq!(
-            entry["tool_loop"]["max_request_chars"].as_u64(),
-            Some(1_500_000)
-        );
+        assert_eq!(entry["tool_loop"]["max_request_chars"].as_u64(), Some(0));
         let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
         assert!(shipped.iter().any(|row| {
             row["provider"].as_str() == Some("mistralrs")
@@ -1112,17 +1117,17 @@ mod tests {
         assert_eq!(
             medgemma.separate_slots,
             Some(SeparateSlots {
-                min_bytes: 64 * GIB,
+                min_bytes: 96 * GIB,
                 parallel: 2
             })
         );
         assert_eq!(medgemma.cache_type.as_deref(), Some("q8_0"));
         assert_eq!(
-            medgemma.launch_args_for(64 * GIB),
+            medgemma.launch_args_for(96 * GIB),
             ["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
         );
         assert_eq!(
-            medgemma.launch_args_for(32 * GIB),
+            medgemma.launch_args_for(64 * GIB),
             ["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
         );
 
@@ -1265,7 +1270,7 @@ mod tests {
         assert_eq!(
             minicpm.separate_slots,
             Some(SeparateSlots {
-                min_bytes: 68_719_476_736,
+                min_bytes: 103_079_215_104,
                 parallel: 2,
             })
         );
@@ -1280,11 +1285,11 @@ mod tests {
         );
         assert_eq!(minicpm.dflash(Path::new("/cache")), None);
         assert_eq!(
-            minicpm.launch_args_for(32_u64 * 1024 * 1024 * 1024),
+            minicpm.launch_args_for(64_u64 * 1024 * 1024 * 1024),
             vec!["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
         );
         assert_eq!(
-            minicpm.launch_args_for(64_u64 * 1024 * 1024 * 1024),
+            minicpm.launch_args_for(96_u64 * 1024 * 1024 * 1024),
             vec!["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
         );
 
@@ -1329,10 +1334,7 @@ mod tests {
             mimes,
             ["image/png", "image/jpeg", "image/webp", "image/gif"]
         );
-        assert_eq!(
-            entry["tool_loop"]["max_request_chars"].as_u64(),
-            Some(100_000)
-        );
+        assert_eq!(entry["tool_loop"]["max_request_chars"].as_u64(), Some(0));
         let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
         assert!(shipped.iter().any(|row| {
             row["provider"].as_str() == Some("mistralrs")
@@ -1390,7 +1392,7 @@ mod tests {
         assert_eq!(qwen4.total_bytes, 33_512_032_704);
         assert_eq!(qwen4.launch, None);
         assert_eq!(qwen4.separate_slots, None);
-        assert_eq!(qwen4.cache_type, None);
+        assert_eq!(qwen4.cache_type.as_deref(), Some("q8_0"));
         assert_eq!(
             qwen4.text_gguf(Path::new("/cache")).unwrap(),
             PathBuf::from("/cache/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf")
@@ -1400,9 +1402,10 @@ mod tests {
             PathBuf::from("/cache/mmproj-Qwen4-35B-A3B-Q8_0.gguf")
         );
         assert_eq!(qwen4.dflash(Path::new("/cache")), None);
-        assert!(qwen4
-            .launch_args_for(64_u64 * 1024 * 1024 * 1024)
-            .is_empty());
+        assert_eq!(
+            qwen4.launch_args_for(64_u64 * 1024 * 1024 * 1024),
+            vec!["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
+        );
 
         assert_eq!(
             GgufPin::for_model("ggml-org/Qwen4-35B-A3B-GGUF").unwrap(),
@@ -1451,10 +1454,7 @@ mod tests {
             mimes,
             ["image/png", "image/jpeg", "image/webp", "image/gif"]
         );
-        assert_eq!(
-            entry["tool_loop"]["max_request_chars"].as_u64(),
-            Some(100_000)
-        );
+        assert_eq!(entry["tool_loop"]["max_request_chars"].as_u64(), Some(0));
         let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
         assert!(shipped.iter().any(|row| {
             row["provider"].as_str() == Some("mistralrs")
@@ -1498,7 +1498,7 @@ mod tests {
         assert_eq!(qwen4_u.total_bytes, 39_475_997_120);
         assert_eq!(qwen4_u.launch, None);
         assert_eq!(qwen4_u.separate_slots, None);
-        assert_eq!(qwen4_u.cache_type, None);
+        assert_eq!(qwen4_u.cache_type.as_deref(), Some("q8_0"));
         assert_eq!(
             qwen4_u.text_gguf(Path::new("/cache")).unwrap(),
             PathBuf::from("/cache/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf")
@@ -1508,9 +1508,10 @@ mod tests {
             PathBuf::from("/cache/mmproj-Qwen4-35B-A3B-F16.gguf")
         );
         assert_eq!(qwen4_u.dflash(Path::new("/cache")), None);
-        assert!(qwen4_u
-            .launch_args_for(64_u64 * 1024 * 1024 * 1024)
-            .is_empty());
+        assert_eq!(
+            qwen4_u.launch_args_for(64_u64 * 1024 * 1024 * 1024),
+            vec!["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
+        );
         assert!(
             qwen4_u.hardware_guidance().contains("39.5 GB"),
             "{}",
@@ -1583,10 +1584,7 @@ mod tests {
             mimes,
             ["image/png", "image/jpeg", "image/webp", "image/gif"]
         );
-        assert_eq!(
-            entry["tool_loop"]["max_request_chars"].as_u64(),
-            Some(100_000)
-        );
+        assert_eq!(entry["tool_loop"]["max_request_chars"].as_u64(), Some(0));
         let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
         assert!(shipped.iter().any(|row| {
             row["provider"].as_str() == Some("mistralrs")

@@ -179,7 +179,7 @@ struct LibraryReaderClient {
 #[async_trait::async_trait]
 impl LlmClient for LibraryReaderClient {
     fn name(&self) -> String {
-        "library integration fixture".into()
+        "openai/library-integration-fixture".into()
     }
     async fn chat_stream(&self, _: ChatRequest) -> Result<TokenStream, LlmError> {
         unreachable!()
@@ -336,6 +336,7 @@ impl turn::ConversationDomain for DiscoveryReader {
 }
 struct DiscoveryClient {
     expected_local: bool,
+    expected_progressive: bool,
     step: Mutex<usize>,
     model: &'static str,
     helper: bool,
@@ -367,7 +368,8 @@ impl LlmClient for DiscoveryClient {
         if self.helper {
             assert!(specs.iter().any(|s| s.name == "submit_report"));
         }
-        if !self.expected_local {
+        if !self.expected_progressive {
+            // OpenAI receives full opening directly without call_tool.
             assert_eq!(name, "mcp__records__lookup_record");
             assert_eq!(content, "actual record count: 1");
             assert!(specs
@@ -405,22 +407,28 @@ impl LlmClient for DiscoveryClient {
                     json!(["mcp__records__lookup_record"])
                 );
                 assert_eq!(result["count"], 1);
-                let loaded = specs
+                // Opening/active tool array remains immutable (KV cache preserved),
+                // while loaded_tools delivers the complete schema inside the tool result.
+                assert!(!specs
                     .iter()
-                    .find(|s| s.name == "mcp__records__lookup_record")
-                    .unwrap();
-                assert_eq!(loaded.name, self.expected.name);
-                assert_eq!(loaded.description, self.expected.description);
-                assert_eq!(loaded.parameters, self.expected.parameters);
+                    .any(|s| s.name == "mcp__records__lookup_record"));
+                assert!(specs.iter().any(|s| s.name == "call_tool"));
+                let loaded = &result["loaded_tools"].as_array().unwrap()[0];
+                assert_eq!(loaded["name"], self.expected.name);
+                assert_eq!(loaded["description"], self.expected.description);
+                assert_eq!(loaded["parameters"], self.expected.parameters);
                 *step += 1;
-                let mut read = call("mcp__records__lookup_record");
-                read.arguments = json!({"id":"actual-id"});
+                let mut invoke = call("call_tool");
+                invoke.arguments = json!({
+                    "name": "mcp__records__lookup_record",
+                    "arguments": {"id": "actual-id"}
+                });
                 return Ok(ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![
-                    read,
+                    invoke,
                 ])));
             }
             4 => {
-                assert_eq!(name, "mcp__records__lookup_record");
+                assert_eq!(name, "call_tool");
                 assert_eq!(content, "actual record count: 1");
                 return Ok(ToolChatStep::unmeasured(ToolChatResponse::Message(
                     "one actual record".into(),
@@ -443,13 +451,18 @@ async fn it_pap_253_local_discovery() {
     // correction fails to load the exact schema, or hosted tools are deferred.
     // CONFORMANCE: REQ-PAP-344 / IT-PAP-253
     // COUNTEREXAMPLE: Prism bypasses deferred discovery or expected authority follows the faulty classifier.
-    for (model, expected_local) in [
-        ("llamacpp/qwen", true),
-        ("mistralrs/gemma", true),
-        ("prism/bonsai", true),
-        ("xai/grok", false),
+    for (model, expected_local, expected_progressive) in [
+        ("llamacpp/qwen", true, true),
+        ("mistralrs/gemma", true, true),
+        ("prism/bonsai", true, true),
+        ("xai/grok", false, true),
+        ("openai/gpt-6", false, false),
     ] {
         assert_eq!(local_tools::is_local(model), expected_local);
+        assert_eq!(
+            local_tools::uses_progressive_catalogue(model),
+            expected_progressive
+        );
         for helper in [false, true] {
             let reader = DiscoveryReader {
                 reads: Mutex::new(0),
@@ -461,6 +474,7 @@ async fn it_pap_253_local_discovery() {
             };
             let client = DiscoveryClient {
                 expected_local,
+                expected_progressive,
                 step: Mutex::new(0),
                 model,
                 helper,
@@ -479,7 +493,7 @@ async fn it_pap_253_local_discovery() {
                 opening
                     .iter()
                     .any(|s| s.name == "mcp__records__lookup_record"),
-                !expected_local
+                !expected_progressive
             );
             let mut read = call("mcp__records__lookup_record");
             read.arguments = json!({"id":"actual-id"});
@@ -721,4 +735,203 @@ async fn it_pap_357_overview_find_and_empty_answer() {
         2,
         "one extra request only"
     );
+}
+
+struct ProgressiveLoopClient {
+    step: Mutex<usize>,
+    offered: Mutex<Vec<Vec<String>>>,
+}
+#[async_trait::async_trait]
+impl LlmClient for ProgressiveLoopClient {
+    fn name(&self) -> String {
+        "llamacpp/gemma-4-31b".into()
+    }
+    async fn chat_stream(&self, _: ChatRequest) -> Result<TokenStream, LlmError> {
+        unreachable!()
+    }
+    async fn chat_tools(
+        &self,
+        messages: Vec<ToolMessage>,
+        specs: &[ToolSpec],
+    ) -> Result<ToolChatStep, LlmError> {
+        self.offered
+            .lock()
+            .unwrap()
+            .push(specs.iter().map(|s| s.name.clone()).collect());
+        let mut step = self.step.lock().unwrap();
+        *step += 1;
+        let last = messages.last().unwrap();
+        match *step {
+            1 => {
+                let ToolMessage::ToolResult { name, content, .. } = last else {
+                    panic!()
+                };
+                assert_eq!(name, "find_tools");
+                assert!(content.contains("rename_document") && content.contains("inspect_style"));
+                let mut c = call("call_tool");
+                c.arguments =
+                    json!({"name": "rename_document", "arguments": {"title": "Bilingual Brief"}});
+                Ok(ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![c])))
+            }
+            2 => {
+                let ToolMessage::ToolResult { name, content, .. } = last else {
+                    panic!()
+                };
+                assert_eq!(name, "call_tool");
+                assert!(content.starts_with("ok:"), "{content}");
+                let mut c = call("replace_document");
+                c.arguments = json!({"html": "<section lang='de' data-papyrus-parallel='bad'><p>Hallo</p></section><section lang='fr'><p>Bonjour</p></section>"});
+                Ok(ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![c])))
+            }
+            3 => Ok(ToolChatStep::unmeasured(ToolChatResponse::Message(
+                "Attempted finish with container parallel attr.".into(),
+            ))),
+            4 => {
+                let ToolMessage::User(msg) = last else {
+                    panic!("expected correction prompt, got {last:?}")
+                };
+                assert!(msg.contains("read_guide(\"parallel-languages\")"), "{msg}");
+                let mut c = call("read_guide");
+                c.arguments = json!({"topic": "parallel-languages"});
+                Ok(ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![c])))
+            }
+            5 => {
+                let ToolMessage::ToolResult { name, content, .. } = last else {
+                    panic!()
+                };
+                assert_eq!(name, "read_guide");
+                assert!(content.contains("data-papyrus-parallel"));
+                let mut c = call("replace_document");
+                c.arguments = json!({"html": "<section lang=\"de\"><p data-papyrus-parallel=\"greeting\">Hallo</p></section><section lang=\"fr\"><p data-papyrus-parallel=\"greeting\">Bonjour</p></section>"});
+                Ok(ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![c])))
+            }
+            6 => Ok(ToolChatStep::unmeasured(ToolChatResponse::Message(
+                "Renamed and linked both languages cleanly.".into(),
+            ))),
+            other => panic!("unexpected step {other}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn it_pap_406_cache_safe_progressive_disclosure_loop() {
+    // CONFORMANCE: REQ-PAP-455 / IT-PAP-406
+    // COUNTEREXAMPLE: find_tools mutates the active tool array mid-turn, call_tool
+    // leaks inner tool names onto ToolResult, helper turns bypass helper_role_refusal,
+    // or container data-papyrus-parallel commits without deterministic correction.
+    let mut find = call("find_tools");
+    find.arguments = json!({"query": "rename style"});
+    let client = ProgressiveLoopClient {
+        step: Mutex::new(0),
+        offered: Mutex::new(Vec::new()),
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let specs = tool_specs();
+    let catalog =
+        crate::designs::DesignCatalog::load_shipment(std::path::Path::new("designs")).unwrap();
+    let outcome = turn::run_conversation_tool_loop(
+        &client,
+        vec![],
+        &specs,
+        "<p>Initial</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![find])),
+        &tx,
+        crate::config::ToolLoopConfig {
+            max_iterations: 16,
+            max_identical_calls: 4,
+            max_stale_reads: 6,
+            max_no_progress_writes: 4,
+            max_request_chars: 0,
+        },
+        false,
+        &[],
+        &[],
+        &PluginAuthoringSnapshot::empty(),
+        None,
+        false,
+        None,
+        None,
+        None,
+        Some((&catalog, "plain", "Draft")),
+        None,
+        true,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.title.as_deref(), Some("Bilingual Brief"));
+    assert_eq!(outcome.reply, "Renamed and linked both languages cleanly.");
+    assert!(outcome.body.contains("data-papyrus-parallel=\"greeting\""));
+    {
+        let offered = client.offered.lock().unwrap();
+        assert_eq!(offered.len(), 6);
+        assert!(
+            offered.iter().all(|tools| tools == &offered[0]),
+            "active tool list mutated!"
+        );
+    }
+
+    // Helper turn: call_tool dispatching a write tool must be blocked by helper_role_refusal.
+    struct HelperRejectClient;
+    #[async_trait::async_trait]
+    impl LlmClient for HelperRejectClient {
+        fn name(&self) -> String {
+            "llamacpp/gemma-4-31b".into()
+        }
+        async fn chat_stream(&self, _: ChatRequest) -> Result<TokenStream, LlmError> {
+            unreachable!()
+        }
+        async fn chat_tools(
+            &self,
+            messages: Vec<ToolMessage>,
+            _: &[ToolSpec],
+        ) -> Result<ToolChatStep, LlmError> {
+            let ToolMessage::ToolResult { name, content, .. } = messages.last().unwrap() else {
+                panic!()
+            };
+            assert_eq!(name, "call_tool");
+            assert!(
+                content.contains("parallel helpers gather and prepare information"),
+                "{content}"
+            );
+            Ok(ToolChatStep::unmeasured(ToolChatResponse::Message(
+                "blocked cleanly".into(),
+            )))
+        }
+    }
+    let mut helper_specs = helper_tool_specs();
+    helper_specs.extend(
+        tool_specs()
+            .into_iter()
+            .filter(|s| s.name == "append_document"),
+    );
+    let mut write_via_wrapper = call("call_tool");
+    write_via_wrapper.arguments =
+        json!({"name": "append_document", "arguments": {"html": "<p>illegal</p>"}});
+    let helper_outcome = run_tool_loop(
+        &HelperRejectClient,
+        vec![ToolMessage::User("Gather facts".into())],
+        &helper_specs,
+        "<p>Doc</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![write_via_wrapper])),
+        &tx,
+        crate::config::ToolLoopConfig {
+            max_iterations: 4,
+            max_identical_calls: 2,
+            max_stale_reads: 2,
+            max_no_progress_writes: 2,
+            max_request_chars: 0,
+        },
+        false,
+        &[],
+        &[],
+        &PluginAuthoringSnapshot::empty(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(helper_outcome.reply, "blocked cleanly");
+    assert!(!helper_outcome.write_attempted);
 }

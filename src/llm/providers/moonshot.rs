@@ -936,6 +936,7 @@ mod tests {
                         name: "figure.png".into(),
                         mime_type: "image/png".into(),
                         bytes: std::sync::Arc::new(vec![1, 2, 3]),
+                        page_range: None,
                     },
                 },
             ])
@@ -998,6 +999,7 @@ mod tests {
                 name: name.into(),
                 mime_type: mime.into(),
                 bytes: std::sync::Arc::new(bytes),
+                page_range: None,
             },
         };
         let text = |id: &str, content: &str| ToolMessage::ToolResult {
@@ -1245,6 +1247,7 @@ mod tests {
                         name: "clip.mp4".into(),
                         mime_type: "video/mp4".into(),
                         bytes: std::sync::Arc::new(vec![1, 2, 3]),
+                        page_range: None,
                     },
                 }],
                 &[],
@@ -1266,6 +1269,7 @@ mod tests {
                         name: "failed.mp4".into(),
                         mime_type: "video/mp4".into(),
                         bytes: std::sync::Arc::new(vec![4, 5, 6]),
+                        page_range: None,
                     },
                 }],
                 &[],

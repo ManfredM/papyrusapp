@@ -170,11 +170,10 @@ fn resolve_llm(
             crate::llm::gguf_pin::PRISM_MODEL
         )));
     }
-    if provider == "prism"
-        && (context_window.is_some_and(|n| n != 32768)
-            || url.as_deref().is_some_and(|u| !u.trim().is_empty()))
-    {
-        return Err(ConfigError::Native("Prism is a bundled local runtime with a 32768-token context; remove llm.url and use that context".into()));
+    if provider == "prism" && url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+        return Err(ConfigError::Native(
+            "Prism is a bundled local runtime; remove llm.url".into(),
+        ));
     }
     if provider == "mistralrs" && model == crate::llm::gguf_pin::PRISM_MODEL {
         return Err(ConfigError::Native(

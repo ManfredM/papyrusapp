@@ -17,11 +17,59 @@ use serde::{Deserialize, Serialize};
 
 /// The pin ships inside the binary like every other static asset.
 const SHIPPED_PIN: &str = include_str!("../../docs/speech-checkpoint.json");
+const SHIPPED_NEMOTRON_PIN: &str = include_str!("../../docs/nemotron-asr-checkpoint.json");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PinnedFile {
     pub name: String,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// Verify `path` matches `file`'s exact byte length and, when pinned, SHA-256 digest.
+pub fn verify_file_integrity(path: &Path, file: &PinnedFile) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let meta = crate::library_fs::metadata(path)
+        .map_err(|err| format!("speech file {} unreadable: {err}", path.display()))?;
+    if meta.len() != file.bytes {
+        return Err(format!(
+            "speech file {} size mismatch: expected {}, got {}",
+            path.display(),
+            file.bytes,
+            meta.len()
+        ));
+    }
+    let Some(expected) = &file.sha256 else {
+        return Ok(());
+    };
+    let mut input = crate::library_fs::File::open(path)
+        .map_err(|err| format!("speech file {} unreadable: {err}", path.display()))?;
+    let mut digest = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = input
+            .read(&mut buf)
+            .map_err(|err| format!("speech file {} read failed: {err}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    let actual: String = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if &actual != expected {
+        return Err(format!(
+            "speech file {} sha256 mismatch: expected {expected}, got {actual}",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -72,6 +120,18 @@ impl SpeechPin {
                     file.name
                 ));
             }
+            if let Some(sha) = &file.sha256 {
+                if sha.len() != 64
+                    || !sha
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return Err(format!(
+                        "speech checkpoint pin file '{}' sha256 must be 64 lowercase hex characters",
+                        file.name
+                    ));
+                }
+            }
         }
         let sum: u64 = pin.files.iter().map(|file| file.bytes).sum();
         if sum != pin.total_bytes {
@@ -86,6 +146,19 @@ impl SpeechPin {
     /// The pin compiled into this binary.
     pub fn shipped() -> Result<Self, String> {
         Self::parse(SHIPPED_PIN)
+    }
+
+    /// The NVIDIA Nemotron 3.5 ASR pin compiled into this binary.
+    pub fn shipped_nemotron() -> Result<Self, String> {
+        Self::parse(SHIPPED_NEMOTRON_PIN)
+    }
+
+    /// Verify every file in `snapshot` against its pinned size and optional SHA-256 digest.
+    pub fn verify_snapshot(&self, snapshot: &Path) -> Result<(), String> {
+        for file in &self.files {
+            verify_file_integrity(&snapshot.join(&file.name), file)?;
+        }
+        Ok(())
     }
 
     /// The cache snapshot directory this pin resolves to, under the same
@@ -205,5 +278,59 @@ mod tests {
         crate::library_fs::remove_file(snapshot.join("params.json")).unwrap();
         stage(&pin, cache.path(), None, Some("params.json"));
         assert!(pin.resident_snapshot(cache.path()).is_none());
+    }
+
+    #[test]
+    fn ut_pap_191_nemotron_pin_and_sha256_verification() {
+        // CONFORMANCE: REQ-PAP-164 / UT-PAP-191
+        // COUNTEREXAMPLE: a malformed SHA-256 digest in a pin parses cleanly or a tampered file passes snapshot integrity verification.
+        let nemotron = SpeechPin::shipped_nemotron().expect("shipped nemotron pin is valid");
+        assert_eq!(nemotron.schema, 1);
+        assert_eq!(nemotron.repo, "nvidia/nemotron-3.5-asr-streaming-0.6b");
+        assert_eq!(nemotron.revision.len(), 40);
+        assert_eq!(nemotron.files.len(), 1);
+        let expected_sha = nemotron.files[0]
+            .sha256
+            .as_ref()
+            .expect("nemotron checkpoint pins sha256");
+        assert_eq!(expected_sha.len(), 64);
+        assert_eq!(nemotron.files[0].bytes, nemotron.total_bytes);
+
+        for bad_sha in ["abcd", &"F".repeat(64), &"g".repeat(64)] {
+            let mut raw = serde_json::from_str::<serde_json::Value>(SHIPPED_NEMOTRON_PIN).unwrap();
+            raw["files"][0]["sha256"] = serde_json::json!(bad_sha);
+            assert!(
+                SpeechPin::parse(&raw.to_string()).is_err(),
+                "bad sha {bad_sha}"
+            );
+        }
+
+        use sha2::{Digest, Sha256};
+        let bytes = b"nemotron-asr-fixture-bytes";
+        let good_sha: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let pin = SpeechPin::parse(
+            &serde_json::json!({
+                "schema": 1,
+                "repo": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+                "revision": "b".repeat(40),
+                "files": [{ "name": "model.gguf", "bytes": bytes.len(), "sha256": good_sha }],
+                "total_bytes": bytes.len()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cache = tempfile::TempDir::new().unwrap();
+        let snapshot = pin.snapshot_dir(cache.path());
+        crate::library_fs::create_dir_all(&snapshot).unwrap();
+        crate::library_fs::write(snapshot.join("model.gguf"), bytes).unwrap();
+        pin.verify_snapshot(&snapshot).unwrap();
+
+        let mut tampered = bytes.to_vec();
+        tampered[0] ^= 0xff;
+        crate::library_fs::write(snapshot.join("model.gguf"), &tampered).unwrap();
+        assert!(pin.verify_snapshot(&snapshot).is_err());
     }
 }

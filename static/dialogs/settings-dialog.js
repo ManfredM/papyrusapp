@@ -179,6 +179,22 @@
     let pageLead = null;
     let pageFeedback = null;
     let pageBack = null;
+    const vaultErrorMessage = (code, fallback) => ({
+      vault_not_open: text('vaultNotOpen', 'The Vault is not open for you yet.'),
+      vault_missing: text('vaultMissing', 'Turn on the Vault in Settings → Vault first.'),
+      not_connected: text('vaultUnauthorized', 'Your Papyrus Vault connection is no longer authorized. Open Settings → Vault to reconnect.'),
+      unauthorized: text('vaultUnauthorized', 'Your Papyrus Vault connection is no longer authorized. Open Settings → Vault to reconnect.'),
+      vault_kept_elsewhere: text('vaultKeptElsewhere', 'This Vault is now kept by another computer.'),
+      vault_full: text('vaultFull', 'Your Vault is full. Your last backup is still safe.'),
+      no_vault: text('vaultNoVault', 'This code does not open a Vault.'),
+      unreadable: text('vaultUnreadable', 'This backup could not be read safely.'),
+      mistyped: text('vaultMistyped', 'This recovery code is mistyped. Check it and try again.'),
+      running: text('vaultRunning', 'A backup is already running.'),
+      pairing_not_found: text('vaultPairingNotFound', 'No active pairing request matches this code.'),
+      pairing_expired: text('vaultPairingExpired', 'This pairing code expired. Generate a new code in Papyrus Web and try again.'),
+      pairing_timeout: text('vaultPairingTimeout', 'The other device did not respond to the verification handshake in time. Try again.'),
+      network: text('vaultNetwork', 'The Vault could not be reached. Papyrus tries again by itself.'),
+    })[code] || fallback || text('vaultFailed', 'The Vault could not finish this. Papyrus tries again by itself.');
     if (page === 'connectivity' && model.capabilities && model.capabilities.web_host) {
       const webVault = model.vault || {};
       const linked = Boolean(webVault.linked);
@@ -186,7 +202,7 @@
       const busy = Boolean(model.busy || webVault.busy);
       const devices = Array.isArray(webVault.devices) ? webVault.devices : [];
       const whenShort = (ms) => ms ? new Date(ms).toLocaleString(model.locale || undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
-      if (webVault.error && webVault.error.message) pageFeedback = { text: webVault.error.message, kind: 'error' };
+      if (webVault.error) pageFeedback = { text: vaultErrorMessage(webVault.error.error, webVault.error.message), kind: 'error' };
       if (!linked) {
         pageLead = 'Connect or create a Vault to sync your library and connect other devices like PapyrusMobile.';
         detail = [
@@ -303,7 +319,7 @@
       const vault = model.vault || {};
       const vaultBusy = Boolean(model.busy || vault.busy);
       const whenShort = (ms) => ms ? new Date(ms).toLocaleString(model.locale || undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
-      if (vault.error && vault.error.message) pageFeedback = { text: vault.error.message, kind: 'error' };
+      if (vault.error) pageFeedback = { text: vaultErrorMessage(vault.error.error, vault.error.message), kind: 'error' };
       if (vault.state === 'on' && vault.web_pairing) {
         const approveField = ui.Signal.field({
           document: ui.document,
@@ -429,7 +445,105 @@
     } else if (page === 'models') {
       const picker = settingsModelPicker('set-default-model', 'settings-default', 'writing', model.writingListing, model.defaultChoice);
       pageLead = text('defaultHelp', 'Used for new documents in the current identity. Existing conversations keep their own choices.');
-      detail = group(text('defaultModelTitle', 'Writing model'), null, [picker]);
+      const writingGroup = group(text('defaultModelTitle', 'Writing model'), null, [picker]);
+      const speech = model.speechSettings;
+      if (speech && !(model.capabilities && model.capabilities.web_host)) {
+        const selected = speech.model === 'nemotron' ? 'nemotron' : 'voxtral';
+        const available = Array.isArray(speech.available_models)
+          ? speech.available_models
+          : [{ id: 'voxtral', supported: true }, { id: 'nemotron', supported: true }];
+        const nemotronSupported = available.some(entry => entry.id === 'nemotron' && entry.supported);
+        const speechOptions = [
+          ['voxtral', text('speechModelVoxtral', 'Voxtral')],
+          ...(nemotronSupported || selected === 'nemotron'
+            ? [['nemotron', text('speechModelNemotron', 'Nemotron 3.5')]]
+            : []),
+        ];
+        const speechField = ui.field(
+          text('speechModelLabel', 'Speech recognition model'),
+          selected,
+          text('speechModelHelp', 'Used for chat dictation and ambient listening. Switching happens while listening is stopped.'),
+          {
+            tagName: 'select',
+            disabled: Boolean(model.busy) || !nemotronSupported,
+            attributes: { id: 'settings-speech-model', 'data-dialog-action': 'set-speech-model' },
+            content: speechOptions.map(([value, label]) => ui.Signal.node('option', {
+              document: ui.document,
+              text: label,
+              attributes: value === selected ? { value, selected: 'selected' } : { value },
+            })),
+          },
+        );
+        const speechSelect = speechField.querySelector('select');
+        speechSelect.value = selected;
+        root.PapyrusSelect.enhanceSelect(speechSelect, { document: ui.document, Signal: ui.Signal, underline: true, emphasis: 'regular' });
+        const speechTrigger = speechField.querySelector('.cselect-trigger');
+        if (speechTrigger) {
+          speechTrigger.id = 'settings-speech-model-trigger';
+          speechTrigger.setAttribute('aria-label', text('speechModelLabel', 'Speech recognition model'));
+          const speechLabel = speechField.querySelector('label');
+          if (speechLabel) speechLabel.setAttribute('for', speechTrigger.id);
+        }
+        const speechNodes = [speechField];
+        if (speech.state === 'preparing') {
+          const total = Number(speech.total_bytes || 0);
+          const done = Number(speech.done_bytes || 0);
+          const progressLabel = total > 0
+            ? text('speechModelPreparing', 'Downloading {done} of {total}…')
+              .replace('{done}', vaultSize(done, model.locale))
+              .replace('{total}', vaultSize(total, model.locale))
+            : text('speechModelLoading', 'Getting speech input ready…');
+          speechNodes.push(ui.Signal.progress({
+            document: ui.document,
+            value: total > 0 ? done : null,
+            max: total > 0 ? total : null,
+            label: progressLabel,
+            attributes: { 'data-speech-progress': '', 'data-phase': 'preparing', 'aria-label': progressLabel },
+          }));
+        } else if (speech.state === 'loading') {
+          const progressLabel = text('speechModelLoading', 'Getting speech input ready…');
+          speechNodes.push(ui.Signal.progress({
+            document: ui.document,
+            label: progressLabel,
+            attributes: { 'data-speech-progress': '', 'data-phase': 'loading', 'aria-label': progressLabel },
+          }));
+        } else if (speech.state === 'ready') {
+          speechNodes.push(ui.Signal.node('p', {
+            document: ui.document,
+            className: 'caption',
+            text: text('speechModelReady', 'Ready on this computer.'),
+            attributes: { id: 'settings-speech-status', role: 'status' },
+          }));
+        } else if (speech.state === 'failed') {
+          speechNodes.push(ui.Signal.node('p', {
+            document: ui.document,
+            className: 'field-group-error',
+            text: text('speechModelFailed', 'Speech input could not be prepared: {fact}').replace('{fact}', speech.fact || ''),
+            attributes: { id: 'settings-speech-status', role: 'alert' },
+          }));
+        }
+        if (speech.error) {
+          speechNodes.push(ui.Signal.node('p', {
+            document: ui.document,
+            className: 'field-group-error',
+            text: speech.error,
+            attributes: { id: 'settings-speech-error', role: 'alert' },
+          }));
+        }
+        if (selected === 'nemotron' && !speech.revisionEnabled) {
+          speechNodes.push(ui.notice({
+            id: 'settings-speech-nemotron-notice',
+            title: text('speechNemotronNoticeTitle', 'Transcript revision recommended'),
+            detail: text('speechNemotronNoticeDetail', 'Nemotron 3.5 runs fast on this computer and handles punctuation well, though turning on transcript revision helps clean up specialized words during ambient listening.'),
+            actions: model.ambientAdmitted
+              ? [ui.action('open-ambient-settings', text('speechNemotronNoticeAction', 'Open Ambient listening'), 'secondary', false)]
+              : [],
+          }));
+        }
+        detail = [writingGroup, group(text('speechModelTitle', 'Speech input'), null, speechNodes)];
+      } else {
+        detail = writingGroup;
+      }
     } else if (page === 'preparation') {
       const preparation = model.preparation;
       const status = preparation && preparation.status;
@@ -511,6 +625,13 @@
       const revisionListing = model.ambientRevisionListing || { function: 'ambient_revision', catalogue_loading: false, providers: [] };
       const revisionOff = disabled || !revision.enabled;
       const revisionPicker = settingsModelPicker('set-ambient-revision-model', 'settings-ambient-revision', 'ambient_revision', revisionListing, revisionChoice, { disabled: revisionOff, allowNone: true });
+      const nemotronRevisionNotice = model.speechSettings && model.speechSettings.model === 'nemotron' && !revision.enabled
+        ? ui.notice({
+            id: 'settings-ambient-nemotron-revision-notice',
+            title: text('ambientNemotronRevisionTitle', 'Transcript revision recommended for Nemotron 3.5'),
+            detail: text('ambientNemotronRevisionDetail', 'Turn on transcript revision in Settings › Ambient listening to automatically refine misheard words and names after they are spoken.'),
+          })
+        : null;
       pageLead = text('ambientHelp', 'Papyrus listens to a conversation, writes it down and offers feedback. These choices apply to new conversations.');
       detail = [
         group(text('ambientTranscriptTitle', 'Transcript'), null, [rows([
@@ -518,7 +639,7 @@
             { id: 'settings-ambient-diarization', 'data-dialog-action': 'set-ambient-diarization' }),
           switchRow('settings-ambient-revision-row', text('ambientRevision', 'Revise the transcript'), text('ambientRevisionHelp', 'A model corrects misheard words, names and speakers about a minute after they were said. Revised passages are marked, and the original stays viewable.'), revision.enabled, disabled,
             { id: 'settings-ambient-revision', 'data-dialog-action': 'set-ambient-revision' }),
-        ]), revisionPicker]),
+        ]), revisionPicker, nemotronRevisionNotice].filter(Boolean)),
         // Issue #1369: how the microphone records.
         group(text('ambientMicrophoneTitle', 'Microphone'), null, rows([
           switchRow('settings-ambient-auto-gain-row', text('ambientAutoGain', 'Automatic volume'), text('ambientAutoGainHelp', 'Raises quiet voices to an even level. Applies the next time listening opens.'), microphone.auto_gain === true, disabled,
@@ -593,7 +714,7 @@
       const accountLabel = vault.account_id ? String(vault.account_id).slice(0, 12) + '…' : '';
       const vaultRows = (items) => rows(items.filter(Boolean).map((item) => ({ composite: true, setting: true, ...item })));
       pageLead = 'Encrypted multi-device sync for your browser library, identities, and optional AI keys. Your library stays private in this browser from app.papyrusapp.net with local key custody.';
-      if (vault.error && vault.error.message) pageFeedback = { text: vault.error.message, kind: 'error' };
+      if (vault.error) pageFeedback = { text: vaultErrorMessage(vault.error.error, vault.error.message), kind: 'error' };
       const webGroups = [];
       if (pendingMerge) {
         const draftWord = pendingMerge.count === 1 ? 'document' : 'documents';
@@ -727,20 +848,10 @@
       const documents = (value) => counted(text('vaultDocumentCount', null), value, 'document', 'documents');
       const identities = (value) => counted(text('vaultIdentityCount', null), value, 'identity', 'identities');
       const size = (bytes) => vaultSize(bytes, model.locale);
-      const message = (code, fallback) => ({
-        vault_not_open: text('vaultNotOpen', 'The Vault is not open for you yet.'),
-        vault_kept_elsewhere: text('vaultKeptElsewhere', 'This Vault is now kept by another computer.'),
-        vault_full: text('vaultFull', 'Your Vault is full. Your last backup is still safe.'),
-        no_vault: text('vaultNoVault', 'This code does not open a Vault.'),
-        unreadable: text('vaultUnreadable', 'This backup could not be read safely.'),
-        mistyped: text('vaultMistyped', 'This recovery code is mistyped. Check it and try again.'),
-        running: text('vaultRunning', 'A backup is already running.'),
-        network: text('vaultNetwork', 'The Vault could not be reached. Papyrus tries again by itself.'),
-      })[code] || fallback || text('vaultFailed', 'The Vault could not finish this. Papyrus tries again by itself.');
       pageLead = text('vaultHelp', 'An encrypted backup of your whole library, locked on this computer before it leaves. Only this computer and your recovery code can open it; the Vault sees sizes and times, nothing else.');
       // The not-open page already says it, with what to do (DET-PAP-373, issue #1510): no second message.
       const notOpenRefusal = state === 'not_open' && vault.error && vault.error.error === 'vault_not_open';
-      if (vault.error && !notOpenRefusal) pageFeedback = { text: message(vault.error.error, vault.error.message), kind: 'error' };
+      if (vault.error && !notOpenRefusal) pageFeedback = { text: vaultErrorMessage(vault.error.error, vault.error.message), kind: 'error' };
       const warning = text('vaultWarning', 'Papyrus does not keep this code. Nobody can restore your library without this computer or this code, not even Papyrus.');
       // Approved stage 9: every Vault row is a composite settings row (DET-PAP-373).
       const vaultRows = (items) => rows(items.filter(Boolean).map((item) => ({ composite: true, setting: true, ...item })));
@@ -782,7 +893,7 @@
         const lastStatus = vault.running ? { text: text('vaultBackingUp', 'Backing up'), variant: 'live' }
           : failure ? { text: text('vaultNotBackedUp', 'Not backed up'), variant: 'caution' }
           : last ? { text: text('vaultUpToDate', 'Up to date'), variant: 'success' } : null;
-        const lastDetail = failure && !vault.running ? message(failure.code, failure.reason)
+        const lastDetail = failure && !vault.running ? vaultErrorMessage(failure.code, failure.reason)
           : last ? text('vaultLastDetail', '{when} · {documents} in {identities}').replace('{when}', when(last.finished_ms)).replace('{documents}', documents(last.documents)).replace('{identities}', identities(last.identities))
           : text('vaultNoBackupYet', 'No backup yet.');
         const usage = vault.usage;

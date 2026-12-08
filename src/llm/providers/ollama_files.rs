@@ -13,7 +13,6 @@ pub(crate) fn supports_file_type(mime: &str) -> bool {
 
 pub(super) fn messages(input: &[ToolMessage], allowed: &[String]) -> Result<Vec<Value>, LlmError> {
     let mut out = Vec::new();
-    let mut image_count = 0;
     for message in input {
         match message {
             ToolMessage::System(content) => out.push(json!({"role":"system","content":content})),
@@ -64,12 +63,6 @@ pub(super) fn messages(input: &[ToolMessage], allowed: &[String]) -> Result<Vec<
                     continue;
                 }
                 let pages = crate::pdf_renderer::expand_for_local(file)?;
-                image_count += pages.len();
-                if image_count > 8 {
-                    return Err(LlmError::Protocol(
-                        "Ollama accepts at most eight image observations per request".into(),
-                    ));
-                }
                 let mut images = Vec::new();
                 let mut caption = instruction;
                 for page in pages {
@@ -129,6 +122,7 @@ mod tests {
                 name: "proof".into(),
                 mime_type: mime.into(),
                 bytes: Arc::new(bytes),
+                page_range: None,
             },
         }
     }
@@ -217,7 +211,12 @@ mod tests {
                 json!([base64::engine::general_purpose::STANDARD.encode(&bytes)])
             );
             assert!(messages(&[file(mime, bytes.clone())], &["text/plain".into()]).is_err());
-            assert!(messages(&vec![file(mime, bytes); 9], &allowed).is_err());
+            assert_eq!(
+                messages(&vec![file(mime, bytes); 9], &allowed)
+                    .unwrap()
+                    .len(),
+                18
+            );
         }
         for (width, height) in [(9000, 1), (6000, 5000)] {
             let mut data = std::io::Cursor::new(Vec::new());

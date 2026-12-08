@@ -6,6 +6,7 @@
 mod call_path;
 pub(crate) mod content;
 pub(crate) mod delivery_plan;
+pub(crate) mod guides;
 mod history;
 pub mod insights;
 pub(crate) mod local_tools;

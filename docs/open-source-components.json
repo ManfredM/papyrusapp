@@ -169,6 +169,17 @@
       ]
     },
     {
+      "id": "nemotron-asr",
+      "name": "NVIDIA Nemotron 3.5 ASR Streaming 0.6B",
+      "purpose": "A faster, lighter speech-to-text model you can choose for dictation and ambient listening.",
+      "license": "OpenMDW-1.1",
+      "url": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+      "textFile": "docs/nemotron-model-license.txt",
+      "sources": [
+        "nvidia/nemotron-3.5-asr-streaming-0.6b"
+      ]
+    },
+    {
       "id": "nemotron-diarization",
       "name": "NVIDIA Nemotron 3 Diarization",
       "purpose": "Tells speakers apart when Papyrus listens to a conversation.",
@@ -182,7 +193,7 @@
     {
       "id": "nemo-speech-cpp",
       "name": "NeMo-Speech.cpp",
-      "purpose": "Runs the speaker-recognition model on your Mac.",
+      "purpose": "Runs NVIDIA speech-recognition and speaker-separation models on your Mac.",
       "license": "Apache-2.0",
       "url": "https://github.com/NVIDIA/NeMo-Speech.cpp",
       "textFile": "LICENSES/Apache-2.0.txt",

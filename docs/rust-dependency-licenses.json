@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "daa65ed3eb2d7b70bbc974e153e947ae53795e0cb900bb44d0e9489396ebad5e",
+  "cargo_lock_sha256": "b31ce4f3f53f80d457e84b6ef9e75f4b1f223e520951a6109fe41a036dbc3ac8",
   "package_count": 920,
   "packages": [
     {
@@ -3870,7 +3870,7 @@
       "license": "MIT OR Apache-2.0",
       "name": "serde_json",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.154"
+      "version": "1.0.157"
     },
     {
       "license": "MIT OR Apache-2.0",

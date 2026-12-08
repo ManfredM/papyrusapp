@@ -1104,6 +1104,7 @@ mod tests {
                         name: "Ann Lee passport.pdf".into(),
                         mime_type: "application/pdf".into(),
                         bytes: Arc::new(b"%PDF-1.7 raw passport Ann Lee".to_vec()),
+                        page_range: None,
                     },
                 }],
                 &[],

@@ -932,6 +932,16 @@ impl VaultService {
 
     // ---- Web & multi-device pairing (issue #1964) -------------------------
 
+    /// Fingerprint of the identity owning this library's active Vault, if any.
+    pub fn active_vault_fingerprint(&self) -> Option<String> {
+        let value = self.state();
+        if value.account_id.is_some() && !value.removing {
+            value.fingerprint
+        } else {
+            None
+        }
+    }
+
     fn active_vault(&self) -> Result<(String, String, VaultKey), Refusal> {
         let value = self.state();
         let account_id = value.account_id.ok_or_else(|| {
@@ -952,8 +962,26 @@ impl VaultService {
                 "This identity is not connected to the Papyrus Store.",
             )
         })?;
+        match self.client.device_token(&fingerprint) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(Refusal::new(
+                    "not_connected",
+                    "Your Papyrus Vault connection is missing on this computer. Open Settings → Vault to reconnect.",
+                ));
+            }
+            Err(err) => return Err(Refusal::new("secret_store", err)),
+        }
         let vault_key = self.vault_key(&account_id)?;
         Ok((fingerprint, account_id, vault_key))
+    }
+
+    /// Triggers an asynchronous Vault record sync without blocking interactive browser launch or pairing flows.
+    pub fn spawn_background_record_sync(self: &Arc<Self>) {
+        let svc = Arc::clone(self);
+        tokio::spawn(async move {
+            let _ = svc.sync_records_now().await;
+        });
     }
 
     pub async fn refresh_devices(&self, fingerprint: &str) {
@@ -973,7 +1001,6 @@ impl VaultService {
         let parsed =
             pairing::parse_pairing_input(raw_code).map_err(|m| Refusal::new("bad_request", m))?;
         let (fingerprint, _account_id, vault_key) = self.active_vault()?;
-        let _ = self.sync_records_now().await;
         let lookup = self
             .client
             .lookup_pairing_by_code(&fingerprint, &parsed.short_code)
@@ -1137,9 +1164,7 @@ impl VaultService {
     }
 
     pub async fn open_web_app_url(&self) -> Result<String, Refusal> {
-        let _guard = self.lock.lock().await;
         let _ = self.active_vault()?;
-        let _ = self.sync_records_now().await;
         Ok(pairing::browser_launch_url(
             std::env::var(pairing::WEB_URL_ENV).ok().as_deref(),
             std::env::var(crate::store_client::STORE_TEST_KEY_ENV)
@@ -1733,9 +1758,16 @@ mod tests {
             .unwrap();
         assert_eq!(confirmed_label, "Manual Safari");
 
-        // 2. Desktop Web app launch URL omits #connect= bearer secrets (issue #2019)
-        let launch_url = service.open_web_app_url().await.unwrap();
+        // 2. Desktop Web app launch URL omits #connect= bearer secrets (issue #2019),
+        //    never blocks on sync_lock / sync_records_now, and refuses missing Store device_token (issue #2160).
+        let _held_sync = service.sync_lock.lock().await;
+        let launch_url =
+            tokio::time::timeout(Duration::from_millis(200), service.open_web_app_url())
+                .await
+                .expect("open_web_app_url must not block on sync_lock")
+                .unwrap();
         assert!(!launch_url.contains("#connect="));
+        drop(_held_sync);
 
         // 3. Connected devices lists Desktop + Firefox + Manual Safari; Desktop revokes Firefox cleanly
         let page = service.page_with_usage(&identity.fingerprint()).await;
@@ -1749,6 +1781,16 @@ mod tests {
         let devs_after = page_after.devices.unwrap();
         assert_eq!(devs_after.len(), 2);
         assert!(!devs_after.iter().any(|d| d.id == firefox.id));
+
+        // 4. Missing Store device_token refuses open_web_app_url with not_connected
+        let store_client = StoreClient::with_origin(&fake.origin);
+        let _ = secrets::delete_item(
+            secrets::STORE_SERVICE,
+            &store_client.token_account(&identity.fingerprint()),
+        );
+        let disconnected = service.open_web_app_url().await.unwrap_err();
+        assert_eq!(disconnected.error, "not_connected");
+
         if let Some(id) = state::load(&support).account_id {
             let _ = secrets::delete_item(secrets::VAULT_SERVICE, &id);
         }

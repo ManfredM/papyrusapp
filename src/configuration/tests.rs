@@ -269,6 +269,34 @@ fn ut_pap_354_shipped_hosted_loop_limits_match() {
         );
         assert_eq!(entry.tool_loop.max_request_chars, Some(0), "{provider}");
     }
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-354
+    // COUNTEREXAMPLE: a shipped local entry retains 60/3/6/3 or a static max_request_chars > 0.
+    assert_eq!(shipped.llm.tool_loop.max_iterations, Some(1000), "primary");
+    assert_eq!(
+        shipped.llm.tool_loop.max_identical_calls,
+        Some(100),
+        "primary"
+    );
+    assert_eq!(shipped.llm.tool_loop.max_stale_reads, Some(100), "primary");
+    assert_eq!(
+        shipped.llm.tool_loop.max_no_progress_writes,
+        Some(8),
+        "primary"
+    );
+    assert_eq!(shipped.llm.tool_loop.max_request_chars, Some(0), "primary");
+    for entry in shipped
+        .llm
+        .alternatives
+        .iter()
+        .filter(|entry| matches!(entry.provider.as_deref(), Some("mistralrs" | "prism")))
+    {
+        let label = entry.label.as_deref().unwrap_or("local");
+        assert_eq!(entry.tool_loop.max_iterations, Some(1000), "{label}");
+        assert_eq!(entry.tool_loop.max_identical_calls, Some(100), "{label}");
+        assert_eq!(entry.tool_loop.max_stale_reads, Some(100), "{label}");
+        assert_eq!(entry.tool_loop.max_no_progress_writes, Some(8), "{label}");
+        assert_eq!(entry.tool_loop.max_request_chars, Some(0), "{label}");
+    }
 }
 
 #[test]
@@ -1193,7 +1221,7 @@ fn ut_pap_615_prism_routing_and_local_origin() {
         format!("prism/{}", crate::llm::gguf_pin::PRISM_MODEL)
     );
     assert!(client.supports_tools());
-    assert_eq!(client.context_window(), Some(32768));
+    assert_eq!(client.context_window(), None);
     for engine in [NativeEngineKind::LlamaCpp, NativeEngineKind::MistralRs] {
         let origin = serving_origin_for("prism", engine).unwrap();
         assert_eq!(origin.display, "Papyrus · this machine");
@@ -1208,18 +1236,24 @@ fn ut_pap_615_prism_routing_and_local_origin() {
             .to_string()
             .contains("Prism supports only"));
     }
-    for (url, context) in [
-        (Some("https://example.com".into()), None),
-        (None, Some(65536)),
-    ] {
-        let mut bad = input.clone();
-        bad.llm.url = url;
-        bad.llm.context_window = context;
-        assert!(Config::from_file(bad, None)
-            .unwrap_err()
-            .to_string()
-            .contains("bundled local runtime"));
-    }
+    let mut bad_url = input.clone();
+    bad_url.llm.url = Some("https://example.com".into());
+    assert!(Config::from_file(bad_url, None)
+        .unwrap_err()
+        .to_string()
+        .contains("bundled local runtime"));
+    let mut custom_ctx = input.clone();
+    custom_ctx.llm.context_window = Some(65536);
+    let custom_cfg = Config::from_file(custom_ctx, None).unwrap();
+    assert_eq!(
+        crate::llm::client_from_config(&custom_cfg.llm)
+            .unwrap()
+            .context_window(),
+        Some(65536)
+    );
+    let mut zero_ctx = input.clone();
+    zero_ctx.llm.context_window = Some(0);
+    assert!(Config::from_file(zero_ctx, None).is_err());
     let mut upstream = input.clone();
     upstream.llm.provider = Some("mistralrs".into());
     assert!(Config::from_file(upstream, None)
@@ -1245,7 +1279,7 @@ fn ut_pap_615_prism_routing_and_local_origin() {
         bonsai.model.as_deref(),
         Some(crate::llm::gguf_pin::PRISM_MODEL)
     );
-    assert_eq!(bonsai.context_window, Some(32768));
+    assert_eq!(bonsai.context_window, None);
     assert_eq!(
         bonsai.capabilities.file_upload.as_ref().unwrap().mime_types,
         ["image/png", "image/jpeg", "image/webp", "image/gif"]

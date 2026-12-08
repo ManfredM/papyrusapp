@@ -836,6 +836,7 @@ mod tests {
             name: "figure.png".into(),
             mime_type: "image/png".into(),
             bytes: std::sync::Arc::new(vec![1, 2, 3]),
+            page_range: None,
         }
     }
 
@@ -1502,6 +1503,7 @@ mod tests {
             name: "big.png".into(),
             mime_type: "image/png".into(),
             bytes: std::sync::Arc::new(vec![0; INLINE_IMAGE_LIMIT + 1]),
+            page_range: None,
         };
         assert!(oversized.bytes.len() > INLINE_IMAGE_LIMIT);
         let counts = Counts::default();
@@ -1539,6 +1541,7 @@ mod tests {
                     name: oversized.name.clone(),
                     mime_type: oversized.mime_type.clone(),
                     bytes: oversized.bytes.clone(),
+                    page_range: None,
                 },
             }]
         };

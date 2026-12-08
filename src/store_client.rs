@@ -2328,11 +2328,14 @@ mod tests {
         let server = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 accepts_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut req = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req).await;
                 let _ = tokio::io::AsyncWriteExt::write_all(
                     &mut sock,
                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
                 )
                 .await;
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut sock).await;
             }
         });
         let client = StoreClient::with_origin(&format!("http://{addr}"));

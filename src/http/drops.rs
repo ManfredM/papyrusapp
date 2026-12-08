@@ -87,10 +87,12 @@ fn drop_error_response(err: crate::drops::DropError) -> Response {
 fn drop_store_error_response(error: crate::store_client::StoreError) -> Response {
     let status = match error.code.as_str() {
         "vault_full" | "quota_exceeded" => StatusCode::INSUFFICIENT_STORAGE,
-        "drop_not_found" | "not_found" => StatusCode::NOT_FOUND,
+        "drop_not_found" | "not_found" | "vault_missing" => StatusCode::NOT_FOUND,
         "drop_exists" | "drop_already_returned" | "drop_not_returned" | "drop_revoked"
         | "drop_expired" => StatusCode::CONFLICT,
         "drop_locked" => StatusCode::LOCKED,
+        "vault_not_open" => StatusCode::FORBIDDEN,
+        "ai_lease_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
         "not_connected" | "unauthorized" => StatusCode::UNAUTHORIZED,
         _ => return store_refusal(error),
     };
@@ -99,6 +101,26 @@ fn drop_store_error_response(error: crate::store_client::StoreError) -> Response
         Json(json!({ "error": error.code, "message": error.message })),
     )
         .into_response()
+}
+
+/// Resolves the fingerprint whose Store device token authenticates drop requests.
+/// Prefers the library-wide active Vault owner so secondary identities in a
+/// Vault-backed library share Vault Store access, falling back to the active identity.
+fn resolve_drop_store_fingerprint(
+    client: &crate::store_client::StoreClient,
+    current_fp: &str,
+) -> Option<String> {
+    if let Some(vault_fp) = crate::library_vault::service::get()
+        .and_then(|svc| svc.active_vault_fingerprint())
+    {
+        if matches!(client.device_token(&vault_fp), Ok(Some(_))) {
+            return Some(vault_fp);
+        }
+    }
+    if matches!(client.device_token(current_fp), Ok(Some(_))) {
+        return Some(current_fp.to_string());
+    }
+    None
 }
 
 fn normalized_drop_provider(provider: &str) -> Option<&'static str> {
@@ -358,6 +380,16 @@ async fn create_document_drop(
         Ok(client) => client,
         Err(resp) => return Ok(*resp),
     };
+    let Some(store_fp) = resolve_drop_store_fingerprint(&client, &sender_fingerprint) else {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "not_connected",
+                "message": "Turn on the Vault in Settings → Vault before sending a document to fill in."
+            })),
+        )
+            .into_response());
+    };
     let (ai_disclosure, ai_lease) = match req.ai.as_ref() {
         Some(ai) => match resolve_ai_lease(&state, ai) {
             Ok(pair) => pair,
@@ -463,7 +495,7 @@ async fn create_document_drop(
         ai: ai_lease,
     };
 
-    if let Err(err) = client.create_drop(&sender_fingerprint, &remote_req).await {
+    if let Err(err) = client.create_drop(&store_fp, &remote_req).await {
         let _ = ctx.drops.remove_local_drop(&prepared.record.drop_id);
         rollback_clone(&clone_meta.id);
         return Ok(drop_store_error_response(err));
@@ -506,26 +538,44 @@ async fn list_drops_route(State(state): State<AppState>) -> Response {
     let fp = ctx.identity.fingerprint();
     let ai_models = configured_drop_ai_models(&state);
     let mut store_connected = false;
+    let mut store_error: Option<String> = None;
 
     let drops = match store_client() {
         Ok(client) => {
-            if matches!(client.device_token(&fp), Ok(Some(_))) {
+            if let Some(store_fp) = resolve_drop_store_fingerprint(&client, &fp) {
                 store_connected = true;
-                if let Ok(remote) = client.list_drops(&fp).await {
-                    let updates: Vec<crate::drops::RemoteDropUpdate> = remote
-                        .into_iter()
-                        .map(|r| crate::drops::RemoteDropUpdate {
-                            drop_id: r.drop_id,
-                            status: r.status,
-                            ai_turns_used: r.ai_turns_used,
-                        })
-                        .collect();
-                    let _ = ctx.drops.reconcile_remote_statuses(&updates);
+                match client.list_drops(&store_fp).await {
+                    Ok(remote) => {
+                        let updates: Vec<crate::drops::RemoteDropUpdate> = remote
+                            .into_iter()
+                            .map(|r| crate::drops::RemoteDropUpdate {
+                                drop_id: r.drop_id,
+                                status: r.status,
+                                ai_turns_used: r.ai_turns_used,
+                            })
+                            .collect();
+                        let _ = ctx.drops.reconcile_remote_statuses(&updates);
+                    }
+                    Err(err)
+                        if matches!(
+                            err.code.as_str(),
+                            "vault_not_open" | "vault_missing" | "unauthorized" | "not_connected"
+                        ) =>
+                    {
+                        store_connected = false;
+                        store_error = Some(err.code);
+                    }
+                    Err(_) => {}
                 }
+            } else {
+                store_error = Some("vault_required".to_string());
             }
             ctx.drops.list()
         }
-        Err(_) => ctx.drops.list(),
+        Err(_) => {
+            store_error = Some("vault_required".to_string());
+            ctx.drops.list()
+        }
     };
 
     let sender_name = active_sender_display_name(&state, &fp);
@@ -545,6 +595,7 @@ async fn list_drops_route(State(state): State<AppState>) -> Response {
             Json(json!({
                 "drops": list,
                 "store_connected": store_connected,
+                "store_error": store_error,
                 "sender_name": sender_name,
                 "web_origin": crate::drops::web_origin(),
                 "ai_models": ai_models,
@@ -562,7 +613,8 @@ async fn poll_drops_route(State(state): State<AppState>) -> Result<Response, Api
         Ok(client) => client,
         Err(resp) => return Ok(*resp),
     };
-    let remote = match client.list_drops(&fp).await {
+    let store_fp = resolve_drop_store_fingerprint(&client, &fp).unwrap_or_else(|| fp.clone());
+    let remote = match client.list_drops(&store_fp).await {
         Ok(items) => items,
         Err(err) => return Ok(drop_store_error_response(err)),
     };
@@ -603,7 +655,7 @@ async fn poll_drops_route(State(state): State<AppState>) -> Result<Response, Api
         if rec.status != crate::drops::DropStatus::Returned {
             continue;
         }
-        let envelope_bytes = match client.fetch_drop_return(&fp, &rec.drop_id).await {
+        let envelope_bytes = match client.fetch_drop_return(&store_fp, &rec.drop_id).await {
             Ok(bytes) => bytes,
             Err(err) => return Ok(drop_store_error_response(err)),
         };
@@ -689,7 +741,7 @@ async fn poll_drops_route(State(state): State<AppState>) -> Result<Response, Api
             return Ok(drop_error_response(err));
         }
         // Purge remote drop ciphertext and metadata immediately after confirmation.
-        let _ = client.delete_drop(&fp, &rec.drop_id).await;
+        let _ = client.delete_drop(&store_fp, &rec.drop_id).await;
         picked_up.push(artifact);
     }
 
@@ -719,7 +771,8 @@ async fn revoke_drop_route(
     let ctx = state.sensitive_identity().await?;
     let fp = ctx.identity.fingerprint();
     if let Ok(client) = store_client() {
-        match client.revoke_drop(&fp, &drop_id).await {
+        let store_fp = resolve_drop_store_fingerprint(&client, &fp).unwrap_or(fp);
+        match client.revoke_drop(&store_fp, &drop_id).await {
             Ok(()) => {}
             Err(err)
                 if matches!(

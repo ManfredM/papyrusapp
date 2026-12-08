@@ -407,6 +407,84 @@ pub(crate) fn message_chars(message: &ToolMessage) -> usize {
     }
 }
 
+pub(crate) fn messages_total_chars(messages: &[ToolMessage]) -> usize {
+    messages.iter().map(message_chars).sum()
+}
+
+/// Target prompt-token ceiling leaving headroom for generation and thinking
+/// (15% of live context or 32,768 tokens, whichever leaves more room, and at least 1,024 tokens).
+pub(crate) fn live_context_target_tokens(context_window: u64) -> u64 {
+    let pct_85 = context_window.saturating_mul(85) / 100;
+    let minus_32k = context_window.saturating_sub(32_768);
+    let max_safe = context_window.saturating_sub(1024).max(1);
+    pct_85.max(minus_32k).min(max_safe)
+}
+
+/// DET-PAP-020 3c (issue #2156): choose the character budget passed to
+/// `elide_oldest_exchanges`. When `configured_max_request_chars > 0`, that
+/// explicit override applies; otherwise (`0`), elision stays disabled (`0`)
+/// until estimated prompt tokens approach `live_context_window`, preserving the
+/// engine's KV-cache prefix.
+pub(crate) fn effective_request_char_budget(
+    configured_max_request_chars: usize,
+    live_context_window: Option<u64>,
+    last_prompt_tokens: Option<u64>,
+    current_messages_chars: usize,
+    last_messages_chars: usize,
+) -> usize {
+    if configured_max_request_chars > 0 {
+        return configured_max_request_chars;
+    }
+    let Some(ctx) = live_context_window.filter(|&n| n > 0) else {
+        return 0;
+    };
+    let target_tokens = live_context_target_tokens(ctx);
+    let estimated_tokens = match last_prompt_tokens.filter(|&pt| pt > 0) {
+        Some(pt) if last_messages_chars > 0 => {
+            if current_messages_chars >= last_messages_chars {
+                pt.saturating_add(
+                    ((current_messages_chars - last_messages_chars) as u64).div_ceil(3),
+                )
+            } else {
+                let delta_tokens =
+                    ((last_messages_chars - current_messages_chars) as u64).div_ceil(4);
+                pt.saturating_sub(delta_tokens)
+            }
+        }
+        _ => (current_messages_chars as u64).div_ceil(3),
+    };
+    if estimated_tokens <= target_tokens {
+        return 0;
+    }
+    let excess_chars = usize::try_from(estimated_tokens.saturating_sub(target_tokens))
+        .unwrap_or(usize::MAX)
+        .saturating_mul(3);
+    current_messages_chars.saturating_sub(excess_chars).max(1)
+}
+
+/// Target character budget after `llama-server` rejects a prompt with
+/// `LlmError::ContextOverflow`.
+pub(crate) fn overflow_recovery_char_budget(
+    current_messages_chars: usize,
+    prompt_tokens: Option<u64>,
+    context_window: Option<u64>,
+) -> usize {
+    match (
+        prompt_tokens.filter(|&p| p > 0),
+        context_window.filter(|&c| c > 0),
+    ) {
+        (Some(prompt), Some(window)) => {
+            let target_tokens = live_context_target_tokens(window);
+            let excess_tokens = prompt.saturating_sub(target_tokens).max(1024);
+            let shed_chars = usize::try_from(excess_tokens)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(4);
+            current_messages_chars.saturating_sub(shed_chars).max(1)
+        }
+        _ => (current_messages_chars / 2).max(1),
+    }
+}
+
 /// DET-PAP-020 3c (REQ-PAP-021, issue #346): keep the conversation the loop
 /// resends under `max_request_chars` by eliding whole completed tool
 /// exchanges — an `AssistantToolCalls` together with every one of its

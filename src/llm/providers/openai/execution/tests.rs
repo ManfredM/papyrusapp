@@ -1220,7 +1220,6 @@ fn ut_pap_354_openai_enforces_authoring_workflow() {
     let established = crate::authoring::tool_system_prompt();
     let openai = crate::llm::openai::prompt::openai_tool_system_prompt();
     assert_ne!(openai, established);
-    assert!(openai.len() < established.len());
     // CONFORMANCE: REQ-PAP-247 / UT-PAP-354
     // COUNTEREXAMPLE: Fallback declaration imposes a question/statement rule
     // or a mutation default instead of asking OpenAI to infer the requested
@@ -1999,6 +1998,7 @@ fn ut_pap_354_preserves_every_completed_openai_replay_item() {
                 name: "evidence.txt".into(),
                 mime_type: "text/plain".into(),
                 bytes: std::sync::Arc::new(b"exact bytes".to_vec()),
+                page_range: None,
             },
         },
         batch("latest", "LATEST-OPAQUE-BYTE-EXACT"),

@@ -13,18 +13,21 @@ use std::time::{Duration, Instant};
 use crate::llm::{FileInput, LlmError};
 
 const PROTOCOL_VERSION: u32 = 1;
-const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_PAGES: usize = 8;
+const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EDGE: u32 = 1800;
-const MAX_AGGREGATE_PIXELS: u64 = 24_000_000;
-const MAX_AGGREGATE_PNG_BYTES: usize = 40 * 1024 * 1024;
-const MAX_RESPONSE_BYTES: u64 = 56 * 1024 * 1024;
-const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_AGGREGATE_PIXELS: u64 = 48_000_000;
+const MAX_AGGREGATE_PNG_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: u64 = 92 * 1024 * 1024;
+const RENDER_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Serialize)]
 struct RenderRequest<'a> {
     protocol_version: u32,
     data_base64: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_page: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_page: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +68,18 @@ fn render_pdf(file: &FileInput) -> Result<Vec<FileInput>, LlmError> {
             "the source must be nonempty and at most {} MiB",
             MAX_SOURCE_BYTES / 1024 / 1024
         )));
+    }
+    if let Some(range) = file.page_range {
+        if range.start_page == Some(0) || range.end_page == Some(0) {
+            return Err(refuse("page numbers must be 1 or greater".into()));
+        }
+        if let (Some(start), Some(end)) = (range.start_page, range.end_page) {
+            if start > end {
+                return Err(refuse(format!(
+                    "start_page ({start}) must be less than or equal to end_page ({end})"
+                )));
+            }
+        }
     }
     #[cfg(not(target_os = "macos"))]
     return Err(refuse(
@@ -117,6 +132,8 @@ fn render_pdf_with_helper(
     let request = serde_json::to_vec(&RenderRequest {
         protocol_version: PROTOCOL_VERSION,
         data_base64: &encoded,
+        start_page: file.page_range.and_then(|r| r.start_page),
+        end_page: file.page_range.and_then(|r| r.end_page),
     })
     .map_err(|error| refuse(format!("cannot encode renderer request: {error}")))?;
     child
@@ -214,10 +231,25 @@ fn parse_response(file: &FileInput, bytes: &[u8]) -> Result<Vec<FileInput>, LlmE
     if let Some(error) = response.error.filter(|value| !value.trim().is_empty()) {
         return Err(refuse(error));
     }
-    let total = response.pages.len();
-    if total == 0 || total > MAX_PAGES {
+    let Some(first) = response.pages.first() else {
+        return Err(refuse("renderer returned 0 pages".into()));
+    };
+    let total = first.total;
+    if total == 0 {
+        return Err(refuse("renderer returned total pages = 0".into()));
+    }
+    let expected_start = file.page_range.and_then(|r| r.start_page).unwrap_or(1);
+    let expected_end = file.page_range.and_then(|r| r.end_page).unwrap_or(total);
+    if expected_start == 0 || expected_start > expected_end || expected_end > total {
         return Err(refuse(format!(
-            "renderer returned {total} pages; expected 1–{MAX_PAGES}"
+            "requested page range {expected_start}-{expected_end} is outside the PDF's {total} pages"
+        )));
+    }
+    let expected_len = expected_end - expected_start + 1;
+    if response.pages.len() != expected_len {
+        return Err(refuse(format!(
+            "renderer returned {} pages; expected {expected_len} for range {expected_start}–{expected_end} of {total}",
+            response.pages.len()
         )));
     }
     let stem = std::path::Path::new(&file.name)
@@ -227,9 +259,9 @@ fn parse_response(file: &FileInput, bytes: &[u8]) -> Result<Vec<FileInput>, LlmE
         .unwrap_or("document");
     let mut aggregate_pixels = 0_u64;
     let mut aggregate_bytes = 0_usize;
-    let mut pages = Vec::with_capacity(total);
+    let mut pages = Vec::with_capacity(expected_len);
     for (index, page) in response.pages.into_iter().enumerate() {
-        let expected = index + 1;
+        let expected = expected_start + index;
         if page.number != expected || page.total != total {
             return Err(refuse(format!(
                 "renderer returned inconsistent page metadata at position {expected}"
@@ -242,9 +274,9 @@ fn parse_response(file: &FileInput, bytes: &[u8]) -> Result<Vec<FileInput>, LlmE
             .checked_add(u64::from(page.width) * u64::from(page.height))
             .ok_or_else(|| refuse("page pixel count overflowed".into()))?;
         if aggregate_pixels > MAX_AGGREGATE_PIXELS {
-            return Err(refuse(
-                "aggregate rendered pixels exceed the 24-megapixel limit".into(),
-            ));
+            return Err(refuse(format!(
+                "aggregate rendered pixels exceed the 48-megapixel single-call limit (PDF has {total} pages; use start_page and end_page to read in page ranges)"
+            )));
         }
         let png = base64::engine::general_purpose::STANDARD
             .decode(page.data_base64)
@@ -256,14 +288,15 @@ fn parse_response(file: &FileInput, bytes: &[u8]) -> Result<Vec<FileInput>, LlmE
             .checked_add(png.len())
             .ok_or_else(|| refuse("page output size overflowed".into()))?;
         if aggregate_bytes > MAX_AGGREGATE_PNG_BYTES {
-            return Err(refuse(
-                "aggregate PNG output exceeds the 40 MiB limit".into(),
-            ));
+            return Err(refuse(format!(
+                "aggregate PNG output exceeds the 64 MiB single-call limit (PDF has {total} pages; use start_page and end_page to read in page ranges)"
+            )));
         }
         pages.push(FileInput {
             name: format!("{stem}-page-{expected}-of-{total}.png"),
             mime_type: "image/png".into(),
             bytes: Arc::new(png),
+            page_range: None,
         });
     }
     Ok(pages)
@@ -282,6 +315,7 @@ pub(crate) mod tests {
             name: "Quarterly Review.pdf".into(),
             mime_type: "application/pdf".into(),
             bytes: Arc::new(b"%PDF fixture".to_vec()),
+            page_range: None,
         }
     }
 
@@ -334,27 +368,66 @@ pub(crate) mod tests {
             assert!(error.contains("Quarterly Review.pdf") && error.contains("application/pdf"));
         }
 
-        let nine_pages = (1..=9)
-            .map(|number| json!({"number": number, "total": 9, "width": 1, "height": 1, "data_base64": png(number as u8)}))
+        // CONFORMANCE: REQ-PAP-127 / UT-PAP-624
+        // COUNTEREXAMPLE: a >8-page PDF is rejected by a hardcoded 8-page ceiling, or partial `start_page`/`end_page` range loses its page numbers or full total.
+        let twelve_pages = (1..=12)
+            .map(|number| json!({"number": number, "total": 12, "width": 1, "height": 1, "data_base64": png(number as u8)}))
             .collect::<Vec<_>>();
-        assert!(parse_response(
+        let parsed_twelve = parse_response(
             &pdf(),
-            &serde_json::to_vec(&json!({"protocol_version": 1, "pages": nine_pages})).unwrap()
+            &serde_json::to_vec(&json!({"protocol_version": 1, "pages": twelve_pages})).unwrap(),
         )
-        .unwrap_err()
-        .to_string()
-        .contains("expected 1–8"));
+        .unwrap();
+        assert_eq!(parsed_twelve.len(), 12);
+        assert_eq!(parsed_twelve[11].name, "Quarterly Review-page-12-of-12.png");
 
-        let too_many_pixels = (1..=8)
-            .map(|number| json!({"number": number, "total": 8, "width": 1800, "height": 1800, "data_base64": png(number as u8)}))
+        let mut ranged = pdf();
+        ranged.page_range = Some(crate::llm::PdfPageRange {
+            start_page: Some(3),
+            end_page: Some(5),
+        });
+        let partial_pages = (3..=5)
+            .map(|number| json!({"number": number, "total": 12, "width": 1, "height": 1, "data_base64": png(number as u8)}))
             .collect::<Vec<_>>();
+        let parsed_range = parse_response(
+            &ranged,
+            &serde_json::to_vec(&json!({"protocol_version": 1, "pages": partial_pages})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed_range.len(), 3);
+        assert_eq!(parsed_range[0].name, "Quarterly Review-page-3-of-12.png");
+        assert_eq!(parsed_range[2].name, "Quarterly Review-page-5-of-12.png");
         assert!(parse_response(
+            &ranged,
+            &serde_json::to_vec(&json!({"protocol_version": 1, "pages": [
+                {"number": 1, "total": 12, "width": 1, "height": 1, "data_base64": png(1)},
+                {"number": 2, "total": 12, "width": 1, "height": 1, "data_base64": png(2)},
+                {"number": 3, "total": 12, "width": 1, "height": 1, "data_base64": png(3)},
+            ]}))
+            .unwrap(),
+        )
+        .is_err());
+
+        let mut invalid_range = pdf();
+        invalid_range.page_range = Some(crate::llm::PdfPageRange {
+            start_page: Some(5),
+            end_page: Some(3),
+        });
+        assert!(render_pdf(&invalid_range)
+            .unwrap_err()
+            .to_string()
+            .contains("start_page"));
+
+        let too_many_pixels = (1..=16)
+            .map(|number| json!({"number": number, "total": 16, "width": 1800, "height": 1800, "data_base64": png(number as u8)}))
+            .collect::<Vec<_>>();
+        let pixel_err = parse_response(
             &pdf(),
-            &serde_json::to_vec(&json!({"protocol_version": 1, "pages": too_many_pixels})).unwrap()
+            &serde_json::to_vec(&json!({"protocol_version": 1, "pages": too_many_pixels})).unwrap(),
         )
         .unwrap_err()
-        .to_string()
-        .contains("24-megapixel"));
+        .to_string();
+        assert!(pixel_err.contains("48-megapixel") && pixel_err.contains("start_page"));
     }
 
     /// CONFORMANCE: REQ-PAP-127 / UT-PAP-624
@@ -479,15 +552,18 @@ pub(crate) mod tests {
             );
         }
         for bound in [
-            "maxSourceBytes = 32 * 1024 * 1024",
-            "maxPages = 8",
+            "maxSourceBytes = 64 * 1024 * 1024",
             "maxEdge: CGFloat = 1800",
             "maxScale: CGFloat = 2",
-            "maxAggregatePixels = 24_000_000",
-            "maxAggregatePNGBytes = 40 * 1024 * 1024",
+            "maxAggregatePixels = 48_000_000",
+            "maxAggregatePNGBytes = 64 * 1024 * 1024",
         ] {
             assert!(swift.contains(bound), "missing helper bound: {bound}");
         }
+        assert!(
+            !swift.contains("maxPages"),
+            "fixed page ceiling must remain removed"
+        );
     }
 
     /// Issue #1654: the PDF tests run `PapyrusPDFRenderer` from
@@ -605,6 +681,7 @@ pub(crate) mod tests {
             name: "traffic-lights.pdf".into(),
             mime_type: "application/pdf".into(),
             bytes: Arc::new(three_page_pdf()),
+            page_range: None,
         };
         let pages = render_pdf_with_helper(&valid, &helper, RENDER_TIMEOUT)
             .expect("real PDFKit helper renders the fixture");
@@ -631,6 +708,7 @@ pub(crate) mod tests {
             name: "broken.pdf".into(),
             mime_type: "application/pdf".into(),
             bytes: Arc::new(b"%PDF broken".to_vec()),
+            page_range: None,
         };
         let error = render_pdf_with_helper(&malformed, &helper, RENDER_TIMEOUT)
             .unwrap_err()

@@ -156,7 +156,7 @@ where
 fn serving_fallback(pin: &SpeechPin, hub_cache: &Path, data_dir: &Path) -> Option<ServingModel> {
     let rows = ledger::read(data_dir).ok()?;
     rows.iter()
-        .filter(|row| !(row.repo == pin.repo && row.revision == pin.revision))
+        .filter(|row| row.repo == pin.repo && row.revision != pin.revision)
         .max_by_key(|row| row.completed_at)
         .and_then(|row| {
             row.resident_snapshot(hub_cache)
@@ -357,6 +357,17 @@ pub async fn acquire_pass(
             );
             return;
         }
+        if let Err(fact) = super::pin::verify_file_integrity(&snapshot.join(&file.name), file) {
+            let _ = std::fs::remove_file(snapshot.join(&file.name));
+            set(
+                state,
+                SpeechStatus {
+                    phase: SpeechPhase::Failed { fact },
+                    serving,
+                },
+            );
+            return;
+        }
         done = done.saturating_add(file.bytes);
         set(
             state,
@@ -385,6 +396,22 @@ pub async fn acquire_pass(
         );
         return;
     };
+    if let Err(fact) = pin.verify_snapshot(&snapshot) {
+        for file in &pin.files {
+            let path = snapshot.join(&file.name);
+            if super::pin::verify_file_integrity(&path, file).is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        set(
+            state,
+            SpeechStatus {
+                phase: SpeechPhase::Failed { fact },
+                serving,
+            },
+        );
+        return;
+    }
     if let Err(fact) = ledger::record(data_dir, &pin) {
         set(
             state,
@@ -585,6 +612,34 @@ pub async fn acquire_once(
     acquire_with_pin(
         enabled,
         pin_from_env_or_shipped(),
+        data_dir,
+        hub_cache,
+        endpoint,
+        state,
+    )
+    .await;
+}
+
+/// Resolve the pinned checkpoint for `model` (REQ-PAP-164 / issue #2159).
+pub fn pin_for_model(model: super::SpeechModelKind) -> Result<SpeechPin, String> {
+    match model {
+        super::SpeechModelKind::Voxtral => pin_from_env_or_shipped(),
+        super::SpeechModelKind::Nemotron => SpeechPin::shipped_nemotron(),
+    }
+}
+
+/// Acquire and verify the pinned checkpoint for `model` into `state`.
+pub async fn acquire_once_for(
+    enabled: bool,
+    model: super::SpeechModelKind,
+    data_dir: PathBuf,
+    hub_cache: PathBuf,
+    endpoint: String,
+    state: SharedSpeechState,
+) {
+    acquire_with_pin(
+        enabled,
+        pin_for_model(model),
         data_dir,
         hub_cache,
         endpoint,
@@ -1094,5 +1149,62 @@ mod tests {
         assert_eq!(got.revision, shipped.revision);
         assert_eq!(got.total_bytes, shipped.total_bytes);
         assert!(pin_from_env_or_shipped_with(true, Some(bad_pin.as_os_str())).is_err());
+    }
+
+    #[tokio::test]
+    async fn ut_pap_192_sha256_mismatch_removes_corrupt_file_and_fails() {
+        // CONFORMANCE: REQ-PAP-164 / UT-PAP-192
+        // COUNTEREXAMPLE: a downloaded speech checkpoint with the right byte length
+        // but a wrong SHA-256 digest is marked Ready instead of failing and clearing the corrupt file.
+        use sha2::{Digest, Sha256};
+
+        let expected = b"valid-nemotron-weights";
+        let sha: String = Sha256::digest(expected)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let pin = SpeechPin::parse(
+            &serde_json::json!({
+                "schema": 1,
+                "repo": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+                "revision": "c".repeat(40),
+                "files": [{ "name": "model.gguf", "bytes": expected.len(), "sha256": sha }],
+                "total_bytes": expected.len()
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cache = tempfile::TempDir::new().unwrap();
+        let data = tempfile::TempDir::new().unwrap();
+        let state = shared_state();
+        let fetch = fetch_seam(|job: FileJob<'_>| -> FetchFuture<'_> {
+            Box::pin(async move {
+                let mut corrupted = b"valid-nemotron-weights".to_vec();
+                corrupted[0] ^= 0xff;
+                let dest = job.snapshot.join(&job.file.name);
+                crate::library_fs::create_dir_all(dest.parent().unwrap()).unwrap();
+                crate::library_fs::write(dest, &corrupted).unwrap();
+                Ok(())
+            })
+        });
+        acquire_pass(
+            true,
+            Ok(pin.clone()),
+            cache.path(),
+            data.path(),
+            &state,
+            &|_, _| Ok(u64::MAX),
+            &fetch,
+            no_wait(1),
+        )
+        .await;
+
+        assert!(matches!(
+            snapshot_of(&state).phase,
+            SpeechPhase::Failed { .. }
+        ));
+        assert!(snapshot_of(&state).serving.is_none());
+        assert!(!pin.snapshot_dir(cache.path()).join("model.gguf").exists());
     }
 }

@@ -59,18 +59,30 @@ pub(crate) async fn serve_worker(
     mut socket: tokio::net::TcpStream,
     init: super::speech_worker::Init,
 ) -> Result<(), String> {
-    use super::speech_worker::{read_frame, write_frame, Reply, Request};
+    use super::speech_worker::{read_frame, write_frame, Reply, Request, SpeechBackend};
     let profile = if init.efficient {
         SpeechProfile::Efficient
     } else {
         SpeechProfile::Accurate
     };
-    let model = local_loader(profile)(crate::speech::acquire::ServingModel {
+    let serving = crate::speech::acquire::ServingModel {
         repo: String::new(),
         revision: init.revision,
         snapshot: init.snapshot,
-    })
-    .await?;
+    };
+    let model = match init.backend {
+        SpeechBackend::Voxtral => local_loader(profile)(serving).await?,
+        SpeechBackend::Nemotron => {
+            #[cfg(target_os = "macos")]
+            {
+                super::speech_nemotron::loader()(serving).await?
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return Err("NVIDIA Nemotron 3.5 ASR is supported on macOS only".into());
+            }
+        }
+    };
     write_frame(&mut socket, &Reply::Ready {}).await?;
     let mut active: Option<(u64, Box<dyn SpeechStream>)> = None;
     loop {

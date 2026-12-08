@@ -357,6 +357,7 @@ async fn it_pap_184_cancelled_upload_keeps_unknown_ownership() {
                             name: "synthetic.txt".into(),
                             mime_type: "text/plain".into(),
                             bytes: Arc::new(b"synthetic only".to_vec()),
+                            page_range: None,
                         },
                     }],
                     &[],
@@ -436,6 +437,7 @@ async fn ut_pap_480_file_acknowledgement_retention_and_stateless_drop_are_durabl
             name: "synthetic.json".into(),
             mime_type: "application/json".into(),
             bytes: Arc::new(b"{\"fixture\":true}".to_vec()),
+            page_range: None,
         };
         bound
             .chat_tools_whole(
@@ -571,6 +573,7 @@ async fn ut_pap_479_attachment_submission_is_provider_authoritative() {
                         name: "lecture.pdf".into(),
                         mime_type: mime.into(),
                         bytes: payload.clone(),
+                        page_range: None,
                     },
                 }],
                 &[],

@@ -48,13 +48,13 @@ llm:
   # `max_tokens` below is used only by `--native-engine mistralrs`; the
   # ordinary helper does not send a reply-length cap.
   tool_loop:
-    max_iterations: 60
-    max_identical_calls: 3
-    max_stale_reads: 6
-    max_no_progress_writes: 3
-    # Keep long editing sessions light in-process: past this size, the oldest
-    # completed tool steps are elided from what is resent (REQ-PAP-021, #346).
-    max_request_chars: 100000
+    max_iterations: 1000
+    max_identical_calls: 100
+    max_stale_reads: 100
+    max_no_progress_writes: 8
+    # 0 disables static character caps; live-context elision runs only when
+    # approaching the helper's live n_ctx (REQ-PAP-021, #2156).
+    max_request_chars: 0
   # Run the model directly inside Papyrus:
   #   provider: mistralrs
   #   model: Qwen/Qwen3-4B       # Hugging Face id or local model directory
@@ -117,26 +117,25 @@ llm:
         file_upload:
           mime_types: [image/png, image/jpeg, image/webp, image/gif]
       tool_loop:
-        max_iterations: 60
-        max_identical_calls: 3
-        max_stale_reads: 6
-        max_no_progress_writes: 3
-        max_request_chars: 100000
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: Bonsai 2 27B
       blurb: Local reasoning and vision model. Quality qualification is pending.
       provider: prism
       model: prism-ml/Ternary-Bonsai-2-27B-gguf
       web_search: false
-      context_window: 32768
       capabilities:
         file_upload:
           mime_types: [image/png, image/jpeg, image/webp, image/gif]
       tool_loop:
-        max_iterations: 60
-        max_identical_calls: 3
-        max_stale_reads: 6
-        max_no_progress_writes: 3
-        max_request_chars: 100000
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: Qwen 4 35B
       blurb: Local model that can look at pictures and keep very long documents in view. Quality qualification is pending.
       provider: mistralrs
@@ -153,11 +152,11 @@ llm:
         file_upload:
           mime_types: [image/png, image/jpeg, image/webp, image/gif]
       tool_loop:
-        max_iterations: 60
-        max_identical_calls: 3
-        max_stale_reads: 6
-        max_no_progress_writes: 3
-        max_request_chars: 100000
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: Qwen 4 35B Uncensored
       blurb: Uncensored local model that can look at pictures and keep very long documents in view. Quality qualification is pending.
       provider: mistralrs
@@ -174,11 +173,11 @@ llm:
         file_upload:
           mime_types: [image/png, image/jpeg, image/webp, image/gif]
       tool_loop:
-        max_iterations: 60
-        max_identical_calls: 3
-        max_stale_reads: 6
-        max_no_progress_writes: 3
-        max_request_chars: 100000
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: Qwen 3.8 27B
       blurb: Local model that can look at pictures.
       provider: mistralrs
@@ -195,11 +194,11 @@ llm:
         file_upload:
           mime_types: [image/png, image/jpeg, image/webp, image/gif]
       tool_loop:
-        max_iterations: 60
-        max_identical_calls: 3
-        max_stale_reads: 6
-        max_no_progress_writes: 3
-        max_request_chars: 100000
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: Inkling 2 Mini
       blurb: Local model that can look at pictures and keep very long documents in view. Quality qualification is pending.
       provider: mistralrs
@@ -218,12 +217,11 @@ llm:
         file_upload:
           mime_types: [image/png, image/jpeg, image/webp, image/gif]
       tool_loop:
-        max_iterations: 60
-        max_identical_calls: 3
-        max_stale_reads: 6
-        max_no_progress_writes: 3
-        # Stays below the 524288-token floor (about four characters a token).
-        max_request_chars: 1500000
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: MiniCPM-V 4.7 35B-A3B
       blurb: Fast local model that can look at pictures.
       provider: mistralrs
@@ -240,11 +238,11 @@ llm:
         file_upload:
           mime_types: [image/png, image/jpeg, image/webp, image/gif]
       tool_loop:
-        max_iterations: 60
-        max_identical_calls: 3
-        max_stale_reads: 6
-        max_no_progress_writes: 3
-        max_request_chars: 100000
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: MedGemma 2 26B A4B
       blurb: Local medical and health model that can look at pictures. Not for clinical diagnosis or treatment.
       provider: mistralrs
@@ -261,11 +259,11 @@ llm:
         file_upload:
           mime_types: [image/png, image/jpeg, image/webp, image/gif]
       tool_loop:
-        max_iterations: 60
-        max_identical_calls: 3
-        max_stale_reads: 6
-        max_no_progress_writes: 3
-        max_request_chars: 100000
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: OpenAI
       blurb: Automatically selects the latest eligible OpenAI model for the task.
       provider: openai

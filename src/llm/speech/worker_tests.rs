@@ -889,3 +889,45 @@ fn ut_pap_827_speech_worker_runs_user_interactive() {
     assert!(interactive(blocking), "blocking-pool threads");
     runtime.shutdown_background();
 }
+
+#[test]
+fn ut_pap_196_init_backend_preserves_voxtral_wire_format_and_supports_nemotron() {
+    // CONFORMANCE: REQ-PAP-170 / UT-PAP-196
+    // COUNTEREXAMPLE: adding Nemotron backend breaks existing Voxtral worker Init JSON compatibility or drops backend: "nemotron" across IPC.
+    let voxtral = Init {
+        port: 9000,
+        token: "tok".into(),
+        snapshot: std::path::PathBuf::from("/tmp/voxtral"),
+        revision: "rev-v".into(),
+        efficient: false,
+        backend: SpeechBackend::Voxtral,
+    };
+    let encoded_voxtral = serde_json::to_value(&voxtral).unwrap();
+    assert!(encoded_voxtral.get("backend").is_none());
+
+    let legacy: Init = serde_json::from_str(
+        r#"{"port":9000,"token":"tok","snapshot":"/tmp/voxtral","revision":"rev-v","efficient":false}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.backend, SpeechBackend::Voxtral);
+
+    let nemotron = Init {
+        port: 9001,
+        token: "tok2".into(),
+        snapshot: std::path::PathBuf::from("/tmp/nemotron"),
+        revision: "rev-n".into(),
+        efficient: false,
+        backend: SpeechBackend::Nemotron,
+    };
+    let encoded_nemotron = serde_json::to_value(&nemotron).unwrap();
+    assert_eq!(encoded_nemotron["backend"], "nemotron");
+    let decoded: Init = serde_json::from_value(encoded_nemotron).unwrap();
+    assert_eq!(decoded.backend, SpeechBackend::Nemotron);
+
+    let pin = crate::speech::pin::SpeechPin::shipped_nemotron().unwrap();
+    assert_eq!(SpeechBackend::from_repo(&pin.repo), SpeechBackend::Nemotron);
+    assert_eq!(
+        SpeechBackend::from_repo("mistralai/Voxtral"),
+        SpeechBackend::Voxtral
+    );
+}

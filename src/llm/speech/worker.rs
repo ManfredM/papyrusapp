@@ -45,6 +45,28 @@ impl Default for Deadlines {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SpeechBackend {
+    #[default]
+    Voxtral,
+    Nemotron,
+}
+
+impl SpeechBackend {
+    pub(crate) fn is_voxtral(&self) -> bool {
+        matches!(self, Self::Voxtral)
+    }
+
+    pub(crate) fn from_repo(repo: &str) -> Self {
+        if crate::speech::pin::SpeechPin::shipped_nemotron().is_ok_and(|pin| pin.repo == repo) {
+            Self::Nemotron
+        } else {
+            Self::Voxtral
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Init {
@@ -53,6 +75,8 @@ pub(crate) struct Init {
     pub snapshot: PathBuf,
     pub revision: String,
     pub efficient: bool,
+    #[serde(default, skip_serializing_if = "SpeechBackend::is_voxtral")]
+    pub backend: SpeechBackend,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -281,6 +305,7 @@ async fn launch(worker: &mut Option<Worker>, spec: &Spec) -> Result<(), String> 
         snapshot: spec.serving.snapshot.clone(),
         revision: spec.serving.revision.clone(),
         efficient: spec.profile == SpeechProfile::Efficient,
+        backend: SpeechBackend::from_repo(&spec.serving.repo),
     };
     let mut command = Command::new(&spec.program.executable);
     command

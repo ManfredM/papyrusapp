@@ -835,6 +835,7 @@ mod tests {
                 name: name.into(),
                 mime_type: mime_type.into(),
                 bytes: Arc::new(bytes),
+                page_range: None,
             },
         }
     }
@@ -1178,6 +1179,7 @@ mod tests {
             name: "long.gif".into(),
             mime_type: "image/gif".into(),
             bytes: Arc::new(animated_gif(frames, 40)),
+            page_range: None,
         };
         let video = decode_animation(&file)
             .expect("decodes")
@@ -1230,6 +1232,7 @@ mod tests {
                 name: format!("fixture.{mime}"),
                 mime_type: (*mime).to_string(),
                 bytes: Arc::new(bytes.into_inner()),
+                page_range: None,
             })
             .unwrap_or_else(|e| panic!("{mime} must be decodable in this build: {e}"));
             assert_eq!((decoded.width(), decoded.height()), (8, 8), "{mime}");
@@ -1676,6 +1679,7 @@ mod tests {
                                 name: "f".into(),
                                 mime_type: mime.into(),
                                 bytes: Arc::new(bytes.into_inner()),
+                                page_range: None,
                             },
                         },
                         ToolMessage::User(
@@ -1736,6 +1740,7 @@ mod tests {
                             name: "clip".into(),
                             mime_type: "image/gif".into(),
                             bytes: Arc::new(animation.into_inner()),
+                            page_range: None,
                         },
                     },
                     ToolMessage::User(

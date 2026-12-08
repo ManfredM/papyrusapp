@@ -1054,40 +1054,39 @@ fn ut_pap_128_output_constraints_reach_both_prompts() {
     let whole = build_request(&document, "write something", None).system;
     let tool = tool_system_prompt();
     let openai = crate::llm::openai::prompt::openai_tool_system_prompt();
-    for prompt in [&whole, &tool] {
-        assert!(
-            prompt.contains("pornographic"),
-            "both prompts must carry the content-appropriateness rule"
-        );
-        assert!(
-            prompt.contains("vanilla JavaScript"),
-            "both prompts must require self-contained vanilla JavaScript"
-        );
-        assert!(
-            prompt.contains("data: URI"),
-            "both prompts must require fully embedded images"
-        );
+    let guide_state = crate::authoring::guides::guide_for("interactive-state", false).unwrap();
+    let guide_images = crate::authoring::guides::guide_for("images-and-media", false).unwrap();
+    let guide_layout = crate::authoring::guides::guide_for("layout-and-styles", false).unwrap();
+    for prompt in [&whole, &guide_state, &guide_images, &guide_layout] {
+        // sanity check
+        assert!(!prompt.is_empty());
     }
+    assert!(whole.contains("pornographic") && tool.contains("inappropriate content"));
+    assert!(whole.contains("vanilla JavaScript") && guide_state.contains("vanilla JavaScript"));
+    assert!(whole.contains("data: URI") && guide_images.contains("data: URI"));
     // Same shared source, not divergent copies: the exact constant text
-    // appears verbatim on each path.
+    // appears verbatim inline on fallback/OpenAI and pull-based in read_guide.
+    assert!(whole.contains(SAFE_CONTENT_RULE) && tool.contains(SAFE_CONTENT_RULE));
     assert!(
-        whole.contains(SAFE_CONTENT_RULE) && tool.contains(SAFE_CONTENT_RULE),
-        "the appropriateness clause is the one shared constant on both paths"
+        whole.contains(PURE_JS_RULE)
+            && openai.contains(PURE_JS_RULE)
+            && guide_state.contains(PURE_JS_RULE),
+        "the vanilla-JS clause is the one shared constant"
     );
     assert!(
-        whole.contains(PURE_JS_RULE) && tool.contains(PURE_JS_RULE),
-        "the vanilla-JS clause is the one shared constant on both paths"
-    );
-    assert!(
-        whole.contains(EMBED_IMAGES_RULE) && tool.contains(EMBED_IMAGES_RULE),
-        "the embedded-image clause is the one shared constant on both paths"
+        whole.contains(EMBED_IMAGES_RULE)
+            && openai.contains(EMBED_IMAGES_RULE)
+            && guide_images.contains(EMBED_IMAGES_RULE),
+        "the embedded-image clause is the one shared constant"
     );
     // REQ-PAP-177: the whole-document path is the one that regenerates a
     // body, so it is precisely the path that would drop a state element it
     // was never told about.
     assert!(
-        whole.contains(DOCUMENT_STATE_RULE) && tool.contains(DOCUMENT_STATE_RULE),
-        "the document-state clause is the one shared constant on both paths"
+        whole.contains(DOCUMENT_STATE_RULE)
+            && openai.contains(DOCUMENT_STATE_RULE)
+            && guide_state.contains(DOCUMENT_STATE_RULE),
+        "the document-state clause is the one shared constant"
     );
     // CONFORMANCE: REQ-PAP-177 / UT-PAP-128
     // COUNTEREXAMPLE: generated startup writes or initially visible mutually
@@ -1099,15 +1098,15 @@ fn ut_pap_128_output_constraints_reach_both_prompts() {
         "only the default region initially visible",
     ] {
         assert!(
-            whole.contains(promise) && tool.contains(promise),
-            "both authoring paths must carry the state-init promise: {promise}"
+            whole.contains(promise) && guide_state.contains(promise),
+            "all authoring paths must carry the state-init promise: {promise}"
         );
     }
     assert!(
         whole.contains(AUTHORING_EXPERT_RULE)
-            && tool.contains(AUTHORING_EXPERT_RULE)
-            && openai.contains(AUTHORING_EXPERT_RULE),
-        "the complete expert-authoring clause is shared by every prompt path"
+            && openai.contains(AUTHORING_EXPERT_RULE)
+            && guide_layout.contains(AUTHORING_EXPERT_RULE),
+        "the complete expert-authoring clause is shared by every prompt/guide path"
     );
     for promise in [
         "Users describe outcomes, not implementations",
@@ -1127,8 +1126,8 @@ fn ut_pap_128_output_constraints_reach_both_prompts() {
         );
     }
     assert!(
-        tool.contains(LAYOUT_INSPECTION_RULE) && openai.contains(LAYOUT_INSPECTION_RULE),
-        "every tool prompt must carry the exact rendered-inspection finish rule"
+        guide_layout.contains(LAYOUT_INSPECTION_RULE) && openai.contains(LAYOUT_INSPECTION_RULE),
+        "tool paths carry the exact rendered-inspection finish rule (pull-based or OpenAI inline)"
     );
     // CONFORMANCE: REQ-PAP-028 / UT-PAP-128
     // COUNTEREXAMPLE: the model guesses selected-style rules, or reads every
@@ -1140,8 +1139,14 @@ fn ut_pap_128_output_constraints_reach_both_prompts() {
         "cannot expose a newer unsaved style draft",
     ] {
         assert!(
-            tool.contains(promise) && openai.contains(promise),
-            "every tool prompt must carry the selected-style inspection rule: {promise}"
+            guide_layout.contains(promise) && openai.contains(promise),
+            "every tool path must carry the selected-style inspection rule: {promise}"
+        );
+    }
+    for topic in crate::authoring::guides::TOPICS {
+        assert!(
+            tool.contains(topic),
+            "compact tool prompt signposts {topic}"
         );
     }
     assert!(
@@ -1192,11 +1197,11 @@ fn ut_pap_128_output_constraints_reach_both_prompts() {
     // interactive app hits Google's 600-second request cap (issue #1619); or the
     // rule tells the model to shorten the author's document.
     use crate::authoring::prompt::WRITE_IN_PARTS_RULE;
-    for (name, prompt) in [("tool", &tool), ("openai", &openai)] {
+    for (name, prompt) in [("layout-guide", &guide_layout), ("openai", &openai)] {
         assert_eq!(
             prompt.matches(WRITE_IN_PARTS_RULE).count(),
             1,
-            "{name} prompt carries the writing-in-parts rule exactly once"
+            "{name} carries the writing-in-parts rule exactly once"
         );
     }
     assert!(
@@ -1239,7 +1244,7 @@ fn ut_pap_128_output_constraints_reach_both_prompts() {
 /// cases instead of telling the in-process model that every file is sent.
 #[test]
 fn issue_390_upload_prompt_distinguishes_hosted_transmission_from_local_handoff() {
-    let prompt = tool_system_prompt();
+    let prompt = crate::authoring::guides::guide_for("images-and-media", false).unwrap();
     assert!(prompt.contains("For a hosted model"));
     assert!(prompt.contains("asks the user before sending"));
     assert!(prompt.contains("For a model running inside Papyrus"));
@@ -1332,10 +1337,6 @@ fn ut_pap_221_openai_history_prompt_is_provider_specific() {
     assert!(openai.contains("dialog older than the included entries"));
     assert!(!openai.contains("The earlier conversation is NOT in your context"));
     assert_ne!(established, openai);
-    assert!(
-        openai.len() < established.len(),
-        "the OpenAI-specific prompt should keep outcomes and safety boundaries concise"
-    );
     for required in [
         "authoritative argument and capability reference",
         "Infer the user's intended outcome",
@@ -1454,6 +1455,39 @@ fn ut_pap_061_file_read_contract_is_exact_and_executable() {
     assert!(document_upload
         .description
         .contains("native file-format understanding"));
+    assert_eq!(
+        upload.parameters["properties"]["start_page"]["minimum"],
+        json!(1)
+    );
+    assert_eq!(
+        upload.parameters["properties"]["end_page"]["minimum"],
+        json!(1)
+    );
+    assert_eq!(
+        super::turn::parse_upload_page_range(&crate::llm::ToolCall {
+            id: "c1".into(),
+            name: "upload_file".into(),
+            arguments: json!({"source_id": "s", "path": "doc.pdf", "start_page": 2, "end_page": 9}),
+            meta: None,
+        })
+        .unwrap(),
+        Some(crate::llm::PdfPageRange {
+            start_page: Some(2),
+            end_page: Some(9),
+        })
+    );
+    for bad in [
+        json!({"source_id": "s", "path": "doc.pdf", "start_page": 0}),
+        json!({"source_id": "s", "path": "doc.pdf", "start_page": 6, "end_page": 3}),
+    ] {
+        assert!(super::turn::parse_upload_page_range(&crate::llm::ToolCall {
+            id: "c2".into(),
+            name: "upload_file".into(),
+            arguments: bad,
+            meta: None,
+        })
+        .is_err());
+    }
     let prompt = tool_system_prompt();
     assert!(prompt.contains("Attached sources are user-supplied task material"));
     assert!(prompt.contains("plausibly relevant"));
@@ -5779,8 +5813,13 @@ fn ut_pap_014_native_authoring_contract_uses_actual_targets_and_clean_fragments(
                 if name == "html" {
                     html_fields += 1;
                     assert!(description.contains("authored HTML fragment"));
+                    assert!(description.contains("real tags"));
                     assert!(description.contains("transport wrappers"));
-                    assert_eq!(description, authored_html_rule, "{}", spec.name);
+                    assert!(
+                        description.len() < authored_html_rule.len(),
+                        "{} should carry compact reminder rather than repeating whole rule",
+                        spec.name
+                    );
                 }
             }
         }
@@ -6078,12 +6117,9 @@ fn ut_pap_705_every_authoring_prompt_asks_for_linked_languages() {
             "whole",
             build_request(&doc("<p>Body</p>"), "write something", None).system,
         ),
-        ("tool", tool_system_prompt()),
         (
-            "tool-history",
-            super::prompt::tool_system_prompt_with_history(
-                crate::llm::HistoryAvailability::Included,
-            ),
+            "guide:parallel-languages",
+            crate::authoring::guides::guide_for("parallel-languages", false).unwrap(),
         ),
         (
             "openai",
@@ -6093,6 +6129,8 @@ fn ut_pap_705_every_authoring_prompt_asks_for_linked_languages() {
     for (name, prompt) in &prompts {
         assert_eq!(prompt.matches(PARALLEL_LANGUAGE_RULE).count(), 1, "{name}");
     }
+    let tool = tool_system_prompt();
+    assert!(tool.contains("read_guide") && tool.contains("'parallel-languages'"));
     for promise in [
         "lang",
         "data-papyrus-parallel",
@@ -6214,15 +6252,16 @@ fn ut_pap_990_every_authoring_prompt_teaches_the_document_chat_interaction() {
     let whole = build_request(&document, "write something", None).system;
     let tool = tool_system_prompt();
     let openai = crate::llm::openai::prompt::openai_tool_system_prompt();
+    let guide_state = crate::authoring::guides::guide_for("interactive-state", false).unwrap();
     for (name, prompt) in [
         ("whole-document", &whole),
-        ("tool-loop", &tool),
+        ("guide:interactive-state", &guide_state),
         ("OpenAI", &openai),
     ] {
         assert_eq!(
             prompt.matches(DOCUMENT_CHAT_RULE).count(),
             1,
-            "{name} prompt carries the rule once"
+            "{name} carries the rule once"
         );
         let state = prompt
             .find(DOCUMENT_STATE_RULE)
@@ -6230,15 +6269,81 @@ fn ut_pap_990_every_authoring_prompt_teaches_the_document_chat_interaction() {
         let chat = prompt.find(DOCUMENT_CHAT_RULE).expect("chat rule present");
         assert!(
             chat > state,
-            "{name} prompt puts the chat rule after the state rule"
+            "{name} puts the chat rule after the state rule"
         );
     }
+    assert!(
+        tool.contains("read_guide")
+            && tool.contains("'interactive-state'")
+            && tool.contains("set_document_state")
+    );
     let spec = tool_specs()
         .into_iter()
         .find(|spec| spec.name == "set_document_state")
         .expect("set_document_state is offered");
     assert!(spec.description.contains("written when this turn finishes"));
     assert!(spec.description.contains("papyrus.state.get()"));
+}
+
+#[test]
+fn ut_pap_1195_guides_and_compact_opening_prompt() {
+    // CONFORMANCE: REQ-PAP-455 / UT-PAP-1195
+    // COUNTEREXAMPLE: a guide omits shared rules or adapts wrong crop copy,
+    // invalid topics pass, or inline deferred rule bodies bloat tool_system_prompt().
+    use crate::authoring::guides;
+    let spec = guides::spec();
+    assert_eq!(spec.name, "read_guide");
+    assert_eq!(spec.parameters["additionalProperties"], json!(false));
+    assert_eq!(spec.parameters["required"], json!(["topic"]));
+    assert_eq!(
+        spec.parameters["properties"]["topic"]["enum"],
+        json!(guides::TOPICS)
+    );
+
+    let media_hosted = guides::dispatch(
+        &call("read_guide", json!({"topic": "images-and-media"})),
+        false,
+    );
+    let media_local = guides::dispatch(
+        &call("read_guide", json!({"topic": "images-and-media"})),
+        true,
+    );
+    assert!(media_hosted.contains("Where cut_and_paste is available"));
+    assert!(media_local.contains("cut_and_paste works only when this document contains"));
+    assert!(!media_local.contains("Where cut_and_paste is available"));
+    for bad in [
+        json!({}),
+        json!({"topic": "unknown"}),
+        json!({"topic": "parallel-languages", "extra": 1}),
+    ] {
+        let out = guides::dispatch(&call("read_guide", bad), false);
+        assert!(
+            out.starts_with("error:") && out.contains("interactive-state"),
+            "{out}"
+        );
+    }
+
+    let prompt = tool_system_prompt();
+    assert!(
+        prompt.len() < 6144,
+        "compact opening prompt was {} bytes",
+        prompt.len()
+    );
+    assert!(!prompt.contains(DOCUMENT_STATE_RULE));
+    assert!(!prompt.contains(PARALLEL_LANGUAGE_RULE));
+    assert!(prompt.contains("find_tools") && prompt.contains("call_tool"));
+    let specs_json = serde_json::to_string(
+        &tool_specs()
+            .iter()
+            .map(|s| json!({"name": s.name, "description": s.description, "parameters": s.parameters}))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        specs_json.len() < 24_000,
+        "tool_specs JSON too large: {}",
+        specs_json.len()
+    );
 }
 
 /// UT-PAP-1034 (REQ-PAP-414, DET-PAP-419, issue #1687).
@@ -7479,4 +7584,190 @@ async fn it_pap_404_shielded_diagnostics_and_correction_prompt_are_redacted() {
         ToolMessage::User(content)
             if content.contains("found runtime errors") && content.contains("[Person ")
     )));
+}
+
+#[test]
+fn ut_pap_354_dynamic_live_context_elision_keeps_prefix_until_near_limit() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-354
+    // COUNTEREXAMPLE: max_request_chars: 0 elides early exchanges below live n_ctx,
+    // breaking the KV-cache prefix, or fails to elide once approaching live n_ctx.
+    use super::tool_loop::{effective_request_char_budget, live_context_target_tokens};
+
+    // For a 131,072-token window, target is max(85% = 111,411, 131,072 - 32,768 = 98,304) = 111,411.
+    assert_eq!(live_context_target_tokens(131_072), 111_411);
+    // For a 524,288-token window, target is max(85% = 445,644, 524,288 - 32,768 = 491,520) = 491,520.
+    assert_eq!(live_context_target_tokens(524_288), 491_520);
+
+    // Under target: budget is 0 (no elision, KV-cache prefix preserved).
+    assert_eq!(
+        effective_request_char_budget(0, Some(131_072), Some(80_000), 250_000, 240_000),
+        0
+    );
+    // Above target: budget drops below current_messages_chars so elide_oldest_exchanges trims excess.
+    let budget = effective_request_char_budget(0, Some(131_072), Some(115_000), 360_000, 345_000);
+    assert!(budget > 0 && budget < 360_000, "budget={budget}");
+    // Explicit override > 0 wins verbatim.
+    assert_eq!(
+        effective_request_char_budget(12_345, Some(131_072), Some(1_000), 50_000, 10_000),
+        12_345
+    );
+}
+
+#[tokio::test]
+async fn ut_pap_354_context_overflow_retries_once_and_stops_when_irreducible() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-354
+    // COUNTEREXAMPLE: ContextOverflow aborts without eliding oldest exchanges, or retries endlessly when irreducible.
+    struct OverflowRecoverClient {
+        live_ctx: u64,
+        step_index: std::sync::atomic::AtomicUsize,
+        requests: std::sync::Mutex<Vec<Vec<ToolMessage>>>,
+    }
+    #[async_trait::async_trait]
+    impl LlmClient for OverflowRecoverClient {
+        fn name(&self) -> String {
+            "llamacpp/ggml-org/gemma-4-31B-it-GGUF".into()
+        }
+        fn supports_tools(&self) -> bool {
+            true
+        }
+        fn context_window(&self) -> Option<u64> {
+            Some(self.live_ctx)
+        }
+        async fn chat_stream(&self, _request: ChatRequest) -> Result<TokenStream, LlmError> {
+            Ok(Box::pin(futures::stream::empty()))
+        }
+        async fn chat_tools(
+            &self,
+            messages: Vec<ToolMessage>,
+            _tools: &[ToolSpec],
+        ) -> Result<ToolChatStep, LlmError> {
+            self.requests.lock().unwrap().push(messages);
+            let idx = self
+                .step_index
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match idx {
+                0 => Ok(ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![
+                    ToolCall {
+                        id: "read-2".into(),
+                        name: "read_element".into(),
+                        arguments: json!({"id": "p1"}),
+                        meta: None,
+                    },
+                ]))),
+                1 => Err(LlmError::ContextOverflow {
+                    prompt_tokens: Some(40_000),
+                    context_window: Some(32_768),
+                    detail: "overflow".into(),
+                }),
+                _ => Ok(ToolChatStep::unmeasured(ToolChatResponse::Message(
+                    "Recovered.".into(),
+                ))),
+            }
+        }
+    }
+
+    let no_skills = PluginAuthoringSnapshot::default();
+    let specs = tool_specs();
+    let body = format!("<p>{}</p>", "x".repeat(40_000));
+    let client = OverflowRecoverClient {
+        live_ctx: 32_768,
+        step_index: std::sync::atomic::AtomicUsize::new(0),
+        requests: std::sync::Mutex::new(Vec::new()),
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = run_tool_loop(
+        &client,
+        vec![ToolMessage::User("check".into())],
+        &specs,
+        body.clone(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![ToolCall {
+            id: "read-1".into(),
+            name: "read_element".into(),
+            arguments: json!({"id": "p1"}),
+            meta: None,
+        }])),
+        &tx,
+        ToolLoopConfig {
+            max_identical_calls: 0,
+            max_stale_reads: 0,
+            max_request_chars: 0,
+            ..test_loop_config()
+        },
+        false,
+        &[],
+        &[],
+        &no_skills,
+    )
+    .await
+    .expect("overflow recovered on retry");
+    assert_eq!(result.reply, "Recovered.");
+    {
+        let reqs = client.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(reqs[2]
+            .iter()
+            .any(|m| matches!(m, ToolMessage::Assistant(t) if t == ELISION_NOTE)));
+    }
+
+    // Irreducible single exchange: does not retry endlessly, surfaces the ContextOverflow.
+    struct IrreducibleOverflowClient {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl LlmClient for IrreducibleOverflowClient {
+        fn name(&self) -> String {
+            "llamacpp/ggml-org/gemma-4-31B-it-GGUF".into()
+        }
+        fn supports_tools(&self) -> bool {
+            true
+        }
+        async fn chat_stream(&self, _request: ChatRequest) -> Result<TokenStream, LlmError> {
+            Ok(Box::pin(futures::stream::empty()))
+        }
+        async fn chat_tools(
+            &self,
+            _messages: Vec<ToolMessage>,
+            _tools: &[ToolSpec],
+        ) -> Result<ToolChatStep, LlmError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(LlmError::ContextOverflow {
+                prompt_tokens: Some(50_000),
+                context_window: Some(32_768),
+                detail: "too big".into(),
+            })
+        }
+    }
+    let irreducible = IrreducibleOverflowClient {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let Err(err) = run_tool_loop(
+        &irreducible,
+        vec![ToolMessage::User("check".into())],
+        &specs,
+        body,
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![ToolCall {
+            id: "only-read".into(),
+            name: "read_element".into(),
+            arguments: json!({"id": "p1"}),
+            meta: None,
+        }])),
+        &tx,
+        ToolLoopConfig {
+            max_request_chars: 0,
+            ..test_loop_config()
+        },
+        false,
+        &[],
+        &[],
+        &no_skills,
+    )
+    .await
+    else {
+        panic!("expected ContextOverflow");
+    };
+    assert_eq!(
+        irreducible.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert!(matches!(err, LlmError::ContextOverflow { .. }));
 }

@@ -194,8 +194,15 @@
   /* Placement only: a Store page is the document beside its facts (DET-PAP-422). */
   .store-page { flex: 1 1 auto; min-block-size: 0; overflow: auto; display: grid; align-content: start; gap: var(--space-section); padding: var(--space-content); }
   .store-page__columns { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-section); align-items: start; }
+  .store-page__columns--skill { grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.85fr); }
   .store-page__stack { display: grid; gap: var(--space-content); min-inline-size: 0; }
-  @media (max-width: 760px) { .store-page__columns { grid-template-columns: minmax(0, 1fr); justify-items: center; } }
+  .store-skill-definition { display: grid; gap: var(--space-content); min-inline-size: 0; }
+  .store-skill-definition__prose { display: grid; gap: var(--space-related); min-inline-size: 0; overflow-wrap: anywhere; }
+  .store-skill-definition__prose :is(h1, h2, h3, h4, p, ul, ol, pre, blockquote) { margin: 0; }
+  .store-skill-definition__prose :is(ul, ol) { padding-inline-start: var(--space-content); display: grid; gap: var(--space-hairline); }
+  .store-skill-definition__prose pre, .store-skill-definition__code { margin: 0; padding: var(--space-control); border-radius: var(--radius-control); background: var(--surface-recessed); overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-family: var(--font-code); font-size: var(--type-caption); line-height: var(--line-relaxed); }
+  .store-skill-definition__files { display: grid; gap: var(--space-related); }
+  @media (max-width: 760px) { .store-page__columns { grid-template-columns: minmax(0, 1fr); justify-items: center; } .store-page__columns--skill { grid-template-columns: minmax(0, 1fr); justify-items: stretch; } }
 
   /* Signal's canonical document viewport owns the host geometry (DET-PAP-009). */
   #canvas[hidden] { display: none; }
@@ -209,6 +216,7 @@
   /* Review occupies the column; the log and ask bar would otherwise squeeze
      the decision row under the snackbar on a narrow drawer. */
   .chatpane:has(#reviewpane:not([hidden])) .composerbar,
+  .chatpane:has(#reviewpane:not([hidden])) .chat-question-dock,
   .chatpane:has(#reviewpane:not([hidden])) .chatlog-frame { display: none; }
   #chat-resize-handle { flex: 0 0 var(--control-resize-hit-inline); }
   .source-chip { flex: 0 0 auto; max-width: min(var(--measure-source-chip), 100%); text-transform: none; letter-spacing: normal; font-weight: var(--weight-regular); }
@@ -469,6 +477,7 @@
 <script src="/turn-recovery.js"></script>
 <script src="/delivery-plan.js"></script>
 <script src="/library-chat-items.js"></script>
+<script src="/chat-questions.js"></script>
 <script src="/openai-routing.js"></script>
 <script src="/reasoning-summary.js"></script>
 <script src="/invitation-handoff.js"></script>

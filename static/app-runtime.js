@@ -685,6 +685,11 @@ window.PapyrusApp = {
   chatReviewEl.id = 'reviewpane';
   chatReviewEl.setAttribute('data-surface-mount', 'review');
   chatReviewEl.hidden = true;
+  const chatQuestionDockEl = Object.assign(document.createElement('div'), {
+    id: 'chat-question-dock',
+    className: 'chat-question-dock',
+    hidden: true,
+  });
   let chatComposerMount = null;
   let chatComposerData = {
     draft: '', disabled: true, busy: false, activity: { active: false, label: '' }, capabilityNote: '',
@@ -819,6 +824,7 @@ window.PapyrusApp = {
     } else {
       const next = Signal.chatPane({
         document, ...projection, logMount: chatLogEl,
+        questionMount: chatQuestionDockEl,
         composer: ensureChatComposer(), reviewMount: chatReviewEl,
       });
       // REQ-PAP-367 / DET-PAP-362 (issue #1409): the conversation is a sheet in the frame.
@@ -3416,6 +3422,7 @@ window.PapyrusApp = {
   }
 
   headerHooks.plugins = () => goPlugins({ screen: 'library' });
+  headerHooks.openPlugin = (installationId) => goPlugins(installationId ? { screen: 'plugin', installationId } : { screen: 'library' });
   window.addEventListener('popstate', event => {
     const route = event.state?.agentPlugins || parsePluginRoute(location.hash);
     if (route) goPlugins(route, false);
@@ -10247,6 +10254,13 @@ window.PapyrusApp = {
           chatlog.appendChild(PapyrusDeliveryPlan.render(
             PapyrusDeliveryPlan.project(t.plan, { live: false, t: translate }), { document, Signal, t: translate }));
         }
+        // REQ-PAP-459 / DET-PAP-482: stored clarifying-question exchanges render before their reply across all workspaces.
+        if (t.role !== 'user' && Array.isArray(t.questions) && typeof PapyrusChatQuestions !== 'undefined') {
+          for (const exchange of t.questions) {
+            chatlog.appendChild(PapyrusChatQuestions.renderSummary(
+              PapyrusChatQuestions.projectSummary(exchange, { t: translate }), { document, Signal, t: translate }));
+          }
+        }
         const message = chatMsg(
           t.role === 'user' ? 'user' : 'assistant',
           noticeWording(t.notice, t.text),
@@ -11814,14 +11828,14 @@ window.PapyrusApp = {
     const kind = (id) => ({ title: t('store.kind.' + id), text: t('store.kindText.' + id) });
     return {
       store: t('rail.store'), newest: t('store.newest'),
-      kinds: { business: kind('business'), templates: kind('templates'), interactive: kind('interactive'), teaching: kind('teaching'), papers: kind('papers') },
+      kinds: { business: kind('business'), templates: kind('templates'), interactive: kind('interactive'), teaching: kind('teaching'), papers: kind('papers'), skills: kind('skills') },
       yours: t('store.yours'), yoursText: t('store.yoursText'), yourDocuments: t('store.yourDocuments'), yourDocumentsText: t('store.yourDocumentsText'),
       owner: t('store.owner'), ownerText: t('store.ownerText'), review: t('store.review'), reviewText: (count) => t('store.reviewText', { count }),
       states: { in_review: t('store.state.in_review'), listed: t('store.state.listed'), declined: t('store.state.declined'), withdrawn: t('store.state.withdrawn'), taken_down: t('store.state.taken_down'), replaced: t('store.state.replaced') },
       errors: new Proxy({}, { get: (_, code) => (typeof code === 'string' && has('store.error.' + code) ? t('store.error.' + code) : undefined) }),
     };
   }
-  const storeRefusal = (error) => StoreView.refusal(error, { errors: { ...Object.fromEntries(['not_publisher', 'not_owner', 'not_verified', 'signed_by_another', 'already_offered', 'older_version', 'too_large', 'not_waiting', 'too_many_requests', 'network', 'storage_unavailable', 'storage_busy', 'not_found', 'store_changed', 'not_published', 'picture_unavailable', 'not_connected', 'unavailable', 'no_summary', 'no_model', 'no_sentence', 'model_failed', 'no_comments'].map((code) => [code, t('store.error.' + code)])), unknown: t('store.error.unknown') } });
+  const storeRefusal = (error) => StoreView.refusal(error, { errors: { ...Object.fromEntries(['not_publisher', 'not_owner', 'not_verified', 'signed_by_another', 'already_offered', 'older_version', 'too_large', 'not_waiting', 'too_many_requests', 'network', 'storage_unavailable', 'storage_busy', 'not_found', 'store_changed', 'not_published', 'picture_unavailable', 'not_connected', 'unavailable', 'no_summary', 'no_model', 'no_sentence', 'model_failed', 'no_comments', 'plugin_name_conflict'].map((code) => [code, t('store.error.' + code)])), unknown: t('store.error.unknown') } });
   const storeDay = (ms) => (ms ? fmtDateTime(new Date(ms)) : '');
 
   async function refreshStoreStatus() {
@@ -11907,7 +11921,11 @@ window.PapyrusApp = {
     const search = Signal.field({ document, type: 'search', placeholder: t('store.search'), label: t('store.search'), value: storeQuery, attributes: { id: 'store-search' } });
     const input = search.matches?.('input') ? search : search.querySelector('input');
     input?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { storeQuery = input.value.trim(); searchStore(); } });
-    return Signal.actionGroup({ document, actions: [search] });
+    const actions = [search];
+    if (storeStatus && storeStatus.state === 'connected' && storeStatus.publisher) {
+      actions.push(Signal.button({ document, text: t('store.offerSkillAction'), variant: 'secondary', leadingSymbol: 'upload_file', attributes: { id: 'store-offer-skill' }, onClick: () => openOfferSkillDialog() }));
+    }
+    return Signal.actionGroup({ document, actions });
   }
 
   // A card picture through the local API (listed items use ?scope=public and cache locally).
@@ -11930,15 +11948,16 @@ window.PapyrusApp = {
       .catch(() => preview.controller?.setPreview({ state: 'unavailable', reason: t('store.pictureUnavailable') }));
   }
   function storeCard(item, options = {}) {
+    const hasHtml = typeof options.previewHtml === 'string';
     const preview = Signal.referencePreview({
       document, id: options.id || 'store-' + item.item_id, kind: 'document', layout: 'flow',
       actionPresentation: 'overlay', summaryPresentation: 'overlay', actionPlacement: 'center', readOnly: true, archived: false,
       title: item.title, supporting: options.supporting || (item.author_name + ' · ' + item.summary), path: options.path, size: options.size,
       // The page shows the description beside its picture, so that picture has no note at all (Signal summary: false).
       summary: options.summary === false ? false : { state: 'current', label: t('store.summary'), text: item.description || item.summary },
-      preview: { state: 'pending' }, activity: options.activity, onOpen: options.onOpen || (() => {}),
+      preview: hasHtml ? { state: 'ready', html: options.previewHtml } : { state: 'pending' }, activity: options.activity, onOpen: options.onOpen || (() => {}),
     });
-    attachStorePicture(preview, item.item_id, Boolean(options.publicPicture));
+    if (!hasHtml) attachStorePicture(preview, item.item_id, Boolean(options.publicPicture));
     return preview;
   }
 
@@ -11971,9 +11990,54 @@ window.PapyrusApp = {
   }
 
   async function openStorePage(kind, item) {
-    storePage = { kind, item, inLibrary: null };
+    const isSkillPage = kind === 'document' && item.kind === 'skills';
+    storePage = {
+      kind,
+      item,
+      inLibrary: null,
+      installedPluginId: null,
+      installedExact: false,
+      updateAvailable: false,
+      pluginConflict: false,
+      skillDefinition: null,
+      skillDefinitionError: null,
+      skillDefinitionLoading: isSkillPage,
+    };
+    if (isSkillPage) {
+      renderStore();
+      const [detailResult, defResult] = await Promise.allSettled([
+        api('/store/items/' + encodeURIComponent(item.item_id)),
+        api('/store/items/' + encodeURIComponent(item.item_id) + '/definition'),
+      ]);
+      if (!storePage || storePage.kind !== kind || storePage.item?.item_id !== item.item_id) return;
+      if (detailResult.status === 'fulfilled') {
+        const detail = detailResult.value;
+        storePage.inLibrary = detail.in_library || null;
+        storePage.installedPluginId = detail.installed_plugin_id || null;
+        storePage.installedExact = Boolean(detail.installed_exact);
+        storePage.updateAvailable = Boolean(detail.update_available);
+        storePage.pluginConflict = Boolean(detail.plugin_conflict);
+      } else {
+        status(storeRefusal(detailResult.reason), true);
+      }
+      if (defResult.status === 'fulfilled') {
+        storePage.skillDefinition = defResult.value;
+      } else {
+        storePage.skillDefinitionError = storeRefusal(defResult.reason);
+      }
+      storePage.skillDefinitionLoading = false;
+      renderStore();
+      return;
+    }
     if (kind === 'document') {
-      try { storePage.inLibrary = (await api('/store/items/' + encodeURIComponent(item.item_id))).in_library; } catch (error) { status(storeRefusal(error), true); }
+      try {
+        const detail = await api('/store/items/' + encodeURIComponent(item.item_id));
+        storePage.inLibrary = detail.in_library || null;
+        storePage.installedPluginId = detail.installed_plugin_id || null;
+        storePage.installedExact = Boolean(detail.installed_exact);
+        storePage.updateAvailable = Boolean(detail.update_available);
+        storePage.pluginConflict = Boolean(detail.plugin_conflict);
+      } catch (error) { status(storeRefusal(error), true); }
     }
     if (kind === 'review') {
       try { storePage.html = await apiHtml('/store/review/' + encodeURIComponent(item.item_id) + '/preview'); } catch (error) { storePage.html = null; status(storeRefusal(error), true); }
@@ -11993,23 +12057,108 @@ window.PapyrusApp = {
       ...extra,
     ] });
   }
-  const storeNote = () => Signal.card({ document, framed: false, title: t('store.signatureTitle'), supporting: t('store.signatureNote'), attributes: { role: 'note' } });
+  const storeNote = (isSkill = false) => Signal.card({ document, framed: false, title: t('store.signatureTitle'), supporting: isSkill ? t('store.skill.signatureNote') : t('store.signatureNote'), attributes: { role: 'note' } });
+
+  function renderSkillMarkdown(text) {
+    const prose = Signal.node('div', { document, className: 'store-skill-definition__prose' });
+    if (typeof PapyrusMarkdown !== 'undefined' && typeof PapyrusMarkdown.renderMarkdown === 'function') {
+      prose.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text || ''));
+    } else {
+      prose.replaceChildren(Signal.node('p', { document, text: text || '' }));
+    }
+    return prose;
+  }
+
+  function renderSkillDefinitionPane() {
+    if (storePage.skillDefinitionLoading) {
+      return Signal.card({
+        document,
+        surface: 'raised',
+        title: t('store.skill.definitionTitle'),
+        content: [Signal.progress({ document, label: t('store.skill.loadingDefinition') })],
+        attributes: { id: 'store-skill-definition' },
+      });
+    }
+    if (!storePage.skillDefinition) {
+      return Signal.card({
+        document,
+        surface: 'raised',
+        title: t('store.skill.definitionTitle'),
+        supporting: storePage.skillDefinitionError || t('store.skill.definitionUnavailable'),
+        attributes: { id: 'store-skill-definition' },
+      });
+    }
+    const cards = [];
+    for (const skill of storePage.skillDefinition.skills || []) {
+      cards.push(Signal.card({
+        document,
+        surface: 'raised',
+        title: '/' + skill.name,
+        supporting: skill.description || '',
+        content: [renderSkillMarkdown(skill.body_markdown || '')],
+        attributes: { 'data-skill-definition-card': skill.name },
+      }));
+    }
+    const bundledFiles = storePage.skillDefinition.files || [];
+    if (bundledFiles.length) {
+      const disclosures = bundledFiles.map((file) => {
+        let bodyNode;
+        if (typeof file.text === 'string' && file.path.toLowerCase().endsWith('.md')) {
+          bodyNode = renderSkillMarkdown(file.text);
+        } else if (typeof file.text === 'string') {
+          bodyNode = Signal.node('pre', { document, className: 'store-skill-definition__code', text: file.text });
+        } else {
+          bodyNode = Signal.node('p', { document, className: 'caption', text: StoreView.size(file.size_bytes) });
+        }
+        return Signal.disclosure({
+          document,
+          summary: file.path,
+          summaryTrailing: StoreView.size(file.size_bytes),
+          open: false,
+          content: [bodyNode],
+          attributes: { 'data-skill-file': file.path },
+        });
+      });
+      cards.push(Signal.card({
+        document,
+        surface: 'raised',
+        title: t('store.skill.includedFiles', { count: bundledFiles.length }),
+        content: [Signal.node('div', { document, className: 'store-skill-definition__files', content: disclosures })],
+      }));
+    }
+    return Signal.node('div', {
+      document,
+      className: 'store-skill-definition',
+      attributes: { id: 'store-skill-definition' },
+      content: cards,
+    });
+  }
 
   function renderStorePage() {
     const { kind, item } = storePage;
     const labels = storeLabels();
+    const isSkill = item.kind === 'skills';
     let stack;
     if (kind === 'document') {
       const owner = Boolean(storeStatus && storeStatus.owner);
-      const actions = storePage.inLibrary
-        ? [Signal.badge({ document, text: t('store.inLibrary'), variant: 'success' }), Signal.button({ document, text: t('store.open'), variant: 'primary', leadingSymbol: 'description', onClick: () => { leaveStore(); openDoc(storePage.inLibrary); } })]
-        : [Signal.button({ document, text: t('store.get'), variant: 'primary', leadingSymbol: 'download', attributes: { id: 'store-get' }, onClick: () => getStoreDocument(item) })];
-      // Issue #1749: Change kind before Take down, for the owner.
-      if (owner) actions.push(storeChangeKindButton(item, 'document'), Signal.button({ document, text: t('store.takeDown'), variant: 'danger-secondary', onClick: () => storeReasonDialog('takeDown', item) }));
+      const actions = isSkill
+        ? (storePage.installedExact
+          ? [Signal.badge({ document, text: t('store.skill.installed'), variant: 'success' }), Signal.button({ document, text: t('store.skill.openInPlugins'), variant: 'primary', leadingSymbol: 'extension', attributes: { id: 'store-open-plugins' }, onClick: () => { leaveStore(); headerHooks.openPlugin?.(storePage.installedPluginId); } })]
+          : storePage.updateAvailable
+            ? [Signal.button({ document, text: t('store.skill.update'), variant: 'primary', leadingSymbol: 'download', attributes: { id: 'store-get' }, onClick: () => getStoreSkill(item) })]
+            : [Signal.button({ document, text: t('store.get'), variant: 'primary', leadingSymbol: 'download', attributes: { id: 'store-get' }, onClick: () => getStoreSkill(item) })])
+        : (storePage.inLibrary
+          ? [Signal.badge({ document, text: t('store.inLibrary'), variant: 'success' }), Signal.button({ document, text: t('store.open'), variant: 'primary', leadingSymbol: 'description', onClick: () => { leaveStore(); openDoc(storePage.inLibrary); } })]
+          : [Signal.button({ document, text: t('store.get'), variant: 'primary', leadingSymbol: 'download', attributes: { id: 'store-get' }, onClick: () => getStoreDocument(item) })]);
+      // Issue #1749: Change kind before Take down, for the owner (documents only).
+      if (owner) {
+        if (!isSkill) actions.push(storeChangeKindButton(item, 'document'));
+        actions.push(Signal.button({ document, text: t('store.takeDown'), variant: 'danger-secondary', onClick: () => storeReasonDialog('takeDown', item) }));
+      }
       stack = [
-        Signal.card({ document, surface: 'raised', title: t('store.free'), supporting: t('store.getHelp'), content: [storeFacts(item, [{ label: t('store.fact.since'), value: storeDay(item.listed_ms) }])], actions, attributes: { id: 'store-get-card' } }),
+        Signal.card({ document, surface: 'raised', title: t('store.free'), supporting: isSkill ? t('store.skill.getHelp') : t('store.getHelp'), content: [storeFacts(item, [{ label: t('store.fact.since'), value: storeDay(item.listed_ms) }])], actions, attributes: { id: 'store-get-card' } }),
         Signal.card({ document, framed: false, title: item.summary, supporting: item.description }),
-        storeNote(),
+        storeNote(isSkill),
       ];
     } else if (kind === 'mine') {
       const open = item.state === 'in_review' || item.state === 'listed';
@@ -12017,10 +12166,11 @@ window.PapyrusApp = {
       const mineNote = [item.reason || t('store.mineState.' + item.state),
         item.review === 'received' ? t('store.returnedWithComments') : '',
         item.review_error ? t('store.reviewNotReceived', { reason: item.review_error }) : ''].filter(Boolean).join(' ');
+      const mineActions = open ? [!isSkill ? storeChangeKindButton(item, 'mine') : null, Signal.button({ document, text: t('store.withdraw'), variant: 'danger-secondary', onClick: () => withdrawOffer(item) })].filter(Boolean) : [];
       stack = [
         Signal.card({ document, surface: 'raised', title: StoreView.stateBadge(item.state, labels).text, supporting: mineNote,
           content: [storeFacts({ ...item, author_fingerprint: item.fingerprint }, [{ label: t('store.fact.offered'), value: storeDay(item.offered_ms) }])],
-          actions: open ? [storeChangeKindButton(item, 'mine'), Signal.button({ document, text: t('store.withdraw'), variant: 'danger-secondary', onClick: () => withdrawOffer(item) })] : [] }),
+          actions: mineActions }),
         Signal.card({ document, framed: false, title: item.summary, supporting: item.description }),
       ];
     } else {
@@ -12033,39 +12183,63 @@ window.PapyrusApp = {
       const reason = Signal.field({ document, label: t('store.declineReason'), placeholder: t('store.declineReasonHint'), attributes: { id: 'store-decline-reason', maxlength: String(StoreView.LIMITS.reason) } });
       const reasonInput = reason.matches?.('input') ? reason : reason.querySelector('input');
       const needReason = () => { const text = (reasonInput?.value || '').trim(); if (!text) { status(t('store.declineNeedsReason'), true); reasonInput?.focus(); } return text; };
-      // Issue #1748: read it in full as a received copy, comment on it there,
-      // and return it with the comments.
       const comments = storePage.comments?.count || 0;
-      const openCopy = Signal.button({ document, text: t('store.reviewOpen'), variant: 'secondary', leadingSymbol: 'description', attributes: { id: 'store-review-open' }, onClick: () => openReviewCopy(item, openCopy) });
-      const commentNote = Signal.node('p', { document, className: 'caption', attributes: { id: 'store-review-comments' },
-        content: comments ? t('store.reviewComments', { count: comments }) : t('store.reviewNoComments') });
+      const openCopy = !isSkill ? Signal.button({ document, text: t('store.reviewOpen'), variant: 'secondary', leadingSymbol: 'description', attributes: { id: 'store-review-open' }, onClick: () => openReviewCopy(item, openCopy) }) : null;
+      const commentNote = !isSkill ? Signal.node('p', { document, className: 'caption', attributes: { id: 'store-review-comments' },
+        content: comments ? t('store.reviewComments', { count: comments }) : t('store.reviewNoComments') }) : null;
+      const decisionActions = [
+        Signal.button({ document, text: t('store.approve'), variant: 'primary', leadingSymbol: 'check', attributes: { id: 'store-approve' }, onClick: () => decideOffer(item, 'approve') }),
+        !isSkill ? Signal.button({ document, text: t('store.returnWithComments'), variant: 'caution', disabled: !comments, attributes: { id: 'store-return' }, onClick: () => {
+          const text = needReason();
+          if (text) decideOffer(item, 'return', text);
+        } }) : null,
+        Signal.button({ document, text: t('store.decline'), variant: 'danger-secondary', leadingSymbol: 'close', attributes: { id: 'store-decline' }, onClick: () => {
+          const text = needReason();
+          if (text) decideOffer(item, 'decline', text);
+        } }),
+      ].filter(Boolean);
       stack = [
         Signal.factsGrid({ document, density: 'compact', inset: true, facts: [
           { label: t('store.fact.offeredBy'), value: item.author_name }, { label: t('store.fact.fingerprint'), value: Signal.fingerprint({ document, value: item.fingerprint, label: t('store.fact.fingerprint') }) },
           { label: t('store.fact.kind'), value: labels.kinds[item.kind].title }, { label: t('store.fact.offered'), value: storeDay(item.offered_ms) },
         ] }),
         Signal.card({ document, framed: false, title: item.summary, supporting: item.description }),
-        Signal.actionGroup({ document, actions: [openCopy] }),
+        openCopy ? Signal.actionGroup({ document, actions: [openCopy] }) : null,
         commentNote,
         Signal.listSection({ document, label: t('store.checks'), appearance: 'flush', items: checks.map(([title, detail, result]) => Signal.listItem({ document, tile: Signal.listTile({ document, composite: true, setting: true, title, detail,
           status: { text: result === 'passed' ? t('store.check.passed') : t('store.check.newer'), variant: result === 'passed' ? 'success' : 'info' } }) })) }),
         Signal.fieldGroup({ document, label: t('store.declineReason'), control: reason }),
-        Signal.actionGroup({ document, actions: [
-          Signal.button({ document, text: t('store.approve'), variant: 'primary', leadingSymbol: 'check', attributes: { id: 'store-approve' }, onClick: () => decideOffer(item, 'approve') }),
-          Signal.button({ document, text: t('store.returnWithComments'), variant: 'caution', disabled: !comments, attributes: { id: 'store-return' }, onClick: () => {
-            const text = needReason();
-            if (text) decideOffer(item, 'return', text);
-          } }),
-          Signal.button({ document, text: t('store.decline'), variant: 'danger-secondary', leadingSymbol: 'close', attributes: { id: 'store-decline' }, onClick: () => {
-            const text = needReason();
-            if (text) decideOffer(item, 'decline', text);
-          } }),
-        ] }),
-      ];
+        Signal.actionGroup({ document, actions: decisionActions }),
+      ].filter(Boolean);
     }
-    const picture = storeCard(item, { id: 'store-page-' + item.item_id, size: kind === 'review' ? 440 : 520, summary: false, publicPicture: kind === 'document', supporting: kind === 'review' ? t('store.previewSafe') : t('store.pageSupporting', { version: item.version_index }) });
-    if (kind === 'review' && storePage.html) picture.controller?.setPreview({ state: 'ready', html: storePage.html });
-    storeHost.replaceChildren(Signal.node('section', { document, className: 'store-page', content: [Signal.node('div', { document, className: 'store-page__columns', content: [picture, Signal.node('div', { document, className: 'store-page__stack', content: stack })] })] }));
+    const isSkillDetail = kind === 'document' && isSkill;
+    const leftPane = isSkillDetail
+      ? renderSkillDefinitionPane()
+      : storeCard(item, { id: 'store-page-' + item.item_id, size: kind === 'review' ? 440 : 520, summary: false, publicPicture: kind === 'document', previewHtml: kind === 'review' && typeof storePage.html === 'string' ? storePage.html : null, supporting: kind === 'review' ? t('store.previewSafe') : t('store.pageSupporting', { version: item.version_index }) });
+    const columnsClass = isSkillDetail ? 'store-page__columns store-page__columns--skill' : 'store-page__columns';
+    storeHost.replaceChildren(Signal.node('section', { document, className: 'store-page', content: [Signal.node('div', { document, className: columnsClass, content: [leftPane, Signal.node('div', { document, className: 'store-page__stack', content: stack })] })] }));
+  }
+
+  async function getStoreSkill(item) {
+    const card = el('store-get-card');
+    const progress = Signal.progress({ document, label: t('store.skill.getting', { title: item.title }) });
+    card?.append(progress);
+    el('store-get')?.setAttribute('disabled', '');
+    try {
+      const got = await api('/store/items/' + encodeURIComponent(item.item_id) + '/get', { method: 'POST', body: '{}' });
+      window.dispatchEvent(new Event('papyrus:plugin-authoring-changed'));
+      storePage.installedPluginId = got.installation_id || null;
+      storePage.installedExact = true;
+      storePage.updateAvailable = false;
+      storePage.pluginConflict = false;
+      renderStore();
+      const commands = (got.skills || []).map((name) => '/' + name).join(', ');
+      status(t('store.skill.got', { title: item.title, commands }));
+    } catch (error) {
+      progress.remove();
+      el('store-get')?.removeAttribute('disabled');
+      status(storeRefusal(error), true);
+    }
   }
 
   async function getStoreDocument(item) {
@@ -12128,7 +12302,7 @@ window.PapyrusApp = {
   const storeChangeKindButton = (item, pageKind) => Signal.button({ document, text: t('store.changeKind'), variant: 'secondary', attributes: { id: 'store-change-kind' }, onClick: () => storeKindDialog(item, pageKind) });
   function storeKindDialog(item, pageKind) {
     const field = Signal.field({ document, tagName: 'select', label: t('store.offer.kind'), attributes: { id: 'store-kind-select' },
-      content: StoreView.KINDS.map((kind) => Object.assign(document.createElement('option'), { value: kind, textContent: t('store.kind.' + kind), selected: kind === item.kind })) });
+      content: StoreView.DOCUMENT_KINDS.map((kind) => Object.assign(document.createElement('option'), { value: kind, textContent: t('store.kind.' + kind), selected: kind === item.kind })) });
     const select = field.matches?.('select') ? field : field.querySelector('select');
     let dialog;
     const close = () => { if (dialog?.open) dialog.close(); dialog?.remove(); };
@@ -12191,7 +12365,7 @@ window.PapyrusApp = {
       return field;
     };
     const versionField = select(t('store.offer.version'), 'store-offer-version', versions.map((v) => [String(v.index), t('store.offer.versionOption', { version: v.version, date: fmtDateTime(new Date(v.signed)), size: StoreView.size(v.size_bytes) })]));
-    const kindField = select(t('store.offer.kind'), 'store-offer-kind', StoreView.KINDS.map((k) => [k, t('store.kind.' + k)]));
+    const kindField = select(t('store.offer.kind'), 'store-offer-kind', StoreView.DOCUMENT_KINDS.map((k) => [k, t('store.kind.' + k)]));
     const summary = Signal.field({ document, label: t('store.offer.summary'), attributes: { id: 'store-offer-summary', maxlength: String(StoreView.LIMITS.summary) } });
     const description = Signal.field({ document, tagName: 'textarea', rows: 3, label: t('store.offer.description'), placeholder: t('store.offer.descriptionHint'), attributes: { id: 'store-offer-description', maxlength: String(StoreView.LIMITS.description) } });
     const rights = Signal.switchControl({ document, label: t('store.offer.rights'), labelClassName: 'caption visually-hidden', checked: false, attributes: { id: 'store-offer-rights' } });
@@ -12304,6 +12478,151 @@ window.PapyrusApp = {
     }).catch(() => { textsReady(); });
     update();
   }
+  async function openOfferSkillDialog() {
+    let eligible;
+    try { eligible = (await api('/store/skills/eligible')).plugins || []; }
+    catch (error) { status(storeRefusal(error), true); return; }
+    let dialog;
+    const close = () => { if (dialog?.open) dialog.close(); dialog?.remove(); };
+    if (!eligible.length) {
+      dialog = Signal.dialogShell({
+        document,
+        titleId: 'store-offer-skill-title',
+        id: 'store-offer-skill-dialog',
+        titlebar: Signal.dialogTitlebar({ document, title: t('store.offerSkill.title'), titleId: 'store-offer-skill-title', onClose: close, closeLabel: t('action.close') }),
+        body: [Signal.dialogBody({ document, rhythm: 'sections', content: [Signal.card({ document, framed: false, supporting: t('store.offerSkill.none') })] })],
+        actions: Signal.actionGroup({
+          document,
+          actions: [
+            Signal.button({ document, text: t('action.close'), variant: 'quiet', onClick: close }),
+            Signal.button({ document, text: t('store.offerSkill.openPlugins'), variant: 'primary', onClick: () => { close(); leaveStore(); headerHooks.plugins?.(); } }),
+          ],
+        }),
+      });
+      dialog.addEventListener('close', () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+      return;
+    }
+    const pluginField = Signal.field({
+      document,
+      tagName: 'select',
+      label: t('store.offerSkill.plugin'),
+      attributes: { id: 'store-offer-skill-plugin' },
+      content: eligible.map((plugin) => Object.assign(document.createElement('option'), {
+        value: plugin.installation_id,
+        textContent: plugin.plugin_name + ' (' + plugin.skills.map((s) => '/' + s.name).join(', ') + ')',
+      })),
+    });
+    const titleField = Signal.field({ document, label: t('store.offerSkill.name'), attributes: { id: 'store-offer-skill-name', maxlength: String(StoreView.LIMITS.title) } });
+    const versionField = Signal.field({ document, type: 'number', label: t('store.offerSkill.version'), value: '1', attributes: { id: 'store-offer-skill-version', min: '1', step: '1' } });
+    const summaryField = Signal.field({ document, label: t('store.offer.summary'), attributes: { id: 'store-offer-skill-summary', maxlength: String(StoreView.LIMITS.summary) } });
+    const descriptionField = Signal.field({ document, tagName: 'textarea', rows: 3, label: t('store.offerSkill.description'), placeholder: t('store.offerSkill.descriptionHint'), attributes: { id: 'store-offer-skill-description', maxlength: String(StoreView.LIMITS.description) } });
+    const rights = Signal.switchControl({ document, label: t('store.offerSkill.rights'), labelClassName: 'caption visually-hidden', checked: false, attributes: { id: 'store-offer-skill-rights' } });
+    const send = Signal.button({ document, text: t('store.offer.send'), variant: 'primary', leadingSymbol: 'upload_file', disabled: true, attributes: { id: 'store-offer-skill-send' } });
+    const cancel = Signal.button({ document, text: t('action.cancel'), variant: 'quiet', onClick: close });
+    const progressHost = Signal.node('div', { document });
+    const input = (node) => (node.matches?.('input, textarea, select') ? node : node.querySelector('input, textarea, select'));
+    const applySelection = () => {
+      const selected = eligible.find((p) => p.installation_id === input(pluginField).value) || eligible[0];
+      if (!selected) return;
+      const cmds = selected.skills.map((s) => '/' + s.name).join(', ');
+      input(titleField).value = selected.plugin_name + ' (' + cmds + ')';
+      if (!input(summaryField).value && selected.skills[0]?.description) {
+        input(summaryField).value = selected.skills[0].description.slice(0, StoreView.LIMITS.summary);
+      }
+      if (!input(descriptionField).value) {
+        input(descriptionField).value = selected.description || selected.skills[0]?.description || '';
+      }
+    };
+    const fields = () => {
+      const rawVer = Number(input(versionField).value);
+      return {
+        installation_id: input(pluginField).value,
+        version_index: Number.isInteger(rawVer) ? rawVer : 0,
+        title: input(titleField).value,
+        summary: input(summaryField).value,
+        description: input(descriptionField).value,
+        rights: Boolean(input(rights)?.checked),
+      };
+    };
+    const update = () => { send.disabled = !StoreView.skillOfferReady(fields()); };
+    applySelection();
+    input(pluginField)?.addEventListener('change', () => {
+      input(summaryField).value = '';
+      input(descriptionField).value = '';
+      applySelection();
+      update();
+    });
+    for (const node of [titleField, versionField, summaryField, descriptionField, rights]) {
+      input(node)?.addEventListener('input', update);
+      input(node)?.addEventListener('change', update);
+    }
+    send.addEventListener('click', async () => {
+      const values = fields();
+      if (!StoreView.skillOfferReady(values)) return;
+      send.disabled = true;
+      cancel.disabled = true;
+      progressHost.replaceChildren(Signal.progress({ document, label: t('store.offer.sending') }));
+      const poll = setInterval(async () => {
+        const state = await api('/store/offer/progress').catch(() => null);
+        const p = state && state.progress;
+        if (p && p.total) progressHost.replaceChildren(Signal.progress({ document, value: p.done, max: p.total, label: t('store.offer.sent', { done: StoreView.size(p.done), total: StoreView.size(p.total) }) }));
+      }, 300);
+      try {
+        await api('/store/offer-skill', {
+          method: 'POST',
+          body: JSON.stringify({
+            installation_id: values.installation_id,
+            title: values.title.trim(),
+            version_index: values.version_index,
+            summary: values.summary.trim(),
+            description: values.description.trim(),
+            rights: true,
+          }),
+        });
+        clearInterval(poll);
+        close();
+        await loadStore();
+        renderStore();
+        status(t('store.offer.done'));
+      } catch (error) {
+        clearInterval(poll);
+        progressHost.replaceChildren();
+        cancel.disabled = false;
+        update();
+        status(storeRefusal(error), true);
+      }
+    });
+    dialog = Signal.dialogShell({
+      document,
+      className: 'dialog--wide',
+      titleId: 'store-offer-skill-title',
+      id: 'store-offer-skill-dialog',
+      titlebar: Signal.dialogTitlebar({ document, title: t('store.offerSkill.title'), titleId: 'store-offer-skill-title', onClose: close, closeLabel: t('action.close') }),
+      body: [Signal.dialogBody({
+        document,
+        rhythm: 'sections',
+        content: [
+          Signal.fieldGroup({ document, label: t('store.offerSkill.plugin'), control: pluginField }),
+          Signal.fieldGroup({ document, label: t('store.offerSkill.name'), control: titleField }),
+          Signal.fieldGroup({ document, label: t('store.offerSkill.version'), control: versionField }),
+          Signal.fieldGroup({ document, label: t('store.offer.summary'), control: summaryField, supporting: t('store.offer.summaryHelp') }),
+          Signal.fieldGroup({ document, label: t('store.offerSkill.description'), control: descriptionField }),
+          Signal.list({ document, embedded: true, items: [Signal.listItem({ document, tile: Signal.listTile({ document, composite: true, setting: true, title: t('store.offerSkill.rights'), detail: t('store.offerSkill.rightsHelp'), control: rights }) })] }),
+          progressHost,
+        ],
+      })],
+      actions: Signal.actionGroup({ document, actions: [cancel, send] }),
+    });
+    dialog.addEventListener('close', () => dialog.remove());
+    document.body.append(dialog);
+    const selectEl = input(pluginField);
+    if (selectEl && !selectEl._cselect && typeof PapyrusSelect !== 'undefined') PapyrusSelect.enhanceSelect(selectEl, { underline: true });
+    dialog.showModal();
+    update();
+  }
+
   headerHooks.offerInStore = () => openOfferDialog();
   const PREVIEW_WIDTH = 216;
   const STYLE_CARD_WIDTH = 466;
@@ -15794,13 +16113,20 @@ window.PapyrusApp = {
   //
   // Everything else in this file addresses the composer through `value`,
   // `selectionStart`, `setSelectionRange`, `setRangeText` and `disabled`, so
-  // those are defined here over the element. Setting `value` writes plain text
-  // and therefore clears every mention — which is exactly what sending a
+  // those are defined here over the element. Setting `value` writes plain/Markdown
+  // text and therefore clears every mention — which is exactly what sending a
   // message and restoring one mean.
   const Mentions = window.PapyrusMentions;
+  const COMPOSER_BLOCK_SET = new Set(['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr']);
 
   function composerValue() {
     return Mentions.composerText(chatinput);
+  }
+
+  function composerPlainValue() {
+    return typeof Mentions.composerPlainText === 'function'
+      ? Mentions.composerPlainText(chatinput)
+      : Mentions.composerText(chatinput);
   }
 
   function setComposerValue(text) {
@@ -15810,6 +16136,56 @@ window.PapyrusApp = {
       chatinput.replaceChildren();
       if (text) chatinput.appendChild(document.createTextNode(text));
     });
+  }
+
+  function snapshotComposerTree(root) {
+    const out = [];
+    for (const child of root.childNodes || []) {
+      if (Mentions.isMention(child)) {
+        out.push({ type: 'mention', sourceId: child.getAttribute('data-source-id'), text: child.textContent });
+      } else if (child.nodeType === 3) {
+        out.push({ type: 'text', text: child.nodeValue });
+      } else if (child.nodeType === 1) {
+        const tag = String(child.tagName || '').toLowerCase();
+        const entry = { type: 'el', tag, children: snapshotComposerTree(child) };
+        if (tag === 'a') {
+          const href = child.getAttribute('href') || '';
+          if (/^(https?:|mailto:)/i.test(href)) entry.href = href;
+        } else if (tag === 'ol') {
+          const startAttr = child.getAttribute('start');
+          if (startAttr) entry.start = startAttr;
+        }
+        out.push(entry);
+      }
+    }
+    return out;
+  }
+
+  function restoreComposerTree(parent, nodes) {
+    for (const item of nodes || []) {
+      if (!item) continue;
+      if (item.type === 'mention' && item.sourceId) {
+        const chip = document.createElement('span');
+        chip.className = 'mention';
+        chip.contentEditable = 'false';
+        chip.setAttribute('data-source-id', item.sourceId);
+        chip.textContent = item.text || '';
+        parent.appendChild(chip);
+      } else if (item.type === 'text') {
+        parent.appendChild(document.createTextNode(item.text || ''));
+      } else if (item.type === 'el' && item.tag) {
+        const el = document.createElement(item.tag);
+        if (item.tag === 'a' && item.href && /^(https?:|mailto:)/i.test(item.href)) {
+          el.href = item.href;
+          el.target = '_blank';
+          el.rel = 'noopener noreferrer';
+        } else if (item.tag === 'ol' && item.start) {
+          el.setAttribute('start', item.start);
+        }
+        restoreComposerTree(el, item.children);
+        parent.appendChild(el);
+      }
+    }
   }
 
   let composerRestoreCaret = null;
@@ -15826,17 +16202,23 @@ window.PapyrusApp = {
         else if (child.nodeType === 3) parts.push({ text: child.nodeValue });
         else if (child.nodeType === 1) {
           if (child.tagName === 'BR') parts.push({ text: '\n' });
-          else { if (['DIV','P','LI','BLOCKQUOTE','PRE'].includes(child.tagName) && parts.length && !parts.at(-1).text.endsWith('\n')) parts.push({ text: '\n' }); walk(child); }
+          else { if (['DIV','P','LI','BLOCKQUOTE','PRE','H1','H2','H3','H4','H5','H6','TR'].includes(child.tagName) && parts.length && !parts.at(-1).text.endsWith('\n')) parts.push({ text: '\n' }); walk(child); }
         }
       }
     };
     walk(chatinput);
-    state.draft = { parts, caret: composerRestoreCaret ?? composerCaret() };
+    const rich = typeof Mentions.hasRichFormatting === 'function' && Mentions.hasRichFormatting(chatinput);
+    state.draft = {
+      parts,
+      caret: composerRestoreCaret ?? composerCaret(),
+      ...(rich ? { richNodes: snapshotComposerTree(chatinput) } : {}),
+    };
     state.follow = chatFollow.capture(); state.feedback = sourceDialogFeedback;
     return state;
   }
   function resetConversationProjection() {
     for (const session of documentTurns.values()) if (session.liveTurn) session.liveTurn.pending = null;
+    if (typeof clearQuestionDock === 'function') clearQuestionDock();
     helperEventsController = null;
     helperOccupancy = []; helpersWorking = false; composePending = false; composeSteps = 0;
     hideReferencePicker(); hideSkillPicker(); hideModelLoadDialog();
@@ -15849,12 +16231,18 @@ window.PapyrusApp = {
     const state = conversationState(owner);
     withoutMentionSync(() => {
       chatinput.replaceChildren();
-      if (owner.editable) for (const part of state.draft?.parts || []) {
-        if (!part.sourceId) chatinput.appendChild(document.createTextNode(part.text));
-        else {
-          const chip = document.createElement('span'); chip.className = 'mention';
-          chip.contentEditable = 'false'; chip.setAttribute('data-source-id', part.sourceId);
-          chip.textContent = part.text; chatinput.appendChild(chip);
+      if (owner.editable) {
+        if (Array.isArray(state.draft?.richNodes)) {
+          restoreComposerTree(chatinput, state.draft.richNodes);
+        } else {
+          for (const part of state.draft?.parts || []) {
+            if (!part.sourceId) chatinput.appendChild(document.createTextNode(part.text));
+            else {
+              const chip = document.createElement('span'); chip.className = 'mention';
+              chip.contentEditable = 'false'; chip.setAttribute('data-source-id', part.sourceId);
+              chip.textContent = part.text; chatinput.appendChild(chip);
+            }
+          }
         }
       }
     });
@@ -15865,11 +16253,11 @@ window.PapyrusApp = {
     sourceDialogFeedback = state.feedback; renderSources();
     chatFollow.restore(state.follow, { newMessages: Boolean(state.turn) });
   }
-  /** Caret offset within the serialized text, for the `@` token rules. */
+  /** Caret offset within the visible plain text, for the `@` token rules. */
   function composerCaret() {
     const selection = window.getSelection();
     if (!selection || !selection.rangeCount || !chatinput.contains(selection.anchorNode)) {
-      return composerValue().length;
+      return composerPlainValue().length;
     }
     // This read runs concurrently with composer rewrites, so the selection can
     // be torn: an end container already detached from the rebuilt tree, or an
@@ -15881,46 +16269,150 @@ window.PapyrusApp = {
       const upto = selection.getRangeAt(0).cloneRange();
       upto.selectNodeContents(chatinput);
       upto.setEnd(selection.getRangeAt(0).endContainer, selection.getRangeAt(0).endOffset);
-      return Mentions.composerText(upto.cloneContents()).length;
+      return (typeof Mentions.composerPlainText === 'function'
+        ? Mentions.composerPlainText(upto.cloneContents())
+        : Mentions.composerText(upto.cloneContents())).length;
     } catch (_) {
-      return composerValue().length;
+      return composerPlainValue().length;
     }
   }
 
-  /** Place the caret at a serialized-text offset, stepping over mentions. */
-  function setComposerCaret(offset) {
-    const selection = window.getSelection();
-    if (!selection) return;
-    const range = document.createRange();
-    let remaining = offset;
-    let placed = false;
-    const walk = parent => {
-      for (const child of parent.childNodes) {
-        if (placed) return;
+  function composerPointForOffset(offset) {
+    let remaining = Math.max(0, offset);
+    let emitted = 0;
+    let lastWasNewline = false;
+    let prevEmptyBlock = false;
+    let point = null;
+    const walk = (parent) => {
+      const kids = Array.from(parent.childNodes || []);
+      const parentTag = String(parent.tagName || '').toLowerCase();
+      for (let idx = 0; idx < kids.length; idx++) {
+        if (point) return;
+        const child = kids[idx];
         if (Mentions.isMention(child)) {
-          // A mention is one unit: the caret lands before it or after it.
           const length = (child.textContent || '').length;
-          if (remaining <= length) { range.setStartAfter(child); placed = true; return; }
+          if (remaining <= length) {
+            point = remaining === 0 ? { mode: 'before', node: child } : { mode: 'after', node: child };
+            return;
+          }
           remaining -= length;
+          emitted += length;
+          lastWasNewline = length > 0 && (child.textContent || '').endsWith('\n');
+          prevEmptyBlock = false;
         } else if (child.nodeType === 3) {
-          const length = (child.nodeValue || '').length;
-          if (remaining <= length) { range.setStart(child, remaining); placed = true; return; }
+          const val = String(child.nodeValue || '').replace(/\r\n?|\u2028|\u2029/g, '\n');
+          const length = val.length;
+          if (remaining <= length) {
+            point = { mode: 'text', node: child, offset: remaining };
+            return;
+          }
           remaining -= length;
+          emitted += length;
+          if (length > 0) {
+            lastWasNewline = val.endsWith('\n');
+            prevEmptyBlock = false;
+          }
         } else if (child.nodeType === 1) {
-          if (String(child.tagName).toLowerCase() === 'br') {
-            if (remaining <= 1) { range.setStartAfter(child); placed = true; return; }
-            remaining -= 1;
+          const tag = String(child.tagName || '').toLowerCase();
+          if (tag === 'br') {
+            const isTrailingSentinel = idx === kids.length - 1
+              && COMPOSER_BLOCK_SET.has(parentTag)
+              && emitted > 0;
+            if (!isTrailingSentinel) {
+              if (remaining <= 1) { point = { mode: 'after', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+          } else if (tag === 'hr') {
+            if (emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            prevEmptyBlock = false;
+          } else if (COMPOSER_BLOCK_SET.has(tag)) {
+            if (emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            const childKids = child.childNodes || [];
+            if (childKids.length === 1 && childKids[0].nodeType === 1 && String(childKids[0].tagName || '').toLowerCase() === 'br') {
+              if (remaining === 0) { point = { mode: 'inside-start', node: child }; return; }
+              prevEmptyBlock = true;
+            } else {
+              prevEmptyBlock = false;
+              walk(child);
+            }
           } else {
+            if ((tag === 'ul' || tag === 'ol' || tag === 'table') && emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            prevEmptyBlock = false;
             walk(child);
           }
         }
       }
     };
     walk(chatinput);
-    if (!placed) range.selectNodeContents(chatinput);
-    range.collapse(!!placed);
+    return point;
+  }
+
+  function setRangePoint(range, point, isStart) {
+    const set = isStart ? 'setStart' : 'setEnd';
+    const setBefore = isStart ? 'setStartBefore' : 'setEndBefore';
+    const setAfter = isStart ? 'setStartAfter' : 'setEndAfter';
+    if (!point) {
+      range.selectNodeContents(chatinput);
+      range.collapse(false);
+      return false;
+    }
+    if (point.mode === 'text') range[set](point.node, point.offset);
+    else if (point.mode === 'before') range[setBefore](point.node);
+    else if (point.mode === 'after') range[setAfter](point.node);
+    else if (point.mode === 'inside-start') range[set](point.node, 0);
+    return true;
+  }
+
+  /** Place the caret at a visible-text offset, stepping over mentions. */
+  function setComposerCaret(offset) {
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    const point = composerPointForOffset(offset);
+    if (point) {
+      setRangePoint(range, point, true);
+      range.collapse(true);
+    } else {
+      range.selectNodeContents(chatinput);
+      range.collapse(false);
+    }
     selection.removeAllRanges();
     selection.addRange(range);
+  }
+
+  function rangeForPlainOffsets(start, end) {
+    if (typeof document.createRange !== 'function') return null;
+    const startPoint = composerPointForOffset(start);
+    const endPoint = composerPointForOffset(end);
+    if (!startPoint) return null;
+    const range = document.createRange();
+    setRangePoint(range, startPoint, true);
+    if (endPoint) {
+      setRangePoint(range, endPoint, false);
+    } else {
+      const tail = document.createRange();
+      tail.selectNodeContents(chatinput);
+      tail.collapse(false);
+      range.setEnd(tail.endContainer, tail.endOffset);
+    }
+    return range;
   }
 
   Object.defineProperty(chatinput, 'value', {
@@ -15956,8 +16448,15 @@ window.PapyrusApp = {
   });
   chatinput.setSelectionRange = start => setComposerCaret(start);
   chatinput.setRangeText = (text, start, end) => {
-    const current = composerValue();
-    setComposerValue(current.slice(0, start) + text + current.slice(end));
+    const range = rangeForPlainOffsets(start, end);
+    if (range) {
+      range.deleteContents();
+      if (text) range.insertNode(document.createTextNode(text));
+      setComposerCaret(start + text.length);
+      return;
+    }
+    const currentText = composerPlainValue();
+    setComposerValue(currentText.slice(0, start) + text + currentText.slice(end));
     setComposerCaret(start + text.length);
   };
   chatinput.disabled = true;
@@ -16012,6 +16511,70 @@ window.PapyrusApp = {
   let streaming = false;
   let turnActivityLabel = '';
   let contentTurnSession = null;
+  let activeQuestionDock = null;
+  function clearQuestionDock() {
+    if (activeQuestionDock?.controller?.destroy) activeQuestionDock.controller.destroy();
+    activeQuestionDock = null;
+    if (typeof chatQuestionDockEl !== 'undefined' && chatQuestionDockEl) {
+      chatQuestionDockEl.replaceChildren();
+      chatQuestionDockEl.hidden = true;
+    }
+  }
+  function questionSummaryMsg(exchange, before) {
+    if (!exchange || typeof PapyrusChatQuestions === 'undefined') return null;
+    const summary = PapyrusChatQuestions.renderSummary(
+      PapyrusChatQuestions.projectSummary(exchange, { t }),
+      { document, Signal, t },
+    );
+    if (before && before.parentNode === chatlog) chatlog.insertBefore(summary, before);
+    else chatlog.appendChild(summary);
+    chatFollow.stick();
+    return summary;
+  }
+  function syncQuestionDock() {
+    if (typeof chatQuestionDockEl === 'undefined' || !chatQuestionDockEl || typeof PapyrusChatQuestions === 'undefined') return;
+    const contentActive = Boolean(contentTurnSession && contentTurnSession.contentOwner?.ownsView());
+    const session = contentActive ? contentTurnSession : selectedDocumentTurn();
+    const pq = session?.pendingQuestion || null;
+    if (!pq) { clearQuestionDock(); return; }
+    if (activeQuestionDock && activeQuestionDock.requestId === pq.requestId) {
+      chatQuestionDockEl.hidden = false;
+      activeQuestionDock.controller?.setSubmitting?.(Boolean(pq.submitting));
+      activeQuestionDock.controller?.setError?.(pq.error || null);
+      return;
+    }
+    clearQuestionDock();
+    const model = PapyrusChatQuestions.projectPrompt({ request_id: pq.requestId, questions: pq.questions }, { t });
+    const submitPayload = async payload => {
+      pq.submitting = true; pq.error = null;
+      controller.setError(null); controller.setSubmitting(true);
+      try {
+        await api(pq.apiBase + '/user-questions/' + encodeURIComponent(pq.requestId), {
+          method: 'POST', body: JSON.stringify(payload),
+        });
+      } catch (err) {
+        pq.submitting = false;
+        pq.error = (err && err.message) || t('chat.questions.submitFailed');
+        if (activeQuestionDock?.requestId === pq.requestId) {
+          controller.setSubmitting(false);
+          controller.setError(pq.error);
+        }
+      }
+    };
+    const controller = PapyrusChatQuestions.renderPrompt(model, {
+      document, Signal, t,
+      initialDraft: pq.draft || null,
+      onDraftChange: draft => { pq.draft = draft; },
+      onSubmit: answers => submitPayload({ action: 'submit', answers }),
+      onSkipAll: () => submitPayload({ action: 'skip_all', answers: [] }),
+    });
+    activeQuestionDock = { requestId: pq.requestId, controller };
+    chatQuestionDockEl.appendChild(controller.element);
+    chatQuestionDockEl.hidden = false;
+    if (pq.submitting) controller.setSubmitting(true);
+    if (pq.error) controller.setError(pq.error);
+    chatFollow.stick();
+  }
   function selectedDocumentTurn() {
     return activeConversationBinding().kind==='document' && current ? documentTurn(current.id) : null;
   }
@@ -16048,6 +16611,7 @@ window.PapyrusApp = {
       submissionBlocked: Boolean(active || !selectedModelIsAvailable() || (typeof designWorkspaceOpen==='function' && designWorkspaceOpen() && typeof designMutationBusy==='function' && designMutationBusy())),
       activity,
     });
+    if (typeof syncQuestionDock === 'function') syncQuestionDock();
   }
   let currentAbort = null; // AbortController for the in-flight turn (Stop, REQ-PAP-047)
   let openAiRetryAction = null;
@@ -16586,13 +17150,14 @@ window.PapyrusApp = {
       lastMsgHour = hour;
     }
   }
-  // Assistant text is Markdown (rendered by the injection-safe renderer in
-  // markdown.js — see its header for the security rationale); user text is
-  // shown verbatim and never parsed as HTML.
+  // Assistant and user messages are Markdown/HTML (rendered by the injection-safe
+  // renderer in markdown.js — see its header for the security rationale).
   function setMsgText(div, role, text) {
-    if (role === 'assistant') {
+    div.dataset.rawText = text;
+    if (role === 'assistant' || role === 'user') {
       div.classList.add('md');
-      const options = typeof libraryMarkdownOptions === 'function' ? libraryMarkdownOptions(div, text) : undefined;
+      const options = role === 'assistant' && typeof libraryMarkdownOptions === 'function'
+        ? libraryMarkdownOptions(div, text) : undefined;
       div.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text, options));
     } else {
       div.textContent = text;
@@ -17265,31 +17830,67 @@ window.PapyrusApp = {
     const items = Array.from(event.clipboardData && event.clipboardData.items || []);
     const classified = classifyClipboardImages(items);
     const images = [...classified.accepted, ...classified.rejected];
+    const insertClipboardContent = (html, plain) => {
+      const canSanitize = typeof PapyrusMarkdown !== 'undefined' && PapyrusMarkdown
+        && typeof PapyrusMarkdown.sanitizeComposerHtml === 'function' && typeof document !== 'undefined';
+      if (html && canSanitize) {
+        const sanitized = PapyrusMarkdown.sanitizeComposerHtml(document, html);
+        if (sanitized && sanitized.hasFormatting && sanitized.plainText) {
+          const start = chatinput.selectionStart;
+          const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+          if (sel && sel.rangeCount && chatinput.contains(sel.anchorNode)) {
+            const range = sel.getRangeAt(0);
+            range.deleteContents();
+            const lastInserted = sanitized.fragment.lastChild;
+            range.insertNode(sanitized.fragment);
+            if (lastInserted) {
+              const after = document.createRange();
+              after.setStartAfter(lastInserted);
+              after.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(after);
+            }
+          } else {
+            withoutMentionSync(() => chatinput.appendChild(sanitized.fragment));
+            setComposerCaret(start + sanitized.plainText.length);
+          }
+          chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+          recognizePastedMentions(sanitized.plainText, start);
+          return true;
+        }
+      }
+      if (plain) {
+        const text = String(plain).replace(/\r\n?|\u2028|\u2029/g, '\n');
+        const start = chatinput.selectionStart;
+        if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+          document.execCommand('insertText', false, text);
+        } else {
+          const end = chatinput.selectionEnd;
+          chatinput.setRangeText(text, start, end, 'end');
+        }
+        chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+        recognizePastedMentions(text, start);
+        return true;
+      }
+      return false;
+    };
     if (!images.length || !conversationComposerCapabilities().context) {
       if (images.length) event.preventDefault();
-      // DD-102: the composer is a rich text field, so a paste would otherwise
-      // bring foreign markup into it. Only the text is taken; the mentions
-      // already there are the only elements it may hold.
+      // DD-102: the composer accepts sanitized semantic HTML or plain text so no
+      // foreign styles, classes, or scripts enter; mentions stay indivisible.
+      const html = event.clipboardData && event.clipboardData.getData('text/html');
       const plain = event.clipboardData && event.clipboardData.getData('text/plain');
-      if (plain) {
+      if (html || plain) {
         event.preventDefault();
-        const start = chatinput.selectionStart;
-        document.execCommand('insertText', false, plain);
-        chatinput.dispatchEvent(new Event('input', { bubbles: true }));
-        // A copied prompt already contains `@Title`. Recognize those titles,
-        // spaces included, instead of leaving them as ordinary text.
-        recognizePastedMentions(plain, start);
+        insertClipboardContent(html, plain);
       }
       return;
     }
     event.preventDefault();
-    const text = event.clipboardData.getData('text/plain');
-    if (text) {
-      const start = chatinput.selectionStart;
-      const end = chatinput.selectionEnd;
-      chatinput.setRangeText(text, start, end, 'end');
-      chatinput.dispatchEvent(new Event('input', { bubbles: true }));
-      recognizePastedMentions(text, start);
+    const html = event.clipboardData && event.clipboardData.getData('text/html');
+    const text = event.clipboardData && event.clipboardData.getData('text/plain');
+    if (html || text) {
+      insertClipboardContent(html, text);
     }
     if (!activeConversationBinding().editable) {
       status(t('sources.openEditableFirst'), true);
@@ -17601,7 +18202,8 @@ window.PapyrusApp = {
     if (ev.type === 'skill') return t('chatflow.skillPending', { name: ev.name });
     const keys = { source_consent_required: 'consent.waitingSymlink', file_upload_consent_required: 'consent.waitingUpload',
       website_consent_required: 'website.waitingConsent', website_browser_request: 'website.capturing',
-      illustration_cloud_consent_required: 'illustrations.waitingConsent', loop_limit_reached: 'chatflow.stoppingLoop' };
+      illustration_cloud_consent_required: 'illustrations.waitingConsent', loop_limit_reached: 'chatflow.stoppingLoop',
+      user_question_required: 'chat.questions.waiting', user_question_resolved: 'chat.questions.continuing' };
     if (keys[ev.type]) return t(keys[ev.type]);
     if (ev.type === 'illustration_progress') return illustrationProgressLabel(ev) || t('chatflow.generating');
     if (ev.type === 'model_file_upload' && ev.upload?.status === 'sending') return t(ev.upload.local ? 'chatflow.localHandoffPending' : 'chatflow.uploadingApprovedPending');
@@ -17638,6 +18240,7 @@ window.PapyrusApp = {
         else if (event.type === 'model_file_upload') modelUploadMsg(event.upload, reply, false);
         else if (event.type === 'website_capture') websiteCaptureMsg(event, reply).catch(() => {});
         else if (event.type === 'provider_memory') providerMemoryMsg(event, reply);
+        else if (event.type === 'user_question_resolved' && typeof questionSummaryMsg === 'function') questionSummaryMsg(event.exchange, reply);
       }
       if (terminal?.usage) { usageMsg(terminal.usage); overlay.usageProjected = true; }
       const session = selectedDocumentTurn();
@@ -17712,7 +18315,7 @@ window.PapyrusApp = {
     // registry, so a request that arrived meanwhile can follow it.
     let finishTurnSession;
     const turnSession = { identityId: turnOwner.identityId, documentId: turnDocumentId, controller,
-      activityLabel: '', liveTurn: null, contentOwner, presentation, replacesFailure: recovery?.replacesFailure || null, continuePlan: recovery?.continuePlan === true,
+      activityLabel: '', liveTurn: null, pendingQuestion: null, contentOwner, presentation, replacesFailure: recovery?.replacesFailure || null, continuePlan: recovery?.continuePlan === true,
       finished: new Promise(resolve => { finishTurnSession = resolve; }) };
     if (contentOwner) contentTurnSession = turnSession;
     else documentTurns.set(turnRegistryKey, turnSession);
@@ -17992,6 +18595,15 @@ window.PapyrusApp = {
               const approved = await askLoopLimitApproval(t('chatflow.watchdogDetail', { setting, limit: ev.proposed_limit }));
               await api(turnApiBase + '/tool-loop-continuations/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'increase' : 'stop' }) });
               setTurnMessage(approved ? t('consent.continuing') : t('chatflow.stoppingLoop'));
+            } else if (ev.type === 'user_question_required') {
+              turnSession.pendingQuestion = { requestId: ev.request_id, apiBase: turnApiBase, questions: ev.questions, draft: null, submitting: false, error: null };
+              applyTurnActivity(t('chat.questions.waiting'));
+              setTurnMessage(t('chat.questions.waiting'));
+            } else if (ev.type === 'user_question_resolved') {
+              turnSession.pendingQuestion = null;
+              if (ev.exchange) presentation.records.push({ type: 'user_question_resolved', exchange: ev.exchange });
+              applyTurnActivity(t('chat.questions.continuing'));
+              setTurnMessage(t('chat.questions.continuing'));
             } else if (ev.type === 'canvas_inspect_required') {
               requestInspection(ev);
             } else if (ev.type === 'canvas_screenshot_required') {
@@ -18219,6 +18831,24 @@ window.PapyrusApp = {
           } else if (ev.type === 'loop_limit_increased') {
             setTurnMessage(t('consent.continuing'));
             setTurnComposerActivity(t('consent.continuing'));
+          } else if (ev.type === 'user_question_required') {
+            turnSession.pendingQuestion = { requestId: ev.request_id, apiBase: turnApiBase, questions: ev.questions, draft: null, submitting: false, error: null };
+            setTurnMessage(t('chat.questions.waiting'));
+            setTurnComposerActivity(t('chat.questions.waiting'));
+            if (ownsEventView()) {
+              if (typeof syncQuestionDock === 'function') syncQuestionDock();
+              status(t('chat.questions.waiting'));
+            }
+          } else if (ev.type === 'user_question_resolved') {
+            turnSession.pendingQuestion = null;
+            if (ev.exchange) presentation.records.push({ type: 'user_question_resolved', exchange: ev.exchange });
+            if (ownsEventView()) {
+              if (typeof syncQuestionDock === 'function') syncQuestionDock();
+              if (ev.exchange && typeof questionSummaryMsg === 'function') questionSummaryMsg(ev.exchange, pending);
+              setTurnMessage(t('chat.questions.continuing'));
+              setTurnComposerActivity(t('chat.questions.continuing'));
+              status(t('chat.questions.continuing'));
+            }
           } else if (ev.type === 'loop_watchdog') {
             // Decline/timeout finalized the safely preserved working copy.
             setTurnMessage(t('chatflow.stoppingLoop'));
@@ -18277,6 +18907,8 @@ window.PapyrusApp = {
             await restoreCanvasOnly(turnDocumentId);
             status(t('review.conflictNeedsDecision'), true);
           } else if (ev.type === 'done') {
+            turnSession.pendingQuestion = null;
+            if (typeof syncQuestionDock === 'function') syncQuestionDock();
             if (planState) { planLive = false; showPlan(); }
             const followState = chatFollow.capture();
             // A trailing throttled streaming paint must not fire after the
@@ -18383,6 +19015,8 @@ window.PapyrusApp = {
       }
       }
     } catch (err) {
+      turnSession.pendingQuestion = null;
+      if (typeof syncQuestionDock === 'function') syncQuestionDock();
       completed = false;contentCompletion = null;
       console.error('[papyrus] sendChat error', err);
       pending = turnSession.liveTurn?.pending || pending;
@@ -18435,6 +19069,7 @@ window.PapyrusApp = {
       if (kind === 'model-change' && !contentOwner) viewState.suppressNextStoppedHistory = true;
       updateTurnEntry({ activity: kind === 'stop' || kind === 'model-change' ? 'idle' : 'attention' });
     } finally {
+      turnSession.pendingQuestion = null;
       stopModelActivity();
       if (turnProgressTimer) clearInterval(turnProgressTimer);
       turnProgressTimer = null;
@@ -18652,7 +19287,7 @@ window.PapyrusApp = {
     if (live.user_message && (!companionLiveUi.userEl || !companionLiveUi.userEl.isConnected)) {
       const existingUsers = chatlog.querySelectorAll('.msg.user:not([data-companion-live])');
       const tailUser = existingUsers.length ? existingUsers[existingUsers.length - 1] : null;
-      if (!tailUser || tailUser.textContent !== live.user_message) {
+      if (!tailUser || (tailUser.dataset.rawText ?? tailUser.textContent) !== live.user_message) {
         const userEl = chatMsg('user', live.user_message, false);
         userEl.dataset.companionLive = 'user';
         companionLiveUi.userEl = userEl;
@@ -18928,6 +19563,8 @@ window.PapyrusApp = {
   });
   chatHooks.stop = () => {
     const turn = selectedDocumentTurn() || contentTurnSession;
+    if (turn) turn.pendingQuestion = null;
+    if (typeof syncQuestionDock === 'function') syncQuestionDock();
     const confirmation = el('confirm-overlay');
     if (confirmation && confirmation.open) el('confirm-cancel').click();
     if (currentAbort) currentAbort.abort();
@@ -18942,7 +19579,15 @@ window.PapyrusApp = {
     const stopped = Promise.all([stopActiveHelpers(), serverStop]);
     if (turn) turn.stopAcknowledgement = stopped;
   };
+  let composerAutoFormatting = false;
   chatinput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      hideReferencePicker();
+      hideSkillPicker();
+      chatform.requestSubmit();
+      return;
+    }
     // While the @ picker is open, arrows/Enter/Tab drive it, not the form
     // (REQ-PAP-153): the whole affordance must be reachable without a pointer.
     if (!referencePicker.hidden) {
@@ -18968,17 +19613,61 @@ window.PapyrusApp = {
         if (item) { e.preventDefault(); chooseSkill(item.dataset.name); return; }
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      chatform.requestSubmit();
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      const key = String(e.key || '').toLowerCase();
+      if (key === 'b' || key === 'i') {
+        e.preventDefault();
+        if (typeof document.execCommand === 'function') {
+          document.execCommand(key === 'b' ? 'bold' : 'italic', false, null);
+          chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return;
+      }
+    }
+    if (!e.isComposing && typeof PapyrusMarkdown !== 'undefined' && typeof PapyrusMarkdown.handleComposerEditKey === 'function') {
+      const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
+      let handled = false;
+      withoutMentionSync(() => {
+        handled = PapyrusMarkdown.handleComposerEditKey(chatinput, document, sel, e);
+      });
+      if (handled) {
+        composerAutoFormatting = true;
+        try {
+          chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+        } finally {
+          composerAutoFormatting = false;
+        }
+      }
     }
   });
   // A rich text field left with a stray <br> or wrapper after the last
   // character is erased is not `:empty`, so the drawn placeholder would stay
   // hidden over what looks like an empty composer. Clearing it when the
-  // serialized text is empty is what keeps "empty" one state rather than two.
-  chatinput.addEventListener('input', () => {
-    if (Mentions.needsEmptyNormalization(
+  // serialized text is empty is what keeps "empty" one state rather than two,
+  // while preserving active auto-formatted structured blocks (issue #2179).
+  chatinput.addEventListener('input', e => {
+    if (!composerAutoFormatting && !e?.isComposing && !/^delete/i.test(e?.inputType || '')
+      && typeof PapyrusMarkdown !== 'undefined' && typeof PapyrusMarkdown.applyComposerAutoFormat === 'function') {
+      const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
+      let formatted = false;
+      withoutMentionSync(() => {
+        formatted = PapyrusMarkdown.applyComposerAutoFormat(chatinput, document, sel);
+      });
+      if (formatted) {
+        composerAutoFormatting = true;
+        try {
+          chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+        } finally {
+          composerAutoFormatting = false;
+        }
+        return;
+      }
+    }
+    const hasStructuredBlock = Boolean(
+      typeof chatinput.querySelector === 'function'
+      && ['ul', 'ol', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'table'].some((t) => chatinput.querySelector(t))
+    );
+    if (!hasStructuredBlock && Mentions.needsEmptyNormalization(
       chatinput.value,
       chatinput.textContent,
       chatinput.querySelector('.' + Mentions.MENTION_CLASS),
@@ -20482,7 +21171,7 @@ window.PapyrusApp = {
   /// picker: it must begin the message or follow whitespace, so an author can
   /// still type an email address.
   function referenceToken() {
-    return Mentions.mentionToken(chatinput.value, chatinput.selectionStart);
+    return Mentions.mentionToken(composerPlainValue(), chatinput.selectionStart);
   }
 
   function referencesAllowed() {
@@ -20654,24 +21343,35 @@ window.PapyrusApp = {
    */
   function insertMention(token, sourceId, title) {
     if (!sourceId) return;
-    const text = chatinput.value;
+    const text = composerPlainValue();
     const caret = chatinput.selectionStart;
     const end = token.end == null ? caret : token.end;
-    const before = text.slice(0, token.start);
     const after = text.slice(end);
     const pill = document.createElement('span');
     pill.className = Mentions.MENTION_CLASS;
     pill.setAttribute('contenteditable', 'false');
     pill.setAttribute(Mentions.SOURCE_ATTR, sourceId);
     pill.textContent = '@' + title;
-    // Rebuilt rather than spliced: the composer already held mentions the
-    // author placed earlier, so they are re-created here from what the
-    // serialized text cannot carry — their ids — read before the rewrite.
-    const kept = [...chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS)];
     // One space after the pill, never two: the sentence needs somewhere to
     // carry on from, but when the mention lands mid-sentence the space is
     // already there in what follows.
     const gap = /^\s/.test(after) ? '' : ' ';
+    const afterPill = token.start + pill.textContent.length + gap.length;
+    const range = typeof rangeForPlainOffsets === 'function' ? rangeForPlainOffsets(token.start, end) : null;
+    if (range) {
+      withoutMentionSync(() => {
+        range.deleteContents();
+        if (gap) range.insertNode(document.createTextNode(gap));
+        range.insertNode(pill);
+      });
+      setComposerCaret(caret > end ? caret + (afterPill - end) : afterPill);
+      chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+      chatinput.focus();
+      return;
+    }
+    const before = text.slice(0, token.start);
+    // Fallback rebuild when range mapping is unavailable (e.g. minimal shims).
+    const kept = [...chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS)];
     withoutMentionSync(() => {
       chatinput.replaceChildren();
       appendComposerText(before, kept);
@@ -20679,11 +21379,11 @@ window.PapyrusApp = {
       if (gap) chatinput.appendChild(document.createTextNode(gap));
       appendComposerText(after, kept);
     });
-    const afterPill = before.length + pill.textContent.length + gap.length;
     // Writing at the token — the ordinary case — leaves the caret after the
     // pill so the sentence carries on. Writing further along leaves the author
     // where they are, shifted by however much the splice changed the length.
     setComposerCaret(caret > end ? caret + (afterPill - end) : afterPill);
+    chatinput.dispatchEvent(new Event('input', { bubbles: true }));
     chatinput.focus();
   }
 
@@ -20782,7 +21482,7 @@ window.PapyrusApp = {
       const start = jsStart + relStart;
       const end = jsStart + relEnd;
       const expected = chars.slice(mention.start, mention.end).join('');
-      if (chatinput.value.slice(start, end) !== expected) continue;
+      if (composerPlainValue().slice(start, end) !== expected) continue;
       await attachResolvedMention(mention.document_id, mention.title, { start, end }, expected);
     }
   }
@@ -20796,7 +21496,7 @@ window.PapyrusApp = {
         body: JSON.stringify({ document: documentId }),
       });
       if (!owner.ownsView() || !conversationComposerCapabilities(owner).context) return;
-      if (chatinput.value.slice(token.start, token.end) !== expected) return;
+      if (composerPlainValue().slice(token.start, token.end) !== expected) return;
       chatSources = state.sources || [];
       renderSources();
       const attached = chatSources.find(source => source.path === 'document://library/' + documentId);
@@ -20833,7 +21533,7 @@ window.PapyrusApp = {
       renderSources();
       const attached = chatSources.find(source => source.kind === 'library_folder'
         && source.path === 'folder://library/' + folderId);
-      const at = Mentions.locateMentionToken(chatinput.value, chosenFor);
+      const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
       if (at && attached) {
         insertMention(at, attached.id, attached.name);
         setSourceMessage(t('sources.referenceAttached', { title: attached.name }));
@@ -20851,7 +21551,7 @@ window.PapyrusApp = {
   function chooseAttachedSource(sourceId, name) {
     const chosenFor = referenceToken();
     hideReferencePicker();
-    const at = Mentions.locateMentionToken(chatinput.value, chosenFor);
+    const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
     if (at && chatSources.some(source => source.id === sourceId)) insertMention(at, sourceId, name);
     chatinput.focus();
   }
@@ -20871,7 +21571,7 @@ window.PapyrusApp = {
         .map(item => chatSources.find(source => source.path === item.path
           && (item.kind === 'file' ? source.kind === 'disk_file' : source.kind === 'folder' || !source.kind)))
         .filter(Boolean);
-      let at = Mentions.locateMentionToken(chatinput.value, chosenFor);
+      let at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
       if (!at) {
         setSourceMessage(t('sources.sourcesAttachedUnnamed'));
         return;
@@ -20921,7 +21621,7 @@ window.PapyrusApp = {
       // on: by then there may be a different `@word` at the caret, and splicing
       // there renames what they are writing while the document they reached for
       // sits attached and unnamed (issue #331).
-      const at = Mentions.locateMentionToken(chatinput.value, chosenFor);
+      const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
       if (at) {
         insertMention(at, attached && attached.id, title);
         setSourceMessage(t('sources.referenceAttached', { title }));

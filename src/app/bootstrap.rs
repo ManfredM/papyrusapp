@@ -553,6 +553,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         canvas_inspect: Arc::new(papyrus::canvas_inspect::CanvasInspectStore::new()),
         document_screenshot: Arc::new(papyrus::document_screenshot::DocumentScreenshotStore::new()),
         loop_continuations: Arc::new(papyrus::tool_loop_continuation::LoopContinuationStore::new()),
+        user_questions: Arc::new(papyrus::authoring::questions::UserQuestionStore::new()),
         speech: speech_state,
         speech_engine,
         dictation_tickets: Arc::new(papyrus::security::DictationTickets::new()),

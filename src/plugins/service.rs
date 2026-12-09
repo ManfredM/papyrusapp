@@ -1,7 +1,7 @@
 //! Agent Plugin lifecycle coordinator (DET-PAP-197).
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -28,15 +28,49 @@ use crate::plugins::{
         MutationDto, PluginActionsDto, PluginCollectionDto, PluginDetailDto, PluginReviewDto,
         PluginSummaryDto, ReviewComponentDto, ServerAuthorizationDto, ServerDto, SkillDto, ToolDto,
     },
-    skills::SkillCatalog,
+    skills::{SkillCatalog, SkillResourceKind},
     storage::{
-        CredentialMetadata, InstallationRecord, RegistryError, RegistryStore, ValidationSummary,
+        CredentialMetadata, InstallationRecord, RegistryError, RegistryStore, StoreProvenance,
+        ValidationSummary,
+    },
+    store_package::{
+        extract_verified_package, valid_skill_slug, SkillPackageVerdict, SkillPackageVerification,
     },
 };
 
 const PAGE_SIZE: usize = 50;
 type ConfiguredCredentialKey = (String, String, String);
 type ConfiguredCredentialSet = BTreeSet<ConfiguredCredentialKey>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OfferEligibleSkillInfo {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OfferEligibleSkillPlugin {
+    pub installation_id: String,
+    pub plugin_name: String,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub skills: Vec<OfferEligibleSkillInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreSkillInstallState {
+    NotInstalled,
+    InstalledSame {
+        installation_id: String,
+    },
+    InstalledOlder {
+        installation_id: String,
+        installed_version: u64,
+    },
+    NameConflict {
+        installation_id: String,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginServiceError {
@@ -438,6 +472,286 @@ impl PluginService {
         };
         self.reconcile(&record).await;
         self.detail(&installation_id).await
+    }
+
+    /// Issue #2177 (REQ-PAP-456, DET-PAP-480): list installed skill-only
+    /// plugins eligible to be packaged and offered in the Papyrus Store.
+    pub fn offer_eligible_skill_plugins(
+        &self,
+    ) -> Result<Vec<OfferEligibleSkillPlugin>, PluginServiceError> {
+        let verified = self.store.load_verified()?;
+        let mut eligible = Vec::new();
+        for record in verified.registry.installations.values() {
+            if !record.server_preferences.is_empty() || !valid_skill_slug(&record.plugin_name) {
+                continue;
+            }
+            let Ok(snapshot) = self
+                .store
+                .snapshot_path(&record.installation_id, &record.active_content_id)
+            else {
+                continue;
+            };
+            if snapshot.join("mcp.json").exists() {
+                continue;
+            }
+            let manifest_check = validate_manifest(&snapshot);
+            if !manifest_check.is_valid()
+                || manifest_check
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == "manifest.unknown_field")
+            {
+                continue;
+            }
+            let Ok(catalog) = SkillCatalog::discover(
+                &snapshot,
+                &record.installation_id,
+                &record.active_content_id,
+                &record.plugin_name,
+                record.plugin_version.clone(),
+                true,
+                &BTreeSet::new(),
+            ) else {
+                continue;
+            };
+            if !catalog.diagnostics().is_empty() || catalog.descriptors().is_empty() {
+                continue;
+            }
+            let mut valid = true;
+            let mut skills = Vec::new();
+            for skill in catalog.descriptors() {
+                if !skill.valid
+                    || skill.resources.iter().any(|r| {
+                        !matches!(
+                            r.kind,
+                            SkillResourceKind::Reference | SkillResourceKind::Asset
+                        )
+                    })
+                {
+                    valid = false;
+                    break;
+                }
+                let (Some(name), Some(description)) = (&skill.name, &skill.description) else {
+                    valid = false;
+                    break;
+                };
+                skills.push(OfferEligibleSkillInfo {
+                    name: name.clone(),
+                    description: description.clone(),
+                });
+            }
+            if !valid || skills.is_empty() {
+                continue;
+            }
+            eligible.push(OfferEligibleSkillPlugin {
+                installation_id: record.installation_id.clone(),
+                plugin_name: record.plugin_name.clone(),
+                version: record.plugin_version.clone(),
+                description: record.description.clone(),
+                skills,
+            });
+        }
+        eligible.sort_by(|a, b| a.plugin_name.cmp(&b.plugin_name));
+        Ok(eligible)
+    }
+
+    pub fn plugin_snapshot_path(
+        &self,
+        installation_id: &str,
+    ) -> Result<PathBuf, PluginServiceError> {
+        let record = self.installation(installation_id)?;
+        self.store
+            .snapshot_path(&record.installation_id, &record.active_content_id)
+            .map_err(Into::into)
+    }
+
+    pub fn store_skill_install_state(
+        &self,
+        plugin_name: &str,
+        author_fingerprint: &str,
+        content_hash: &str,
+    ) -> Result<StoreSkillInstallState, PluginServiceError> {
+        let verified = self.store.load_verified()?;
+        if let Some(record) = verified
+            .registry
+            .installations
+            .values()
+            .find(|record| record.plugin_name == plugin_name)
+        {
+            if let Some(prov) = &record.store_provenance {
+                if prov.author_fingerprint == author_fingerprint {
+                    if prov.content_hash == content_hash {
+                        return Ok(StoreSkillInstallState::InstalledSame {
+                            installation_id: record.installation_id.clone(),
+                        });
+                    }
+                    return Ok(StoreSkillInstallState::InstalledOlder {
+                        installation_id: record.installation_id.clone(),
+                        installed_version: prov.version_index,
+                    });
+                }
+            }
+            return Ok(StoreSkillInstallState::NameConflict {
+                installation_id: record.installation_id.clone(),
+            });
+        }
+        Ok(StoreSkillInstallState::NotInstalled)
+    }
+
+    /// Issue #2177 (REQ-PAP-457, DET-PAP-480): install or update a verified
+    /// Store skill package, record Store provenance, and enable the plugin and
+    /// all of its valid skills immediately so `/skill` works in chat right away.
+    pub async fn install_or_update_store_skill(
+        &self,
+        verified: &SkillPackageVerification,
+        item_id: &str,
+    ) -> Result<PluginDetailDto, PluginServiceError> {
+        if verified.verdict != SkillPackageVerdict::Verified {
+            return Err(PluginServiceError::InvalidState(
+                "skill package signature does not verify".into(),
+            ));
+        }
+        let _lifecycle = self.lifecycle.lock().await;
+        let state = self.store_skill_install_state(
+            &verified.plugin_name,
+            &verified.author,
+            &verified.content_hash,
+        )?;
+        let existing_id = match state {
+            StoreSkillInstallState::NameConflict { .. } => {
+                return Err(PluginServiceError::InvalidState(
+                    "plugin_name_conflict".into(),
+                ));
+            }
+            StoreSkillInstallState::InstalledSame { installation_id } => {
+                let record = self.installation(&installation_id)?;
+                let mut skills = record.skill_preferences.clone();
+                for value in skills.values_mut() {
+                    *value = true;
+                }
+                let revision = self.store.load_verified()?.registry.revision;
+                let _ = self.store.set_preferences(
+                    &installation_id,
+                    revision,
+                    true,
+                    skills,
+                    BTreeMap::new(),
+                    &random_id()?,
+                )?;
+                let revision = self.store.load_verified()?.registry.revision;
+                let _ = self.store.set_store_provenance(
+                    &installation_id,
+                    revision,
+                    Some(StoreProvenance {
+                        item_id: item_id.to_string(),
+                        author_fingerprint: verified.author.clone(),
+                        content_hash: verified.content_hash.clone(),
+                        version_index: verified.version_index,
+                    }),
+                    &random_id()?,
+                )?;
+                self.reconcile(&self.installation(&installation_id)?).await;
+                return self.detail(&installation_id).await;
+            }
+            StoreSkillInstallState::InstalledOlder {
+                installation_id, ..
+            } => Some(installation_id),
+            StoreSkillInstallState::NotInstalled => None,
+        };
+
+        let extract_parent = self
+            .support_root
+            .join(format!("plugins/store-extract-{}", random_id()?));
+        let extract_dir = extract_parent.join(&verified.plugin_name);
+        let stage_result = (|| -> Result<ReviewSession, PluginServiceError> {
+            extract_verified_package(verified, &extract_dir)
+                .map_err(PluginServiceError::Package)?;
+            let staged = PackageIntake::new(&self.support_root)
+                .stage(
+                    SelectedDirectory {
+                        path: extract_dir.clone(),
+                    },
+                    &AtomicBool::new(false),
+                )
+                .map_err(|error| PluginServiceError::Package(error.to_string()))?;
+            inspect_review(&self.store, staged, existing_id.clone())
+        })();
+        let _ = crate::library_fs::remove_dir_all(&extract_parent);
+        let review = stage_result?;
+        let Some(manifest) = review.manifest.manifest.as_ref() else {
+            let _ = review.staged.cancel();
+            return Err(PluginServiceError::NotInstallable);
+        };
+        if !self.project_review(&review).installable
+            || !server_ids(&review.mcp).is_empty()
+            || review.skills.is_empty()
+        {
+            let _ = review.staged.cancel();
+            return Err(PluginServiceError::NotInstallable);
+        }
+        let skill_ids: Vec<String> = review
+            .skills
+            .iter()
+            .map(|skill| skill.directory_id.clone())
+            .collect();
+        let target_id = if let Some(installation_id) = existing_id {
+            let expected_revision = self.store.load_verified()?.registry.revision;
+            self.store.publish_replacement(
+                &installation_id,
+                expected_revision,
+                review.staged,
+                manifest,
+                &skill_ids,
+                &[],
+                &[],
+                review.validation,
+                &now(),
+                &random_id()?,
+            )?;
+            installation_id
+        } else {
+            let installation_id = review.staged.provisional_installation_id.clone();
+            self.store.publish_install(
+                review.staged,
+                manifest,
+                &skill_ids,
+                &[],
+                &[],
+                review.validation,
+                &now(),
+                &random_id()?,
+            )?;
+            installation_id
+        };
+
+        let enabled_skills = review
+            .skills
+            .iter()
+            .map(|skill| (skill.directory_id.clone(), skill.valid))
+            .collect();
+        let revision = self.store.load_verified()?.registry.revision;
+        let _ = self.store.set_preferences(
+            &target_id,
+            revision,
+            true,
+            enabled_skills,
+            BTreeMap::new(),
+            &random_id()?,
+        )?;
+        let revision = self.store.load_verified()?.registry.revision;
+        let record = self.store.set_store_provenance(
+            &target_id,
+            revision,
+            Some(StoreProvenance {
+                item_id: item_id.to_string(),
+                author_fingerprint: verified.author.clone(),
+                content_hash: verified.content_hash.clone(),
+                version_index: verified.version_index,
+            }),
+            &random_id()?,
+        )?;
+        self.reconcile(&record).await;
+        self.detail(&target_id).await
     }
 
     pub async fn collection(
@@ -3466,5 +3780,248 @@ mod tests {
         assert!(!service
             .authoring_snapshot()
             .is_mcp_tool_excluded_from_privacy_shield(&tool_name));
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1199_store_skill_install_update_and_conflict() {
+        // CONFORMANCE: REQ-PAP-457 / UT-PAP-1199
+        // COUNTEREXAMPLE: a Store skill remains disabled after Get, an update from the same
+        // author fails, or a different author's skill overwrites an existing plugin of the same name.
+        use crate::ledger::identity::NodeIdentity;
+        use crate::plugins::store_package::{
+            build_signed_skill_package, verify_signed_skill_package,
+        };
+
+        let support_root = tempfile::tempdir().unwrap();
+        let service = PluginService::with_dependencies(
+            support_root.path(),
+            Arc::new(MemoryVault::default()),
+            Arc::new(McpSupervisor::new(Arc::new(FixtureConnector))),
+        );
+        let publisher_dir = tempfile::tempdir().unwrap();
+        let publisher =
+            NodeIdentity::load_or_generate(&publisher_dir.path().join("node.key")).unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = NodeIdentity::load_or_generate(&other_dir.path().join("node.key")).unwrap();
+
+        let ste_root = std::env::current_dir()
+            .unwrap()
+            .join("examples/agent-plugins/simplified-technical-english");
+        let pkg_v1 = build_signed_skill_package(
+            &ste_root,
+            &publisher,
+            1,
+            "Simplified Technical English (/ste)",
+            "2026-12-08T10:00:00Z",
+        )
+        .unwrap();
+        let v1 = verify_signed_skill_package(&pkg_v1);
+        let installed = service
+            .install_or_update_store_skill(&v1, "item111111111111111111")
+            .await
+            .unwrap();
+        assert!(installed.summary.enabled);
+        assert_eq!(installed.skills.len(), 1);
+        assert!(installed.skills[0].effective_enabled);
+        assert_eq!(service.authoring_snapshot().skills[0].name, "ste");
+        assert_eq!(
+            service
+                .store_skill_install_state(
+                    "simplified-technical-english",
+                    &publisher.fingerprint(),
+                    &v1.content_hash,
+                )
+                .unwrap(),
+            StoreSkillInstallState::InstalledSame {
+                installation_id: installed.summary.installation_id.clone(),
+            }
+        );
+
+        // Version 2 from same publisher updates cleanly
+        let pkg_v2 = build_signed_skill_package(
+            &ste_root,
+            &publisher,
+            2,
+            "Simplified Technical English (/ste) v2",
+            "2026-12-08T11:00:00Z",
+        )
+        .unwrap();
+        let v2 = verify_signed_skill_package(&pkg_v2);
+        let updated = service
+            .install_or_update_store_skill(&v2, "item222222222222222222")
+            .await
+            .unwrap();
+        assert_eq!(
+            updated.summary.installation_id,
+            installed.summary.installation_id
+        );
+        assert!(updated.summary.enabled);
+
+        // Same plugin_name from a different author is refused with plugin_name_conflict
+        let pkg_other = build_signed_skill_package(
+            &ste_root,
+            &other,
+            1,
+            "Hijacked STE",
+            "2026-12-08T12:00:00Z",
+        )
+        .unwrap();
+        let other_v = verify_signed_skill_package(&pkg_other);
+        let err = service
+            .install_or_update_store_skill(&other_v, "item333333333333333333")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            PluginServiceError::InvalidState("plugin_name_conflict".into())
+        );
+
+        // MCP-bearing plugin is excluded from offer_eligible_skill_plugins
+        assert_eq!(service.offer_eligible_skill_plugins().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn it_pap_407_store_skill_offer_review_get_and_slash_activation() {
+        // CONFORMANCE: REQ-PAP-457 / IT-PAP-407
+        // COUNTEREXAMPLE: an MCP-bearing plugin is offered as a skill, a tampered download
+        // is installed, or /ste fails to appear in authoring_snapshot().skills after Store Get.
+        use crate::ledger::identity::NodeIdentity;
+        use crate::library_vault::fake_store::FakeStore;
+        use crate::plugins::store_package::{
+            build_signed_skill_package, render_skill_review_html, verify_signed_skill_package,
+        };
+        use crate::store_client::StoreClient;
+
+        let fake = FakeStore::start().await;
+        let publisher_dir = tempfile::tempdir().unwrap();
+        let publisher =
+            NodeIdentity::load_or_generate(&publisher_dir.path().join("node.key")).unwrap();
+        let owner_dir = tempfile::tempdir().unwrap();
+        let owner = NodeIdentity::load_or_generate(&owner_dir.path().join("node.key")).unwrap();
+        let reader_dir = tempfile::tempdir().unwrap();
+        let reader = NodeIdentity::load_or_generate(&reader_dir.path().join("node.key")).unwrap();
+
+        fake.allow_publisher(&publisher.fingerprint());
+        fake.set_owner(&owner.fingerprint());
+
+        let pub_support = tempfile::tempdir().unwrap();
+        let pub_plugins = PluginService::with_dependencies(
+            pub_support.path(),
+            Arc::new(MemoryVault::default()),
+            Arc::new(McpSupervisor::new(Arc::new(FixtureConnector))),
+        );
+        let ste_root = std::env::current_dir()
+            .unwrap()
+            .join("examples/agent-plugins/simplified-technical-english");
+        let review = pub_plugins.review_directory(&ste_root).unwrap();
+        let _ = pub_plugins
+            .install_disabled(&review.review_id)
+            .await
+            .unwrap();
+        // Also install github-tools (has mcp.json) and confirm it is excluded from eligible skills
+        let gh_root = std::env::current_dir()
+            .unwrap()
+            .join("examples/agent-plugins/github-tools");
+        let gh_review = pub_plugins.review_directory(&gh_root).unwrap();
+        let _ = pub_plugins
+            .install_disabled(&gh_review.review_id)
+            .await
+            .unwrap();
+        let eligible = pub_plugins.offer_eligible_skill_plugins().unwrap();
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].plugin_name, "simplified-technical-english");
+
+        let pub_client = StoreClient::with_origin(&fake.origin);
+        pub_client.connect(&publisher, "Pub").await.unwrap();
+        let owner_client = StoreClient::with_origin(&fake.origin);
+        owner_client.connect(&owner, "Owner").await.unwrap();
+        let reader_client = StoreClient::with_origin(&fake.origin);
+
+        let snap = pub_plugins
+            .plugin_snapshot_path(&eligible[0].installation_id)
+            .unwrap();
+        let pkg_bytes = build_signed_skill_package(
+            &snap,
+            &publisher,
+            1,
+            "Simplified Technical English (/ste)",
+            "2026-12-08T10:00:00Z",
+        )
+        .unwrap();
+        let png = vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 0, 2,
+            0, 0, 5, 0, 1, 122, 94, 171, 63, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let offered = pub_client
+            .offer(
+                &publisher.fingerprint(),
+                pkg_bytes,
+                png,
+                &serde_json::json!({
+                    "kind": "skills",
+                    "summary": "Write in Simplified Technical English.",
+                    "description": "Applies ASD-STE100-aligned rules.",
+                    "author_name": "Papyrus",
+                    "rights": true,
+                }),
+                Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            )
+            .await
+            .unwrap();
+        let item_id = offered["item"]["item_id"].as_str().unwrap().to_string();
+
+        let artifact = owner_client
+            .review_artifact(&owner.fingerprint(), &item_id)
+            .await
+            .unwrap();
+        let review_verified = verify_signed_skill_package(&artifact);
+        assert_eq!(review_verified.verdict, SkillPackageVerdict::Verified);
+        let review_html = render_skill_review_html(&review_verified);
+        assert!(review_html.contains("skills/ste/SKILL.md"));
+
+        owner_client
+            .decide(&owner.fingerprint(), &item_id, "approve", None, None)
+            .await
+            .unwrap();
+
+        let listed = reader_client.item(&item_id).await.unwrap();
+        assert_eq!(listed.kind, "skills");
+        assert_eq!(
+            listed.plugin_name.as_deref(),
+            Some("simplified-technical-english")
+        );
+
+        let downloaded = reader_client.get(&reader, &item_id).await.unwrap();
+        let verified = verify_signed_skill_package(&downloaded);
+        assert_eq!(verified.verdict, SkillPackageVerdict::Verified);
+        assert_eq!(verified.content_hash, listed.content_hash);
+        assert_eq!(verified.author, listed.author_fingerprint);
+
+        // Mutated download fails verification before installation
+        let mut bad = downloaded.clone();
+        bad[10] = b'X';
+        assert_ne!(
+            verify_signed_skill_package(&bad).verdict,
+            SkillPackageVerdict::Verified
+        );
+
+        let reader_support = tempfile::tempdir().unwrap();
+        let reader_plugins = PluginService::with_dependencies(
+            reader_support.path(),
+            Arc::new(MemoryVault::default()),
+            Arc::new(McpSupervisor::new(Arc::new(FixtureConnector))),
+        );
+        let detail = reader_plugins
+            .install_or_update_store_skill(&verified, &item_id)
+            .await
+            .unwrap();
+        assert!(detail.summary.enabled);
+        let snapshot = reader_plugins.authoring_snapshot();
+        assert_eq!(snapshot.skills.len(), 1);
+        assert_eq!(snapshot.skills[0].name, "ste");
+
+        let _ = pub_client.disconnect(&publisher.fingerprint()).await;
+        let _ = owner_client.disconnect(&owner.fingerprint()).await;
     }
 }

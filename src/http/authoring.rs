@@ -68,6 +68,29 @@ async fn decide_tool_loop_continuation(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// REQ-PAP-458 / DET-PAP-481 (issue #2186): answer a pending `ask_user`
+/// prompt without creating a second chat turn. The request id is single-use,
+/// bound to `(identity_scope, scope_id)`, and preserved on validation errors.
+async fn answer_user_question(
+    DocumentState(state): DocumentState,
+    Path((id, request_id)): Path<(String, String)>,
+    Json(submission): Json<crate::authoring::questions::QuestionSubmission>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let identity_scope = state.identity_runtime().profile_dir.display().to_string();
+    let exchange = state
+        .user_questions
+        .respond(&identity_scope, &id, &request_id, submission)
+        .map_err(|error| match error {
+            crate::authoring::questions::QuestionResponseError::NotFound => {
+                ApiError::Store(StoreError::NotFound)
+            }
+            crate::authoring::questions::QuestionResponseError::InvalidInput(msg) => {
+                ApiError::BadRequest(msg)
+            }
+        })?;
+    Ok(Json(json!({ "ok": true, "exchange": exchange })))
+}
+
 fn persist_document_usage(
     store: &dyn ConversationPersistence,
     document_id: &str,
@@ -157,6 +180,10 @@ fn authoring_continuation_routes() -> Router<AppState> {
             post(decide_tool_loop_continuation),
         )
         .route(
+            "/design-workspaces/{workspace_id}/user-questions/{request_id}",
+            post(answer_user_question),
+        )
+        .route(
             "/design-workspaces/{workspace_id}/helper-jobs",
             get(list_helper_jobs),
         )
@@ -185,6 +212,10 @@ fn authoring_continuation_routes() -> Router<AppState> {
             post(decide_tool_loop_continuation),
         )
         .route(
+            "/library/workspaces/{workspace_id}/user-questions/{request_id}",
+            post(answer_user_question),
+        )
+        .route(
             "/library/workspaces/{workspace_id}/helper-jobs",
             get(list_helper_jobs),
         )
@@ -211,6 +242,10 @@ fn authoring_continuation_routes() -> Router<AppState> {
         .route(
             "/documents/{id}/tool-loop-continuations/{request_id}",
             post(decide_tool_loop_continuation),
+        )
+        .route(
+            "/documents/{id}/user-questions/{request_id}",
+            post(answer_user_question),
         )
         .route(
             "/documents/{id}/helper-jobs",
@@ -2107,6 +2142,9 @@ struct ChatTurnRecorder {
     /// REQ-PAP-356 / DET-PAP-349 (issue #1933): structured library items
     /// presented by this turn, persisted on the terminal turn.
     library_items: Option<crate::store::LibraryPresentation>,
+    /// REQ-PAP-458 / DET-PAP-481 (issue #2186): structured clarifying-question
+    /// exchanges resolved during this turn, persisted on the terminal turn.
+    questions: Option<crate::authoring::questions::Shared>,
 }
 
 impl ChatTurnRecorder {
@@ -2136,6 +2174,7 @@ impl ChatTurnRecorder {
             terminal_timestamp: None,
             delivery: None,
             library_items: None,
+            questions: None,
         })
     }
 
@@ -2145,6 +2184,10 @@ impl ChatTurnRecorder {
 
     fn set_library_items(&mut self, items: Option<crate::store::LibraryPresentation>) {
         self.library_items = items;
+    }
+
+    fn set_questions(&mut self, questions: crate::authoring::questions::Shared) {
+        self.questions = Some(questions);
     }
 
     fn mark_committed(&mut self) {
@@ -2189,6 +2232,9 @@ impl ChatTurnRecorder {
         turn.changed = Some(self.committed);
         turn.retryable = self.retryable.then_some(true);
         turn.library_items = self.library_items.clone();
+        if let Some(questions) = &self.questions {
+            turn.questions = questions.exchanges();
+        }
         let timestamp = turn.timestamp.clone();
         if let Some(client) = &self.context_client {
             let accounted = context_maintenance_json(
@@ -3260,6 +3306,7 @@ async fn chat_with_tools_stream(
                     | "search_files"
                     | "list_directory"
                     | "upload_file"
+                    | "ask_user"
             )
         });
         specs.extend(adapter.tools());
@@ -3371,6 +3418,10 @@ async fn chat_with_tools_stream(
     if !delivery_eligible {
         specs.retain(|spec| spec.name != authoring::delivery_plan::TOOL);
     }
+    let questions_eligible = parallel_scope.is_none();
+    if !questions_eligible {
+        specs.retain(|spec| spec.name != authoring::questions::TOOL);
+    }
     let resume = if delivery_eligible && req.continue_plan {
         authoring::delivery_plan::latest_unfinished_plan(&history).and_then(|mut plan| {
             let step = plan.resume_point()?;
@@ -3426,6 +3477,15 @@ async fn chat_with_tools_stream(
     let canvas_inspect = state.canvas_inspect.clone();
     let document_screenshot = state.document_screenshot.clone();
     let identity_scope = ctx.profile_dir.display().to_string();
+    let turn_questions = questions_eligible.then(|| {
+        let tracker = authoring::questions::new_turn(
+            state.user_questions.clone(),
+            identity_scope.clone(),
+            document_id.clone(),
+        );
+        recorder.set_questions(tracker.clone());
+        tracker
+    });
     let turn_id = crate::model_uploads::new_turn_id();
     // DET-PAP-102: `provider` is the resolved model entry's own, not a prefix
     // parsed off the client's display name. Consent, the capability
@@ -4081,7 +4141,17 @@ async fn chat_with_tools_stream(
         };
         }
         };
-        let loop_fut = crate::helpers::split_scope(crate::helpers::scope(helpers_orch, authoring::delivery_plan::scope(delivery.clone(), delivery_drive)));
+        let delivery_scoped: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> =
+            Box::pin(authoring::delivery_plan::scope(
+                delivery.clone(),
+                Box::pin(delivery_drive),
+            ));
+        let question_scoped: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> =
+            match turn_questions.clone() {
+                Some(tracker) => Box::pin(authoring::questions::scope(tracker, delivery_scoped)),
+                None => delivery_scoped,
+            };
+        let loop_fut = crate::helpers::split_scope(crate::helpers::scope(helpers_orch, question_scoped));
         let mut loop_fut = Box::pin(loop_fut);
 
         // REQ-PAP-356 / IT-PAP-270: a pending decision must cross the live

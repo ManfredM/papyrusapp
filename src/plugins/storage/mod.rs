@@ -41,6 +41,14 @@ pub struct ValidationSummary {
     pub warning_count: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreProvenance {
+    pub item_id: String,
+    pub author_fingerprint: String,
+    pub content_hash: String,
+    pub version_index: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstallationRecord {
     pub installation_id: String,
@@ -62,6 +70,8 @@ pub struct InstallationRecord {
     pub oauth_credentials: BTreeMap<String, Vec<String>>,
     pub validation: ValidationSummary,
     pub last_operation_id: String,
+    #[serde(default)]
+    pub store_provenance: Option<StoreProvenance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +304,7 @@ impl RegistryStore {
             oauth_credentials: BTreeMap::new(),
             validation,
             last_operation_id: operation_id.to_string(),
+            store_provenance: None,
         };
         let prior = registry.revision;
         registry
@@ -392,6 +403,38 @@ impl RegistryStore {
         record.enabled = enabled;
         record.skill_preferences = skill_preferences;
         record.server_preferences = server_preferences;
+        record.last_operation_id = operation_id.to_string();
+        let output = record.clone();
+        registry.revision += 1;
+        self.write_atomic(&registry)?;
+        Ok(output)
+    }
+
+    /// Issue #2177 (REQ-PAP-457, DET-PAP-480): record Store provenance on an
+    /// installed skill plugin for update detection and author conflict checks.
+    pub fn set_store_provenance(
+        &self,
+        installation_id: &str,
+        expected_revision: u64,
+        provenance: Option<StoreProvenance>,
+        operation_id: &str,
+    ) -> Result<InstallationRecord, RegistryError> {
+        let _guard = self
+            .mutation
+            .lock()
+            .expect("plugin registry mutex poisoned");
+        let mut registry = self.read_raw()?;
+        if registry.revision != expected_revision {
+            return Err(RegistryError::Conflict {
+                expected: expected_revision,
+                actual: registry.revision,
+            });
+        }
+        let record = registry
+            .installations
+            .get_mut(installation_id)
+            .ok_or_else(|| RegistryError::UnknownInstallation(installation_id.to_string()))?;
+        record.store_provenance = provenance;
         record.last_operation_id = operation_id.to_string();
         let output = record.clone();
         registry.revision += 1;
@@ -533,6 +576,7 @@ impl RegistryStore {
             oauth_credentials: previous.oauth_credentials,
             validation,
             last_operation_id: operation_id.to_string(),
+            store_provenance: None,
         };
         let prior = registry.revision;
         registry

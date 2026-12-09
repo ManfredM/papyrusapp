@@ -175,6 +175,7 @@
     ["reviewPane", ".reviewpanebar", ["DIV"]],
     ["composer", ".composerbar", ["FORM"]],
     ["chatPane", ".chatpane", ["ASIDE"]],
+    ["questionPrompt", ".question-prompt", ["SECTION"]],
     ["modelPicker", ".modelpicker", ["DIV"]],
 
     ["headerBar", ".headerbar", ["HEADER"]],
@@ -3073,6 +3074,59 @@
       indicator.style.setProperty("--context-scroll-size", String(size));
       indicator.style.setProperty("--context-scroll-progress", String(range > 0 ? lane.scrollTop / range : 0));
     }
+    const STRUCTURED_BLOCK_TAGS = new Set(["ul", "ol", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table"]);
+    const hasStructuredBlock = (target) => {
+      if (!target) return false;
+      for (const child of Array.from(target.childNodes || [])) {
+        if (child && child.nodeType === 1) {
+          if (STRUCTURED_BLOCK_TAGS.has(String(child.tagName || "").toLowerCase())) return true;
+          if (hasStructuredBlock(child)) return true;
+        }
+      }
+      return false;
+    };
+    function readInputDraft(target) {
+      if (typeof target.value === "string") return target.value;
+      const view = document.defaultView;
+      if (view && view.PapyrusMarkdown && typeof view.PapyrusMarkdown.serializeComposerNode === "function") {
+        return view.PapyrusMarkdown.serializeComposerNode(target);
+      }
+      const blocks = new Set(["div", "p", "li", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "tr"]);
+      const walk = (item) => {
+        if (!item) return "";
+        let out = "";
+        let prevEmptyBlock = false;
+        const kids = Array.from(item.childNodes || []);
+        for (let i = 0; i < kids.length; i++) {
+          const child = kids[i];
+          if (child.nodeType === 3) {
+            out += String(child.nodeValue ?? child.data ?? "").replace(/\r\n?|\u2028|\u2029/g, "\n");
+            prevEmptyBlock = false;
+          } else if (child.nodeType === 1) {
+            const tag = String(child.tagName || "").toLowerCase();
+            if (tag === "br") {
+              const owner = String(item.tagName || "").toLowerCase();
+              if (!(i === kids.length - 1 && blocks.has(owner) && out !== "")) out += "\n";
+            } else if (blocks.has(tag)) {
+              if (out && (!out.endsWith("\n") || prevEmptyBlock)) out += "\n";
+              const inner = walk(child);
+              if (!inner && child.childNodes && child.childNodes.length === 1 && String(child.childNodes[0].tagName || "").toLowerCase() === "br") {
+                prevEmptyBlock = true;
+              } else {
+                out += inner;
+                prevEmptyBlock = false;
+              }
+            } else {
+              if ((tag === "ul" || tag === "ol" || tag === "table") && out && (!out.endsWith("\n") || prevEmptyBlock)) out += "\n";
+              out += walk(child);
+              prevEmptyBlock = false;
+            }
+          }
+        }
+        return out;
+      };
+      return walk(target);
+    }
     function setEmptyCaret() {
       if (document.activeElement !== input || typeof document.createRange !== "function" || typeof document.getSelection !== "function") return;
       const selection = document.getSelection();
@@ -3101,12 +3155,17 @@
       }
       context.hidden = parking.hidden = manage.hidden = !state.capabilities.context;
       if (!state.capabilities.context) { referencepicker.hidden = true; referencepicker.replaceChildren(); }
-      if (draftChanged && input.textContent !== state.draft) input.textContent = state.draft;
+      if (draftChanged && readInputDraft(input) !== state.draft) {
+        if (typeof input.value === "string") input.value = state.draft;
+        else input.textContent = state.draft;
+      }
       const busyInputAvailable = state.busy;
       input.contentEditable = String(!state.disabled || busyInputAvailable);
       input.setAttribute("aria-disabled", String(state.disabled && !busyInputAvailable));
-      input.dataset.inputEmpty = String(!input.textContent);
-      if (!input.textContent) setEmptyCaret();
+      const currentDraft = readInputDraft(input);
+      const structured = hasStructuredBlock(input);
+      input.dataset.inputEmpty = String(!currentDraft && !structured);
+      if (!currentDraft && !structured) setEmptyCaret();
       manage.disabled = !state.capabilities.context || state.disabled || !callbacks.onAddSource;
       send.disabled = state.busy ? false : (state.disabled || state.submissionBlocked || !state.draft.trim());
       send.setAttribute("aria-label", state.busy ? (labels.stop || "Stop") : (labels.send || "Send"));
@@ -3174,12 +3233,13 @@
     });
     [activeChips, parkedChips].forEach((lane) => listen(lane, "scroll", () => updateOverflow(lane)));
     listen(input, "input", () => {
-      const rawDraft = input.textContent || "";
+      const rawDraft = readInputDraft(input);
       const draft = /[^\s\u00a0\u200b\u200c\u200d\ufeff]/u.test(rawDraft) ? rawDraft : "";
-      if (!draft && input.childNodes.length) input.replaceChildren();
+      const structured = hasStructuredBlock(input);
+      if (!draft && !structured && input.childNodes.length) input.replaceChildren();
       state = { ...state, draft };
-      input.dataset.inputEmpty = String(!draft);
-      if (!draft) setEmptyCaret();
+      input.dataset.inputEmpty = String(!draft && !structured);
+      if (!draft && !structured) setEmptyCaret();
       send.disabled = state.busy ? false : (state.disabled || state.submissionBlocked || !state.draft.trim());
       call("onDraftChange", draft);
     });
@@ -3189,7 +3249,8 @@
         if (event.submitter === send) call("onStop");
         return;
       }
-      if (!state.disabled && !state.submissionBlocked && input.textContent.trim()) call("onSubmit", input.textContent);
+      const submitted = readInputDraft(input);
+      if (!state.disabled && !state.submissionBlocked && submitted.trim()) call("onSubmit", submitted);
     });
     const controller = {
       element: form,
@@ -3370,9 +3431,14 @@
     if (reviewEl != null && !isNode(document, reviewEl)) {
       throw new TypeError("chatPane reviewMount must be a Node");
     }
+    const questionEl = options.questionMount || null;
+    if (questionEl != null && !isNode(document, questionEl)) {
+      throw new TypeError("chatPane questionMount must be a Node");
+    }
     const pane = node("aside", { document, id: "chatpane", className: "chatpane", content: [
       ...chrome,
       node("div", { document, className: "chatlog-frame", content: [logEl, hint] }),
+      questionEl,
       composerEl,
       reviewEl,
     ].filter((item) => item != null), attributes: options.attributes });
@@ -3384,7 +3450,7 @@
   chatPane.configure = function configureChatPane(pane, projection = {}) {
     const binding = chatPaneBindings.get(pane);
     if (!binding) throw new TypeError("chatPane.configure requires a library-created pane");
-    for (const key of ["logMount", "followHintMount", "composer", "reviewMount", "log", "attributes"]) {
+    for (const key of ["logMount", "followHintMount", "questionMount", "composer", "reviewMount", "log", "attributes"]) {
       if (Object.prototype.hasOwnProperty.call(projection, key)) throw new TypeError(`chatPane ${key} is creation-only`);
     }
     const chrome = chatPaneChrome({ ...projection, document: pane.ownerDocument });
@@ -3393,6 +3459,516 @@
     button.configure(binding.hint, { text: (projection.labels && projection.labels.moreBelow) || "New messages", variant: "primary" });
     return pane;
   };
+
+  // REQ-PAP-459 / DET-PAP-482 (issue #2186): stepped clarifying-question prompt
+  // docked above the chat composer. Composes Signal card, badge, field,
+  // actionGroup, button, and Material icons with button option rows.
+  function questionPrompt(options = {}) {
+    const document = resolveDocument(options);
+    const rawQuestions = Array.isArray(options.questions) ? options.questions : null;
+    if (!rawQuestions || rawQuestions.length === 0) {
+      throw new TypeError("questionPrompt questions must be a non-empty array");
+    }
+    const questions = rawQuestions.map((item, index) => {
+      if (!item || typeof item !== "object") {
+        throw new TypeError(`questionPrompt question ${index + 1} must be an object`);
+      }
+      const id = typeof item.id === "string" && item.id.trim() ? item.id.trim() : `q${index + 1}`;
+      const question = typeof item.question === "string" ? item.question.trim() : "";
+      if (!question) throw new TypeError(`questionPrompt question ${index + 1} text is required`);
+      const header = typeof item.header === "string" && item.header.trim() ? item.header.trim() : "";
+      const multiSelect = Boolean(item.multi_select);
+      const rawOptions = Array.isArray(item.options) ? item.options : null;
+      if (!rawOptions || rawOptions.length === 0) {
+        throw new TypeError(`questionPrompt question ${index + 1} options must be a non-empty array`);
+      }
+      const opts = rawOptions.map((opt, optIndex) => {
+        if (!opt || typeof opt !== "object") {
+          throw new TypeError(`questionPrompt option ${optIndex + 1} must be an object`);
+        }
+        const labelText = typeof opt.label === "string" ? opt.label.trim() : "";
+        if (!labelText) throw new TypeError(`questionPrompt option ${optIndex + 1} label is required`);
+        const description = typeof opt.description === "string" && opt.description.trim() ? opt.description.trim() : "";
+        return { label: labelText, description, recommended: Boolean(opt.recommended) };
+      });
+      return { id, header, question, multi_select: multiSelect, options: opts };
+    });
+
+    const labels = options.labels || {};
+    function textFor(key, fallback, params = null) {
+      if (typeof labels[key] === "function") {
+        return String(labels[key](params || {}) || "");
+      }
+      let value = typeof labels[key] === "string" && labels[key] ? labels[key] : fallback;
+      if (params) {
+        for (const [name, replacement] of Object.entries(params)) {
+          value = value.replaceAll(`{${name}}`, String(replacement));
+        }
+      }
+      return value;
+    }
+
+    const entries = new Map();
+    const initialEntries = options.initialDraft && typeof options.initialDraft.entries === "object"
+      ? options.initialDraft.entries
+      : null;
+    for (const q of questions) {
+      const saved = initialEntries && initialEntries[q.id];
+      const optionSet = new Set(q.options.map((o) => o.label));
+      const selected = saved && Array.isArray(saved.selected)
+        ? saved.selected.filter((s) => typeof s === "string" && optionSet.has(s))
+        : [];
+      entries.set(q.id, {
+        selected: q.multi_select ? selected : selected.slice(0, 1),
+        otherSelected: Boolean(saved && saved.otherSelected),
+        otherText: saved && typeof saved.otherText === "string" ? saved.otherText : "",
+        skipped: Boolean(saved && saved.skipped),
+      });
+    }
+    let stepIndex = Number.isInteger(options.initialDraft?.stepIndex)
+      ? Math.max(0, Math.min(questions.length - 1, options.initialDraft.stepIndex))
+      : 0;
+    let submitting = false;
+    let destroyed = false;
+    let errorMessage = "";
+    let primaryBtnEl = null;
+    let skipBtnEl = null;
+    let backBtnEl = null;
+    let skipAllBtnEl = null;
+    let otherInputEl = null;
+    let errorEl = null;
+
+    const element = node("section", {
+      document,
+      className: ["question-prompt", "card", "card--raised", ...classes(options.className)],
+      attributes: {
+        "aria-label": textFor("regionLabel", "Clarifying questions"),
+        "data-question-prompt": "",
+        ...(options.attributes || {}),
+      },
+    });
+
+    function snapshot() {
+      const outEntries = {};
+      for (const q of questions) {
+        const entry = entries.get(q.id);
+        outEntries[q.id] = {
+          selected: [...entry.selected],
+          otherSelected: entry.otherSelected,
+          otherText: entry.otherText,
+          skipped: entry.skipped,
+        };
+      }
+      return { stepIndex, entries: outEntries };
+    }
+
+    function notifyDraft() {
+      if (!destroyed && typeof options.onDraftChange === "function") {
+        options.onDraftChange(snapshot());
+      }
+    }
+
+    function canAdvance(q, entry) {
+      return entry.skipped
+        || entry.selected.length > 0
+        || (entry.otherSelected && entry.otherText.trim().length > 0);
+    }
+
+    function buildAnswers() {
+      return questions.map((q) => {
+        const entry = entries.get(q.id);
+        const trimmedOther = entry.otherSelected ? entry.otherText.trim() : "";
+        if (entry.skipped) {
+          return { id: q.id, selected: [], other: null, skipped: true };
+        }
+        return {
+          id: q.id,
+          selected: [...entry.selected],
+          other: trimmedOther || null,
+          skipped: false,
+        };
+      });
+    }
+
+    function syncControlStates() {
+      const q = questions[stepIndex];
+      const entry = entries.get(q.id);
+      if (primaryBtnEl) {
+        const isLast = stepIndex === questions.length - 1;
+        primaryBtnEl.disabled = submitting || !canAdvance(q, entry);
+        primaryBtnEl.textContent = submitting
+          ? textFor("submitting", "Sending…")
+          : isLast
+            ? (questions.length === 1 ? textFor("submitOne", "Send answer") : textFor("submitMany", "Send answers"))
+            : textFor("next", "Next");
+      }
+      if (skipBtnEl) skipBtnEl.disabled = submitting;
+      if (backBtnEl) backBtnEl.disabled = submitting;
+      if (skipAllBtnEl) skipAllBtnEl.disabled = submitting;
+      if (otherInputEl) otherInputEl.disabled = submitting;
+      for (const optBtn of element.querySelectorAll(".question-prompt__option")) {
+        optBtn.disabled = submitting;
+      }
+      if (errorEl) {
+        errorEl.textContent = errorMessage;
+        errorEl.hidden = !errorMessage;
+      }
+    }
+
+    function submitCurrent() {
+      if (destroyed || submitting) return;
+      const q = questions[stepIndex];
+      const entry = entries.get(q.id);
+      if (!canAdvance(q, entry)) return;
+      entry.skipped = false;
+      errorMessage = "";
+      if (stepIndex < questions.length - 1) {
+        stepIndex += 1;
+        notifyDraft();
+        render(false);
+        return;
+      }
+      if (typeof options.onSubmit === "function") {
+        options.onSubmit(buildAnswers());
+      }
+    }
+
+    function render(focusOther = false) {
+      if (destroyed) return;
+      const q = questions[stepIndex];
+      const entry = entries.get(q.id);
+      const isLast = stepIndex === questions.length - 1;
+      const role = q.multi_select ? "checkbox" : "radio";
+      const children = [];
+
+      const titleChildren = [];
+      if (q.header) {
+        titleChildren.push(node("strong", {
+          document,
+          className: "question-prompt__heading",
+          content: q.header,
+          attributes: { "data-question-header": "" },
+        }));
+      }
+      if (questions.length > 1) {
+        titleChildren.push(badge({
+          document,
+          text: textFor("stepProgress", "Question {current} of {total}", {
+            current: stepIndex + 1,
+            total: questions.length,
+          }),
+          variant: "info",
+          attributes: { "data-question-step": "" },
+        }));
+      }
+      skipAllBtnEl = questions.length > 1
+        ? button({
+          document,
+          text: textFor("skipAll", "Skip all"),
+          variant: "quiet",
+          className: "question-prompt__skip-all",
+          disabled: submitting,
+          attributes: { "data-question-skip-all": "" },
+          onClick: () => {
+            if (destroyed || submitting) return;
+            errorMessage = "";
+            if (typeof options.onSkipAll === "function") options.onSkipAll();
+          },
+        })
+        : null;
+      if (titleChildren.length > 0 || skipAllBtnEl) {
+        children.push(node("div", {
+          document,
+          className: "question-prompt__header",
+          content: [
+            node("div", { document, className: "question-prompt__title-wrap", content: titleChildren }),
+            skipAllBtnEl,
+          ].filter(Boolean),
+        }));
+      }
+
+      const stemChildren = [
+        node("p", {
+          document,
+          className: "question-prompt__stem",
+          content: q.question,
+          attributes: { "data-question-stem": "" },
+        }),
+      ];
+      if (q.multi_select) {
+        stemChildren.push(node("p", {
+          document,
+          className: "question-prompt__hint caption",
+          content: textFor("multiHint", "Select one or more"),
+          attributes: { "data-question-multi-hint": "" },
+        }));
+      }
+      children.push(node("div", {
+        document,
+        className: "question-prompt__question",
+        content: stemChildren,
+      }));
+
+      const optionNodes = [];
+      const optionButtons = [];
+      for (const opt of q.options) {
+        const checked = entry.selected.includes(opt.label);
+        const rowTop = [
+          node("span", { document, className: "question-prompt__option-label", content: opt.label }),
+        ];
+        if (opt.recommended) {
+          rowTop.push(badge({
+            document,
+            text: textFor("recommended", "Recommended"),
+            variant: "info",
+            attributes: { "data-question-recommended": "" },
+          }));
+        }
+        const bodyParts = [
+          node("span", { document, className: "question-prompt__option-row", content: rowTop }),
+        ];
+        if (opt.description) {
+          bodyParts.push(node("span", {
+            document,
+            className: "question-prompt__option-desc",
+            content: opt.description,
+          }));
+        }
+        const btn = node("button", {
+          document,
+          className: "question-prompt__option",
+          attributes: {
+            type: "button",
+            role,
+            "aria-checked": checked ? "true" : "false",
+            "data-question-option": opt.label,
+          },
+          content: [
+            materialIcon({ document, symbol: checked ? "check_circle" : "radio_button_unchecked", size: 18 }),
+            node("span", { document, className: "question-prompt__option-body", content: bodyParts }),
+          ],
+        });
+        btn.disabled = submitting;
+        btn.addEventListener("click", () => {
+          if (destroyed || submitting) return;
+          errorMessage = "";
+          entry.skipped = false;
+          if (q.multi_select) {
+            const idx = entry.selected.indexOf(opt.label);
+            if (idx >= 0) entry.selected.splice(idx, 1);
+            else entry.selected.push(opt.label);
+          } else {
+            entry.selected = [opt.label];
+            entry.otherSelected = false;
+          }
+          notifyDraft();
+          render(false);
+        });
+        optionButtons.push(btn);
+        optionNodes.push(btn);
+      }
+
+      const otherBtn = node("button", {
+        document,
+        className: "question-prompt__option question-prompt__option--other",
+        attributes: {
+          type: "button",
+          role,
+          "aria-checked": entry.otherSelected ? "true" : "false",
+          "data-question-other-toggle": "",
+        },
+        content: [
+          materialIcon({ document, symbol: entry.otherSelected ? "check_circle" : "radio_button_unchecked", size: 18 }),
+          node("span", {
+            document,
+            className: "question-prompt__option-body",
+            content: node("span", {
+              document,
+              className: "question-prompt__option-row",
+              content: node("span", {
+                document,
+                className: "question-prompt__option-label",
+                content: textFor("other", "Other"),
+              }),
+            }),
+          }),
+        ],
+      });
+      otherBtn.disabled = submitting;
+      otherBtn.addEventListener("click", () => {
+        if (destroyed || submitting) return;
+        errorMessage = "";
+        entry.skipped = false;
+        if (q.multi_select) {
+          entry.otherSelected = !entry.otherSelected;
+        } else {
+          entry.selected = [];
+          entry.otherSelected = true;
+        }
+        notifyDraft();
+        render(entry.otherSelected);
+      });
+      optionButtons.push(otherBtn);
+      optionNodes.push(otherBtn);
+
+      const optionsGroup = node("div", {
+        document,
+        className: "question-prompt__options",
+        attributes: {
+          role: q.multi_select ? "group" : "radiogroup",
+          "aria-label": q.question,
+        },
+        content: optionNodes,
+      });
+      optionsGroup.addEventListener("keydown", (event) => {
+        if (destroyed || submitting) return;
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        const idx = optionButtons.indexOf(document.activeElement);
+        if (idx < 0) return;
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        const next = (idx + delta + optionButtons.length) % optionButtons.length;
+        optionButtons[next]?.focus?.();
+      });
+      children.push(optionsGroup);
+
+      if (entry.otherSelected) {
+        otherInputEl = field({
+          document,
+          label: textFor("other", "Other"),
+          placeholder: textFor("otherPlaceholder", "Type your own answer…"),
+          value: entry.otherText,
+          disabled: submitting,
+          attributes: { "data-question-other-input": "" },
+          onInput: (event) => {
+            if (destroyed || submitting) return;
+            errorMessage = "";
+            entry.skipped = false;
+            entry.otherText = String(event.target?.value ?? otherInputEl.value ?? "");
+            notifyDraft();
+            syncControlStates();
+          },
+        });
+        otherInputEl.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            submitCurrent();
+          }
+        });
+        children.push(node("div", {
+          document,
+          className: "question-prompt__other",
+          content: otherInputEl,
+        }));
+      } else {
+        otherInputEl = null;
+      }
+
+      errorEl = node("p", {
+        document,
+        className: "question-prompt__error",
+        content: errorMessage,
+        attributes: { role: "alert", "data-question-error": "" },
+      });
+      errorEl.hidden = !errorMessage;
+      children.push(errorEl);
+
+      backBtnEl = stepIndex > 0
+        ? button({
+          document,
+          variant: "quiet",
+          leadingSymbol: "chevron_left",
+          text: textFor("back", "Back"),
+          disabled: submitting,
+          attributes: { "data-question-back": "" },
+          onClick: () => {
+            if (destroyed || submitting || stepIndex <= 0) return;
+            errorMessage = "";
+            stepIndex -= 1;
+            notifyDraft();
+            render(false);
+          },
+        })
+        : null;
+
+      skipBtnEl = button({
+        document,
+        variant: "quiet",
+        text: textFor("skip", "Skip"),
+        disabled: submitting,
+        attributes: { "data-question-skip": "" },
+        onClick: () => {
+          if (destroyed || submitting) return;
+          errorMessage = "";
+          if (questions.length === 1) {
+            if (typeof options.onSkipAll === "function") options.onSkipAll();
+            return;
+          }
+          entry.skipped = true;
+          entry.selected = [];
+          entry.otherSelected = false;
+          entry.otherText = "";
+          notifyDraft();
+          if (stepIndex < questions.length - 1) {
+            stepIndex += 1;
+            render(false);
+          } else if (typeof options.onSubmit === "function") {
+            options.onSubmit(buildAnswers());
+          }
+        },
+      });
+
+      primaryBtnEl = button({
+        document,
+        variant: "primary",
+        text: submitting
+          ? textFor("submitting", "Sending…")
+          : isLast
+            ? (questions.length === 1 ? textFor("submitOne", "Send answer") : textFor("submitMany", "Send answers"))
+            : textFor("next", "Next"),
+        disabled: submitting || !canAdvance(q, entry),
+        attributes: { "data-question-submit": "" },
+        onClick: submitCurrent,
+      });
+
+      const footerChildren = [
+        backBtnEl ? node("div", { document, className: "question-prompt__footer-start", content: backBtnEl }) : node("span", { document }),
+        actionGroup({ document, actions: [skipBtnEl, primaryBtnEl] }),
+      ];
+      children.push(node("div", {
+        document,
+        className: "question-prompt__footer",
+        content: footerChildren,
+      }));
+
+      element.replaceChildren(...children);
+      if (focusOther && otherInputEl && typeof otherInputEl.focus === "function") {
+        otherInputEl.focus();
+      }
+    }
+
+    render(false);
+
+    return Object.freeze({
+      element,
+      state: snapshot,
+      setSubmitting(next) {
+        if (destroyed) return;
+        submitting = Boolean(next);
+        syncControlStates();
+      },
+      setError(message) {
+        if (destroyed) return;
+        errorMessage = typeof message === "string" ? message : String(message || "");
+        syncControlStates();
+      },
+      destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        element.replaceChildren();
+      },
+    });
+  }
 
   let modelPickerSequence = 0;
 
@@ -4847,6 +5423,7 @@
     reviewPane,
     composer,
     chatPane,
+    questionPrompt,
     modelPicker,
     folderMark,
     folderCreate,

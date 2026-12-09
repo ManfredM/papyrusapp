@@ -8,6 +8,7 @@ pub mod projection;
 pub mod service;
 pub mod skills;
 pub mod storage;
+pub mod store_package;
 
 #[cfg(test)]
 mod example_tests;

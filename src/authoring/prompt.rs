@@ -104,6 +104,15 @@ not the whole game in one step — and give it an instruction of one or two \
 sentences naming exactly what it adds or changes and where. Questions and single \
 edits need no plan.";
 
+/// REQ-PAP-458 / DET-PAP-481 (issue #2186): structured clarifying questions
+/// via `ask_user` across main user-facing conversations.
+pub(crate) const ASK_USER_RULE: &str =
+    "When a request is genuinely ambiguous or offers meaningful choices before proceeding, \
+call ask_user with 1 to 6 short structured questions in the user's language (2 to 6 choices \
+each, optional recommended: true on at most one choice). Papyrus adds 'Other' free-text \
+and 'Skip' automatically, so never include 'Other' as an option. Do not call ask_user when \
+the user's intent is already clear.";
+
 /// REQ-PAP-177 / DET-PAP-162 (DD-130): interactive content keeps what the
 /// reader entered. The same syntax taught here is checked when the model
 /// attempts to finish an editing turn.
@@ -281,7 +290,8 @@ images/cropping/illustrations (insert_image, insert_image_from_url, cut_and_past
 generate_illustration, view_image), viewport/screenshots/website (scroll_document, \
 inspect_viewport, screenshot_document, open_website, inspect_website), multi-step planning \
 (plan_steps), listening (prepare_listening), Library search (search_library, \
-read_library_context), and connected integrations (mcp__*)."
+read_library_context), and connected integrations (mcp__*).\n\
+11. {ASK_USER_RULE}"
     )
 }
 

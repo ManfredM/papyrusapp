@@ -406,6 +406,16 @@ impl LiveConversationTracker {
                 live.step_label = "Continuing work…".to_string();
                 entry.token_counter = entry.token_counter.saturating_add(1);
             }
+            "user_question_required" => {
+                live.phase = "waiting_question".to_string();
+                live.step_label = "Waiting for your answer…".to_string();
+                entry.token_counter = entry.token_counter.saturating_add(1);
+            }
+            "user_question_resolved" => {
+                live.phase = "generating".to_string();
+                live.step_label = "Continuing with your answer…".to_string();
+                entry.token_counter = entry.token_counter.saturating_add(1);
+            }
             "illustration_progress" => {
                 live.waiting_approval = None;
                 let stage = event

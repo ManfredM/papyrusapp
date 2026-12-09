@@ -62,7 +62,7 @@ pub struct SkillDescriptor {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct ParsedFrontmatter {
+pub(crate) struct ParsedFrontmatter {
     pub name: Option<String>,
     pub description: Option<String>,
     pub license: Option<String>,
@@ -110,7 +110,24 @@ pub(super) fn read_frontmatter_only(path: &Path) -> ParsedFrontmatter {
             );
         }
     };
-    let mut reader = BufReader::new(file);
+    read_frontmatter_from_reader(path, BufReader::new(file))
+}
+
+pub(crate) fn read_frontmatter_str(path: &Path, text: &str) -> ParsedFrontmatter {
+    if text.len() as u64 > MAX_SKILL_MANIFEST_BYTES {
+        return one_error(
+            "skill.manifest.too_large",
+            path,
+            format!(
+                "SKILL.md is {} bytes; the maximum is {MAX_SKILL_MANIFEST_BYTES}",
+                text.len()
+            ),
+        );
+    }
+    read_frontmatter_from_reader(path, std::io::Cursor::new(text.as_bytes()))
+}
+
+fn read_frontmatter_from_reader(path: &Path, mut reader: impl BufRead) -> ParsedFrontmatter {
     let mut line = String::new();
     match reader.read_line(&mut line) {
         Ok(_) if trim_line_end(&line) == "---" => {}

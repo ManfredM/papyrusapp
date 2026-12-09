@@ -19,7 +19,7 @@ pub(crate) fn uses_progressive_catalogue(name: &str) -> bool {
     !name.starts_with("openai/")
 }
 
-const LOCAL_GUIDANCE: &str = "You are Papyrus, an assistant for inspecting, discussing and creating documents. Infer the user intent from their request and conversation. Answer questions and analyse sources without changing the document unless the user requests or clearly implies edits. The currently open document's content is not included in your context; read it with get_outline, find_in_document, and read_element whenever the user asks about or works on it. Never edit document content to report progress, thoughts or status.\n\nThe listed tools are a compact opening catalogue. Before calling a tool not currently listed (specialized Papyrus tools or connected integrations), call find_tools with the tool name or purpose, then invoke it via call_tool(name, arguments). Call tools through the native tool-call channel. Never print a tool call as your answer.";
+const LOCAL_GUIDANCE: &str = "You are Papyrus, an assistant for inspecting, discussing and creating documents. Infer the user intent from their request and conversation. Answer questions and analyse sources without changing the document unless the user requests or clearly implies edits. The currently open document's content is not included in your context; read it with get_outline, find_in_document, and read_element whenever the user asks about or works on it. Never edit document content to report progress, thoughts or status. When a request is genuinely ambiguous or offers meaningful choices before proceeding, you may call ask_user to ask 1 to 6 short structured questions.\n\nThe listed tools are a compact opening catalogue. Before calling a tool not currently listed (specialized Papyrus tools or connected integrations), call find_tools with the tool name or purpose, then invoke it via call_tool(name, arguments). Call tools through the native tool-call channel. Never print a tool call as your answer.";
 const EDITING_HEADER: &str =
     "You are Papyrus, a document authoring assistant. You edit an HTML document by calling tools through the native tool-call channel. Never print a tool call as your answer.";
 
@@ -845,12 +845,12 @@ mod tests {
             let unattached = opening(model, &base);
             assert_eq!(
                 unattached.len(),
-                15,
+                16,
                 "{model}: {:?}",
                 unattached.iter().map(|s| &s.name).collect::<Vec<_>>()
             );
             let attached = opening(model, &with_sources);
-            assert_eq!(attached.len(), 19, "{model}");
+            assert_eq!(attached.len(), 20, "{model}");
             assert!(!unattached.iter().any(|s| s.name == "cut_and_paste"));
         }
         assert_eq!(opening("openai/gpt-6", &base).len(), base.len());

@@ -11,6 +11,7 @@ pub(crate) fn store_routes() -> Router<AppState> {
         .route("/store/disconnect", post(store_disconnect))
         .route("/store/catalogue", get(store_catalogue))
         .route("/store/items/{id}", get(store_item))
+        .route("/store/items/{id}/definition", get(store_item_definition))
         .route("/store/items/{id}/picture", get(store_picture))
         .route("/store/items/{id}/get", post(store_get))
         .route("/store/items/{id}/take-down", post(store_take_down))
@@ -20,7 +21,9 @@ pub(crate) fn store_routes() -> Router<AppState> {
             "/store/documents/{id}/card-sentence",
             post(store_card_sentence),
         )
+        .route("/store/skills/eligible", get(store_skills_eligible))
         .route("/store/offer", post(store_offer))
+        .route("/store/offer-skill", post(store_offer_skill))
         .route("/store/offer/progress", get(store_offer_progress))
         .route("/store/mine", get(store_mine))
         .route("/store/mine/{id}", delete(store_withdraw))
@@ -68,6 +71,7 @@ fn store_refusal(error: crate::store_client::StoreError) -> Response {
         "not_found" => StatusCode::NOT_FOUND,
         "unauthorized" | "not_connected" => StatusCode::UNAUTHORIZED,
         "not_verified" | "signed_by_another" | "store_changed" => StatusCode::UNPROCESSABLE_ENTITY,
+        "plugin_name_conflict" => StatusCode::CONFLICT,
         "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
         "network"
         | "storage_busy"
@@ -222,6 +226,61 @@ fn store_in_library(
 async fn store_item(DocumentState(state): DocumentState, Path(id): Path<String>) -> Response {
     let client = with_client!();
     let item = store_try!(client.item(&id).await);
+    if item.kind == "skills" {
+        use crate::plugins::service::StoreSkillInstallState;
+        let plugin_name = item.plugin_name.as_deref().unwrap_or_default();
+        let install_state = if plugin_name.is_empty() {
+            Ok(StoreSkillInstallState::NotInstalled)
+        } else {
+            state.plugins.store_skill_install_state(
+                plugin_name,
+                &item.author_fingerprint,
+                &item.content_hash,
+            )
+        };
+        return match install_state {
+            Ok(StoreSkillInstallState::InstalledSame { installation_id }) => Json(json!({
+                "item": item,
+                "in_library": null,
+                "installed_plugin_id": installation_id,
+                "installed_exact": true,
+                "update_available": false,
+                "plugin_conflict": false,
+            }))
+            .into_response(),
+            Ok(StoreSkillInstallState::InstalledOlder {
+                installation_id,
+                installed_version,
+            }) => Json(json!({
+                "item": item,
+                "in_library": null,
+                "installed_plugin_id": installation_id,
+                "installed_exact": false,
+                "update_available": item.version_index > installed_version,
+                "plugin_conflict": false,
+            }))
+            .into_response(),
+            Ok(StoreSkillInstallState::NameConflict { installation_id }) => Json(json!({
+                "item": item,
+                "in_library": null,
+                "installed_plugin_id": installation_id,
+                "installed_exact": false,
+                "update_available": false,
+                "plugin_conflict": true,
+            }))
+            .into_response(),
+            Ok(StoreSkillInstallState::NotInstalled) => Json(json!({
+                "item": item,
+                "in_library": null,
+                "installed_plugin_id": null,
+                "installed_exact": false,
+                "update_available": false,
+                "plugin_conflict": false,
+            }))
+            .into_response(),
+            Err(error) => refuse("bad_request", &error.to_string()),
+        };
+    }
     let ctx = state.identity_runtime();
     match store_in_library(&ctx, &item) {
         Ok(in_library) => Json(json!({"item": item, "in_library": in_library})).into_response(),
@@ -285,12 +344,106 @@ struct StoreGetBody {
     folder_id: Option<String>,
 }
 
+/// Download and verify a listed `skills` package against its Store listing metadata.
+#[allow(clippy::result_large_err)]
+async fn fetch_verified_store_skill(
+    client: &crate::store_client::StoreClient,
+    state: &AppState,
+    item: &crate::store_client::StoreItem,
+) -> Result<crate::plugins::store_package::SkillPackageVerification, Response> {
+    use crate::plugins::store_package::{verify_signed_skill_package, SkillPackageVerdict};
+    let identity = state.identities.current().identity.clone();
+    let artifact = client
+        .get(&identity, &item.item_id)
+        .await
+        .map_err(store_refusal)?;
+    let verified = verify_signed_skill_package(&artifact);
+    if verified.verdict != SkillPackageVerdict::Verified {
+        return Err(refuse(
+            "not_verified",
+            "The skill package could not be checked: its signature does not verify.",
+        ));
+    }
+    if verified.content_hash != item.content_hash
+        || verified.author != item.author_fingerprint
+        || item
+            .plugin_name
+            .as_deref()
+            .is_some_and(|name| name != verified.plugin_name)
+    {
+        return Err(refuse(
+            "store_changed",
+            "The skill package the Store sent is not the one it lists.",
+        ));
+    }
+    Ok(verified)
+}
+
+async fn store_item_definition(
+    DocumentState(state): DocumentState,
+    Path(id): Path<String>,
+) -> Response {
+    use crate::plugins::store_package::extract_skill_definition;
+    let client = with_client!();
+    let item = store_try!(client.item(&id).await);
+    if item.kind != "skills" {
+        return refuse(
+            "bad_request",
+            "Only skills have a readable definition preview.",
+        );
+    }
+    let verified = match fetch_verified_store_skill(&client, &state, &item).await {
+        Ok(verified) => verified,
+        Err(response) => return response,
+    };
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(extract_skill_definition(&verified)),
+    )
+        .into_response()
+}
+
 async fn store_get(
     DocumentState(state): DocumentState,
     Path(id): Path<String>,
     Json(body): Json<StoreGetBody>,
 ) -> Response {
     let client = with_client!();
+    let item = store_try!(client.item(&id).await);
+    if item.kind == "skills" {
+        use crate::plugins::service::PluginServiceError;
+        let verified = match fetch_verified_store_skill(&client, &state, &item).await {
+            Ok(verified) => verified,
+            Err(response) => return response,
+        };
+        return match state
+            .plugins
+            .install_or_update_store_skill(&verified, &item.item_id)
+            .await
+        {
+            Ok(detail) => {
+                let skills: Vec<String> = detail
+                    .skills
+                    .iter()
+                    .filter(|skill| skill.effective_enabled)
+                    .filter_map(|skill| skill.name.clone())
+                    .collect();
+                Json(json!({
+                    "installation_id": detail.summary.installation_id,
+                    "plugin_name": detail.summary.name,
+                    "skills": skills,
+                }))
+                .into_response()
+            }
+            Err(PluginServiceError::InvalidState(code)) if code == "plugin_name_conflict" => {
+                refuse(
+                    "plugin_name_conflict",
+                    "Another plugin with this name is already installed. Remove it in Settings › Plugins first.",
+                )
+            }
+            Err(error) => refuse("bad_request", &error.to_string()),
+        };
+    }
     let ctx = state.identity_runtime();
     if let Some(folder_id) = body.folder_id.as_deref() {
         match ctx.folders.folder(folder_id) {
@@ -299,7 +452,6 @@ async fn store_get(
             Err(error) => return ApiError::Folders(error).into_response(),
         }
     }
-    let item = store_try!(client.item(&id).await);
     let identity = state.identities.current().identity.clone();
     let artifact = store_try!(client.get(&identity, &id).await);
     // Papyrus's own check, then the listing's: the bytes must be what was listed.
@@ -402,6 +554,127 @@ async fn store_card_sentence(
     }
 }
 
+fn store_author_name(state: &AppState, fingerprint: &str) -> String {
+    state
+        .identities
+        .list()
+        .into_iter()
+        .find(|profile| profile.fingerprint == fingerprint)
+        .map(|profile| profile.display_name)
+        .filter(|name| !name.trim().is_empty())
+        // An unnamed identity is named by its short fingerprint, as Papyrus shows it.
+        .unwrap_or_else(|| {
+            format!(
+                "{}…{}",
+                &fingerprint[..8],
+                &fingerprint[fingerprint.len() - 8..]
+            )
+        })
+}
+
+async fn store_skills_eligible(State(state): State<AppState>) -> Response {
+    match state.plugins.offer_eligible_skill_plugins() {
+        Ok(plugins) => Json(json!({ "plugins": plugins })).into_response(),
+        Err(error) => refuse("bad_request", &error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct StoreOfferSkillBody {
+    installation_id: String,
+    title: String,
+    version_index: u64,
+    summary: String,
+    description: String,
+    rights: bool,
+}
+
+async fn store_offer_skill(
+    State(state): State<AppState>,
+    Json(body): Json<StoreOfferSkillBody>,
+) -> Response {
+    use crate::plugins::store_package::{
+        build_signed_skill_package, render_skill_card_html, verify_signed_skill_package,
+        SkillPackageVerdict,
+    };
+    let client = with_client!();
+    if !body.rights || body.version_index == 0 {
+        return refuse(
+            "bad_request",
+            "Check the required fields and rights declaration.",
+        );
+    }
+    let snapshot = match state.plugins.plugin_snapshot_path(&body.installation_id) {
+        Ok(path) => path,
+        Err(error) => return refuse("bad_request", &error.to_string()),
+    };
+    let eligible = match state.plugins.offer_eligible_skill_plugins() {
+        Ok(list) => list,
+        Err(error) => return refuse("bad_request", &error.to_string()),
+    };
+    if !eligible
+        .iter()
+        .any(|plugin| plugin.installation_id == body.installation_id)
+    {
+        return refuse(
+            "bad_request",
+            "Only passive skill plugins without MCP servers or scripts can be offered.",
+        );
+    }
+    let identity = state.identities.current().identity.clone();
+    let fingerprint = identity.fingerprint();
+    let timestamp = crate::store::now_rfc3339();
+    let pkg_bytes = match build_signed_skill_package(
+        &snapshot,
+        &identity,
+        body.version_index,
+        &body.title,
+        &timestamp,
+    ) {
+        Ok(bytes) => bytes,
+        Err(message) => return refuse("bad_request", &message),
+    };
+    let verified = verify_signed_skill_package(&pkg_bytes);
+    if verified.verdict != SkillPackageVerdict::Verified {
+        return refuse("not_verified", "The skill package could not be signed.");
+    }
+    let author_name = store_author_name(&state, &fingerprint);
+    let card_html = render_skill_card_html(
+        &verified.title,
+        &author_name,
+        body.version_index,
+        body.summary.trim(),
+        &verified.skills,
+    );
+    let picture = match crate::library_thumbnails::render_picture(&card_html).await {
+        Ok(picture) => picture,
+        Err(message) => {
+            return refuse(
+                "picture_unavailable",
+                &format!("Papyrus could not draw the card picture: {message}"),
+            );
+        }
+    };
+    let meta = json!({
+        "kind": "skills",
+        "summary": body.summary,
+        "description": body.description,
+        "author_name": author_name,
+        "rights": body.rights,
+    });
+    let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    if let Ok(mut progress) = STORE_OFFER_PROGRESS.lock() {
+        *progress = Some((fingerprint.clone(), sent.clone(), pkg_bytes.len() as u64));
+    }
+    let result = client
+        .offer(&fingerprint, pkg_bytes, picture, &meta, sent)
+        .await;
+    if let Ok(mut progress) = STORE_OFFER_PROGRESS.lock() {
+        *progress = None;
+    }
+    Json(store_try!(result)).into_response()
+}
+
 #[derive(Deserialize)]
 struct StoreOfferBody {
     document_id: String,
@@ -465,21 +738,7 @@ async fn store_offer(
             );
         }
     };
-    let author_name = state
-        .identities
-        .list()
-        .into_iter()
-        .find(|profile| profile.fingerprint == fingerprint)
-        .map(|profile| profile.display_name)
-        .filter(|name| !name.trim().is_empty())
-        // An unnamed identity is named by its short fingerprint, as Papyrus shows it.
-        .unwrap_or_else(|| {
-            format!(
-                "{}…{}",
-                &fingerprint[..8],
-                &fingerprint[fingerprint.len() - 8..]
-            )
-        });
+    let author_name = store_author_name(&state, &fingerprint);
     let meta = json!({
         "kind": body.kind, "summary": body.summary, "description": body.description,
         "author_name": author_name, "rights": body.rights,
@@ -689,6 +948,29 @@ fn strip_preview_navigation_tags(html: &str) -> String {
 }
 
 pub(crate) fn render_review_preview(bytes: &[u8]) -> Response {
+    if bytes
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b == b'{')
+    {
+        let verified = crate::plugins::store_package::verify_signed_skill_package(bytes);
+        if verified.verdict != crate::plugins::store_package::SkillPackageVerdict::Verified {
+            return refuse(
+                "not_verified",
+                "The skill package could not be checked: its signature does not verify.",
+            );
+        }
+        let html = crate::plugins::store_package::render_skill_review_html(&verified);
+        return (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::CONTENT_SECURITY_POLICY, REVIEW_PREVIEW_CSP),
+            ],
+            html,
+        )
+            .into_response();
+    }
     let presented = crate::ledger::proof::verify_presented(bytes);
     if presented.verdict != crate::ledger::proof::Verdict::Verified {
         return refuse(
@@ -786,6 +1068,12 @@ async fn store_review_open(
         Ok(row) => row,
         Err(response) => return response,
     };
+    if row["kind"] == "skills" {
+        return refuse(
+            "bad_request",
+            "Skill packages are inspected in the review preview rather than opened as documents.",
+        );
+    }
     let artifact = store_try!(client.review_artifact(&fingerprint, &id).await);
     let presented = crate::ledger::proof::verify_presented(&artifact);
     let Some(entry) = presented
@@ -835,6 +1123,9 @@ async fn store_review_comments(
         Ok(row) => row,
         Err(response) => return response,
     };
+    if row["kind"] == "skills" {
+        return Json(json!({"document_id": null, "count": 0})).into_response();
+    }
     let ctx = state.identity_runtime();
     let counted = (|| -> Result<serde_json::Value, ApiError> {
         let Some(meta) = store_review_copy(&ctx, &row)? else {
@@ -877,6 +1168,12 @@ async fn store_review_return(
         Ok(row) => row,
         Err(response) => return response,
     };
+    if row["kind"] == "skills" {
+        return refuse(
+            "bad_request",
+            "Skill packages are inspected in the review preview rather than opened as documents.",
+        );
+    }
     let prepared = (|| -> Result<Option<(crate::reviews::ReviewSource, Vec<String>, SignedReviewEnvelope)>, ApiError> {
         let Some(meta) = store_review_copy(&ctx, &row)? else { return Ok(None) };
         let source = source_from_meta(&meta)?;

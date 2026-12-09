@@ -1,8 +1,8 @@
 //! Provider-owned OpenAI instruction policy (REQ-PAP-273).
 use crate::authoring::prompt::{
-    AUTHORING_EXPERT_RULE, DOCUMENT_CHAT_RULE, DOCUMENT_STATE_RULE, EMBED_IMAGES_RULE,
-    LAYOUT_INSPECTION_RULE, PARALLEL_LANGUAGE_RULE, PURE_JS_RULE, REPLY_LANGUAGE_RULE,
-    SAFE_CONTENT_RULE, STYLE_INSPECTION_RULE, WRITE_IN_PARTS_RULE,
+    ASK_USER_RULE, AUTHORING_EXPERT_RULE, DOCUMENT_CHAT_RULE, DOCUMENT_STATE_RULE,
+    EMBED_IMAGES_RULE, LAYOUT_INSPECTION_RULE, PARALLEL_LANGUAGE_RULE, PURE_JS_RULE,
+    REPLY_LANGUAGE_RULE, SAFE_CONTENT_RULE, STYLE_INSPECTION_RULE, WRITE_IN_PARTS_RULE,
 };
 pub(crate) const OPENAI_AUTHORING_INTENT_RULE: &str = "Infer the user's intended outcome from the meaning of the instruction and its dialog context. Choose mutation when the requested outcome changes the open document, including a question-shaped request such as ‘Can you shorten the introduction?’. Choose answer when the requested outcome is an explanation, assessment, opinion, or other response that does not ask to change the document, including ‘What do you think about the document?’. Sentence form, punctuation, document emptiness, attachment presence, and tool availability are evidence about neither outcome by themselves. You—not Papyrus—make this semantic judgment.";
 
@@ -54,6 +54,7 @@ confirmation and no more tool calls.\n\
 13. {LAYOUT_INSPECTION_RULE}\n\
 14. {STYLE_INSPECTION_RULE}\n\
 15. {PARALLEL_LANGUAGE_RULE}\n\
-16. {WRITE_IN_PARTS_RULE}"
+16. {WRITE_IN_PARTS_RULE}\n\
+17. {ASK_USER_RULE}"
     )
 }

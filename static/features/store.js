@@ -18,14 +18,14 @@
     const kind = (id) => ({ title: t('store.kind.' + id), text: t('store.kindText.' + id) });
     return {
       store: t('rail.store'), newest: t('store.newest'),
-      kinds: { business: kind('business'), templates: kind('templates'), interactive: kind('interactive'), teaching: kind('teaching'), papers: kind('papers') },
+      kinds: { business: kind('business'), templates: kind('templates'), interactive: kind('interactive'), teaching: kind('teaching'), papers: kind('papers'), skills: kind('skills') },
       yours: t('store.yours'), yoursText: t('store.yoursText'), yourDocuments: t('store.yourDocuments'), yourDocumentsText: t('store.yourDocumentsText'),
       owner: t('store.owner'), ownerText: t('store.ownerText'), review: t('store.review'), reviewText: (count) => t('store.reviewText', { count }),
       states: { in_review: t('store.state.in_review'), listed: t('store.state.listed'), declined: t('store.state.declined'), withdrawn: t('store.state.withdrawn'), taken_down: t('store.state.taken_down'), replaced: t('store.state.replaced') },
       errors: new Proxy({}, { get: (_, code) => (typeof code === 'string' && has('store.error.' + code) ? t('store.error.' + code) : undefined) }),
     };
   }
-  const storeRefusal = (error) => StoreView.refusal(error, { errors: { ...Object.fromEntries(['not_publisher', 'not_owner', 'not_verified', 'signed_by_another', 'already_offered', 'older_version', 'too_large', 'not_waiting', 'too_many_requests', 'network', 'storage_unavailable', 'storage_busy', 'not_found', 'store_changed', 'not_published', 'picture_unavailable', 'not_connected', 'unavailable', 'no_summary', 'no_model', 'no_sentence', 'model_failed', 'no_comments'].map((code) => [code, t('store.error.' + code)])), unknown: t('store.error.unknown') } });
+  const storeRefusal = (error) => StoreView.refusal(error, { errors: { ...Object.fromEntries(['not_publisher', 'not_owner', 'not_verified', 'signed_by_another', 'already_offered', 'older_version', 'too_large', 'not_waiting', 'too_many_requests', 'network', 'storage_unavailable', 'storage_busy', 'not_found', 'store_changed', 'not_published', 'picture_unavailable', 'not_connected', 'unavailable', 'no_summary', 'no_model', 'no_sentence', 'model_failed', 'no_comments', 'plugin_name_conflict'].map((code) => [code, t('store.error.' + code)])), unknown: t('store.error.unknown') } });
   const storeDay = (ms) => (ms ? fmtDateTime(new Date(ms)) : '');
 
   async function refreshStoreStatus() {
@@ -111,7 +111,11 @@
     const search = Signal.field({ document, type: 'search', placeholder: t('store.search'), label: t('store.search'), value: storeQuery, attributes: { id: 'store-search' } });
     const input = search.matches?.('input') ? search : search.querySelector('input');
     input?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { storeQuery = input.value.trim(); searchStore(); } });
-    return Signal.actionGroup({ document, actions: [search] });
+    const actions = [search];
+    if (storeStatus && storeStatus.state === 'connected' && storeStatus.publisher) {
+      actions.push(Signal.button({ document, text: t('store.offerSkillAction'), variant: 'secondary', leadingSymbol: 'upload_file', attributes: { id: 'store-offer-skill' }, onClick: () => openOfferSkillDialog() }));
+    }
+    return Signal.actionGroup({ document, actions });
   }
 
   // A card picture through the local API (listed items use ?scope=public and cache locally).
@@ -134,15 +138,16 @@
       .catch(() => preview.controller?.setPreview({ state: 'unavailable', reason: t('store.pictureUnavailable') }));
   }
   function storeCard(item, options = {}) {
+    const hasHtml = typeof options.previewHtml === 'string';
     const preview = Signal.referencePreview({
       document, id: options.id || 'store-' + item.item_id, kind: 'document', layout: 'flow',
       actionPresentation: 'overlay', summaryPresentation: 'overlay', actionPlacement: 'center', readOnly: true, archived: false,
       title: item.title, supporting: options.supporting || (item.author_name + ' · ' + item.summary), path: options.path, size: options.size,
       // The page shows the description beside its picture, so that picture has no note at all (Signal summary: false).
       summary: options.summary === false ? false : { state: 'current', label: t('store.summary'), text: item.description || item.summary },
-      preview: { state: 'pending' }, activity: options.activity, onOpen: options.onOpen || (() => {}),
+      preview: hasHtml ? { state: 'ready', html: options.previewHtml } : { state: 'pending' }, activity: options.activity, onOpen: options.onOpen || (() => {}),
     });
-    attachStorePicture(preview, item.item_id, Boolean(options.publicPicture));
+    if (!hasHtml) attachStorePicture(preview, item.item_id, Boolean(options.publicPicture));
     return preview;
   }
 
@@ -175,9 +180,54 @@
   }
 
   async function openStorePage(kind, item) {
-    storePage = { kind, item, inLibrary: null };
+    const isSkillPage = kind === 'document' && item.kind === 'skills';
+    storePage = {
+      kind,
+      item,
+      inLibrary: null,
+      installedPluginId: null,
+      installedExact: false,
+      updateAvailable: false,
+      pluginConflict: false,
+      skillDefinition: null,
+      skillDefinitionError: null,
+      skillDefinitionLoading: isSkillPage,
+    };
+    if (isSkillPage) {
+      renderStore();
+      const [detailResult, defResult] = await Promise.allSettled([
+        api('/store/items/' + encodeURIComponent(item.item_id)),
+        api('/store/items/' + encodeURIComponent(item.item_id) + '/definition'),
+      ]);
+      if (!storePage || storePage.kind !== kind || storePage.item?.item_id !== item.item_id) return;
+      if (detailResult.status === 'fulfilled') {
+        const detail = detailResult.value;
+        storePage.inLibrary = detail.in_library || null;
+        storePage.installedPluginId = detail.installed_plugin_id || null;
+        storePage.installedExact = Boolean(detail.installed_exact);
+        storePage.updateAvailable = Boolean(detail.update_available);
+        storePage.pluginConflict = Boolean(detail.plugin_conflict);
+      } else {
+        status(storeRefusal(detailResult.reason), true);
+      }
+      if (defResult.status === 'fulfilled') {
+        storePage.skillDefinition = defResult.value;
+      } else {
+        storePage.skillDefinitionError = storeRefusal(defResult.reason);
+      }
+      storePage.skillDefinitionLoading = false;
+      renderStore();
+      return;
+    }
     if (kind === 'document') {
-      try { storePage.inLibrary = (await api('/store/items/' + encodeURIComponent(item.item_id))).in_library; } catch (error) { status(storeRefusal(error), true); }
+      try {
+        const detail = await api('/store/items/' + encodeURIComponent(item.item_id));
+        storePage.inLibrary = detail.in_library || null;
+        storePage.installedPluginId = detail.installed_plugin_id || null;
+        storePage.installedExact = Boolean(detail.installed_exact);
+        storePage.updateAvailable = Boolean(detail.update_available);
+        storePage.pluginConflict = Boolean(detail.plugin_conflict);
+      } catch (error) { status(storeRefusal(error), true); }
     }
     if (kind === 'review') {
       try { storePage.html = await apiHtml('/store/review/' + encodeURIComponent(item.item_id) + '/preview'); } catch (error) { storePage.html = null; status(storeRefusal(error), true); }
@@ -197,23 +247,108 @@
       ...extra,
     ] });
   }
-  const storeNote = () => Signal.card({ document, framed: false, title: t('store.signatureTitle'), supporting: t('store.signatureNote'), attributes: { role: 'note' } });
+  const storeNote = (isSkill = false) => Signal.card({ document, framed: false, title: t('store.signatureTitle'), supporting: isSkill ? t('store.skill.signatureNote') : t('store.signatureNote'), attributes: { role: 'note' } });
+
+  function renderSkillMarkdown(text) {
+    const prose = Signal.node('div', { document, className: 'store-skill-definition__prose' });
+    if (typeof PapyrusMarkdown !== 'undefined' && typeof PapyrusMarkdown.renderMarkdown === 'function') {
+      prose.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text || ''));
+    } else {
+      prose.replaceChildren(Signal.node('p', { document, text: text || '' }));
+    }
+    return prose;
+  }
+
+  function renderSkillDefinitionPane() {
+    if (storePage.skillDefinitionLoading) {
+      return Signal.card({
+        document,
+        surface: 'raised',
+        title: t('store.skill.definitionTitle'),
+        content: [Signal.progress({ document, label: t('store.skill.loadingDefinition') })],
+        attributes: { id: 'store-skill-definition' },
+      });
+    }
+    if (!storePage.skillDefinition) {
+      return Signal.card({
+        document,
+        surface: 'raised',
+        title: t('store.skill.definitionTitle'),
+        supporting: storePage.skillDefinitionError || t('store.skill.definitionUnavailable'),
+        attributes: { id: 'store-skill-definition' },
+      });
+    }
+    const cards = [];
+    for (const skill of storePage.skillDefinition.skills || []) {
+      cards.push(Signal.card({
+        document,
+        surface: 'raised',
+        title: '/' + skill.name,
+        supporting: skill.description || '',
+        content: [renderSkillMarkdown(skill.body_markdown || '')],
+        attributes: { 'data-skill-definition-card': skill.name },
+      }));
+    }
+    const bundledFiles = storePage.skillDefinition.files || [];
+    if (bundledFiles.length) {
+      const disclosures = bundledFiles.map((file) => {
+        let bodyNode;
+        if (typeof file.text === 'string' && file.path.toLowerCase().endsWith('.md')) {
+          bodyNode = renderSkillMarkdown(file.text);
+        } else if (typeof file.text === 'string') {
+          bodyNode = Signal.node('pre', { document, className: 'store-skill-definition__code', text: file.text });
+        } else {
+          bodyNode = Signal.node('p', { document, className: 'caption', text: StoreView.size(file.size_bytes) });
+        }
+        return Signal.disclosure({
+          document,
+          summary: file.path,
+          summaryTrailing: StoreView.size(file.size_bytes),
+          open: false,
+          content: [bodyNode],
+          attributes: { 'data-skill-file': file.path },
+        });
+      });
+      cards.push(Signal.card({
+        document,
+        surface: 'raised',
+        title: t('store.skill.includedFiles', { count: bundledFiles.length }),
+        content: [Signal.node('div', { document, className: 'store-skill-definition__files', content: disclosures })],
+      }));
+    }
+    return Signal.node('div', {
+      document,
+      className: 'store-skill-definition',
+      attributes: { id: 'store-skill-definition' },
+      content: cards,
+    });
+  }
 
   function renderStorePage() {
     const { kind, item } = storePage;
     const labels = storeLabels();
+    const isSkill = item.kind === 'skills';
     let stack;
     if (kind === 'document') {
       const owner = Boolean(storeStatus && storeStatus.owner);
-      const actions = storePage.inLibrary
-        ? [Signal.badge({ document, text: t('store.inLibrary'), variant: 'success' }), Signal.button({ document, text: t('store.open'), variant: 'primary', leadingSymbol: 'description', onClick: () => { leaveStore(); openDoc(storePage.inLibrary); } })]
-        : [Signal.button({ document, text: t('store.get'), variant: 'primary', leadingSymbol: 'download', attributes: { id: 'store-get' }, onClick: () => getStoreDocument(item) })];
-      // Issue #1749: Change kind before Take down, for the owner.
-      if (owner) actions.push(storeChangeKindButton(item, 'document'), Signal.button({ document, text: t('store.takeDown'), variant: 'danger-secondary', onClick: () => storeReasonDialog('takeDown', item) }));
+      const actions = isSkill
+        ? (storePage.installedExact
+          ? [Signal.badge({ document, text: t('store.skill.installed'), variant: 'success' }), Signal.button({ document, text: t('store.skill.openInPlugins'), variant: 'primary', leadingSymbol: 'extension', attributes: { id: 'store-open-plugins' }, onClick: () => { leaveStore(); headerHooks.openPlugin?.(storePage.installedPluginId); } })]
+          : storePage.updateAvailable
+            ? [Signal.button({ document, text: t('store.skill.update'), variant: 'primary', leadingSymbol: 'download', attributes: { id: 'store-get' }, onClick: () => getStoreSkill(item) })]
+            : [Signal.button({ document, text: t('store.get'), variant: 'primary', leadingSymbol: 'download', attributes: { id: 'store-get' }, onClick: () => getStoreSkill(item) })])
+        : (storePage.inLibrary
+          ? [Signal.badge({ document, text: t('store.inLibrary'), variant: 'success' }), Signal.button({ document, text: t('store.open'), variant: 'primary', leadingSymbol: 'description', onClick: () => { leaveStore(); openDoc(storePage.inLibrary); } })]
+          : [Signal.button({ document, text: t('store.get'), variant: 'primary', leadingSymbol: 'download', attributes: { id: 'store-get' }, onClick: () => getStoreDocument(item) })]);
+      // Issue #1749: Change kind before Take down, for the owner (documents only).
+      if (owner) {
+        if (!isSkill) actions.push(storeChangeKindButton(item, 'document'));
+        actions.push(Signal.button({ document, text: t('store.takeDown'), variant: 'danger-secondary', onClick: () => storeReasonDialog('takeDown', item) }));
+      }
       stack = [
-        Signal.card({ document, surface: 'raised', title: t('store.free'), supporting: t('store.getHelp'), content: [storeFacts(item, [{ label: t('store.fact.since'), value: storeDay(item.listed_ms) }])], actions, attributes: { id: 'store-get-card' } }),
+        Signal.card({ document, surface: 'raised', title: t('store.free'), supporting: isSkill ? t('store.skill.getHelp') : t('store.getHelp'), content: [storeFacts(item, [{ label: t('store.fact.since'), value: storeDay(item.listed_ms) }])], actions, attributes: { id: 'store-get-card' } }),
         Signal.card({ document, framed: false, title: item.summary, supporting: item.description }),
-        storeNote(),
+        storeNote(isSkill),
       ];
     } else if (kind === 'mine') {
       const open = item.state === 'in_review' || item.state === 'listed';
@@ -221,10 +356,11 @@
       const mineNote = [item.reason || t('store.mineState.' + item.state),
         item.review === 'received' ? t('store.returnedWithComments') : '',
         item.review_error ? t('store.reviewNotReceived', { reason: item.review_error }) : ''].filter(Boolean).join(' ');
+      const mineActions = open ? [!isSkill ? storeChangeKindButton(item, 'mine') : null, Signal.button({ document, text: t('store.withdraw'), variant: 'danger-secondary', onClick: () => withdrawOffer(item) })].filter(Boolean) : [];
       stack = [
         Signal.card({ document, surface: 'raised', title: StoreView.stateBadge(item.state, labels).text, supporting: mineNote,
           content: [storeFacts({ ...item, author_fingerprint: item.fingerprint }, [{ label: t('store.fact.offered'), value: storeDay(item.offered_ms) }])],
-          actions: open ? [storeChangeKindButton(item, 'mine'), Signal.button({ document, text: t('store.withdraw'), variant: 'danger-secondary', onClick: () => withdrawOffer(item) })] : [] }),
+          actions: mineActions }),
         Signal.card({ document, framed: false, title: item.summary, supporting: item.description }),
       ];
     } else {
@@ -237,39 +373,63 @@
       const reason = Signal.field({ document, label: t('store.declineReason'), placeholder: t('store.declineReasonHint'), attributes: { id: 'store-decline-reason', maxlength: String(StoreView.LIMITS.reason) } });
       const reasonInput = reason.matches?.('input') ? reason : reason.querySelector('input');
       const needReason = () => { const text = (reasonInput?.value || '').trim(); if (!text) { status(t('store.declineNeedsReason'), true); reasonInput?.focus(); } return text; };
-      // Issue #1748: read it in full as a received copy, comment on it there,
-      // and return it with the comments.
       const comments = storePage.comments?.count || 0;
-      const openCopy = Signal.button({ document, text: t('store.reviewOpen'), variant: 'secondary', leadingSymbol: 'description', attributes: { id: 'store-review-open' }, onClick: () => openReviewCopy(item, openCopy) });
-      const commentNote = Signal.node('p', { document, className: 'caption', attributes: { id: 'store-review-comments' },
-        content: comments ? t('store.reviewComments', { count: comments }) : t('store.reviewNoComments') });
+      const openCopy = !isSkill ? Signal.button({ document, text: t('store.reviewOpen'), variant: 'secondary', leadingSymbol: 'description', attributes: { id: 'store-review-open' }, onClick: () => openReviewCopy(item, openCopy) }) : null;
+      const commentNote = !isSkill ? Signal.node('p', { document, className: 'caption', attributes: { id: 'store-review-comments' },
+        content: comments ? t('store.reviewComments', { count: comments }) : t('store.reviewNoComments') }) : null;
+      const decisionActions = [
+        Signal.button({ document, text: t('store.approve'), variant: 'primary', leadingSymbol: 'check', attributes: { id: 'store-approve' }, onClick: () => decideOffer(item, 'approve') }),
+        !isSkill ? Signal.button({ document, text: t('store.returnWithComments'), variant: 'caution', disabled: !comments, attributes: { id: 'store-return' }, onClick: () => {
+          const text = needReason();
+          if (text) decideOffer(item, 'return', text);
+        } }) : null,
+        Signal.button({ document, text: t('store.decline'), variant: 'danger-secondary', leadingSymbol: 'close', attributes: { id: 'store-decline' }, onClick: () => {
+          const text = needReason();
+          if (text) decideOffer(item, 'decline', text);
+        } }),
+      ].filter(Boolean);
       stack = [
         Signal.factsGrid({ document, density: 'compact', inset: true, facts: [
           { label: t('store.fact.offeredBy'), value: item.author_name }, { label: t('store.fact.fingerprint'), value: Signal.fingerprint({ document, value: item.fingerprint, label: t('store.fact.fingerprint') }) },
           { label: t('store.fact.kind'), value: labels.kinds[item.kind].title }, { label: t('store.fact.offered'), value: storeDay(item.offered_ms) },
         ] }),
         Signal.card({ document, framed: false, title: item.summary, supporting: item.description }),
-        Signal.actionGroup({ document, actions: [openCopy] }),
+        openCopy ? Signal.actionGroup({ document, actions: [openCopy] }) : null,
         commentNote,
         Signal.listSection({ document, label: t('store.checks'), appearance: 'flush', items: checks.map(([title, detail, result]) => Signal.listItem({ document, tile: Signal.listTile({ document, composite: true, setting: true, title, detail,
           status: { text: result === 'passed' ? t('store.check.passed') : t('store.check.newer'), variant: result === 'passed' ? 'success' : 'info' } }) })) }),
         Signal.fieldGroup({ document, label: t('store.declineReason'), control: reason }),
-        Signal.actionGroup({ document, actions: [
-          Signal.button({ document, text: t('store.approve'), variant: 'primary', leadingSymbol: 'check', attributes: { id: 'store-approve' }, onClick: () => decideOffer(item, 'approve') }),
-          Signal.button({ document, text: t('store.returnWithComments'), variant: 'caution', disabled: !comments, attributes: { id: 'store-return' }, onClick: () => {
-            const text = needReason();
-            if (text) decideOffer(item, 'return', text);
-          } }),
-          Signal.button({ document, text: t('store.decline'), variant: 'danger-secondary', leadingSymbol: 'close', attributes: { id: 'store-decline' }, onClick: () => {
-            const text = needReason();
-            if (text) decideOffer(item, 'decline', text);
-          } }),
-        ] }),
-      ];
+        Signal.actionGroup({ document, actions: decisionActions }),
+      ].filter(Boolean);
     }
-    const picture = storeCard(item, { id: 'store-page-' + item.item_id, size: kind === 'review' ? 440 : 520, summary: false, publicPicture: kind === 'document', supporting: kind === 'review' ? t('store.previewSafe') : t('store.pageSupporting', { version: item.version_index }) });
-    if (kind === 'review' && storePage.html) picture.controller?.setPreview({ state: 'ready', html: storePage.html });
-    storeHost.replaceChildren(Signal.node('section', { document, className: 'store-page', content: [Signal.node('div', { document, className: 'store-page__columns', content: [picture, Signal.node('div', { document, className: 'store-page__stack', content: stack })] })] }));
+    const isSkillDetail = kind === 'document' && isSkill;
+    const leftPane = isSkillDetail
+      ? renderSkillDefinitionPane()
+      : storeCard(item, { id: 'store-page-' + item.item_id, size: kind === 'review' ? 440 : 520, summary: false, publicPicture: kind === 'document', previewHtml: kind === 'review' && typeof storePage.html === 'string' ? storePage.html : null, supporting: kind === 'review' ? t('store.previewSafe') : t('store.pageSupporting', { version: item.version_index }) });
+    const columnsClass = isSkillDetail ? 'store-page__columns store-page__columns--skill' : 'store-page__columns';
+    storeHost.replaceChildren(Signal.node('section', { document, className: 'store-page', content: [Signal.node('div', { document, className: columnsClass, content: [leftPane, Signal.node('div', { document, className: 'store-page__stack', content: stack })] })] }));
+  }
+
+  async function getStoreSkill(item) {
+    const card = el('store-get-card');
+    const progress = Signal.progress({ document, label: t('store.skill.getting', { title: item.title }) });
+    card?.append(progress);
+    el('store-get')?.setAttribute('disabled', '');
+    try {
+      const got = await api('/store/items/' + encodeURIComponent(item.item_id) + '/get', { method: 'POST', body: '{}' });
+      window.dispatchEvent(new Event('papyrus:plugin-authoring-changed'));
+      storePage.installedPluginId = got.installation_id || null;
+      storePage.installedExact = true;
+      storePage.updateAvailable = false;
+      storePage.pluginConflict = false;
+      renderStore();
+      const commands = (got.skills || []).map((name) => '/' + name).join(', ');
+      status(t('store.skill.got', { title: item.title, commands }));
+    } catch (error) {
+      progress.remove();
+      el('store-get')?.removeAttribute('disabled');
+      status(storeRefusal(error), true);
+    }
   }
 
   async function getStoreDocument(item) {
@@ -332,7 +492,7 @@
   const storeChangeKindButton = (item, pageKind) => Signal.button({ document, text: t('store.changeKind'), variant: 'secondary', attributes: { id: 'store-change-kind' }, onClick: () => storeKindDialog(item, pageKind) });
   function storeKindDialog(item, pageKind) {
     const field = Signal.field({ document, tagName: 'select', label: t('store.offer.kind'), attributes: { id: 'store-kind-select' },
-      content: StoreView.KINDS.map((kind) => Object.assign(document.createElement('option'), { value: kind, textContent: t('store.kind.' + kind), selected: kind === item.kind })) });
+      content: StoreView.DOCUMENT_KINDS.map((kind) => Object.assign(document.createElement('option'), { value: kind, textContent: t('store.kind.' + kind), selected: kind === item.kind })) });
     const select = field.matches?.('select') ? field : field.querySelector('select');
     let dialog;
     const close = () => { if (dialog?.open) dialog.close(); dialog?.remove(); };
@@ -395,7 +555,7 @@
       return field;
     };
     const versionField = select(t('store.offer.version'), 'store-offer-version', versions.map((v) => [String(v.index), t('store.offer.versionOption', { version: v.version, date: fmtDateTime(new Date(v.signed)), size: StoreView.size(v.size_bytes) })]));
-    const kindField = select(t('store.offer.kind'), 'store-offer-kind', StoreView.KINDS.map((k) => [k, t('store.kind.' + k)]));
+    const kindField = select(t('store.offer.kind'), 'store-offer-kind', StoreView.DOCUMENT_KINDS.map((k) => [k, t('store.kind.' + k)]));
     const summary = Signal.field({ document, label: t('store.offer.summary'), attributes: { id: 'store-offer-summary', maxlength: String(StoreView.LIMITS.summary) } });
     const description = Signal.field({ document, tagName: 'textarea', rows: 3, label: t('store.offer.description'), placeholder: t('store.offer.descriptionHint'), attributes: { id: 'store-offer-description', maxlength: String(StoreView.LIMITS.description) } });
     const rights = Signal.switchControl({ document, label: t('store.offer.rights'), labelClassName: 'caption visually-hidden', checked: false, attributes: { id: 'store-offer-rights' } });
@@ -508,4 +668,149 @@
     }).catch(() => { textsReady(); });
     update();
   }
+  async function openOfferSkillDialog() {
+    let eligible;
+    try { eligible = (await api('/store/skills/eligible')).plugins || []; }
+    catch (error) { status(storeRefusal(error), true); return; }
+    let dialog;
+    const close = () => { if (dialog?.open) dialog.close(); dialog?.remove(); };
+    if (!eligible.length) {
+      dialog = Signal.dialogShell({
+        document,
+        titleId: 'store-offer-skill-title',
+        id: 'store-offer-skill-dialog',
+        titlebar: Signal.dialogTitlebar({ document, title: t('store.offerSkill.title'), titleId: 'store-offer-skill-title', onClose: close, closeLabel: t('action.close') }),
+        body: [Signal.dialogBody({ document, rhythm: 'sections', content: [Signal.card({ document, framed: false, supporting: t('store.offerSkill.none') })] })],
+        actions: Signal.actionGroup({
+          document,
+          actions: [
+            Signal.button({ document, text: t('action.close'), variant: 'quiet', onClick: close }),
+            Signal.button({ document, text: t('store.offerSkill.openPlugins'), variant: 'primary', onClick: () => { close(); leaveStore(); headerHooks.plugins?.(); } }),
+          ],
+        }),
+      });
+      dialog.addEventListener('close', () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+      return;
+    }
+    const pluginField = Signal.field({
+      document,
+      tagName: 'select',
+      label: t('store.offerSkill.plugin'),
+      attributes: { id: 'store-offer-skill-plugin' },
+      content: eligible.map((plugin) => Object.assign(document.createElement('option'), {
+        value: plugin.installation_id,
+        textContent: plugin.plugin_name + ' (' + plugin.skills.map((s) => '/' + s.name).join(', ') + ')',
+      })),
+    });
+    const titleField = Signal.field({ document, label: t('store.offerSkill.name'), attributes: { id: 'store-offer-skill-name', maxlength: String(StoreView.LIMITS.title) } });
+    const versionField = Signal.field({ document, type: 'number', label: t('store.offerSkill.version'), value: '1', attributes: { id: 'store-offer-skill-version', min: '1', step: '1' } });
+    const summaryField = Signal.field({ document, label: t('store.offer.summary'), attributes: { id: 'store-offer-skill-summary', maxlength: String(StoreView.LIMITS.summary) } });
+    const descriptionField = Signal.field({ document, tagName: 'textarea', rows: 3, label: t('store.offerSkill.description'), placeholder: t('store.offerSkill.descriptionHint'), attributes: { id: 'store-offer-skill-description', maxlength: String(StoreView.LIMITS.description) } });
+    const rights = Signal.switchControl({ document, label: t('store.offerSkill.rights'), labelClassName: 'caption visually-hidden', checked: false, attributes: { id: 'store-offer-skill-rights' } });
+    const send = Signal.button({ document, text: t('store.offer.send'), variant: 'primary', leadingSymbol: 'upload_file', disabled: true, attributes: { id: 'store-offer-skill-send' } });
+    const cancel = Signal.button({ document, text: t('action.cancel'), variant: 'quiet', onClick: close });
+    const progressHost = Signal.node('div', { document });
+    const input = (node) => (node.matches?.('input, textarea, select') ? node : node.querySelector('input, textarea, select'));
+    const applySelection = () => {
+      const selected = eligible.find((p) => p.installation_id === input(pluginField).value) || eligible[0];
+      if (!selected) return;
+      const cmds = selected.skills.map((s) => '/' + s.name).join(', ');
+      input(titleField).value = selected.plugin_name + ' (' + cmds + ')';
+      if (!input(summaryField).value && selected.skills[0]?.description) {
+        input(summaryField).value = selected.skills[0].description.slice(0, StoreView.LIMITS.summary);
+      }
+      if (!input(descriptionField).value) {
+        input(descriptionField).value = selected.description || selected.skills[0]?.description || '';
+      }
+    };
+    const fields = () => {
+      const rawVer = Number(input(versionField).value);
+      return {
+        installation_id: input(pluginField).value,
+        version_index: Number.isInteger(rawVer) ? rawVer : 0,
+        title: input(titleField).value,
+        summary: input(summaryField).value,
+        description: input(descriptionField).value,
+        rights: Boolean(input(rights)?.checked),
+      };
+    };
+    const update = () => { send.disabled = !StoreView.skillOfferReady(fields()); };
+    applySelection();
+    input(pluginField)?.addEventListener('change', () => {
+      input(summaryField).value = '';
+      input(descriptionField).value = '';
+      applySelection();
+      update();
+    });
+    for (const node of [titleField, versionField, summaryField, descriptionField, rights]) {
+      input(node)?.addEventListener('input', update);
+      input(node)?.addEventListener('change', update);
+    }
+    send.addEventListener('click', async () => {
+      const values = fields();
+      if (!StoreView.skillOfferReady(values)) return;
+      send.disabled = true;
+      cancel.disabled = true;
+      progressHost.replaceChildren(Signal.progress({ document, label: t('store.offer.sending') }));
+      const poll = setInterval(async () => {
+        const state = await api('/store/offer/progress').catch(() => null);
+        const p = state && state.progress;
+        if (p && p.total) progressHost.replaceChildren(Signal.progress({ document, value: p.done, max: p.total, label: t('store.offer.sent', { done: StoreView.size(p.done), total: StoreView.size(p.total) }) }));
+      }, 300);
+      try {
+        await api('/store/offer-skill', {
+          method: 'POST',
+          body: JSON.stringify({
+            installation_id: values.installation_id,
+            title: values.title.trim(),
+            version_index: values.version_index,
+            summary: values.summary.trim(),
+            description: values.description.trim(),
+            rights: true,
+          }),
+        });
+        clearInterval(poll);
+        close();
+        await loadStore();
+        renderStore();
+        status(t('store.offer.done'));
+      } catch (error) {
+        clearInterval(poll);
+        progressHost.replaceChildren();
+        cancel.disabled = false;
+        update();
+        status(storeRefusal(error), true);
+      }
+    });
+    dialog = Signal.dialogShell({
+      document,
+      className: 'dialog--wide',
+      titleId: 'store-offer-skill-title',
+      id: 'store-offer-skill-dialog',
+      titlebar: Signal.dialogTitlebar({ document, title: t('store.offerSkill.title'), titleId: 'store-offer-skill-title', onClose: close, closeLabel: t('action.close') }),
+      body: [Signal.dialogBody({
+        document,
+        rhythm: 'sections',
+        content: [
+          Signal.fieldGroup({ document, label: t('store.offerSkill.plugin'), control: pluginField }),
+          Signal.fieldGroup({ document, label: t('store.offerSkill.name'), control: titleField }),
+          Signal.fieldGroup({ document, label: t('store.offerSkill.version'), control: versionField }),
+          Signal.fieldGroup({ document, label: t('store.offer.summary'), control: summaryField, supporting: t('store.offer.summaryHelp') }),
+          Signal.fieldGroup({ document, label: t('store.offerSkill.description'), control: descriptionField }),
+          Signal.list({ document, embedded: true, items: [Signal.listItem({ document, tile: Signal.listTile({ document, composite: true, setting: true, title: t('store.offerSkill.rights'), detail: t('store.offerSkill.rightsHelp'), control: rights }) })] }),
+          progressHost,
+        ],
+      })],
+      actions: Signal.actionGroup({ document, actions: [cancel, send] }),
+    });
+    dialog.addEventListener('close', () => dialog.remove());
+    document.body.append(dialog);
+    const selectEl = input(pluginField);
+    if (selectEl && !selectEl._cselect && typeof PapyrusSelect !== 'undefined') PapyrusSelect.enhanceSelect(selectEl, { underline: true });
+    dialog.showModal();
+    update();
+  }
+
   headerHooks.offerInStore = () => openOfferDialog();

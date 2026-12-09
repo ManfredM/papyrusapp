@@ -682,6 +682,11 @@
   chatReviewEl.id = 'reviewpane';
   chatReviewEl.setAttribute('data-surface-mount', 'review');
   chatReviewEl.hidden = true;
+  const chatQuestionDockEl = Object.assign(document.createElement('div'), {
+    id: 'chat-question-dock',
+    className: 'chat-question-dock',
+    hidden: true,
+  });
   let chatComposerMount = null;
   let chatComposerData = {
     draft: '', disabled: true, busy: false, activity: { active: false, label: '' }, capabilityNote: '',
@@ -816,6 +821,7 @@
     } else {
       const next = Signal.chatPane({
         document, ...projection, logMount: chatLogEl,
+        questionMount: chatQuestionDockEl,
         composer: ensureChatComposer(), reviewMount: chatReviewEl,
       });
       // REQ-PAP-367 / DET-PAP-362 (issue #1409): the conversation is a sheet in the frame.

@@ -26,6 +26,7 @@ async fn environment() -> (tempfile::TempDir, crate::api::AppState) {
         canvas_inspect: Arc::new(crate::canvas_inspect::CanvasInspectStore::new()),
         document_screenshot: Arc::new(crate::document_screenshot::DocumentScreenshotStore::new()),
         loop_continuations: Arc::new(crate::tool_loop_continuation::LoopContinuationStore::new()),
+        user_questions: Arc::new(crate::authoring::questions::UserQuestionStore::new()),
         speech: crate::speech::acquire::shared_state(),
         speech_engine: Arc::new(crate::llm::speech::SpeechEngine::native()),
         dictation_tickets: Arc::new(crate::security::DictationTickets::new()),

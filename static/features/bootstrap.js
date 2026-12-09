@@ -1477,7 +1477,7 @@
   /// picker: it must begin the message or follow whitespace, so an author can
   /// still type an email address.
   function referenceToken() {
-    return Mentions.mentionToken(chatinput.value, chatinput.selectionStart);
+    return Mentions.mentionToken(composerPlainValue(), chatinput.selectionStart);
   }
 
   function referencesAllowed() {
@@ -1649,24 +1649,35 @@
    */
   function insertMention(token, sourceId, title) {
     if (!sourceId) return;
-    const text = chatinput.value;
+    const text = composerPlainValue();
     const caret = chatinput.selectionStart;
     const end = token.end == null ? caret : token.end;
-    const before = text.slice(0, token.start);
     const after = text.slice(end);
     const pill = document.createElement('span');
     pill.className = Mentions.MENTION_CLASS;
     pill.setAttribute('contenteditable', 'false');
     pill.setAttribute(Mentions.SOURCE_ATTR, sourceId);
     pill.textContent = '@' + title;
-    // Rebuilt rather than spliced: the composer already held mentions the
-    // author placed earlier, so they are re-created here from what the
-    // serialized text cannot carry — their ids — read before the rewrite.
-    const kept = [...chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS)];
     // One space after the pill, never two: the sentence needs somewhere to
     // carry on from, but when the mention lands mid-sentence the space is
     // already there in what follows.
     const gap = /^\s/.test(after) ? '' : ' ';
+    const afterPill = token.start + pill.textContent.length + gap.length;
+    const range = typeof rangeForPlainOffsets === 'function' ? rangeForPlainOffsets(token.start, end) : null;
+    if (range) {
+      withoutMentionSync(() => {
+        range.deleteContents();
+        if (gap) range.insertNode(document.createTextNode(gap));
+        range.insertNode(pill);
+      });
+      setComposerCaret(caret > end ? caret + (afterPill - end) : afterPill);
+      chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+      chatinput.focus();
+      return;
+    }
+    const before = text.slice(0, token.start);
+    // Fallback rebuild when range mapping is unavailable (e.g. minimal shims).
+    const kept = [...chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS)];
     withoutMentionSync(() => {
       chatinput.replaceChildren();
       appendComposerText(before, kept);
@@ -1674,11 +1685,11 @@
       if (gap) chatinput.appendChild(document.createTextNode(gap));
       appendComposerText(after, kept);
     });
-    const afterPill = before.length + pill.textContent.length + gap.length;
     // Writing at the token — the ordinary case — leaves the caret after the
     // pill so the sentence carries on. Writing further along leaves the author
     // where they are, shifted by however much the splice changed the length.
     setComposerCaret(caret > end ? caret + (afterPill - end) : afterPill);
+    chatinput.dispatchEvent(new Event('input', { bubbles: true }));
     chatinput.focus();
   }
 
@@ -1777,7 +1788,7 @@
       const start = jsStart + relStart;
       const end = jsStart + relEnd;
       const expected = chars.slice(mention.start, mention.end).join('');
-      if (chatinput.value.slice(start, end) !== expected) continue;
+      if (composerPlainValue().slice(start, end) !== expected) continue;
       await attachResolvedMention(mention.document_id, mention.title, { start, end }, expected);
     }
   }
@@ -1791,7 +1802,7 @@
         body: JSON.stringify({ document: documentId }),
       });
       if (!owner.ownsView() || !conversationComposerCapabilities(owner).context) return;
-      if (chatinput.value.slice(token.start, token.end) !== expected) return;
+      if (composerPlainValue().slice(token.start, token.end) !== expected) return;
       chatSources = state.sources || [];
       renderSources();
       const attached = chatSources.find(source => source.path === 'document://library/' + documentId);
@@ -1828,7 +1839,7 @@
       renderSources();
       const attached = chatSources.find(source => source.kind === 'library_folder'
         && source.path === 'folder://library/' + folderId);
-      const at = Mentions.locateMentionToken(chatinput.value, chosenFor);
+      const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
       if (at && attached) {
         insertMention(at, attached.id, attached.name);
         setSourceMessage(t('sources.referenceAttached', { title: attached.name }));
@@ -1846,7 +1857,7 @@
   function chooseAttachedSource(sourceId, name) {
     const chosenFor = referenceToken();
     hideReferencePicker();
-    const at = Mentions.locateMentionToken(chatinput.value, chosenFor);
+    const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
     if (at && chatSources.some(source => source.id === sourceId)) insertMention(at, sourceId, name);
     chatinput.focus();
   }
@@ -1866,7 +1877,7 @@
         .map(item => chatSources.find(source => source.path === item.path
           && (item.kind === 'file' ? source.kind === 'disk_file' : source.kind === 'folder' || !source.kind)))
         .filter(Boolean);
-      let at = Mentions.locateMentionToken(chatinput.value, chosenFor);
+      let at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
       if (!at) {
         setSourceMessage(t('sources.sourcesAttachedUnnamed'));
         return;
@@ -1916,7 +1927,7 @@
       // on: by then there may be a different `@word` at the caret, and splicing
       // there renames what they are writing while the document they reached for
       // sits attached and unnamed (issue #331).
-      const at = Mentions.locateMentionToken(chatinput.value, chosenFor);
+      const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
       if (at) {
         insertMention(at, attached && attached.id, title);
         setSourceMessage(t('sources.referenceAttached', { title }));

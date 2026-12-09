@@ -94,6 +94,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "count": { "type": "integer", "description": "most recent entries to return (default 10, max 50)" }
             }, "required": [] }),
         },
+        super::super::questions::tool_spec(),
         ToolSpec {
             name: "list_directory".into(),
             description: "List subfolders/files or documents in an attached folder or kind=library_folder source.".into(),
@@ -429,7 +430,7 @@ pub fn compose_tool_specs(has_document_images: bool) -> Vec<ToolSpec> {
         .filter(|spec| {
             !matches!(
                 spec.name.as_str(),
-                "plan_work" | "assign_helpers" | "list_helper_jobs" | "plan_steps"
+                "plan_work" | "assign_helpers" | "list_helper_jobs" | "plan_steps" | "ask_user"
             )
         })
         .collect()
@@ -473,6 +474,7 @@ pub fn helper_tool_specs() -> Vec<ToolSpec> {
                     | "assign_helpers"
                     | "list_helper_jobs"
                     | "read_report"
+                    | "ask_user"
             )
         })
         .collect();

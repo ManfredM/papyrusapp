@@ -91,6 +91,9 @@ pub struct AppState {
     /// REQ-PAP-021 / issue #448: one-shot decisions that wake a tool loop
     /// paused inside its original response future.
     pub loop_continuations: Arc<crate::tool_loop_continuation::LoopContinuationStore>,
+    /// REQ-PAP-458 / issue #2186: one-shot clarifying-question waiters that
+    /// pause an in-flight `ask_user` call without timeout.
+    pub user_questions: Arc<crate::authoring::questions::UserQuestionStore>,
     /// The speech-model lifecycle status the acquirer maintains
     /// (SYS-PAP-088, DET-PAP-151). Read-only here: the resource reports it.
     pub speech: crate::speech::acquire::SharedSpeechState,

@@ -551,6 +551,7 @@
   }
 
   headerHooks.plugins = () => goPlugins({ screen: 'library' });
+  headerHooks.openPlugin = (installationId) => goPlugins(installationId ? { screen: 'plugin', installationId } : { screen: 'library' });
   window.addEventListener('popstate', event => {
     const route = event.state?.agentPlugins || parsePluginRoute(location.hash);
     if (route) goPlugins(route, false);

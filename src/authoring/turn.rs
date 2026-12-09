@@ -1224,6 +1224,15 @@ pub(crate) async fn run_conversation_tool_loop(
                             continue;
                         }
                     }
+                    if call.name == super::questions::TOOL {
+                        let content = super::questions::dispatch(&call.arguments, events).await;
+                        messages.push(ToolMessage::ToolResult {
+                            call_id: call.id.clone(),
+                            name: wire_name.clone(),
+                            content,
+                        });
+                        continue;
+                    }
                     // REQ-PAP-422 / DET-PAP-427 (issue #1702): the plan tool is
                     // answered by the turn's delivery state; recording a plan in
                     // the opening request ends that request, and the chat route

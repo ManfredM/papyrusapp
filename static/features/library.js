@@ -1114,6 +1114,13 @@
           chatlog.appendChild(PapyrusDeliveryPlan.render(
             PapyrusDeliveryPlan.project(t.plan, { live: false, t: translate }), { document, Signal, t: translate }));
         }
+        // REQ-PAP-459 / DET-PAP-482: stored clarifying-question exchanges render before their reply across all workspaces.
+        if (t.role !== 'user' && Array.isArray(t.questions) && typeof PapyrusChatQuestions !== 'undefined') {
+          for (const exchange of t.questions) {
+            chatlog.appendChild(PapyrusChatQuestions.renderSummary(
+              PapyrusChatQuestions.projectSummary(exchange, { t: translate }), { document, Signal, t: translate }));
+          }
+        }
         const message = chatMsg(
           t.role === 'user' ? 'user' : 'assistant',
           noticeWording(t.notice, t.text),

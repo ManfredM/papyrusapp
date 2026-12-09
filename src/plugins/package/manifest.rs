@@ -167,7 +167,31 @@ pub fn validate_manifest(root: &Path) -> ManifestValidation {
             return invalid(diagnostics);
         }
     };
-    let text = match std::str::from_utf8(&bytes) {
+    validate_manifest_bytes_inner(&bytes, diagnostics)
+}
+
+pub(crate) fn validate_manifest_bytes(bytes: &[u8]) -> ManifestValidation {
+    let mut diagnostics = Vec::new();
+    if bytes.len() as u64 > MAX_PLUGIN_MANIFEST_BYTES {
+        fatal(
+            &mut diagnostics,
+            "manifest.too_large",
+            MANIFEST_PATH,
+            format!(
+                "plugin.json is {} bytes; the maximum is {MAX_PLUGIN_MANIFEST_BYTES}",
+                bytes.len()
+            ),
+        );
+        return invalid(diagnostics);
+    }
+    validate_manifest_bytes_inner(bytes, diagnostics)
+}
+
+fn validate_manifest_bytes_inner(
+    bytes: &[u8],
+    mut diagnostics: Vec<ManifestDiagnostic>,
+) -> ManifestValidation {
+    let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) => {
             fatal(

@@ -280,6 +280,8 @@ pub struct StoreItem {
     pub size_bytes: u64,
     pub content_hash: String,
     pub listed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_name: Option<String>,
 }
 
 pub fn connect_message(origin: &str, fingerprint: &str, challenge_id: &str, code: &str) -> String {

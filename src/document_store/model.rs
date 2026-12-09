@@ -265,6 +265,11 @@ pub struct ChatTurn {
     /// other turn and older histories carry `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_items: Option<LibraryPresentation>,
+    /// REQ-PAP-458 / DET-PAP-481 (issue #2186): structured clarifying-question
+    /// exchanges resolved during this turn, omitted when empty so legacy
+    /// histories deserialize unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<QuestionExchange>,
 }
 
 impl ChatTurn {
@@ -280,6 +285,7 @@ impl ChatTurn {
             retryable: None,
             plan: None,
             library_items: None,
+            questions: Vec::new(),
         }
     }
 
@@ -476,4 +482,36 @@ pub struct LibraryPresentation {
 
 fn default_show_in_library() -> bool {
     true
+}
+
+/// REQ-PAP-458 / DET-PAP-481 (issue #2186): settled outcome of one
+/// clarifying-question batch posed during a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionExchangeOutcome {
+    Answered,
+    Skipped,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnsweredQuestion {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub selected: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+    #[serde(default)]
+    pub skipped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionExchange {
+    pub questions: Vec<AnsweredQuestion>,
+    pub outcome: QuestionExchangeOutcome,
 }

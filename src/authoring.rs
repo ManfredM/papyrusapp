@@ -14,6 +14,7 @@ pub(crate) mod local_tools;
 pub(crate) mod model_tools;
 pub(crate) mod persistence;
 pub(crate) mod prompt;
+pub mod questions;
 mod script_bridge;
 mod tool_loop;
 pub(crate) mod turn;

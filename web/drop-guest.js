@@ -527,10 +527,11 @@
 
   function renderMessageBubble(doc, msg, markdownApi = null) {
     const isUser = msg?.role === 'user';
+    const hasMarkdown = Boolean(markdownApi && typeof markdownApi.renderMarkdown === 'function');
     const bubble = doc.createElement('div');
-    bubble.className = isUser ? 'msg user' : 'msg assistant md';
+    bubble.className = (isUser ? 'msg user' : 'msg assistant') + (hasMarkdown ? ' md' : '');
     const content = String(msg?.content ?? '');
-    if (!isUser && markdownApi && typeof markdownApi.renderMarkdown === 'function') {
+    if (hasMarkdown) {
       const rendered = markdownApi.renderMarkdown(doc, content);
       if (typeof bubble.replaceChildren === 'function') bubble.replaceChildren(rendered);
       else bubble.appendChild(rendered);
@@ -1759,10 +1760,89 @@
         const chatInputEl = aiComposer.element.querySelector('#chatinput');
         if (chatInputEl) {
           chatInputEl.setAttribute('data-drop-ai-input', 'true');
+          chatInputEl.addEventListener('paste', (event) => {
+            const html = event.clipboardData && event.clipboardData.getData('text/html');
+            const plain = event.clipboardData && event.clipboardData.getData('text/plain');
+            if (!html && !plain) return;
+            const sanitizer = win?.PapyrusMarkdown?.sanitizeComposerHtml;
+            if (html && typeof sanitizer === 'function') {
+              const sanitized = sanitizer(doc, html);
+              if (sanitized && sanitized.hasFormatting && sanitized.plainText) {
+                event.preventDefault();
+                const sel = typeof win.getSelection === 'function' ? win.getSelection() : null;
+                if (sel && sel.rangeCount && chatInputEl.contains(sel.anchorNode)) {
+                  const range = sel.getRangeAt(0);
+                  range.deleteContents();
+                  const lastInserted = sanitized.fragment.lastChild;
+                  range.insertNode(sanitized.fragment);
+                  if (lastInserted) {
+                    const after = doc.createRange();
+                    after.setStartAfter(lastInserted);
+                    after.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(after);
+                  }
+                } else {
+                  chatInputEl.append(sanitized.fragment);
+                }
+                chatInputEl.dispatchEvent(new win.Event('input', { bubbles: true }));
+                return;
+              }
+            }
+            if (plain) {
+              event.preventDefault();
+              const normalized = String(plain).replace(/\r\n?|\u2028|\u2029/g, '\n');
+              if (typeof doc.execCommand === 'function') {
+                doc.execCommand('insertText', false, normalized);
+              } else {
+                chatInputEl.textContent += normalized;
+              }
+              chatInputEl.dispatchEvent(new win.Event('input', { bubbles: true }));
+            }
+          });
+          let guestAutoFormatting = false;
           chatInputEl.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !event.isComposing) {
               event.preventDefault();
               void submitAiTurn();
+              return;
+            }
+            if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+              const key = String(event.key || '').toLowerCase();
+              if (key === 'b' || key === 'i') {
+                event.preventDefault();
+                if (typeof doc.execCommand === 'function') {
+                  doc.execCommand(key === 'b' ? 'bold' : 'italic', false, null);
+                  chatInputEl.dispatchEvent(new win.Event('input', { bubbles: true }));
+                }
+                return;
+              }
+            }
+            const editHandler = win?.PapyrusMarkdown?.handleComposerEditKey;
+            if (!event.isComposing && typeof editHandler === 'function') {
+              const sel = typeof win.getSelection === 'function' ? win.getSelection() : null;
+              if (editHandler(chatInputEl, doc, sel, event)) {
+                guestAutoFormatting = true;
+                try {
+                  chatInputEl.dispatchEvent(new win.Event('input', { bubbles: true }));
+                } finally {
+                  guestAutoFormatting = false;
+                }
+              }
+            }
+          });
+          chatInputEl.addEventListener('input', (event) => {
+            if (guestAutoFormatting || event?.isComposing || /^delete/i.test(event?.inputType || '')) return;
+            const autoFormat = win?.PapyrusMarkdown?.applyComposerAutoFormat;
+            if (typeof autoFormat !== 'function') return;
+            const sel = typeof win.getSelection === 'function' ? win.getSelection() : null;
+            if (autoFormat(chatInputEl, doc, sel)) {
+              guestAutoFormatting = true;
+              try {
+                chatInputEl.dispatchEvent(new win.Event('input', { bubbles: true }));
+              } finally {
+                guestAutoFormatting = false;
+              }
             }
           });
         }

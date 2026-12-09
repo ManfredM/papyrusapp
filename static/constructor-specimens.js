@@ -377,7 +377,14 @@
     },
     chatPane: function () {
       function msg(role, text, pending) {
-        return Signal.node('div', { className: 'msg ' + role + (pending ? ' pending' : ''), text: text });
+        var el = Signal.node('div', { className: 'msg ' + role + (pending ? ' pending' : '') });
+        if (!pending && typeof window !== 'undefined' && window.PapyrusMarkdown && typeof window.PapyrusMarkdown.renderMarkdown === 'function') {
+          el.classList.add('md');
+          el.replaceChildren(window.PapyrusMarkdown.renderMarkdown(document, text));
+        } else {
+          el.textContent = text;
+        }
+        return el;
       }
       var labels = { heading: 'DIALOG', editing: 'Editing', comments: 'Comments', readerView: 'Recipient view', moreBelow: 'New messages', send: 'Send' };
       var commentsChecked = true;
@@ -480,7 +487,7 @@
         readerView: { visible: true, enabled: true, checked: true, count: '3 parts open to recipients', onChange: setReaderView },
         followHint: true,
         log: [
-          msg('user', 'Please tighten the opening paragraph.'),
+          msg('user', 'Please tighten the opening paragraph:\n\n- Lead with **key findings**\n- Keep `summary` concise'),
           msg('assistant', 'Done — the opening now leads with the result and drops the throat-clearing sentence.'),
           msg('user', 'Add a short summary at the end.'),
           msg('assistant', 'Preparing…', true)
@@ -491,6 +498,67 @@
       return Signal.node('div', { className: 'stack', content: [
         Signal.button({ text: 'Switch document / Library conversation', onClick: function () { libraryConversation = !libraryConversation; configurePane(); } }),
         pane
+      ] });
+    },
+    questionPrompt: function () {
+      var questions = [
+        {
+          id: 'tone',
+          header: 'Tone',
+          question: 'Which tone fits your invitation best?',
+          multi_select: false,
+          options: [
+            { label: 'Warm and informal', description: 'Friendly wording for close friends and family.', recommended: true },
+            { label: 'Formal and classic', description: 'Traditional phrasing suitable for printed cards.' }
+          ]
+        },
+        {
+          id: 'sections',
+          header: 'Details',
+          question: 'Which sections should be included?',
+          multi_select: true,
+          options: [
+            { label: 'Date, time, and venue' },
+            { label: 'RSVP card' },
+            { label: 'Directions and parking' }
+          ]
+        }
+      ];
+      var statusNote = Signal.node('p', { className: 'caption', content: 'Answer step by step, enter your own text under Other, or skip.' });
+      var summaryHost = Signal.node('div', { className: 'stack' });
+      var promptCtrl = Signal.questionPrompt({
+        questions: questions,
+        onSubmit: function (answers) {
+          statusNote.textContent = 'Submitted ' + answers.length + ' answer(s).';
+          if (window.PapyrusChatQuestions) {
+            var model = window.PapyrusChatQuestions.projectSummary({
+              outcome: 'answered',
+              questions: questions.map(function (q, index) {
+                var a = answers[index] || {};
+                return { id: q.id, header: q.header, question: q.question, multi_select: q.multi_select, selected: a.selected || [], other: a.other || null, skipped: Boolean(a.skipped) };
+              })
+            });
+            summaryHost.replaceChildren(window.PapyrusChatQuestions.renderSummary(model, { Signal: Signal }));
+          }
+        },
+        onSkipAll: function () {
+          statusNote.textContent = 'Skipped — agent will choose sensible defaults.';
+        }
+      });
+      if (window.PapyrusChatQuestions) {
+        var settledModel = window.PapyrusChatQuestions.projectSummary({
+          outcome: 'answered',
+          questions: [
+            { id: 'tone', header: 'Tone', question: 'Which tone fits your invitation best?', multi_select: false, selected: ['Warm and informal'], other: null, skipped: false },
+            { id: 'sections', header: 'Details', question: 'Which sections should be included?', multi_select: true, selected: ['Date, time, and venue', 'RSVP card'], other: 'Dress code note', skipped: false }
+          ]
+        });
+        summaryHost.appendChild(window.PapyrusChatQuestions.renderSummary(settledModel, { Signal: Signal }));
+      }
+      return Signal.node('div', { className: 'stack', content: [
+        promptCtrl.element,
+        statusNote,
+        summaryHost
       ] });
     },
     modelPicker: function () {

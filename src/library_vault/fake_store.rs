@@ -1389,23 +1389,53 @@ async fn store_offer(
         }
         (meta, artifact, picture)
     };
-    let presented = crate::ledger::proof::verify_presented(&artifact);
-    let Some(entry) = presented
-        .entry
-        .filter(|_| presented.verdict == crate::ledger::proof::Verdict::Verified)
-    else {
-        return error(StatusCode::UNPROCESSABLE_ENTITY, "not_verified");
+    let (title, author, version_index, content_hash, plugin_name) = if meta["kind"] == "skills" {
+        let verified = crate::plugins::store_package::verify_signed_skill_package(&artifact);
+        if verified.verdict != crate::plugins::store_package::SkillPackageVerdict::Verified {
+            return error(StatusCode::UNPROCESSABLE_ENTITY, "not_verified");
+        }
+        if verified.author != fingerprint {
+            return error(StatusCode::UNPROCESSABLE_ENTITY, "signed_by_another");
+        }
+        (
+            verified.title,
+            verified.author,
+            verified.version_index,
+            verified.content_hash,
+            Some(verified.plugin_name),
+        )
+    } else {
+        let presented = crate::ledger::proof::verify_presented(&artifact);
+        let Some(entry) = presented
+            .entry
+            .filter(|_| presented.verdict == crate::ledger::proof::Verdict::Verified)
+        else {
+            return error(StatusCode::UNPROCESSABLE_ENTITY, "not_verified");
+        };
+        if entry.author != fingerprint {
+            return error(StatusCode::UNPROCESSABLE_ENTITY, "signed_by_another");
+        }
+        (
+            crate::ledger::proof::title_of(std::str::from_utf8(&artifact).unwrap_or_default()),
+            entry.author.clone(),
+            entry.display_version(),
+            entry.content_hash.clone(),
+            None,
+        )
     };
     let mut s = state.lock().unwrap();
     s.offers
         .push((meta.clone(), artifact.clone(), picture.clone()));
     let id = random()[..22].to_string();
-    let public = json!({
-        "item_id": id, "title": crate::ledger::proof::title_of(std::str::from_utf8(&artifact).unwrap_or_default()),
-        "author_name": meta["author_name"], "author_fingerprint": entry.author, "kind": meta["kind"],
-        "summary": meta["summary"], "description": meta["description"], "version_index": entry.display_version(),
-        "size_bytes": artifact.len(), "content_hash": entry.content_hash, "listed_ms": s.now_ms,
+    let mut public = json!({
+        "item_id": id, "title": title,
+        "author_name": meta["author_name"], "author_fingerprint": author, "kind": meta["kind"],
+        "summary": meta["summary"], "description": meta["description"], "version_index": version_index,
+        "size_bytes": artifact.len(), "content_hash": content_hash, "listed_ms": s.now_ms,
     });
+    if let Some(plugin_name) = plugin_name {
+        public["plugin_name"] = json!(plugin_name);
+    }
     s.items.insert(
         id.clone(),
         FakeItem {

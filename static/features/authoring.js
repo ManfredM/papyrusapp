@@ -17,13 +17,20 @@
   //
   // Everything else in this file addresses the composer through `value`,
   // `selectionStart`, `setSelectionRange`, `setRangeText` and `disabled`, so
-  // those are defined here over the element. Setting `value` writes plain text
-  // and therefore clears every mention — which is exactly what sending a
+  // those are defined here over the element. Setting `value` writes plain/Markdown
+  // text and therefore clears every mention — which is exactly what sending a
   // message and restoring one mean.
   const Mentions = window.PapyrusMentions;
+  const COMPOSER_BLOCK_SET = new Set(['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr']);
 
   function composerValue() {
     return Mentions.composerText(chatinput);
+  }
+
+  function composerPlainValue() {
+    return typeof Mentions.composerPlainText === 'function'
+      ? Mentions.composerPlainText(chatinput)
+      : Mentions.composerText(chatinput);
   }
 
   function setComposerValue(text) {
@@ -33,6 +40,56 @@
       chatinput.replaceChildren();
       if (text) chatinput.appendChild(document.createTextNode(text));
     });
+  }
+
+  function snapshotComposerTree(root) {
+    const out = [];
+    for (const child of root.childNodes || []) {
+      if (Mentions.isMention(child)) {
+        out.push({ type: 'mention', sourceId: child.getAttribute('data-source-id'), text: child.textContent });
+      } else if (child.nodeType === 3) {
+        out.push({ type: 'text', text: child.nodeValue });
+      } else if (child.nodeType === 1) {
+        const tag = String(child.tagName || '').toLowerCase();
+        const entry = { type: 'el', tag, children: snapshotComposerTree(child) };
+        if (tag === 'a') {
+          const href = child.getAttribute('href') || '';
+          if (/^(https?:|mailto:)/i.test(href)) entry.href = href;
+        } else if (tag === 'ol') {
+          const startAttr = child.getAttribute('start');
+          if (startAttr) entry.start = startAttr;
+        }
+        out.push(entry);
+      }
+    }
+    return out;
+  }
+
+  function restoreComposerTree(parent, nodes) {
+    for (const item of nodes || []) {
+      if (!item) continue;
+      if (item.type === 'mention' && item.sourceId) {
+        const chip = document.createElement('span');
+        chip.className = 'mention';
+        chip.contentEditable = 'false';
+        chip.setAttribute('data-source-id', item.sourceId);
+        chip.textContent = item.text || '';
+        parent.appendChild(chip);
+      } else if (item.type === 'text') {
+        parent.appendChild(document.createTextNode(item.text || ''));
+      } else if (item.type === 'el' && item.tag) {
+        const el = document.createElement(item.tag);
+        if (item.tag === 'a' && item.href && /^(https?:|mailto:)/i.test(item.href)) {
+          el.href = item.href;
+          el.target = '_blank';
+          el.rel = 'noopener noreferrer';
+        } else if (item.tag === 'ol' && item.start) {
+          el.setAttribute('start', item.start);
+        }
+        restoreComposerTree(el, item.children);
+        parent.appendChild(el);
+      }
+    }
   }
 
   let composerRestoreCaret = null;
@@ -49,17 +106,23 @@
         else if (child.nodeType === 3) parts.push({ text: child.nodeValue });
         else if (child.nodeType === 1) {
           if (child.tagName === 'BR') parts.push({ text: '\n' });
-          else { if (['DIV','P','LI','BLOCKQUOTE','PRE'].includes(child.tagName) && parts.length && !parts.at(-1).text.endsWith('\n')) parts.push({ text: '\n' }); walk(child); }
+          else { if (['DIV','P','LI','BLOCKQUOTE','PRE','H1','H2','H3','H4','H5','H6','TR'].includes(child.tagName) && parts.length && !parts.at(-1).text.endsWith('\n')) parts.push({ text: '\n' }); walk(child); }
         }
       }
     };
     walk(chatinput);
-    state.draft = { parts, caret: composerRestoreCaret ?? composerCaret() };
+    const rich = typeof Mentions.hasRichFormatting === 'function' && Mentions.hasRichFormatting(chatinput);
+    state.draft = {
+      parts,
+      caret: composerRestoreCaret ?? composerCaret(),
+      ...(rich ? { richNodes: snapshotComposerTree(chatinput) } : {}),
+    };
     state.follow = chatFollow.capture(); state.feedback = sourceDialogFeedback;
     return state;
   }
   function resetConversationProjection() {
     for (const session of documentTurns.values()) if (session.liveTurn) session.liveTurn.pending = null;
+    if (typeof clearQuestionDock === 'function') clearQuestionDock();
     helperEventsController = null;
     helperOccupancy = []; helpersWorking = false; composePending = false; composeSteps = 0;
     hideReferencePicker(); hideSkillPicker(); hideModelLoadDialog();
@@ -72,12 +135,18 @@
     const state = conversationState(owner);
     withoutMentionSync(() => {
       chatinput.replaceChildren();
-      if (owner.editable) for (const part of state.draft?.parts || []) {
-        if (!part.sourceId) chatinput.appendChild(document.createTextNode(part.text));
-        else {
-          const chip = document.createElement('span'); chip.className = 'mention';
-          chip.contentEditable = 'false'; chip.setAttribute('data-source-id', part.sourceId);
-          chip.textContent = part.text; chatinput.appendChild(chip);
+      if (owner.editable) {
+        if (Array.isArray(state.draft?.richNodes)) {
+          restoreComposerTree(chatinput, state.draft.richNodes);
+        } else {
+          for (const part of state.draft?.parts || []) {
+            if (!part.sourceId) chatinput.appendChild(document.createTextNode(part.text));
+            else {
+              const chip = document.createElement('span'); chip.className = 'mention';
+              chip.contentEditable = 'false'; chip.setAttribute('data-source-id', part.sourceId);
+              chip.textContent = part.text; chatinput.appendChild(chip);
+            }
+          }
         }
       }
     });
@@ -88,11 +157,11 @@
     sourceDialogFeedback = state.feedback; renderSources();
     chatFollow.restore(state.follow, { newMessages: Boolean(state.turn) });
   }
-  /** Caret offset within the serialized text, for the `@` token rules. */
+  /** Caret offset within the visible plain text, for the `@` token rules. */
   function composerCaret() {
     const selection = window.getSelection();
     if (!selection || !selection.rangeCount || !chatinput.contains(selection.anchorNode)) {
-      return composerValue().length;
+      return composerPlainValue().length;
     }
     // This read runs concurrently with composer rewrites, so the selection can
     // be torn: an end container already detached from the rebuilt tree, or an
@@ -104,46 +173,150 @@
       const upto = selection.getRangeAt(0).cloneRange();
       upto.selectNodeContents(chatinput);
       upto.setEnd(selection.getRangeAt(0).endContainer, selection.getRangeAt(0).endOffset);
-      return Mentions.composerText(upto.cloneContents()).length;
+      return (typeof Mentions.composerPlainText === 'function'
+        ? Mentions.composerPlainText(upto.cloneContents())
+        : Mentions.composerText(upto.cloneContents())).length;
     } catch (_) {
-      return composerValue().length;
+      return composerPlainValue().length;
     }
   }
 
-  /** Place the caret at a serialized-text offset, stepping over mentions. */
-  function setComposerCaret(offset) {
-    const selection = window.getSelection();
-    if (!selection) return;
-    const range = document.createRange();
-    let remaining = offset;
-    let placed = false;
-    const walk = parent => {
-      for (const child of parent.childNodes) {
-        if (placed) return;
+  function composerPointForOffset(offset) {
+    let remaining = Math.max(0, offset);
+    let emitted = 0;
+    let lastWasNewline = false;
+    let prevEmptyBlock = false;
+    let point = null;
+    const walk = (parent) => {
+      const kids = Array.from(parent.childNodes || []);
+      const parentTag = String(parent.tagName || '').toLowerCase();
+      for (let idx = 0; idx < kids.length; idx++) {
+        if (point) return;
+        const child = kids[idx];
         if (Mentions.isMention(child)) {
-          // A mention is one unit: the caret lands before it or after it.
           const length = (child.textContent || '').length;
-          if (remaining <= length) { range.setStartAfter(child); placed = true; return; }
+          if (remaining <= length) {
+            point = remaining === 0 ? { mode: 'before', node: child } : { mode: 'after', node: child };
+            return;
+          }
           remaining -= length;
+          emitted += length;
+          lastWasNewline = length > 0 && (child.textContent || '').endsWith('\n');
+          prevEmptyBlock = false;
         } else if (child.nodeType === 3) {
-          const length = (child.nodeValue || '').length;
-          if (remaining <= length) { range.setStart(child, remaining); placed = true; return; }
+          const val = String(child.nodeValue || '').replace(/\r\n?|\u2028|\u2029/g, '\n');
+          const length = val.length;
+          if (remaining <= length) {
+            point = { mode: 'text', node: child, offset: remaining };
+            return;
+          }
           remaining -= length;
+          emitted += length;
+          if (length > 0) {
+            lastWasNewline = val.endsWith('\n');
+            prevEmptyBlock = false;
+          }
         } else if (child.nodeType === 1) {
-          if (String(child.tagName).toLowerCase() === 'br') {
-            if (remaining <= 1) { range.setStartAfter(child); placed = true; return; }
-            remaining -= 1;
+          const tag = String(child.tagName || '').toLowerCase();
+          if (tag === 'br') {
+            const isTrailingSentinel = idx === kids.length - 1
+              && COMPOSER_BLOCK_SET.has(parentTag)
+              && emitted > 0;
+            if (!isTrailingSentinel) {
+              if (remaining <= 1) { point = { mode: 'after', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+          } else if (tag === 'hr') {
+            if (emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            prevEmptyBlock = false;
+          } else if (COMPOSER_BLOCK_SET.has(tag)) {
+            if (emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            const childKids = child.childNodes || [];
+            if (childKids.length === 1 && childKids[0].nodeType === 1 && String(childKids[0].tagName || '').toLowerCase() === 'br') {
+              if (remaining === 0) { point = { mode: 'inside-start', node: child }; return; }
+              prevEmptyBlock = true;
+            } else {
+              prevEmptyBlock = false;
+              walk(child);
+            }
           } else {
+            if ((tag === 'ul' || tag === 'ol' || tag === 'table') && emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            prevEmptyBlock = false;
             walk(child);
           }
         }
       }
     };
     walk(chatinput);
-    if (!placed) range.selectNodeContents(chatinput);
-    range.collapse(!!placed);
+    return point;
+  }
+
+  function setRangePoint(range, point, isStart) {
+    const set = isStart ? 'setStart' : 'setEnd';
+    const setBefore = isStart ? 'setStartBefore' : 'setEndBefore';
+    const setAfter = isStart ? 'setStartAfter' : 'setEndAfter';
+    if (!point) {
+      range.selectNodeContents(chatinput);
+      range.collapse(false);
+      return false;
+    }
+    if (point.mode === 'text') range[set](point.node, point.offset);
+    else if (point.mode === 'before') range[setBefore](point.node);
+    else if (point.mode === 'after') range[setAfter](point.node);
+    else if (point.mode === 'inside-start') range[set](point.node, 0);
+    return true;
+  }
+
+  /** Place the caret at a visible-text offset, stepping over mentions. */
+  function setComposerCaret(offset) {
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    const point = composerPointForOffset(offset);
+    if (point) {
+      setRangePoint(range, point, true);
+      range.collapse(true);
+    } else {
+      range.selectNodeContents(chatinput);
+      range.collapse(false);
+    }
     selection.removeAllRanges();
     selection.addRange(range);
+  }
+
+  function rangeForPlainOffsets(start, end) {
+    if (typeof document.createRange !== 'function') return null;
+    const startPoint = composerPointForOffset(start);
+    const endPoint = composerPointForOffset(end);
+    if (!startPoint) return null;
+    const range = document.createRange();
+    setRangePoint(range, startPoint, true);
+    if (endPoint) {
+      setRangePoint(range, endPoint, false);
+    } else {
+      const tail = document.createRange();
+      tail.selectNodeContents(chatinput);
+      tail.collapse(false);
+      range.setEnd(tail.endContainer, tail.endOffset);
+    }
+    return range;
   }
 
   Object.defineProperty(chatinput, 'value', {
@@ -179,8 +352,15 @@
   });
   chatinput.setSelectionRange = start => setComposerCaret(start);
   chatinput.setRangeText = (text, start, end) => {
-    const current = composerValue();
-    setComposerValue(current.slice(0, start) + text + current.slice(end));
+    const range = rangeForPlainOffsets(start, end);
+    if (range) {
+      range.deleteContents();
+      if (text) range.insertNode(document.createTextNode(text));
+      setComposerCaret(start + text.length);
+      return;
+    }
+    const currentText = composerPlainValue();
+    setComposerValue(currentText.slice(0, start) + text + currentText.slice(end));
     setComposerCaret(start + text.length);
   };
   chatinput.disabled = true;
@@ -235,6 +415,70 @@
   let streaming = false;
   let turnActivityLabel = '';
   let contentTurnSession = null;
+  let activeQuestionDock = null;
+  function clearQuestionDock() {
+    if (activeQuestionDock?.controller?.destroy) activeQuestionDock.controller.destroy();
+    activeQuestionDock = null;
+    if (typeof chatQuestionDockEl !== 'undefined' && chatQuestionDockEl) {
+      chatQuestionDockEl.replaceChildren();
+      chatQuestionDockEl.hidden = true;
+    }
+  }
+  function questionSummaryMsg(exchange, before) {
+    if (!exchange || typeof PapyrusChatQuestions === 'undefined') return null;
+    const summary = PapyrusChatQuestions.renderSummary(
+      PapyrusChatQuestions.projectSummary(exchange, { t }),
+      { document, Signal, t },
+    );
+    if (before && before.parentNode === chatlog) chatlog.insertBefore(summary, before);
+    else chatlog.appendChild(summary);
+    chatFollow.stick();
+    return summary;
+  }
+  function syncQuestionDock() {
+    if (typeof chatQuestionDockEl === 'undefined' || !chatQuestionDockEl || typeof PapyrusChatQuestions === 'undefined') return;
+    const contentActive = Boolean(contentTurnSession && contentTurnSession.contentOwner?.ownsView());
+    const session = contentActive ? contentTurnSession : selectedDocumentTurn();
+    const pq = session?.pendingQuestion || null;
+    if (!pq) { clearQuestionDock(); return; }
+    if (activeQuestionDock && activeQuestionDock.requestId === pq.requestId) {
+      chatQuestionDockEl.hidden = false;
+      activeQuestionDock.controller?.setSubmitting?.(Boolean(pq.submitting));
+      activeQuestionDock.controller?.setError?.(pq.error || null);
+      return;
+    }
+    clearQuestionDock();
+    const model = PapyrusChatQuestions.projectPrompt({ request_id: pq.requestId, questions: pq.questions }, { t });
+    const submitPayload = async payload => {
+      pq.submitting = true; pq.error = null;
+      controller.setError(null); controller.setSubmitting(true);
+      try {
+        await api(pq.apiBase + '/user-questions/' + encodeURIComponent(pq.requestId), {
+          method: 'POST', body: JSON.stringify(payload),
+        });
+      } catch (err) {
+        pq.submitting = false;
+        pq.error = (err && err.message) || t('chat.questions.submitFailed');
+        if (activeQuestionDock?.requestId === pq.requestId) {
+          controller.setSubmitting(false);
+          controller.setError(pq.error);
+        }
+      }
+    };
+    const controller = PapyrusChatQuestions.renderPrompt(model, {
+      document, Signal, t,
+      initialDraft: pq.draft || null,
+      onDraftChange: draft => { pq.draft = draft; },
+      onSubmit: answers => submitPayload({ action: 'submit', answers }),
+      onSkipAll: () => submitPayload({ action: 'skip_all', answers: [] }),
+    });
+    activeQuestionDock = { requestId: pq.requestId, controller };
+    chatQuestionDockEl.appendChild(controller.element);
+    chatQuestionDockEl.hidden = false;
+    if (pq.submitting) controller.setSubmitting(true);
+    if (pq.error) controller.setError(pq.error);
+    chatFollow.stick();
+  }
   function selectedDocumentTurn() {
     return activeConversationBinding().kind==='document' && current ? documentTurn(current.id) : null;
   }
@@ -271,6 +515,7 @@
       submissionBlocked: Boolean(active || !selectedModelIsAvailable() || (typeof designWorkspaceOpen==='function' && designWorkspaceOpen() && typeof designMutationBusy==='function' && designMutationBusy())),
       activity,
     });
+    if (typeof syncQuestionDock === 'function') syncQuestionDock();
   }
   let currentAbort = null; // AbortController for the in-flight turn (Stop, REQ-PAP-047)
   let openAiRetryAction = null;
@@ -809,13 +1054,14 @@
       lastMsgHour = hour;
     }
   }
-  // Assistant text is Markdown (rendered by the injection-safe renderer in
-  // markdown.js — see its header for the security rationale); user text is
-  // shown verbatim and never parsed as HTML.
+  // Assistant and user messages are Markdown/HTML (rendered by the injection-safe
+  // renderer in markdown.js — see its header for the security rationale).
   function setMsgText(div, role, text) {
-    if (role === 'assistant') {
+    div.dataset.rawText = text;
+    if (role === 'assistant' || role === 'user') {
       div.classList.add('md');
-      const options = typeof libraryMarkdownOptions === 'function' ? libraryMarkdownOptions(div, text) : undefined;
+      const options = role === 'assistant' && typeof libraryMarkdownOptions === 'function'
+        ? libraryMarkdownOptions(div, text) : undefined;
       div.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text, options));
     } else {
       div.textContent = text;
@@ -1488,31 +1734,67 @@
     const items = Array.from(event.clipboardData && event.clipboardData.items || []);
     const classified = classifyClipboardImages(items);
     const images = [...classified.accepted, ...classified.rejected];
+    const insertClipboardContent = (html, plain) => {
+      const canSanitize = typeof PapyrusMarkdown !== 'undefined' && PapyrusMarkdown
+        && typeof PapyrusMarkdown.sanitizeComposerHtml === 'function' && typeof document !== 'undefined';
+      if (html && canSanitize) {
+        const sanitized = PapyrusMarkdown.sanitizeComposerHtml(document, html);
+        if (sanitized && sanitized.hasFormatting && sanitized.plainText) {
+          const start = chatinput.selectionStart;
+          const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+          if (sel && sel.rangeCount && chatinput.contains(sel.anchorNode)) {
+            const range = sel.getRangeAt(0);
+            range.deleteContents();
+            const lastInserted = sanitized.fragment.lastChild;
+            range.insertNode(sanitized.fragment);
+            if (lastInserted) {
+              const after = document.createRange();
+              after.setStartAfter(lastInserted);
+              after.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(after);
+            }
+          } else {
+            withoutMentionSync(() => chatinput.appendChild(sanitized.fragment));
+            setComposerCaret(start + sanitized.plainText.length);
+          }
+          chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+          recognizePastedMentions(sanitized.plainText, start);
+          return true;
+        }
+      }
+      if (plain) {
+        const text = String(plain).replace(/\r\n?|\u2028|\u2029/g, '\n');
+        const start = chatinput.selectionStart;
+        if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+          document.execCommand('insertText', false, text);
+        } else {
+          const end = chatinput.selectionEnd;
+          chatinput.setRangeText(text, start, end, 'end');
+        }
+        chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+        recognizePastedMentions(text, start);
+        return true;
+      }
+      return false;
+    };
     if (!images.length || !conversationComposerCapabilities().context) {
       if (images.length) event.preventDefault();
-      // DD-102: the composer is a rich text field, so a paste would otherwise
-      // bring foreign markup into it. Only the text is taken; the mentions
-      // already there are the only elements it may hold.
+      // DD-102: the composer accepts sanitized semantic HTML or plain text so no
+      // foreign styles, classes, or scripts enter; mentions stay indivisible.
+      const html = event.clipboardData && event.clipboardData.getData('text/html');
       const plain = event.clipboardData && event.clipboardData.getData('text/plain');
-      if (plain) {
+      if (html || plain) {
         event.preventDefault();
-        const start = chatinput.selectionStart;
-        document.execCommand('insertText', false, plain);
-        chatinput.dispatchEvent(new Event('input', { bubbles: true }));
-        // A copied prompt already contains `@Title`. Recognize those titles,
-        // spaces included, instead of leaving them as ordinary text.
-        recognizePastedMentions(plain, start);
+        insertClipboardContent(html, plain);
       }
       return;
     }
     event.preventDefault();
-    const text = event.clipboardData.getData('text/plain');
-    if (text) {
-      const start = chatinput.selectionStart;
-      const end = chatinput.selectionEnd;
-      chatinput.setRangeText(text, start, end, 'end');
-      chatinput.dispatchEvent(new Event('input', { bubbles: true }));
-      recognizePastedMentions(text, start);
+    const html = event.clipboardData && event.clipboardData.getData('text/html');
+    const text = event.clipboardData && event.clipboardData.getData('text/plain');
+    if (html || text) {
+      insertClipboardContent(html, text);
     }
     if (!activeConversationBinding().editable) {
       status(t('sources.openEditableFirst'), true);
@@ -1824,7 +2106,8 @@
     if (ev.type === 'skill') return t('chatflow.skillPending', { name: ev.name });
     const keys = { source_consent_required: 'consent.waitingSymlink', file_upload_consent_required: 'consent.waitingUpload',
       website_consent_required: 'website.waitingConsent', website_browser_request: 'website.capturing',
-      illustration_cloud_consent_required: 'illustrations.waitingConsent', loop_limit_reached: 'chatflow.stoppingLoop' };
+      illustration_cloud_consent_required: 'illustrations.waitingConsent', loop_limit_reached: 'chatflow.stoppingLoop',
+      user_question_required: 'chat.questions.waiting', user_question_resolved: 'chat.questions.continuing' };
     if (keys[ev.type]) return t(keys[ev.type]);
     if (ev.type === 'illustration_progress') return illustrationProgressLabel(ev) || t('chatflow.generating');
     if (ev.type === 'model_file_upload' && ev.upload?.status === 'sending') return t(ev.upload.local ? 'chatflow.localHandoffPending' : 'chatflow.uploadingApprovedPending');
@@ -1861,6 +2144,7 @@
         else if (event.type === 'model_file_upload') modelUploadMsg(event.upload, reply, false);
         else if (event.type === 'website_capture') websiteCaptureMsg(event, reply).catch(() => {});
         else if (event.type === 'provider_memory') providerMemoryMsg(event, reply);
+        else if (event.type === 'user_question_resolved' && typeof questionSummaryMsg === 'function') questionSummaryMsg(event.exchange, reply);
       }
       if (terminal?.usage) { usageMsg(terminal.usage); overlay.usageProjected = true; }
       const session = selectedDocumentTurn();
@@ -1935,7 +2219,7 @@
     // registry, so a request that arrived meanwhile can follow it.
     let finishTurnSession;
     const turnSession = { identityId: turnOwner.identityId, documentId: turnDocumentId, controller,
-      activityLabel: '', liveTurn: null, contentOwner, presentation, replacesFailure: recovery?.replacesFailure || null, continuePlan: recovery?.continuePlan === true,
+      activityLabel: '', liveTurn: null, pendingQuestion: null, contentOwner, presentation, replacesFailure: recovery?.replacesFailure || null, continuePlan: recovery?.continuePlan === true,
       finished: new Promise(resolve => { finishTurnSession = resolve; }) };
     if (contentOwner) contentTurnSession = turnSession;
     else documentTurns.set(turnRegistryKey, turnSession);
@@ -2215,6 +2499,15 @@
               const approved = await askLoopLimitApproval(t('chatflow.watchdogDetail', { setting, limit: ev.proposed_limit }));
               await api(turnApiBase + '/tool-loop-continuations/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision: approved ? 'increase' : 'stop' }) });
               setTurnMessage(approved ? t('consent.continuing') : t('chatflow.stoppingLoop'));
+            } else if (ev.type === 'user_question_required') {
+              turnSession.pendingQuestion = { requestId: ev.request_id, apiBase: turnApiBase, questions: ev.questions, draft: null, submitting: false, error: null };
+              applyTurnActivity(t('chat.questions.waiting'));
+              setTurnMessage(t('chat.questions.waiting'));
+            } else if (ev.type === 'user_question_resolved') {
+              turnSession.pendingQuestion = null;
+              if (ev.exchange) presentation.records.push({ type: 'user_question_resolved', exchange: ev.exchange });
+              applyTurnActivity(t('chat.questions.continuing'));
+              setTurnMessage(t('chat.questions.continuing'));
             } else if (ev.type === 'canvas_inspect_required') {
               requestInspection(ev);
             } else if (ev.type === 'canvas_screenshot_required') {
@@ -2442,6 +2735,24 @@
           } else if (ev.type === 'loop_limit_increased') {
             setTurnMessage(t('consent.continuing'));
             setTurnComposerActivity(t('consent.continuing'));
+          } else if (ev.type === 'user_question_required') {
+            turnSession.pendingQuestion = { requestId: ev.request_id, apiBase: turnApiBase, questions: ev.questions, draft: null, submitting: false, error: null };
+            setTurnMessage(t('chat.questions.waiting'));
+            setTurnComposerActivity(t('chat.questions.waiting'));
+            if (ownsEventView()) {
+              if (typeof syncQuestionDock === 'function') syncQuestionDock();
+              status(t('chat.questions.waiting'));
+            }
+          } else if (ev.type === 'user_question_resolved') {
+            turnSession.pendingQuestion = null;
+            if (ev.exchange) presentation.records.push({ type: 'user_question_resolved', exchange: ev.exchange });
+            if (ownsEventView()) {
+              if (typeof syncQuestionDock === 'function') syncQuestionDock();
+              if (ev.exchange && typeof questionSummaryMsg === 'function') questionSummaryMsg(ev.exchange, pending);
+              setTurnMessage(t('chat.questions.continuing'));
+              setTurnComposerActivity(t('chat.questions.continuing'));
+              status(t('chat.questions.continuing'));
+            }
           } else if (ev.type === 'loop_watchdog') {
             // Decline/timeout finalized the safely preserved working copy.
             setTurnMessage(t('chatflow.stoppingLoop'));
@@ -2500,6 +2811,8 @@
             await restoreCanvasOnly(turnDocumentId);
             status(t('review.conflictNeedsDecision'), true);
           } else if (ev.type === 'done') {
+            turnSession.pendingQuestion = null;
+            if (typeof syncQuestionDock === 'function') syncQuestionDock();
             if (planState) { planLive = false; showPlan(); }
             const followState = chatFollow.capture();
             // A trailing throttled streaming paint must not fire after the
@@ -2606,6 +2919,8 @@
       }
       }
     } catch (err) {
+      turnSession.pendingQuestion = null;
+      if (typeof syncQuestionDock === 'function') syncQuestionDock();
       completed = false;contentCompletion = null;
       console.error('[papyrus] sendChat error', err);
       pending = turnSession.liveTurn?.pending || pending;
@@ -2658,6 +2973,7 @@
       if (kind === 'model-change' && !contentOwner) viewState.suppressNextStoppedHistory = true;
       updateTurnEntry({ activity: kind === 'stop' || kind === 'model-change' ? 'idle' : 'attention' });
     } finally {
+      turnSession.pendingQuestion = null;
       stopModelActivity();
       if (turnProgressTimer) clearInterval(turnProgressTimer);
       turnProgressTimer = null;
@@ -2875,7 +3191,7 @@
     if (live.user_message && (!companionLiveUi.userEl || !companionLiveUi.userEl.isConnected)) {
       const existingUsers = chatlog.querySelectorAll('.msg.user:not([data-companion-live])');
       const tailUser = existingUsers.length ? existingUsers[existingUsers.length - 1] : null;
-      if (!tailUser || tailUser.textContent !== live.user_message) {
+      if (!tailUser || (tailUser.dataset.rawText ?? tailUser.textContent) !== live.user_message) {
         const userEl = chatMsg('user', live.user_message, false);
         userEl.dataset.companionLive = 'user';
         companionLiveUi.userEl = userEl;
@@ -3151,6 +3467,8 @@
   });
   chatHooks.stop = () => {
     const turn = selectedDocumentTurn() || contentTurnSession;
+    if (turn) turn.pendingQuestion = null;
+    if (typeof syncQuestionDock === 'function') syncQuestionDock();
     const confirmation = el('confirm-overlay');
     if (confirmation && confirmation.open) el('confirm-cancel').click();
     if (currentAbort) currentAbort.abort();
@@ -3165,7 +3483,15 @@
     const stopped = Promise.all([stopActiveHelpers(), serverStop]);
     if (turn) turn.stopAcknowledgement = stopped;
   };
+  let composerAutoFormatting = false;
   chatinput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      hideReferencePicker();
+      hideSkillPicker();
+      chatform.requestSubmit();
+      return;
+    }
     // While the @ picker is open, arrows/Enter/Tab drive it, not the form
     // (REQ-PAP-153): the whole affordance must be reachable without a pointer.
     if (!referencePicker.hidden) {
@@ -3191,17 +3517,61 @@
         if (item) { e.preventDefault(); chooseSkill(item.dataset.name); return; }
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      chatform.requestSubmit();
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      const key = String(e.key || '').toLowerCase();
+      if (key === 'b' || key === 'i') {
+        e.preventDefault();
+        if (typeof document.execCommand === 'function') {
+          document.execCommand(key === 'b' ? 'bold' : 'italic', false, null);
+          chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return;
+      }
+    }
+    if (!e.isComposing && typeof PapyrusMarkdown !== 'undefined' && typeof PapyrusMarkdown.handleComposerEditKey === 'function') {
+      const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
+      let handled = false;
+      withoutMentionSync(() => {
+        handled = PapyrusMarkdown.handleComposerEditKey(chatinput, document, sel, e);
+      });
+      if (handled) {
+        composerAutoFormatting = true;
+        try {
+          chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+        } finally {
+          composerAutoFormatting = false;
+        }
+      }
     }
   });
   // A rich text field left with a stray <br> or wrapper after the last
   // character is erased is not `:empty`, so the drawn placeholder would stay
   // hidden over what looks like an empty composer. Clearing it when the
-  // serialized text is empty is what keeps "empty" one state rather than two.
-  chatinput.addEventListener('input', () => {
-    if (Mentions.needsEmptyNormalization(
+  // serialized text is empty is what keeps "empty" one state rather than two,
+  // while preserving active auto-formatted structured blocks (issue #2179).
+  chatinput.addEventListener('input', e => {
+    if (!composerAutoFormatting && !e?.isComposing && !/^delete/i.test(e?.inputType || '')
+      && typeof PapyrusMarkdown !== 'undefined' && typeof PapyrusMarkdown.applyComposerAutoFormat === 'function') {
+      const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
+      let formatted = false;
+      withoutMentionSync(() => {
+        formatted = PapyrusMarkdown.applyComposerAutoFormat(chatinput, document, sel);
+      });
+      if (formatted) {
+        composerAutoFormatting = true;
+        try {
+          chatinput.dispatchEvent(new Event('input', { bubbles: true }));
+        } finally {
+          composerAutoFormatting = false;
+        }
+        return;
+      }
+    }
+    const hasStructuredBlock = Boolean(
+      typeof chatinput.querySelector === 'function'
+      && ['ul', 'ol', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'table'].some((t) => chatinput.querySelector(t))
+    );
+    if (!hasStructuredBlock && Mentions.needsEmptyNormalization(
       chatinput.value,
       chatinput.textContent,
       chatinput.querySelector('.' + Mentions.MENTION_CLASS),

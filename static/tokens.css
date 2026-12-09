@@ -128,6 +128,8 @@
   --primary-hover: #8f3320;
   --on-primary:    #fbf2ea;
   --primary-soft:  #efd7cd;
+  --surface-on-primary-subtle: color-mix(in srgb, var(--on-primary) 16%, transparent);
+  --edge-on-primary-subtle:    color-mix(in srgb, var(--on-primary) 32%, transparent);
   --info:          var(--c-lapis);  --on-info:      #ffffff;  --info-soft:    #dbe5f0;
   --live:          var(--c-teal);   --on-live:      #ffffff;  --live-soft:    #d8ecea;
   --caution:       var(--c-gold);   --on-caution:   #2b250d;  --caution-soft: #f1e7c4;

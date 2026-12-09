@@ -922,6 +922,7 @@ fn ut_pap_016_chat_history_persistence() {
             retryable: None,
             plan: None,
             library_items: None,
+            questions: Vec::new(),
         },
         ChatTurn {
             role: "assistant".into(),
@@ -934,6 +935,7 @@ fn ut_pap_016_chat_history_persistence() {
             retryable: Some(true),
             plan: None,
             library_items: None,
+            questions: Vec::new(),
         },
     ];
     store.append_chat(slug, &turns).expect("append");

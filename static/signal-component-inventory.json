@@ -333,6 +333,16 @@
       "gallery": "chatPane"
     },
     {
+      "id": "question-prompt",
+      "name": "Question prompt",
+      "kind": "constructor",
+      "owner": "questionPrompt",
+      "roots": [
+        ".question-prompt"
+      ],
+      "gallery": "questionPrompt"
+    },
+    {
       "id": "model-picker",
       "name": "Model picker",
       "kind": "constructor",
@@ -989,6 +999,11 @@
       {
         "owner": "regionContents",
         "selector": ".region-contents",
+        "count": 0
+      },
+      {
+        "owner": "questionPrompt",
+        "selector": ".question-prompt",
         "count": 0
       }
     ],

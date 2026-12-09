@@ -110,6 +110,8 @@ const TURN_RECOVERY_JS: &str = include_str!("../../static/turn-recovery.js");
 const DELIVERY_PLAN_JS: &str = include_str!("../../static/delivery-plan.js");
 // REQ-PAP-356 / DET-PAP-349 (issue #1933): interactive Library chat items, synced from design-system/.
 const LIBRARY_CHAT_ITEMS_JS: &str = include_str!("../../static/library-chat-items.js");
+// REQ-PAP-459 / DET-PAP-482 (issue #2186): structured clarifying questions, synced from design-system/.
+const CHAT_QUESTIONS_JS: &str = include_str!("../../static/chat-questions.js");
 const OPENAI_ROUTING_JS: &str = include_str!("../../static/openai-routing.js");
 const REASONING_SUMMARY_JS: &str = include_str!("../../static/reasoning-summary.js");
 const INVITATION_HANDOFF_JS: &str = include_str!("../../static/invitation-handoff.js");
@@ -546,6 +548,11 @@ javascript_handler!(
     "text/javascript; charset=utf-8"
 );
 javascript_handler!(
+    chat_questions_js,
+    CHAT_QUESTIONS_JS,
+    "text/javascript; charset=utf-8"
+);
+javascript_handler!(
     openai_routing_js,
     OPENAI_ROUTING_JS,
     "text/javascript; charset=utf-8"
@@ -781,6 +788,7 @@ where
         .route("/turn-recovery.js", get(turn_recovery_js))
         .route("/delivery-plan.js", get(delivery_plan_js))
         .route("/library-chat-items.js", get(library_chat_items_js))
+        .route("/chat-questions.js", get(chat_questions_js))
         .route("/openai-routing.js", get(openai_routing_js))
         .route("/reasoning-summary.js", get(reasoning_summary_js))
         .route("/invitation-handoff.js", get(invitation_handoff_js))

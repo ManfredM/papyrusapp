@@ -18,7 +18,42 @@
   const MENTION_CLASS = 'mention';
   const SOURCE_ATTR = 'data-source-id';
   /** Elements a browser wraps a new line in while a rich text field is edited. */
-  const BLOCKS = ['div', 'p', 'li', 'blockquote', 'pre'];
+  const BLOCKS = ['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
+  const BLOCK_WRAPPERS = new Set(['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+  const RICH_TAGS = new Set([
+    'strong', 'b', 'em', 'i', 'del', 's', 'strike', 'u', 'code', 'pre', 'a',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'hr',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'small', 'p',
+  ]);
+
+  function normalizeNewlines(text) {
+    return String(text == null ? '' : text).replace(/\r\n?|\u2028|\u2029/g, '\n');
+  }
+
+  function attr(node, name) {
+    if (!node) return '';
+    if (typeof node.getAttribute === 'function') return node.getAttribute(name) || '';
+    return (node.attributes && node.attributes[name]) || '';
+  }
+
+  function rawTextOf(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.nodeValue ?? node.data ?? '';
+    return Array.from(node.childNodes || []).map(rawTextOf).join('');
+  }
+
+  function isOnlyBr(node) {
+    const kids = Array.from((node && node.childNodes) || []);
+    return kids.length === 1 && kids[0].nodeType === 1 && String(kids[0].tagName || '').toLowerCase() === 'br';
+  }
+
+  function wrapInline(inner, marker) {
+    if (!inner || !/\S/.test(inner)) return inner || '';
+    const lead = inner.match(/^\s*/)[0];
+    const trail = inner.match(/\s*$/)[0];
+    const core = inner.slice(lead.length, inner.length - trail.length);
+    return lead + marker + core + marker + trail;
+  }
 
   function isMention(node) {
     return !!node
@@ -28,34 +63,369 @@
       && String(node.className || '').split(/\s+/).includes(MENTION_CLASS);
   }
 
+  function serializeTable(tableNode) {
+    const rows = [];
+    const collect = (el) => {
+      for (const child of Array.from((el && el.childNodes) || [])) {
+        if (child.nodeType !== 1) continue;
+        const tag = String(child.tagName || '').toLowerCase();
+        if (tag === 'tr') {
+          const cells = [];
+          for (const cell of Array.from(child.childNodes || [])) {
+            if (cell.nodeType !== 1) continue;
+            const ctag = String(cell.tagName || '').toLowerCase();
+            if (ctag === 'th' || ctag === 'td') {
+              const cellText = serializeNodes(Array.from(cell.childNodes || []), { listDepth: 0, inPre: false, inlineOnly: true, ownerTag: ctag })
+                .replace(/\n+/g, ' ')
+                .replace(/\|/g, '\\|')
+                .trim();
+              cells.push(cellText);
+            }
+          }
+          if (cells.length) rows.push(cells);
+        } else if (tag === 'thead' || tag === 'tbody' || tag === 'tfoot') {
+          collect(child);
+        }
+      }
+    };
+    collect(tableNode);
+    if (!rows.length) return '';
+    const cols = rows.reduce((max, row) => Math.max(max, row.length), 0);
+    if (!cols) return '';
+    const padRow = (row) => {
+      const padded = row.slice(0, cols);
+      while (padded.length < cols) padded.push('');
+      return '| ' + padded.join(' | ') + ' |';
+    };
+    return [padRow(rows[0]), '| ' + Array.from({ length: cols }, () => '---').join(' | ') + ' |', ...rows.slice(1).map(padRow)].join('\n');
+  }
+
+  function serializeList(listNode, listDepth) {
+    const ordered = String(listNode.tagName || '').toLowerCase() === 'ol';
+    const rawStart = Number.parseInt(attr(listNode, 'start'), 10);
+    let num = Number.isSafeInteger(rawStart) && rawStart >= 1 ? rawStart : 1;
+    const lines = [];
+    const indent = '  '.repeat(listDepth);
+    for (const child of Array.from((listNode && listNode.childNodes) || [])) {
+      if (child.nodeType !== 1) continue;
+      const tag = String(child.tagName || '').toLowerCase();
+      if (tag === 'ul' || tag === 'ol') {
+        const nested = serializeList(child, listDepth + 1);
+        if (nested) lines.push(nested);
+        continue;
+      }
+      if (tag !== 'li') continue;
+      const inlineNodes = [];
+      const nestedLists = [];
+      for (const liChild of Array.from(child.childNodes || [])) {
+        if (liChild.nodeType === 1) {
+          const ltag = String(liChild.tagName || '').toLowerCase();
+          if (ltag === 'ul' || ltag === 'ol') { nestedLists.push(liChild); continue; }
+        }
+        inlineNodes.push(liChild);
+      }
+      const itemText = serializeNodes(inlineNodes, { listDepth, inPre: false, inlineOnly: false, ownerTag: 'li' })
+        .replace(/^\n+|\n+$/g, '');
+      if (!itemText && !nestedLists.length) continue;
+      const marker = ordered ? (num++ + '. ') : '- ';
+      const itemLines = itemText ? itemText.split('\n') : [''];
+      lines.push(indent + marker + itemLines[0]);
+      for (let k = 1; k < itemLines.length; k++) {
+        lines.push(itemLines[k] ? indent + '  ' + itemLines[k] : '');
+      }
+      for (const nested of nestedLists) {
+        const nestedOut = serializeList(nested, listDepth + 1);
+        if (nestedOut) lines.push(nestedOut);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function serializeNodes(nodes, ctx) {
+    let out = '';
+    let prevEmptyBlock = false;
+    let prevParagraphBlock = false;
+    const ensureLine = () => {
+      if (out && (!out.endsWith('\n') || prevEmptyBlock)) out += '\n';
+    };
+    const ensureParaGap = () => {
+      if (!out) return;
+      if (prevParagraphBlock) {
+        if (!out.endsWith('\n')) out += '\n\n';
+        else if (!out.endsWith('\n\n')) out += '\n';
+      } else {
+        ensureLine();
+      }
+    };
+    for (let idx = 0; idx < nodes.length; idx++) {
+      const child = nodes[idx];
+      if (!child) continue;
+      if (isMention(child)) {
+        out += child.textContent || '';
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (child.nodeType === 3) {
+        out += normalizeNewlines(child.nodeValue ?? child.data ?? '');
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = String(child.tagName || '').toLowerCase();
+      if (tag === 'br') {
+        const isTrailingSentinel = idx === nodes.length - 1
+          && BLOCK_WRAPPERS.has(ctx.ownerTag || '')
+          && out !== '';
+        if (!isTrailingSentinel) out += '\n';
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (ctx.inPre) {
+        out += serializeNodes(Array.from(child.childNodes || []), ctx);
+        continue;
+      }
+      if (tag === 'hr') {
+        ensureParaGap();
+        out += '---';
+        prevEmptyBlock = false;
+        prevParagraphBlock = true;
+        continue;
+      }
+      if (/^h[1-6]$/.test(tag)) {
+        const text = serializeNodes(Array.from(child.childNodes || []), { ...ctx, inlineOnly: true, ownerTag: tag }).replace(/\n+/g, ' ').trim();
+        if (text) {
+          ensureParaGap();
+          out += '#'.repeat(Number(tag[1])) + ' ' + text;
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'pre') {
+        const rawCode = normalizeNewlines(rawTextOf(child)).replace(/\n$/, '');
+        ensureParaGap();
+        const fence = /```/.test(rawCode) ? '````' : '```';
+        out += fence + '\n' + rawCode + '\n' + fence;
+        prevEmptyBlock = false;
+        prevParagraphBlock = true;
+        continue;
+      }
+      if (tag === 'blockquote') {
+        const inner = serializeNodes(Array.from(child.childNodes || []), { ...ctx, ownerTag: 'blockquote' }).replace(/^\n+|\n+$/g, '');
+        if (inner) {
+          ensureParaGap();
+          out += inner.split('\n').map(line => (line ? '> ' + line : '>')).join('\n');
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'ul' || tag === 'ol') {
+        const listText = serializeList(child, ctx.listDepth);
+        if (listText) {
+          ensureParaGap();
+          out += listText;
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'table') {
+        const tableText = serializeTable(child);
+        if (tableText) {
+          ensureParaGap();
+          out += tableText;
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'p') {
+        if (isOnlyBr(child)) {
+          if (out) { ensureLine(); prevEmptyBlock = true; }
+          prevParagraphBlock = true;
+          continue;
+        }
+        const inner = serializeNodes(Array.from(child.childNodes || []), { ...ctx, ownerTag: 'p' });
+        if (inner) {
+          ensureParaGap();
+          out += inner;
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'div') {
+        if (isOnlyBr(child)) {
+          if (out) { ensureLine(); prevEmptyBlock = true; }
+          prevParagraphBlock = false;
+          continue;
+        }
+        ensureLine();
+        const inner = serializeNodes(Array.from(child.childNodes || []), { ...ctx, ownerTag: 'div' });
+        out += inner;
+        prevEmptyBlock = inner === '';
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'li') {
+        ensureLine();
+        out += serializeNodes(Array.from(child.childNodes || []), { ...ctx, ownerTag: 'li' });
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'strong' || tag === 'b') {
+        const inner = serializeNodes(Array.from(child.childNodes || []), ctx);
+        const style = attr(child, 'style');
+        if (tag === 'b' && /font-weight\s*:\s*(?:normal|400)\b/i.test(style)) out += inner;
+        else out += wrapInline(inner, '**');
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'em' || tag === 'i') {
+        out += wrapInline(serializeNodes(Array.from(child.childNodes || []), ctx), '*');
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'del' || tag === 's' || tag === 'strike') {
+        out += wrapInline(serializeNodes(Array.from(child.childNodes || []), ctx), '~~');
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'code') {
+        const inner = normalizeNewlines(rawTextOf(child));
+        if (inner) {
+          if (inner.includes('`')) {
+            const padded = /^`|`$/.test(inner) ? ' ' + inner + ' ' : inner;
+            out += '``' + padded + '``';
+          } else {
+            out += '`' + inner + '`';
+          }
+        }
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'a') {
+        const href = attr(child, 'href').trim();
+        const label = serializeNodes(Array.from(child.childNodes || []), ctx);
+        if (/^(https?:|mailto:)/i.test(href) && label.trim()) {
+          out += '[' + label + '](' + href + ')';
+        } else {
+          out += label;
+        }
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'small') {
+        const inner = serializeNodes(Array.from(child.childNodes || []), ctx);
+        if (inner) out += '<small>' + inner + '</small>';
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'span') {
+        let inner = serializeNodes(Array.from(child.childNodes || []), ctx);
+        const style = attr(child, 'style');
+        if (/text-decoration(?:-line)?\s*:[^;]*line-through/i.test(style)) inner = wrapInline(inner, '~~');
+        if (/font-style\s*:\s*italic\b/i.test(style)) inner = wrapInline(inner, '*');
+        if (/font-weight\s*:\s*(?:bold|bolder|[6-9]00)\b/i.test(style)) inner = wrapInline(inner, '**');
+        out += inner;
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      out += serializeNodes(Array.from(child.childNodes || []), ctx);
+      prevEmptyBlock = false;
+      prevParagraphBlock = false;
+    }
+    return out;
+  }
+
   /**
-   * The sentence the author wrote: text nodes verbatim, each mention as its
-   * title, a line break as a newline. Nothing about the markup — no id, no
+   * The sentence the author wrote: text nodes verbatim, rich formatting
+   * serialized to Markdown/HTML, each mention as its title, and a line or
+   * block break as a newline. Nothing about the mention markup — no id, no
    * class, no attribute — may appear in the result, because what the model
-   * receives has to be a sentence and not a document.
+   * receives has to be clean Markdown/prose and not a mention-DOM document.
    */
   function composerText(node) {
     if (!node) return '';
+    return serializeNodes(Array.from(node.childNodes || []), {
+      listDepth: 0,
+      inPre: false,
+      inlineOnly: false,
+      ownerTag: '',
+    });
+  }
+
+  /**
+   * Visible plain-text projection matching DOM character and line-break offsets
+   * (without Markdown formatting markers), used for caret, `@token` detection,
+   * and range-preserving mention splicing.
+   */
+  function composerPlainText(node) {
+    if (!node) return '';
     let out = '';
-    for (const child of node.childNodes || []) {
+    let prevEmptyBlock = false;
+    const kids = Array.from(node.childNodes || []);
+    const ownerTag = String(node.tagName || '').toLowerCase();
+    for (let idx = 0; idx < kids.length; idx++) {
+      const child = kids[idx];
       if (isMention(child)) {
         out += child.textContent || '';
+        prevEmptyBlock = false;
       } else if (child.nodeType === 3) {
-        out += child.nodeValue || '';
+        out += normalizeNewlines(child.nodeValue ?? child.data ?? '');
+        prevEmptyBlock = false;
       } else if (child.nodeType === 1) {
         const tag = String(child.tagName || '').toLowerCase();
         if (tag === 'br') {
-          out += '\n';
+          const isTrailingSentinel = idx === kids.length - 1
+            && BLOCK_WRAPPERS.has(ownerTag)
+            && out !== '';
+          if (!isTrailingSentinel) out += '\n';
+        } else if (tag === 'hr') {
+          if (out && (!out.endsWith('\n') || prevEmptyBlock)) out += '\n';
+          prevEmptyBlock = false;
+        } else if (BLOCKS.includes(tag) || tag === 'tr') {
+          if (out && (!out.endsWith('\n') || prevEmptyBlock)) out += '\n';
+          if (isOnlyBr(child)) {
+            prevEmptyBlock = true;
+          } else {
+            out += composerPlainText(child);
+            prevEmptyBlock = false;
+          }
         } else {
-          // Browsers wrap a new line in a block element of their own choosing
-          // when a rich text field is edited, so a block boundary is a line
-          // break here whatever element the browser reached for.
-          if (BLOCKS.includes(tag) && out && !out.endsWith('\n')) out += '\n';
-          out += composerText(child);
+          if ((tag === 'ul' || tag === 'ol' || tag === 'table') && out && (!out.endsWith('\n') || prevEmptyBlock)) {
+            out += '\n';
+          }
+          out += composerPlainText(child);
+          prevEmptyBlock = false;
         }
       }
     }
     return out;
+  }
+
+  /** Whether the composer holds rich semantic formatting beyond plain text, breaks, and mentions. */
+  function hasRichFormatting(node) {
+    if (!node) return false;
+    for (const child of node.childNodes || []) {
+      if (isMention(child) || child.nodeType !== 1) continue;
+      const tag = String(child.tagName || '').toLowerCase();
+      if (RICH_TAGS.has(tag)) return true;
+      if (tag === 'span' && /(?:font-weight|font-style|text-decoration)/i.test(attr(child, 'style'))) return true;
+      if (hasRichFormatting(child)) return true;
+    }
+    return false;
   }
 
   /**
@@ -203,8 +573,8 @@
   }
 
   return {
-    MENTION_CLASS, SOURCE_ATTR, isMention, composerText, mentionToken,
-    locateMentionToken, mentionedSources, needsEmptyNormalization,
+    MENTION_CLASS, SOURCE_ATTR, isMention, composerText, composerPlainText, hasRichFormatting,
+    mentionToken, locateMentionToken, mentionedSources, needsEmptyNormalization,
     offerRows, initialHighlight,
   };
 }));

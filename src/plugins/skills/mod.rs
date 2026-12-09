@@ -1,7 +1,7 @@
 //! Installed Agent Skill discovery and progressive disclosure (DET-PAP-194).
 
 mod catalogue;
-mod format;
+pub(crate) mod format;
 mod reader;
 
 pub use catalogue::{SkillCatalog, SkillCatalogError, SkillLookupError};

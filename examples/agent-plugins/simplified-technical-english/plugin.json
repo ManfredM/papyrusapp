@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "simplified-technical-english",
+  "version": "1.0.0",
+  "description": "Write new technical documents or rewrite existing documents in ASD-STE100-aligned Simplified Technical English using /ste.",
+  "author": {
+    "name": "Papyrus"
+  },
+  "repository": "https://github.com/ManfredM/papyrusapp",
+  "license": "AGPL-3.0-only",
+  "keywords": ["ste", "simplified-technical-english", "technical-writing", "skill"]
+}

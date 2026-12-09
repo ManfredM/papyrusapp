@@ -69,6 +69,7 @@ async fn start_with(
         loop_continuations: std::sync::Arc::new(
             crate::tool_loop_continuation::LoopContinuationStore::new(),
         ),
+        user_questions: std::sync::Arc::new(crate::authoring::questions::UserQuestionStore::new()),
         speech: crate::speech::acquire::shared_state(),
         speech_engine: std::sync::Arc::new(crate::llm::speech::SpeechEngine::native()),
         dictation_tickets: std::sync::Arc::new(crate::security::DictationTickets::new()),

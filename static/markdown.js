@@ -811,7 +811,7 @@
     return out;
   }
 
-  const MD_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const MD_ITEM = /^(\s*)([-*+\u2013\u2022]|\d+[.)])\s+(.*)$/;
   function mdList(doc, lines, start) {
     const first = lines[start].match(MD_ITEM);
     const baseIndent = first[1].length;
@@ -929,7 +929,7 @@
 
   // Three or more box-drawing characters in a line (U+2500–U+257F).
   const BOX_DRAWING = /[\u2500-\u257F]{3,}|[\u2502\u2503\u2551].*[\u2502\u2503\u2551]/;
-  const MD_BLOCK_START = /^(\s*```|#{1,6}\s+|\s*>\s?|\s*([-*+]|\d+[.)])\s+|\s*\$\$)/;
+  const MD_BLOCK_START = /^(\s*```|#{1,6}\s+|\s*>\s?|\s*([-*+\u2013\u2022]|\d+[.)])\s+|\s*\$\$)/;
   function renderMarkdownBody(doc, text) {
     const frag = doc.createDocumentFragment();
     const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
@@ -1079,5 +1079,1229 @@
     }
     return blocks.map(summaryNodeText).join('').replace(/\s+/g, ' ').trim();
   }
-  return { renderMarkdown, renderSummary, summaryPlainText, summarySupportingText };
+  // Issue #2179: safe composer HTML paste sanitizer & rich-DOM Markdown serializer.
+  const COMPOSER_TAGS = {
+    h1: 'h1', h2: 'h2', h3: 'h3', h4: 'h4', h5: 'h5', h6: 'h6',
+    p: 'p', div: 'div', br: 'br', hr: 'hr',
+    ul: 'ul', ol: 'ol', li: 'li', blockquote: 'blockquote',
+    pre: 'pre', code: 'code', strong: 'strong', b: 'strong',
+    em: 'em', i: 'em', del: 'del', s: 'del', strike: 'del',
+    small: 'small', table: 'table', thead: 'thead', tbody: 'tbody',
+    tr: 'tr', th: 'th', td: 'td', a: 'a', span: 'span',
+  };
+  const COMPOSER_VOID = new Set([
+    'br', 'hr', 'img', 'input', 'link', 'meta', 'col', 'colgroup',
+    'source', 'track', 'wbr', 'area', 'base', 'param',
+  ]);
+  const COMPOSER_DROP_SUBTREE = new Set([
+    'head', 'title', 'style', 'script', 'noscript', 'template', 'svg',
+    'iframe', 'object', 'embed', 'textarea', 'select', 'option', 'button',
+    'video', 'audio', 'canvas',
+  ]);
+  const COMPOSER_STRUCTURAL = new Set(['#root', 'ul', 'ol', 'table', 'thead', 'tbody', 'tr']);
+  const COMPOSER_BLOCK_WRAPPERS = new Set(['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+  function normalizeComposerNewlines(text) {
+    return String(text == null ? '' : text).replace(/\r\n?|\u2028|\u2029/g, '\n');
+  }
+
+  function composerAttr(node, name) {
+    if (!node) return '';
+    if (typeof node.getAttribute === 'function') return node.getAttribute(name) || '';
+    return (node.attributes && node.attributes[name]) || '';
+  }
+
+  function composerNodeText(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.nodeValue ?? node.data ?? '';
+    return Array.from(node.childNodes || []).map(composerNodeText).join('');
+  }
+
+  function isOnlySentinelBr(node) {
+    const kids = Array.from((node && node.childNodes) || []);
+    return kids.length === 1 && kids[0].nodeType === 1 && String(kids[0].tagName || '').toLowerCase() === 'br';
+  }
+
+  function composerPlainTextOf(node, isMention) {
+    if (!node) return '';
+    let out = '';
+    let prevEmptyBlock = false;
+    const kids = Array.from(node.childNodes || []);
+    for (let idx = 0; idx < kids.length; idx++) {
+      const child = kids[idx];
+      if (isMention && isMention(child)) {
+        out += child.textContent ?? composerNodeText(child);
+        prevEmptyBlock = false;
+      } else if (child.nodeType === 3) {
+        out += normalizeComposerNewlines(child.nodeValue ?? child.data ?? '');
+        prevEmptyBlock = false;
+      } else if (child.nodeType === 1) {
+        const tag = String(child.tagName || '').toLowerCase();
+        if (tag === 'br') {
+          const isTrailingSentinel = idx === kids.length - 1
+            && COMPOSER_BLOCK_WRAPPERS.has(String(node.tagName || '').toLowerCase())
+            && out !== '';
+          if (!isTrailingSentinel) out += '\n';
+        } else if (tag === 'hr') {
+          if (out && (!out.endsWith('\n') || prevEmptyBlock)) out += '\n';
+          prevEmptyBlock = false;
+        } else if (COMPOSER_BLOCK_WRAPPERS.has(tag) || tag === 'tr') {
+          if (out && (!out.endsWith('\n') || prevEmptyBlock)) out += '\n';
+          if (isOnlySentinelBr(child)) {
+            prevEmptyBlock = true;
+          } else {
+            out += composerPlainTextOf(child, isMention);
+            prevEmptyBlock = false;
+          }
+        } else {
+          if ((tag === 'ul' || tag === 'ol' || tag === 'table') && out && (!out.endsWith('\n') || prevEmptyBlock)) {
+            out += '\n';
+          }
+          out += composerPlainTextOf(child, isMention);
+          prevEmptyBlock = false;
+        }
+      }
+    }
+    return out;
+  }
+
+  function wrapMarkdownInline(inner, marker) {
+    if (!inner || !/\S/.test(inner)) return inner || '';
+    const lead = inner.match(/^\s*/)[0];
+    const trail = inner.match(/\s*$/)[0];
+    const core = inner.slice(lead.length, inner.length - trail.length);
+    return lead + marker + core + marker + trail;
+  }
+
+  function serializeTableNode(tableNode, isMention) {
+    const rows = [];
+    const collectRows = (el) => {
+      for (const child of Array.from((el && el.childNodes) || [])) {
+        if (child.nodeType !== 1) continue;
+        const tag = String(child.tagName || '').toLowerCase();
+        if (tag === 'tr') {
+          const cells = [];
+          for (const cell of Array.from(child.childNodes || [])) {
+            if (cell.nodeType !== 1) continue;
+            const ctag = String(cell.tagName || '').toLowerCase();
+            if (ctag === 'th' || ctag === 'td') {
+              const cellText = serializeComposerChildren(cell, { isMention, listDepth: 0, inPre: false, inlineOnly: true })
+                .replace(/\n+/g, ' ')
+                .replace(/\|/g, '\\|')
+                .trim();
+              cells.push(cellText);
+            }
+          }
+          if (cells.length) rows.push(cells);
+        } else if (tag === 'thead' || tag === 'tbody' || tag === 'tfoot') {
+          collectRows(child);
+        }
+      }
+    };
+    collectRows(tableNode);
+    if (!rows.length) return '';
+    const cols = rows.reduce((max, r) => Math.max(max, r.length), 0);
+    if (!cols) return '';
+    const padRow = (r) => {
+      const padded = r.slice(0, cols);
+      while (padded.length < cols) padded.push('');
+      return '| ' + padded.join(' | ') + ' |';
+    };
+    const header = padRow(rows[0]);
+    const sep = '| ' + Array.from({ length: cols }, () => '---').join(' | ') + ' |';
+    const body = rows.slice(1).map(padRow);
+    return [header, sep, ...body].join('\n');
+  }
+
+  function serializeListNode(listNode, isMention, listDepth) {
+    const ordered = String(listNode.tagName || '').toLowerCase() === 'ol';
+    const rawStart = Number.parseInt(composerAttr(listNode, 'start'), 10);
+    let num = Number.isSafeInteger(rawStart) && rawStart >= 1 ? rawStart : 1;
+    const lines = [];
+    const indent = '  '.repeat(listDepth);
+    for (const child of Array.from((listNode && listNode.childNodes) || [])) {
+      if (child.nodeType !== 1) continue;
+      const tag = String(child.tagName || '').toLowerCase();
+      if (tag === 'ul' || tag === 'ol') {
+        const nested = serializeListNode(child, isMention, listDepth + 1);
+        if (nested) lines.push(nested);
+        continue;
+      }
+      if (tag !== 'li') continue;
+      const inlineNodes = [];
+      const nestedLists = [];
+      for (const liChild of Array.from(child.childNodes || [])) {
+        if (liChild.nodeType === 1) {
+          const ltag = String(liChild.tagName || '').toLowerCase();
+          if (ltag === 'ul' || ltag === 'ol') {
+            nestedLists.push(liChild);
+            continue;
+          }
+        }
+        inlineNodes.push(liChild);
+      }
+      const itemText = serializeComposerNodeList(inlineNodes, { isMention, listDepth, inPre: false, inlineOnly: false, ownerTag: 'li' })
+        .replace(/^\n+|\n+$/g, '');
+      if (!itemText && !nestedLists.length) continue;
+      const marker = ordered ? (num++ + '. ') : '- ';
+      const itemLines = itemText ? itemText.split('\n') : [''];
+      lines.push(indent + marker + itemLines[0]);
+      for (let k = 1; k < itemLines.length; k++) {
+        lines.push(itemLines[k] ? indent + '  ' + itemLines[k] : '');
+      }
+      for (const nested of nestedLists) {
+        const nestedOut = serializeListNode(nested, isMention, listDepth + 1);
+        if (nestedOut) lines.push(nestedOut);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function serializeComposerNodeList(nodes, ctx) {
+    let out = '';
+    let prevEmptyBlock = false;
+    let prevParagraphBlock = false;
+    const ensureLine = () => {
+      if (out && (!out.endsWith('\n') || prevEmptyBlock)) out += '\n';
+    };
+    const ensureParaGap = () => {
+      if (!out) return;
+      if (prevParagraphBlock) {
+        if (!out.endsWith('\n')) out += '\n\n';
+        else if (!out.endsWith('\n\n')) out += '\n';
+      } else {
+        ensureLine();
+      }
+    };
+    for (let idx = 0; idx < nodes.length; idx++) {
+      const child = nodes[idx];
+      if (!child) continue;
+      if (ctx.isMention && ctx.isMention(child)) {
+        out += child.textContent ?? composerNodeText(child);
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (child.nodeType === 3) {
+        out += normalizeComposerNewlines(child.nodeValue ?? child.data ?? '');
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = String(child.tagName || '').toLowerCase();
+      if (tag === 'br') {
+        const isTrailingSentinel = idx === nodes.length - 1
+          && COMPOSER_BLOCK_WRAPPERS.has(ctx.ownerTag || '')
+          && out !== '';
+        if (!isTrailingSentinel) out += '\n';
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (ctx.inPre) {
+        out += serializeComposerChildren(child, ctx);
+        continue;
+      }
+      if (tag === 'hr') {
+        ensureParaGap();
+        out += '---';
+        prevEmptyBlock = false;
+        prevParagraphBlock = true;
+        continue;
+      }
+      if (/^h[1-6]$/.test(tag)) {
+        const text = serializeComposerChildren(child, { ...ctx, inlineOnly: true }).replace(/\n+/g, ' ').trim();
+        if (text) {
+          ensureParaGap();
+          out += '#'.repeat(Number(tag[1])) + ' ' + text;
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'pre') {
+        const rawCode = normalizeComposerNewlines(composerNodeText(child)).replace(/\n$/, '');
+        ensureParaGap();
+        const fence = /```/.test(rawCode) ? '````' : '```';
+        out += fence + '\n' + rawCode + '\n' + fence;
+        prevEmptyBlock = false;
+        prevParagraphBlock = true;
+        continue;
+      }
+      if (tag === 'blockquote') {
+        const inner = serializeComposerChildren(child, { ...ctx, ownerTag: 'blockquote' }).replace(/^\n+|\n+$/g, '');
+        if (inner) {
+          ensureParaGap();
+          out += inner.split('\n').map((line) => (line ? '> ' + line : '>')).join('\n');
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'ul' || tag === 'ol') {
+        const listText = serializeListNode(child, ctx.isMention, ctx.listDepth);
+        if (listText) {
+          ensureParaGap();
+          out += listText;
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'table') {
+        const tableText = serializeTableNode(child, ctx.isMention);
+        if (tableText) {
+          ensureParaGap();
+          out += tableText;
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'p') {
+        if (isOnlySentinelBr(child)) {
+          if (out) { ensureLine(); prevEmptyBlock = true; }
+          prevParagraphBlock = true;
+          continue;
+        }
+        const inner = serializeComposerChildren(child, { ...ctx, ownerTag: 'p' });
+        if (inner) {
+          ensureParaGap();
+          out += inner;
+          prevEmptyBlock = false;
+          prevParagraphBlock = true;
+        }
+        continue;
+      }
+      if (tag === 'div') {
+        if (isOnlySentinelBr(child)) {
+          if (out) { ensureLine(); prevEmptyBlock = true; }
+          prevParagraphBlock = false;
+          continue;
+        }
+        ensureLine();
+        const inner = serializeComposerChildren(child, { ...ctx, ownerTag: 'div' });
+        out += inner;
+        prevEmptyBlock = inner === '';
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'li') {
+        ensureLine();
+        out += serializeComposerChildren(child, { ...ctx, ownerTag: 'li' });
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'strong' || tag === 'b') {
+        const inner = serializeComposerChildren(child, ctx);
+        const style = composerAttr(child, 'style');
+        if (tag === 'b' && /font-weight\s*:\s*(?:normal|400)\b/i.test(style)) out += inner;
+        else out += wrapMarkdownInline(inner, '**');
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'em' || tag === 'i') {
+        out += wrapMarkdownInline(serializeComposerChildren(child, ctx), '*');
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'del' || tag === 's' || tag === 'strike') {
+        out += wrapMarkdownInline(serializeComposerChildren(child, ctx), '~~');
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'code') {
+        const inner = normalizeComposerNewlines(composerNodeText(child));
+        if (inner) {
+          if (inner.includes('`')) {
+            const padded = /^`|`$/.test(inner) ? ' ' + inner + ' ' : inner;
+            out += '``' + padded + '``';
+          } else {
+            out += '`' + inner + '`';
+          }
+        }
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'a') {
+        const href = composerAttr(child, 'href').trim();
+        const label = serializeComposerChildren(child, ctx);
+        if (/^(https?:|mailto:)/i.test(href) && label.trim()) {
+          out += '[' + label + '](' + href + ')';
+        } else {
+          out += label;
+        }
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'small') {
+        const inner = serializeComposerChildren(child, ctx);
+        if (inner) out += '<small>' + inner + '</small>';
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      if (tag === 'span') {
+        let inner = serializeComposerChildren(child, ctx);
+        const style = composerAttr(child, 'style');
+        if (/text-decoration(?:-line)?\s*:[^;]*line-through/i.test(style)) inner = wrapMarkdownInline(inner, '~~');
+        if (/font-style\s*:\s*italic\b/i.test(style)) inner = wrapMarkdownInline(inner, '*');
+        if (/font-weight\s*:\s*(?:bold|bolder|[6-9]00)\b/i.test(style)) inner = wrapMarkdownInline(inner, '**');
+        out += inner;
+        prevEmptyBlock = false;
+        prevParagraphBlock = false;
+        continue;
+      }
+      out += serializeComposerChildren(child, ctx);
+      prevEmptyBlock = false;
+      prevParagraphBlock = false;
+    }
+    return out;
+  }
+
+  function serializeComposerChildren(node, ctx) {
+    return serializeComposerNodeList(Array.from((node && node.childNodes) || []), ctx);
+  }
+
+  function serializeComposerNode(node, options = null) {
+    if (!node) return '';
+    const isMention = options && typeof options.isMention === 'function' ? options.isMention : null;
+    return serializeComposerChildren(node, {
+      isMention,
+      listDepth: 0,
+      inPre: false,
+      inlineOnly: false,
+      ownerTag: '',
+    });
+  }
+
+  function sanitizeComposerHtml(doc, html) {
+    const frag = doc.createDocumentFragment();
+    if (!html) return { fragment: frag, hasFormatting: false, plainText: '' };
+    let source = String(html).replace(/<!--[\s\S]*?-->/g, '');
+    let stripped;
+    do {
+      stripped = source;
+      source = source.replace(/<(head|title|style|script|noscript|template|svg|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    } while (source !== stripped);
+    source = source.replace(/<(head|title|style|script|noscript|template|svg|iframe|object|embed)\b[^>]*>[\s\S]*$/gi, '');
+
+    const stack = [{ tag: '#root', el: frag, depth: 0, inPre: false, dropSubtree: false }];
+    const currentParent = () => {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].dropSubtree) return null;
+        if (stack[i].el) return stack[i].el;
+      }
+      return frag;
+    };
+    const isInPre = () => stack.some((frame) => frame.inPre);
+    const isDropped = () => stack.some((frame) => frame.dropSubtree);
+    let semanticCount = 0;
+    let blockCount = 0;
+
+    const appendText = (rawChunk) => {
+      if (!rawChunk || isDropped()) return;
+      const parent = currentParent();
+      if (!parent) return;
+      let text = decodeEntities(rawChunk).replace(/\r\n?/g, '\n');
+      if (!isInPre()) {
+        const parentTag = String(parent.tagName || '#root').toLowerCase();
+        const prevChild = parent.childNodes && parent.childNodes[parent.childNodes.length - 1];
+        const prevTag = prevChild && prevChild.nodeType === 1 ? String(prevChild.tagName || '').toLowerCase() : '';
+        const prevIsBlock = Boolean(prevTag && (COMPOSER_BLOCK_WRAPPERS.has(prevTag) || ['ul', 'ol', 'table', 'hr'].includes(prevTag)));
+        if (/^[ \t\n]+$/.test(text) && (text.includes('\n') || (COMPOSER_STRUCTURAL.has(parentTag) && parentTag !== '#root')) && (COMPOSER_STRUCTURAL.has(parentTag) || prevIsBlock)) {
+          return;
+        }
+        text = text.replace(/[ \t]*\n[ \t]*/g, ' ');
+        if (!parent.childNodes.length && parentTag !== '#root') {
+          text = text.replace(/^[ \t]+/, '');
+        }
+      }
+      text = text.replace(/[\u2028\u2029]/g, '\n');
+      if (text) parent.appendChild(doc.createTextNode(text));
+    };
+
+    const tagRe = /<\/?([A-Za-z][A-Za-z0-9:-]*)\b([^>]*?)(\/?)\s*>/g;
+    let lastIndex = 0;
+    let m;
+    while ((m = tagRe.exec(source))) {
+      if (m.index > lastIndex) appendText(source.slice(lastIndex, m.index));
+      lastIndex = m.index + m[0].length;
+      const raw = m[0];
+      const name = m[1].toLowerCase();
+      const closing = raw.charAt(1) === '/';
+      const selfClosing = m[3] === '/' || COMPOSER_VOID.has(name);
+
+      if (closing) {
+        const target = COMPOSER_TAGS[name] || name;
+        for (let i = stack.length - 1; i >= 1; i--) {
+          if (stack[i].name === name || stack[i].tag === target) {
+            stack.length = i;
+            break;
+          }
+        }
+        continue;
+      }
+
+      if (isDropped()) {
+        if (!selfClosing) stack.push({ name, tag: name, el: null, depth: stack.length, inPre: false, dropSubtree: true });
+        continue;
+      }
+
+      if (COMPOSER_DROP_SUBTREE.has(name)) {
+        if (!selfClosing) stack.push({ name, tag: name, el: null, depth: stack.length, inPre: false, dropSubtree: true });
+        continue;
+      }
+
+      if (COMPOSER_VOID.has(name)) {
+        if (name === 'br' || name === 'hr') {
+          const parent = currentParent();
+          const parentTag = String((parent && parent.tagName) || '#root').toLowerCase();
+          if (parent && !['ul', 'ol', 'table', 'thead', 'tbody', 'tr'].includes(parentTag)) {
+            parent.appendChild(doc.createElement(name));
+            semanticCount++;
+          }
+        }
+        continue;
+      }
+
+      const mapped = COMPOSER_TAGS[name];
+      if (!mapped) {
+        if (!selfClosing) stack.push({ name, tag: name, el: null, depth: stack.length - 1, inPre: isInPre(), dropSubtree: false });
+        continue;
+      }
+
+      const attrs = parseAttrs(m[2]);
+      const parent = currentParent();
+      const currentDepth = stack[stack.length - 1].depth;
+      if (currentDepth >= HTML_MAX_DEPTH) {
+        if (!selfClosing) stack.push({ name, tag: mapped, el: null, depth: currentDepth, inPre: isInPre(), dropSubtree: false });
+        continue;
+      }
+
+      if (name === 'b' && /font-weight\s*:\s*(?:normal|400)\b/i.test(attrs.style)) {
+        if (!selfClosing) stack.push({ name, tag: 'span', el: null, depth: currentDepth, inPre: isInPre(), dropSubtree: false });
+        continue;
+      }
+
+      if (mapped === 'span') {
+        const wrappers = [];
+        if (/font-weight\s*:\s*(?:bold|bolder|[6-9]00)\b/i.test(attrs.style)) wrappers.push('strong');
+        if (/font-style\s*:\s*italic\b/i.test(attrs.style)) wrappers.push('em');
+        if (/text-decoration(?:-line)?\s*:[^;]*line-through/i.test(attrs.style)) wrappers.push('del');
+        if (wrappers.length && parent) {
+          let outer = null;
+          let inner = null;
+          for (const w of wrappers) {
+            const el = doc.createElement(w);
+            if (!outer) outer = el;
+            if (inner) inner.appendChild(el);
+            inner = el;
+          }
+          parent.appendChild(outer);
+          semanticCount++;
+          if (!selfClosing) {
+            stack.push({
+              name,
+              tag: 'span',
+              el: inner,
+              depth: currentDepth + wrappers.length,
+              inPre: isInPre() || /white-space\s*:\s*pre/i.test(attrs.style),
+              dropSubtree: false,
+            });
+          }
+        } else if (!selfClosing) {
+          stack.push({
+            name,
+            tag: 'span',
+            el: null,
+            depth: currentDepth,
+            inPre: isInPre() || /white-space\s*:\s*pre/i.test(attrs.style),
+            dropSubtree: false,
+          });
+        }
+        continue;
+      }
+
+      if (mapped === 'a') {
+        if (/^(https?:|mailto:)/i.test(attrs.href) && parent) {
+          const el = doc.createElement('a');
+          el.href = attrs.href;
+          el.target = '_blank';
+          el.rel = 'noopener noreferrer';
+          parent.appendChild(el);
+          semanticCount++;
+          if (!selfClosing) stack.push({ name, tag: 'a', el, depth: currentDepth + 1, inPre: isInPre(), dropSubtree: false });
+        } else if (!selfClosing) {
+          stack.push({ name, tag: 'a', el: null, depth: currentDepth, inPre: isInPre(), dropSubtree: false });
+        }
+        continue;
+      }
+
+      if (!parent) continue;
+      const el = doc.createElement(mapped);
+      if (mapped === 'ol') {
+        const startMatch = /\bstart\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i.exec(m[2]);
+        const startVal = startMatch ? Number.parseInt(startMatch[1] || startMatch[2] || startMatch[3], 10) : 1;
+        if (Number.isSafeInteger(startVal) && startVal > 1) el.setAttribute('start', String(startVal));
+      }
+      parent.appendChild(el);
+      if (mapped === 'p' || mapped === 'div') blockCount++;
+      else semanticCount++;
+
+      if (!selfClosing) {
+        stack.push({
+          name,
+          tag: mapped,
+          el,
+          depth: currentDepth + 1,
+          inPre: isInPre() || mapped === 'pre' || /white-space\s*:\s*pre/i.test(attrs.style),
+          dropSubtree: false,
+        });
+      }
+    }
+    if (lastIndex < source.length) appendText(source.slice(lastIndex));
+
+    const plainText = composerPlainTextOf(frag, null);
+    const hasFormatting = semanticCount > 0 || blockCount > 1;
+    return { fragment: frag, hasFormatting, plainText };
+  }
+
+  const AUTO_FORMAT_BLOCK_BOUNDARY = new Set(['div', 'p', 'ul', 'ol', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'table', 'hr']);
+  const AUTO_FORMAT_HEADINGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+  function composerNodeLowerTag(node) {
+    return node && node.nodeType === 1 ? String(node.tagName || '').toLowerCase() : '';
+  }
+
+  function isComposerMentionNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('mention')) return true;
+    return Boolean(composerAttr(node, 'data-source-id'));
+  }
+
+  function composerSetCaret(doc, selection, node, offset) {
+    if (!doc || !selection || typeof doc.createRange !== 'function' || !node) return;
+    const range = doc.createRange();
+    range.setStart(node, offset);
+    range.collapse(true);
+    if (typeof selection.removeAllRanges === 'function') selection.removeAllRanges();
+    if (typeof selection.addRange === 'function') selection.addRange(range);
+  }
+
+  function placeCaretAtBlockStart(doc, selection, block) {
+    if (!block) return;
+    let target = block;
+    while (target.firstChild) {
+      const first = target.firstChild;
+      if (first.nodeType === 3) {
+        composerSetCaret(doc, selection, first, 0);
+        return;
+      }
+      if (first.nodeType === 1) {
+        const tag = composerNodeLowerTag(first);
+        if (tag === 'br' || tag === 'ul' || tag === 'ol' || isComposerMentionNode(first)) {
+          composerSetCaret(doc, selection, target, 0);
+          return;
+        }
+        target = first;
+        continue;
+      }
+      break;
+    }
+    composerSetCaret(doc, selection, block, 0);
+  }
+
+  function placeCaretAtBlockEnd(doc, selection, block) {
+    if (!block) return;
+    let target = block;
+    while (target.lastChild) {
+      const last = target.lastChild;
+      if (last.nodeType === 3) {
+        const len = (last.nodeValue ?? last.data ?? '').length;
+        composerSetCaret(doc, selection, last, len);
+        return;
+      }
+      if (last.nodeType === 1) {
+        const tag = composerNodeLowerTag(last);
+        if (tag === 'br') {
+          const idx = Array.prototype.indexOf.call(target.childNodes, last);
+          composerSetCaret(doc, selection, target, idx >= 0 ? idx : target.childNodes.length);
+          return;
+        }
+        if (tag === 'ul' || tag === 'ol' || isComposerMentionNode(last)) {
+          composerSetCaret(doc, selection, target, target.childNodes.length);
+          return;
+        }
+        target = last;
+        continue;
+      }
+      break;
+    }
+    composerSetCaret(doc, selection, target, (target.childNodes || []).length);
+  }
+
+  function ensureComposerBlockHasBr(doc, block) {
+    if (!doc || !block) return;
+    const kids = Array.from(block.childNodes || []);
+    for (let i = kids.length - 1; i >= 0; i--) {
+      const k = kids[i];
+      if (k.nodeType === 3 && !(k.nodeValue ?? k.data ?? '')) block.removeChild(k);
+    }
+    const remaining = Array.from(block.childNodes || []);
+    const hasContent = remaining.some((k) => {
+      if (k.nodeType === 3) return (k.nodeValue ?? k.data ?? '').length > 0;
+      if (k.nodeType === 1) {
+        const tag = composerNodeLowerTag(k);
+        return tag !== 'ul' && tag !== 'ol' && tag !== 'br';
+      }
+      return false;
+    });
+    const hasSubList = remaining.some((k) => {
+      const t = composerNodeLowerTag(k);
+      return t === 'ul' || t === 'ol';
+    });
+    const hasBr = remaining.some((k) => composerNodeLowerTag(k) === 'br');
+    if (!hasContent && !hasBr) {
+      const firstSub = remaining.find((k) => {
+        const t = composerNodeLowerTag(k);
+        return t === 'ul' || t === 'ol';
+      });
+      const br = doc.createElement('br');
+      if (hasSubList && firstSub) block.insertBefore(br, firstSub);
+      else block.appendChild(br);
+    } else if (hasContent) {
+      // Remove redundant leading/only extra <br> when real text exists? Keep one only at end if needed.
+      const onlyBr = remaining.length > 1 && remaining.every((k) => composerNodeLowerTag(k) === 'br');
+      if (onlyBr) {
+        for (let i = 1; i < remaining.length; i++) block.removeChild(remaining[i]);
+      }
+    }
+  }
+
+  function containsRootNode(root, node) {
+    if (!root || !node) return false;
+    if (typeof root.contains === 'function') return root.contains(node);
+    let cur = node;
+    while (cur) {
+      if (cur === root) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function hasPrecedingInlineContentOnLine(node, boundary) {
+    let cur = node;
+    while (cur && cur !== boundary) {
+      let prev = cur.previousSibling;
+      while (prev) {
+        if (prev.nodeType === 3) {
+          const val = normalizeComposerNewlines(prev.nodeValue ?? prev.data ?? '');
+          const nl = val.lastIndexOf('\n');
+          const after = nl >= 0 ? val.slice(nl + 1) : val;
+          if (after.length > 0) return true;
+          if (nl >= 0) return false;
+        } else if (prev.nodeType === 1) {
+          const tag = composerNodeLowerTag(prev);
+          if (tag === 'br' || AUTO_FORMAT_BLOCK_BOUNDARY.has(tag)) return false;
+          return true;
+        }
+        prev = prev.previousSibling;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function parseBlockTrigger(linePrefix) {
+    if (!linePrefix) return null;
+    if (/^([-*+\u2013\u2022])[ \u00a0]$/.test(linePrefix)) return { kind: 'ul', start: 1 };
+    const om = /^(\d+)[.)][ \u00a0]$/.exec(linePrefix);
+    if (om) return { kind: 'ol', start: Number.parseInt(om[1], 10) };
+    if (/^>[ \u00a0]$/.test(linePrefix)) return { kind: 'blockquote', start: 1 };
+    const hm = /^(#{1,6})[ \u00a0]$/.exec(linePrefix);
+    if (hm) return { kind: 'h' + hm[1].length, start: 1 };
+    return null;
+  }
+
+  function matchInlineTrigger(beforeText) {
+    const trail = /([ \u00a0])$/.exec(beforeText);
+    if (!trail) return null;
+    const spaceChar = trail[1];
+    const body = beforeText.slice(0, -1);
+    if (!body) return null;
+    const patterns = [
+      { tag: 'strong', re: /(?:^|[\s(])(\*\*)([^\s*](?:[\s\S]*?[^\s*])?)\1$/ },
+      { tag: 'del', re: /(?:^|[\s(])(~~)([^\s~](?:[\s\S]*?[^\s~])?)\1$/ },
+      { tag: 'code', re: /(?:^|[\s(])(`)([^`\n]+)\1$/ },
+      { tag: 'em', re: /(?:^|[\s(])(\*)([^\s*](?:[^*]*[^\s*])?)\1$/ },
+    ];
+    for (const p of patterns) {
+      const m = p.re.exec(body);
+      if (!m) continue;
+      const delim = m[1];
+      const inner = m[2];
+      if (p.tag === 'code' && !/\S/.test(inner)) continue;
+      const delimStart = body.length - (delim.length * 2 + inner.length);
+      if (delimStart < 0) continue;
+      if (p.tag === 'em' && delimStart > 0 && body[delimStart - 1] === '*') continue;
+      return {
+        tag: p.tag,
+        prefix: body.slice(0, delimStart),
+        inner,
+        spaceChar,
+      };
+    }
+    return null;
+  }
+
+  function applyComposerAutoFormat(root, doc, selection) {
+    if (!root || !doc || !selection || !selection.rangeCount || !selection.isCollapsed) return false;
+    const range = selection.getRangeAt(0);
+    if (!range || !range.startContainer || range.startContainer.nodeType !== 3) return false;
+    const textNode = range.startContainer;
+    if (!containsRootNode(root, textNode)) return false;
+
+    const ancestors = [];
+    let cur = textNode.parentNode;
+    while (cur && cur !== root) {
+      ancestors.push(cur);
+      cur = cur.parentNode;
+    }
+    for (const a of ancestors) {
+      const tag = composerNodeLowerTag(a);
+      if (tag === 'code' || tag === 'pre' || isComposerMentionNode(a)) return false;
+    }
+
+    const insideStructured = ancestors.some((a) => {
+      const tag = composerNodeLowerTag(a);
+      return tag === 'li' || tag === 'blockquote' || AUTO_FORMAT_HEADINGS.has(tag) || tag === 'table';
+    });
+
+    const rawText = String(textNode.nodeValue ?? textNode.data ?? '');
+    const before = normalizeComposerNewlines(rawText.slice(0, range.startOffset));
+    const tail = rawText.slice(range.startOffset);
+
+    if (!insideStructured) {
+      const directChild = ancestors.length ? ancestors[ancestors.length - 1] : textNode;
+      const directTag = composerNodeLowerTag(directChild);
+      const directBlock = (directTag === 'div' || directTag === 'p') && ancestors.length === 1 && textNode.parentNode === directChild
+        ? directChild
+        : null;
+      const lastNl = before.lastIndexOf('\n');
+      const linePrefix = lastNl >= 0 ? before.slice(lastNl + 1) : before;
+      const trigger = parseBlockTrigger(linePrefix);
+      const lineClear = trigger && (
+        lastNl >= 0
+          ? textNode.parentNode === root || Boolean(directBlock)
+          : !hasPrecedingInlineContentOnLine(textNode, directBlock || root)
+      );
+
+      if (trigger && lineClear) {
+        let outer;
+        let target;
+        if (trigger.kind === 'ul' || trigger.kind === 'ol') {
+          outer = doc.createElement(trigger.kind);
+          if (trigger.kind === 'ol' && Number.isSafeInteger(trigger.start) && trigger.start > 1) {
+            outer.setAttribute('start', String(trigger.start));
+          }
+          target = doc.createElement('li');
+          outer.appendChild(target);
+        } else {
+          outer = doc.createElement(trigger.kind);
+          target = outer;
+        }
+
+        if (lastNl >= 0 && textNode.parentNode === root) {
+          // Preserve text strictly before the `\n` separator.
+          const beforeText = before.slice(0, lastNl);
+          if (beforeText) {
+            root.insertBefore(doc.createTextNode(beforeText), textNode);
+          }
+          textNode.nodeValue = tail;
+          const toMove = [];
+          let scan = textNode;
+          while (scan) {
+            if (scan.nodeType === 1) {
+              const st = composerNodeLowerTag(scan);
+              if (st === 'br' || AUTO_FORMAT_BLOCK_BOUNDARY.has(st)) break;
+            }
+            const next = scan.nextSibling;
+            toMove.push(scan);
+            scan = next;
+          }
+          const trailingBr = scan && scan.nodeType === 1 && composerNodeLowerTag(scan) === 'br' ? scan : null;
+          root.insertBefore(outer, textNode);
+          for (const n of toMove) {
+            if (n.nodeType === 3 && !(n.nodeValue ?? n.data ?? '')) {
+              if (n.parentNode) n.parentNode.removeChild(n);
+            } else {
+              target.appendChild(n);
+            }
+          }
+          if (trailingBr && trailingBr.parentNode) trailingBr.parentNode.removeChild(trailingBr);
+        } else if (directBlock) {
+          textNode.nodeValue = tail;
+          const kids = Array.from(directBlock.childNodes || []);
+          for (let i = 0; i < kids.length; i++) {
+            const k = kids[i];
+            if (k.nodeType === 3 && !(k.nodeValue ?? k.data ?? '')) continue;
+            if (i === kids.length - 1 && composerNodeLowerTag(k) === 'br') continue;
+            target.appendChild(k);
+          }
+          root.insertBefore(outer, directBlock);
+          root.removeChild(directBlock);
+        } else if (textNode.parentNode === root) {
+          const prevBr = textNode.previousSibling && composerNodeLowerTag(textNode.previousSibling) === 'br'
+            ? textNode.previousSibling
+            : null;
+          if (prevBr) root.removeChild(prevBr);
+          textNode.nodeValue = tail;
+          const toMove = [];
+          let scan = textNode;
+          while (scan) {
+            if (scan.nodeType === 1) {
+              const st = composerNodeLowerTag(scan);
+              if (st === 'br' || AUTO_FORMAT_BLOCK_BOUNDARY.has(st)) break;
+            }
+            const next = scan.nextSibling;
+            toMove.push(scan);
+            scan = next;
+          }
+          const trailingBr = scan && scan.nodeType === 1 && composerNodeLowerTag(scan) === 'br' ? scan : null;
+          root.insertBefore(outer, textNode);
+          for (const n of toMove) {
+            if (n.nodeType === 3 && !(n.nodeValue ?? n.data ?? '')) {
+              if (n.parentNode) n.parentNode.removeChild(n);
+            } else {
+              target.appendChild(n);
+            }
+          }
+          if (trailingBr && trailingBr.parentNode) trailingBr.parentNode.removeChild(trailingBr);
+        } else {
+          return false;
+        }
+
+        ensureComposerBlockHasBr(doc, target);
+        placeCaretAtBlockStart(doc, selection, target);
+        return true;
+      }
+    }
+
+    const inline = matchInlineTrigger(before);
+    if (!inline) return false;
+    const parent = textNode.parentNode;
+    if (!parent) return false;
+    if (inline.prefix) {
+      parent.insertBefore(doc.createTextNode(inline.prefix), textNode);
+    }
+    const el = doc.createElement(inline.tag);
+    el.appendChild(doc.createTextNode(inline.inner));
+    parent.insertBefore(el, textNode);
+    const afterNode = doc.createTextNode(inline.spaceChar + tail);
+    parent.insertBefore(afterNode, textNode);
+    parent.removeChild(textNode);
+    composerSetCaret(doc, selection, afterNode, 1);
+    return true;
+  }
+
+  function closestBlockInRoot(root, node, tagSet) {
+    let cur = node && node.nodeType === 3 ? node.parentNode : node;
+    while (cur && cur !== root) {
+      if (cur.nodeType === 1 && tagSet.has(composerNodeLowerTag(cur))) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  function isComposerBlockDirectEmpty(block) {
+    if (!block) return true;
+    for (const child of Array.from(block.childNodes || [])) {
+      if (child.nodeType === 3) {
+        if ((child.nodeValue ?? child.data ?? '').replace(/[\u200b\ufeff]/g, '').length > 0) return false;
+      } else if (child.nodeType === 1) {
+        const tag = composerNodeLowerTag(child);
+        if (tag === 'br' || tag === 'ul' || tag === 'ol') continue;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasInlineContentBefore(node, rootBlock) {
+    let cur = node;
+    while (cur && cur !== rootBlock) {
+      let prev = cur.previousSibling;
+      while (prev) {
+        if (prev.nodeType === 3) {
+          if ((prev.nodeValue ?? prev.data ?? '').replace(/[\u200b\ufeff]/g, '').length > 0) return true;
+        } else if (prev.nodeType === 1) {
+          if (composerNodeLowerTag(prev) === 'br') return true;
+          if (!isComposerBlockDirectEmpty(prev) || isComposerMentionNode(prev)) return true;
+        }
+        prev = prev.previousSibling;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function isSelectionAtStartOfBlock(range, block) {
+    if (!range || !range.collapsed || !block) return false;
+    if (range.startContainer === block) {
+      for (let i = 0; i < range.startOffset; i++) {
+        const k = block.childNodes[i];
+        if (!k) continue;
+        if (k.nodeType === 3 && (k.nodeValue ?? k.data ?? '').replace(/[\u200b\ufeff]/g, '').length > 0) return false;
+        if (k.nodeType === 1 && composerNodeLowerTag(k) !== 'br') {
+          if (!isComposerBlockDirectEmpty(k) || isComposerMentionNode(k)) return false;
+        }
+      }
+      return true;
+    }
+    if (range.startOffset > 0 && range.startContainer.nodeType === 3) {
+      const pre = (range.startContainer.nodeValue ?? range.startContainer.data ?? '').slice(0, range.startOffset);
+      if (pre.replace(/[\u200b\ufeff]/g, '').length > 0) return false;
+    } else if (range.startOffset > 0 && range.startContainer.nodeType === 1) {
+      for (let i = 0; i < range.startOffset; i++) {
+        const k = range.startContainer.childNodes[i];
+        if (!k) continue;
+        if (k.nodeType === 3 && (k.nodeValue ?? k.data ?? '').length > 0) return false;
+        if (k.nodeType === 1 && (!isComposerBlockDirectEmpty(k) || isComposerMentionNode(k) || composerNodeLowerTag(k) === 'br')) return false;
+      }
+    }
+    return !hasInlineContentBefore(range.startContainer, block);
+  }
+
+  function outdentListItem(doc, selection, li) {
+    const list = li && li.parentNode;
+    const outerLi = list && list.parentNode;
+    const outerList = outerLi && outerLi.parentNode;
+    if (!list || !outerLi || composerNodeLowerTag(outerLi) !== 'li' || !outerList) return false;
+    const following = [];
+    let scan = li.nextSibling;
+    while (scan) {
+      const next = scan.nextSibling;
+      if (scan.nodeType === 1 && composerNodeLowerTag(scan) === 'li') following.push(scan);
+      scan = next;
+    }
+    if (following.length) {
+      const sub = doc.createElement(composerNodeLowerTag(list));
+      for (const f of following) sub.appendChild(f);
+      li.appendChild(sub);
+    }
+    outerList.insertBefore(li, outerLi.nextSibling);
+    if (!Array.from(list.childNodes || []).some((n) => composerNodeLowerTag(n) === 'li')) {
+      outerLi.removeChild(list);
+      ensureComposerBlockHasBr(doc, outerLi);
+    }
+    ensureComposerBlockHasBr(doc, li);
+    placeCaretAtBlockStart(doc, selection, li);
+    return true;
+  }
+
+  function unwrapListItemToDiv(doc, selection, li) {
+    const list = li && li.parentNode;
+    const listParent = list && list.parentNode;
+    if (!list || !listParent) return false;
+    const following = [];
+    let scan = li.nextSibling;
+    while (scan) {
+      const next = scan.nextSibling;
+      if (scan.nodeType === 1 && composerNodeLowerTag(scan) === 'li') following.push(scan);
+      scan = next;
+    }
+    const div = doc.createElement('div');
+    while (li.firstChild) {
+      const ch = li.firstChild;
+      const t = composerNodeLowerTag(ch);
+      if (t === 'ul' || t === 'ol') break;
+      div.appendChild(ch);
+    }
+    const nestedAfter = Array.from(li.childNodes || []);
+    list.removeChild(li);
+
+    ensureComposerBlockHasBr(doc, div);
+
+    const hasRemaining = Array.from(list.childNodes || []).some((n) => composerNodeLowerTag(n) === 'li');
+    let insertAnchor = list.nextSibling;
+    if (!hasRemaining) {
+      insertAnchor = list.nextSibling;
+      listParent.replaceChild(div, list);
+    } else {
+      listParent.insertBefore(div, insertAnchor);
+    }
+    let tailAnchor = div.nextSibling;
+    for (const sub of nestedAfter) {
+      listParent.insertBefore(sub, tailAnchor);
+      tailAnchor = sub.nextSibling;
+    }
+    if (following.length) {
+      const tailList = doc.createElement(composerNodeLowerTag(list));
+      if (composerNodeLowerTag(list) === 'ol') {
+        const rawStart = Number.parseInt(composerAttr(list, 'start'), 10);
+        const base = Number.isSafeInteger(rawStart) && rawStart >= 1 ? rawStart : 1;
+        const priorCount = Array.from(list.childNodes || []).filter((n) => composerNodeLowerTag(n) === 'li').length;
+        const nextStart = base + priorCount + 1;
+        if (nextStart > 1) tailList.setAttribute('start', String(nextStart));
+      }
+      for (const f of following) tailList.appendChild(f);
+      listParent.insertBefore(tailList, tailAnchor);
+    }
+    placeCaretAtBlockStart(doc, selection, div);
+    return true;
+  }
+
+  function handleComposerEditKey(root, doc, selection, event) {
+    if (!root || !doc || !selection || !selection.rangeCount || !event || event.isComposing) return false;
+    const range = selection.getRangeAt(0);
+    if (!range || !containsRootNode(root, range.startContainer)) return false;
+
+    const key = String(event.key || '');
+    const noMods = !event.metaKey && !event.ctrlKey && !event.altKey;
+
+    if (key === 'Enter' && noMods && !event.shiftKey) {
+      const li = closestBlockInRoot(root, range.startContainer, new Set(['li']));
+      if (li) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (!range.collapsed && typeof range.deleteContents === 'function') range.deleteContents();
+        const hasSubList = Array.from(li.childNodes || []).some((n) => {
+          const t = composerNodeLowerTag(n);
+          return t === 'ul' || t === 'ol';
+        });
+        if (!hasSubList && isComposerBlockDirectEmpty(li)) {
+          if (composerNodeLowerTag(li.parentNode && li.parentNode.parentNode) === 'li') {
+            return outdentListItem(doc, selection, li);
+          }
+          return unwrapListItemToDiv(doc, selection, li);
+        }
+        const newLi = doc.createElement('li');
+        if (typeof doc.createRange === 'function' && typeof range.extractContents === 'function') {
+          const tailRange = doc.createRange();
+          tailRange.setStart(range.startContainer, range.startOffset);
+          const firstSubList = Array.from(li.childNodes || []).find((n) => {
+            const t = composerNodeLowerTag(n);
+            return t === 'ul' || t === 'ol';
+          });
+          if (firstSubList && typeof tailRange.setEndBefore === 'function') {
+            tailRange.setEndBefore(firstSubList);
+          } else {
+            tailRange.setEnd(li, (li.childNodes || []).length);
+          }
+          const extracted = tailRange.extractContents();
+          if (extracted && extracted.childNodes && extracted.childNodes.length) {
+            newLi.appendChild(extracted);
+          }
+        }
+        ensureComposerBlockHasBr(doc, li);
+        ensureComposerBlockHasBr(doc, newLi);
+        li.parentNode.insertBefore(newLi, li.nextSibling);
+        placeCaretAtBlockStart(doc, selection, newLi);
+        return true;
+      }
+
+      const heading = closestBlockInRoot(root, range.startContainer, AUTO_FORMAT_HEADINGS);
+      if (heading) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (!range.collapsed && typeof range.deleteContents === 'function') range.deleteContents();
+        const div = doc.createElement('div');
+        if (typeof doc.createRange === 'function' && typeof range.extractContents === 'function') {
+          const tailRange = doc.createRange();
+          tailRange.setStart(range.startContainer, range.startOffset);
+          tailRange.setEnd(heading, (heading.childNodes || []).length);
+          const extracted = tailRange.extractContents();
+          if (extracted && extracted.childNodes && extracted.childNodes.length) {
+            div.appendChild(extracted);
+          }
+        }
+        ensureComposerBlockHasBr(doc, heading);
+        ensureComposerBlockHasBr(doc, div);
+        heading.parentNode.insertBefore(div, heading.nextSibling);
+        placeCaretAtBlockStart(doc, selection, div);
+        return true;
+      }
+
+      const blockquote = closestBlockInRoot(root, range.startContainer, new Set(['blockquote']));
+      if (blockquote && isComposerBlockDirectEmpty(blockquote)) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        const div = doc.createElement('div');
+        div.appendChild(doc.createElement('br'));
+        blockquote.parentNode.replaceChild(div, blockquote);
+        placeCaretAtBlockStart(doc, selection, div);
+        return true;
+      }
+      return false;
+    }
+
+    if (key === 'Backspace' && noMods && !event.shiftKey && range.collapsed) {
+      const li = closestBlockInRoot(root, range.startContainer, new Set(['li']));
+      if (li && isSelectionAtStartOfBlock(range, li)) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (composerNodeLowerTag(li.parentNode && li.parentNode.parentNode) === 'li') {
+          return outdentListItem(doc, selection, li);
+        }
+        return unwrapListItemToDiv(doc, selection, li);
+      }
+
+      const block = closestBlockInRoot(root, range.startContainer, new Set(['blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']));
+      if (block && isSelectionAtStartOfBlock(range, block)) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        const div = doc.createElement('div');
+        while (block.firstChild) div.appendChild(block.firstChild);
+        ensureComposerBlockHasBr(doc, div);
+        block.parentNode.replaceChild(div, block);
+        placeCaretAtBlockStart(doc, selection, div);
+        return true;
+      }
+      return false;
+    }
+
+    if (key === 'Tab' && noMods) {
+      const li = closestBlockInRoot(root, range.startContainer, new Set(['li']));
+      if (!li) return false;
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      if (!event.shiftKey) {
+        let prev = li.previousSibling;
+        while (prev && prev.nodeType !== 1) prev = prev.previousSibling;
+        if (!prev || composerNodeLowerTag(prev) !== 'li') return true;
+        const listTag = composerNodeLowerTag(li.parentNode) || 'ul';
+        let targetSub = null;
+        for (let i = (prev.childNodes || []).length - 1; i >= 0; i--) {
+          const ch = prev.childNodes[i];
+          if (ch.nodeType === 1) {
+            const ct = composerNodeLowerTag(ch);
+            if (ct === 'ul' || ct === 'ol') targetSub = ch;
+            break;
+          }
+          if (ch.nodeType === 3 && (ch.nodeValue ?? ch.data ?? '').trim()) break;
+        }
+        if (!targetSub) {
+          targetSub = doc.createElement(listTag);
+          prev.appendChild(targetSub);
+        }
+        targetSub.appendChild(li);
+        ensureComposerBlockHasBr(doc, li);
+        placeCaretAtBlockEnd(doc, selection, li);
+        return true;
+      }
+      if (composerNodeLowerTag(li.parentNode && li.parentNode.parentNode) === 'li') {
+        return outdentListItem(doc, selection, li);
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  return {
+    renderMarkdown, renderSummary, summaryPlainText, summarySupportingText,
+    sanitizeComposerHtml, serializeComposerNode,
+    applyComposerAutoFormat, handleComposerEditKey,
+  };
 });

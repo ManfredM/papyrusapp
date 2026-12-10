@@ -858,7 +858,11 @@ impl GeminiClient {
                 if let (Some(guard), Some(id)) = (request_guard.take(), id.clone()) {
                     guard.known_unusable(id)?;
                 }
-                return Err(error);
+                return Err(if protocol_invalid_message(&error.to_string()) {
+                    LlmError::transient(error)
+                } else {
+                    error
+                });
             }
         };
         if let Some(guard) = request_guard.take() {
@@ -1103,6 +1107,57 @@ fn normalize_interaction_steps(value: &mut serde_json::Value) {
         for step in steps.iter_mut() {
             let normalized = normalize_replay_step(std::mem::take(step));
             *step = normalized;
+        }
+    }
+}
+
+fn non_empty_signature(step: &serde_json::Value) -> bool {
+    step.get("signature")
+        .and_then(|value| value.as_str())
+        .is_some_and(|sig| !sig.is_empty())
+}
+
+/// REQ-PAP-024 / DET-PAP-022 (issue #2254): Gemini 4 models carry their
+/// replay signature on a preceding `thought` step (or on a `function_call`
+/// itself). When SSE drops that `thought` step before emitting a
+/// `function_call`, the call group has no signature to replay and Google
+/// rejects the very next stateless turn with missing `thought_signature`.
+fn calls_missing_replay_signature(steps: &[serde_json::Value]) -> bool {
+    let mut group_signed = false;
+    for step in steps {
+        match step["type"].as_str() {
+            Some("thought") if non_empty_signature(step) => {
+                group_signed = true;
+            }
+            Some("function_call") => {
+                if non_empty_signature(step) {
+                    group_signed = true;
+                } else if !group_signed {
+                    return true;
+                }
+            }
+            Some(kind) if kind.ends_with("_result") => {
+                group_signed = false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn merge_step_start(existing: &mut serde_json::Value, incoming: serde_json::Value) {
+    if let (Some(dst), Some(src)) = (existing.as_object_mut(), incoming.as_object()) {
+        for (key, value) in src {
+            let missing_or_empty = match dst.get(key) {
+                None | Some(serde_json::Value::Null) => true,
+                Some(serde_json::Value::String(s)) => s.is_empty(),
+                Some(serde_json::Value::Array(a)) => a.is_empty(),
+                Some(serde_json::Value::Object(o)) => o.is_empty(),
+                _ => false,
+            };
+            if missing_or_empty && !value.is_null() {
+                dst.insert(key.clone(), value.clone());
+            }
         }
     }
 }
@@ -1447,13 +1502,28 @@ impl StreamAssembler {
             }
             Some("step.start") => {
                 let step = normalize_replay_step(payload["step"].clone());
+                if let Some(index) = payload["index"].as_u64().map(|n| n as usize) {
+                    if index < self.steps.len() {
+                        if self.steps[index].is_null() {
+                            let summary = thought_summary_text(&step);
+                            self.steps[index] = step;
+                            return Ok((!summary.is_empty())
+                                .then_some(GeminiStreamDelta::ReasoningSummary(summary)));
+                        }
+                        merge_step_start(&mut self.steps[index], step);
+                        return Ok(None);
+                    }
+                    while self.steps.len() < index {
+                        self.steps.push(serde_json::Value::Null);
+                    }
+                }
                 let summary = thought_summary_text(&step);
                 self.steps.push(step);
                 Ok((!summary.is_empty()).then_some(GeminiStreamDelta::ReasoningSummary(summary)))
             }
             Some("step.delta") => {
                 let index = payload["index"].as_u64().unwrap_or_default() as usize;
-                let Some(step) = self.steps.get_mut(index) else {
+                let Some(step) = self.steps.get_mut(index).filter(|s| !s.is_null()) else {
                     return Err(LlmError::Protocol(format!(
                         "Gemini stream delta for step {index} before its step.start"
                     )));
@@ -1476,13 +1546,20 @@ impl StreamAssembler {
                         Ok(None)
                     }
                     Some("thought_signature") => {
-                        step["signature"] = delta["signature"].clone();
+                        if let Some(sig) = delta
+                            .get("signature")
+                            .or_else(|| delta.get("thought_signature"))
+                            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                        {
+                            step["signature"] = sig.clone();
+                        }
                         Ok(None)
                     }
                     // REQ-PAP-024 / DET-PAP-022: server tools carry their
                     // signatures and structured payload in same-type deltas,
                     // not thought_signature. Retain every supplied field for
-                    // replay, including false/empty values and future fields.
+                    // replay, including false/empty values and future fields,
+                    // while never clobbering an existing non-empty signature.
                     Some(kind) if kind.ends_with("_call") || kind.ends_with("_result") => {
                         if step["type"].as_str() != Some(kind) {
                             return Err(LlmError::Protocol(format!(
@@ -1490,6 +1567,12 @@ impl StreamAssembler {
                             )));
                         }
                         for (field, value) in delta.as_object().expect("typed delta object") {
+                            if field == "signature"
+                                && non_empty_signature(step)
+                                && value.as_str().is_none_or(str::is_empty)
+                            {
+                                continue;
+                            }
                             step[field] = value.clone();
                         }
                         Ok(None)
@@ -1539,18 +1622,18 @@ impl StreamAssembler {
                 Ok(None)
             }
             Some("error") => {
-                let error = LlmError::Unavailable(format!(
-                    "Gemini error: {}",
-                    payload["error"]["message"].as_str().unwrap_or("unknown")
-                ));
-                // DET-PAP-403: Gemini's busy and internal error codes are temporary.
+                let raw = payload["error"]["message"].as_str().unwrap_or("unknown");
+                let error = LlmError::Unavailable(format!("Gemini error: {raw}"));
+                // DET-PAP-403: Gemini's busy, internal, and continuation
+                // protocol errors are recoverable in the dialog.
                 let code = &payload["error"]["code"];
                 let busy = code.as_str().is_some_and(crate::llm::transient_error_kind)
                     || code
                         .as_u64()
                         .and_then(|code| u16::try_from(code).ok())
                         .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
-                        .is_some_and(crate::llm::transient_status);
+                        .is_some_and(crate::llm::transient_status)
+                    || protocol_invalid_message(raw);
                 Err(if busy {
                     LlmError::transient(error)
                 } else {
@@ -1594,9 +1677,11 @@ impl StreamAssembler {
     }
 
     pub(crate) fn finish(self) -> (serde_json::Value, Option<TokenUsage>) {
+        let steps: Vec<serde_json::Value> =
+            self.steps.into_iter().filter(|s| !s.is_null()).collect();
         let mut value = json!({
             "status": self.status.unwrap_or_else(|| "completed".into()),
-            "steps": self.steps,
+            "steps": steps,
         });
         let usage = self.usage.map(|usage| {
             value["usage"] = usage;
@@ -1897,7 +1982,7 @@ impl LlmClient for GeminiClient {
             // rejection can safely rebuild this non-journaled per-turn chain.
             // SSE/transport failures can acknowledge state or emit output and
             // therefore keep their existing failure/cleanup behavior.
-            if matches!(&result, Err(LlmError::Unavailable(message))
+            if matches!(result.as_ref().err().map(LlmError::inner), Some(LlmError::Unavailable(message))
                 if had_previous && message.starts_with("Gemini returned 400 Bad Request:")
                     && protocol_invalid_message(message))
                 && chain.begin_reconstruction()
@@ -2035,10 +2120,12 @@ impl GeminiClient {
                     session.expire_head()?;
                 }
             }
-            return Err(LlmError::transient_if(
-                status,
-                LlmError::Unavailable(format!("Gemini returned {status}: {msg}")),
-            ));
+            let error = LlmError::Unavailable(format!("Gemini returned {status}: {msg}"));
+            return Err(if protocol_invalid {
+                LlmError::transient(error)
+            } else {
+                LlmError::transient_if(status, error)
+            });
         }
         let recover_sse = |error: LlmError,
                            guard: Option<session::RequestGuard>,
@@ -2184,7 +2271,68 @@ impl GeminiClient {
         let terminal_steps = assembler.take_terminal_steps();
         let (value, mut usage) = assembler.finish();
         let response = match parse_interaction_response(&value) {
-            Ok(response) => response,
+            Ok(mut response) => {
+                let missing_sig = matches!(response, ToolChatResponse::Calls(_))
+                    && value["steps"]
+                        .as_array()
+                        .is_some_and(|steps| calls_missing_replay_signature(steps));
+                if missing_sig {
+                    let mut hydrated = false;
+                    if let Some(steps) = terminal_steps {
+                        let mut candidate = json!({
+                            "status": value["status"],
+                            "steps": steps,
+                        });
+                        strip_input_echo(&mut candidate, &body["input"]);
+                        normalize_interaction_steps(&mut candidate);
+                        if let Ok(parsed @ ToolChatResponse::Calls(_)) =
+                            parse_interaction_response(&candidate)
+                        {
+                            if candidate["steps"]
+                                .as_array()
+                                .is_some_and(|s| !calls_missing_replay_signature(s))
+                            {
+                                response = parsed;
+                                hydrated = true;
+                            }
+                        }
+                    }
+                    if !hydrated {
+                        if let Some(id) = stored.as_deref() {
+                            if let Ok(mut polled) = self.poll_interaction(id).await {
+                                strip_input_echo(&mut polled, &body["input"]);
+                                normalize_interaction_steps(&mut polled);
+                                if let Ok(parsed @ ToolChatResponse::Calls(_)) =
+                                    parse_interaction_response(&polled)
+                                {
+                                    let polled_steps = polled["steps"]
+                                        .as_array()
+                                        .map(Vec::as_slice)
+                                        .unwrap_or(&[]);
+                                    let sse_len =
+                                        value["steps"].as_array().map(Vec::len).unwrap_or_default();
+                                    if !calls_missing_replay_signature(polled_steps)
+                                        || polled_steps.len() > sse_len
+                                    {
+                                        if usage.is_none() {
+                                            usage = parse_usage(&polled);
+                                        }
+                                        protocol_trace(
+                                            "hydrated-signature",
+                                            body.get("previous_interaction_id")
+                                                .and_then(|v| v.as_str()),
+                                            polled_steps,
+                                            "source=get",
+                                        );
+                                        response = parsed;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                response
+            }
             Err(mut error) => {
                 let mut recovered = None;
                 if value["status"].as_str() == Some("requires_action") {
@@ -2246,7 +2394,7 @@ impl GeminiClient {
                     if let (Some(guard), Some(id)) = (request_guard.take(), stored.clone()) {
                         guard.known_unusable(id)?;
                     }
-                    return Err(error);
+                    return Err(LlmError::transient(error));
                 }
             }
         };
@@ -5480,6 +5628,395 @@ async fn ut_pap_027_gemini_requires_action_stream_recovers_and_reports_step_type
         incomplete_err.to_string(),
         "LLM protocol error: Gemini interaction has no usable steps (status: incomplete)"
     );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ut_pap_027_gemini_hydrates_missing_thought_signature_and_hardens_stream_assembler() {
+    // CONFORMANCE: REQ-PAP-024 / UT-PAP-027
+    // COUNTEREXAMPLE: SSE omitting the thought step before function_call
+    // (standalone or after google_search_result) skips GET hydration and
+    // replays unsigned calls, or replayed step.start / empty signature delta
+    // corrupts signatures.
+    use axum::{
+        extract::{Path as AxumPath, State},
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct HydrationState {
+        posts: Arc<Mutex<Vec<serde_json::Value>>>,
+        gets: Arc<AtomicUsize>,
+        events: Arc<Mutex<Vec<String>>>,
+        sse_frames_by_post: Arc<Mutex<Vec<Vec<serde_json::Value>>>>,
+        polled_payload: Arc<Mutex<serde_json::Value>>,
+    }
+
+    async fn interact(
+        State(st): State<HydrationState>,
+        Json(body): Json<serde_json::Value>,
+    ) -> axum::response::Response {
+        let n = {
+            let mut posts = st.posts.lock().unwrap();
+            posts.push(body);
+            posts.len()
+        };
+        st.events.lock().unwrap().push(format!("POST#{n}"));
+        let frames = st.sse_frames_by_post.lock().unwrap()[n - 1].clone();
+        let mut sse = String::new();
+        for f in frames {
+            sse.push_str(&format!("data: {f}\n\n"));
+        }
+        sse.push_str("data: [DONE]\n\n");
+        axum::response::Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(axum::body::Body::from(sse))
+            .unwrap()
+    }
+
+    async fn poll(
+        State(st): State<HydrationState>,
+        AxumPath(id): AxumPath<String>,
+    ) -> Json<serde_json::Value> {
+        st.gets.fetch_add(1, Ordering::SeqCst);
+        st.events.lock().unwrap().push(format!("GET:{id}"));
+        Json(st.polled_payload.lock().unwrap().clone())
+    }
+
+    async fn remove(
+        State(st): State<HydrationState>,
+        AxumPath(id): AxumPath<String>,
+    ) -> StatusCode {
+        st.events.lock().unwrap().push(format!("DELETE:{id}"));
+        StatusCode::NO_CONTENT
+    }
+
+    let state = HydrationState::default();
+    let app = Router::new()
+        .route("/v1beta/interactions", post(interact))
+        .route("/v1beta/interactions/{id}", get(poll).delete(remove))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = GeminiClient::new(
+        format!("http://{addr}"),
+        "gemini-4-argon".into(),
+        "key".into(),
+        true,
+        None,
+    );
+    let sink = |_: &str| {};
+
+    // 1. Standalone function_call without thought in SSE -> GET hydrates thought(signature) before DELETE, Step 2 replays it.
+    *state.sse_frames_by_post.lock().unwrap() = vec![
+        vec![
+            json!({"event_type":"interaction.created","interaction":{"id":"bg-hyd-1","status":"in_progress"}}),
+            json!({"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call-f1","name":"find_in_document","arguments":{}}}),
+            json!({"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"query\":\"5\"}"},"event_id":"ev-1"}),
+            json!({"event_type":"step.stop","index":0}),
+            json!({"event_type":"interaction.completed","interaction":{"id":"bg-hyd-1","status":"requires_action"}}),
+        ],
+        vec![
+            json!({"event_type":"interaction.created","interaction":{"id":"bg-hyd-2","status":"in_progress"}}),
+            json!({"event_type":"step.start","index":0,"step":{"type":"model_output"}}),
+            json!({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Done"},"event_id":"ev-2"}),
+            json!({"event_type":"step.stop","index":0}),
+            json!({"event_type":"interaction.completed","interaction":{"id":"bg-hyd-2","status":"completed"}}),
+        ],
+    ];
+    *state.polled_payload.lock().unwrap() = json!({
+        "id": "bg-hyd-1",
+        "status": "requires_action",
+        "steps": [
+            {"type":"user_input","content":[{"type":"text","text":"update"}]},
+            {"type":"thought","signature":"sig-hydrated-1"},
+            {"type":"function_call","id":"call-f1","name":"find_in_document","arguments":{"query":"5"}}
+        ],
+        "usage": {"total_input_tokens": 10, "total_output_tokens": 4, "total_tokens": 14}
+    });
+    let step1 = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("update".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .expect("step 1 succeeds");
+    let ToolChatResponse::Calls(calls1) = step1.response else {
+        panic!("expected calls");
+    };
+    let meta1 = calls1[0].meta.as_ref().unwrap()["steps"]
+        .as_array()
+        .unwrap();
+    assert_eq!(meta1.len(), 2, "thought + function_call hydrated from GET");
+    assert_eq!(meta1[0]["type"], "thought");
+    assert_eq!(meta1[0]["signature"], "sig-hydrated-1");
+    assert_eq!(meta1[1]["type"], "function_call");
+    assert_eq!(step1.usage.as_ref().and_then(|u| u.total), Some(14));
+    assert_eq!(state.gets.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        state.events.lock().unwrap().as_slice(),
+        ["POST#1", "GET:bg-hyd-1", "DELETE:bg-hyd-1"]
+    );
+    let step2 = client
+        .chat_tools_stream(
+            vec![
+                ToolMessage::User("update".into()),
+                ToolMessage::AssistantToolCalls(calls1),
+                ToolMessage::ToolResult {
+                    call_id: "call-f1".into(),
+                    name: "find_in_document".into(),
+                    content: "matched".into(),
+                },
+            ],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .expect("stateless replay succeeds");
+    assert!(matches!(step2.response, ToolChatResponse::Message(ref t) if t == "Done"));
+    let replayed_input = state.posts.lock().unwrap()[1]["input"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(replayed_input[1]["type"], "thought");
+    assert_eq!(replayed_input[1]["signature"], "sig-hydrated-1");
+    assert_eq!(replayed_input[2]["type"], "function_call");
+
+    // 2. google_search_call(sig) + google_search_result(sig) + function_call(no thought) -> GET restores thought before function_call.
+    state.posts.lock().unwrap().clear();
+    state.events.lock().unwrap().clear();
+    state.gets.store(0, Ordering::SeqCst);
+    *state.sse_frames_by_post.lock().unwrap() = vec![vec![
+        json!({"event_type":"interaction.created","interaction":{"id":"bg-hyd-3","status":"in_progress"}}),
+        json!({"event_type":"step.start","index":0,"step":{"type":"google_search_call","id":"s-1","signature":""}}),
+        json!({"event_type":"step.delta","index":0,"delta":{"type":"google_search_call","signature":"sig-search","arguments":{"queries":["wi"]}},"event_id":"ev-s1"}),
+        json!({"event_type":"step.stop","index":0}),
+        json!({"event_type":"step.start","index":1,"step":{"type":"google_search_result","call_id":"s-1","signature":""}}),
+        json!({"event_type":"step.delta","index":1,"delta":{"type":"google_search_result","signature":"sig-res","result":[]},"event_id":"ev-s2"}),
+        json!({"event_type":"step.stop","index":1}),
+        json!({"event_type":"step.start","index":2,"step":{"type":"function_call","id":"call-f2","name":"find_in_document","arguments":{}}}),
+        json!({"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta","arguments":"{\"query\":\"wi\"}"},"event_id":"ev-s3"}),
+        json!({"event_type":"step.stop","index":2}),
+        json!({"event_type":"interaction.completed","interaction":{"id":"bg-hyd-3","status":"requires_action"}}),
+    ]];
+    *state.polled_payload.lock().unwrap() = json!({
+        "id": "bg-hyd-3",
+        "status": "requires_action",
+        "steps": [
+            {"type":"user_input","content":[{"type":"text","text":"search"}]},
+            {"type":"google_search_call","id":"s-1","signature":"sig-search","arguments":{"queries":["wi"]}},
+            {"type":"google_search_result","call_id":"s-1","signature":"sig-res","result":[]},
+            {"type":"thought","signature":"sig-thought-after-search"},
+            {"type":"function_call","id":"call-f2","name":"find_in_document","arguments":{"query":"wi"}}
+        ]
+    });
+    let step3 = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("search".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .expect("mixed search hydration succeeds");
+    let ToolChatResponse::Calls(calls3) = step3.response else {
+        panic!("expected calls");
+    };
+    let meta3 = calls3[0].meta.as_ref().unwrap()["steps"]
+        .as_array()
+        .unwrap();
+    assert_eq!(meta3.len(), 4);
+    assert_eq!(meta3[0]["search_type"], "web_search");
+    assert_eq!(meta3[2]["type"], "thought");
+    assert_eq!(meta3[2]["signature"], "sig-thought-after-search");
+    assert_eq!(state.gets.load(Ordering::SeqCst), 1);
+
+    // 3. interaction.completed carries signed steps -> 0 GET calls.
+    state.posts.lock().unwrap().clear();
+    state.events.lock().unwrap().clear();
+    state.gets.store(0, Ordering::SeqCst);
+    *state.sse_frames_by_post.lock().unwrap() = vec![vec![
+        json!({"event_type":"interaction.created","interaction":{"id":"bg-hyd-4","status":"in_progress"}}),
+        json!({"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call-f3","name":"find_in_document","arguments":{"query":"x"}}}),
+        json!({"event_type":"step.stop","index":0}),
+        json!({
+            "event_type":"interaction.completed",
+            "interaction":{
+                "id":"bg-hyd-4",
+                "status":"requires_action",
+                "steps":[
+                    {"type":"user_input","content":[{"type":"text","text":"hi"}]},
+                    {"type":"thought","signature":"sig-terminal"},
+                    {"type":"function_call","id":"call-f3","name":"find_in_document","arguments":{"query":"x"}}
+                ]
+            }
+        }),
+    ]];
+    let step4 = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("hi".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .expect("terminal steps hydrate without GET");
+    let ToolChatResponse::Calls(calls4) = step4.response else {
+        panic!("expected calls");
+    };
+    let meta4 = calls4[0].meta.as_ref().unwrap()["steps"]
+        .as_array()
+        .unwrap();
+    assert_eq!(meta4.len(), 2);
+    assert_eq!(meta4[0]["signature"], "sig-terminal");
+    assert_eq!(state.gets.load(Ordering::SeqCst), 0);
+    server.abort();
+
+    // 4 & 5. StreamAssembler: replayed step.start by index does not duplicate, and empty/null delta does not clobber signature.
+    let mut assembler = StreamAssembler::default();
+    for ev in [
+        json!({"event_type":"step.start","index":0,"step":{"type":"thought","summary":[{"type":"text","text":"Plan"}]}}),
+        json!({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"sig-keep"},"event_id":"e1"}),
+        // Replayed step.start on reconnect (no event_id on step.start)
+        json!({"event_type":"step.start","index":0,"step":{"type":"thought","summary":[{"type":"text","text":"Plan"}]}}),
+        json!({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":""},"event_id":"e2"}),
+        json!({"event_type":"step.start","index":1,"step":{"type":"google_search_call","id":"g1","signature":"sig-call"}}),
+        json!({"event_type":"step.delta","index":1,"delta":{"type":"google_search_call","signature":""},"event_id":"e3"}),
+        json!({"event_type":"step.delta","index":1,"delta":{"type":"google_search_call","signature":null},"event_id":"e4"}),
+        json!({"event_type":"step.stop","index":1}),
+        json!({"event_type":"interaction.completed","interaction":{"status":"completed"}}),
+    ] {
+        let _ = assembler.apply(&ev).unwrap();
+    }
+    let (assembled, _) = assembler.finish();
+    let steps = assembled["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "replayed step.start must not duplicate");
+    assert_eq!(steps[0]["signature"], "sig-keep");
+    assert_eq!(steps[1]["signature"], "sig-call");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ut_pap_968_gemini_protocol_and_signature_errors_are_retryable() {
+    // CONFORMANCE: REQ-PAP-402 / UT-PAP-968
+    // CONFORMANCE: REQ-PAP-024 / UT-PAP-968
+    // COUNTEREXAMPLE: Gemini missing thought_signature SSE/HTTP error or
+    // unusable requires_action after GET leaves is_transient() false and
+    // strands the chat without Try again, or marks generic 400/401 transient.
+    use axum::{
+        extract::State,
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct Case {
+        mode: Arc<Mutex<&'static str>>,
+    }
+
+    async fn interact(State(st): State<Case>) -> axum::response::Response {
+        let mode = *st.mode.lock().unwrap();
+        match mode {
+            "sse_sig" => {
+                let frame = json!({
+                    "event_type": "error",
+                    "error": {
+                        "code": "invalid_request",
+                        "message": "Function call is missing a thought_signature in functionCall parts. This is required for tools to work correctly, and missing thought_signature may lead to degraded model performance. Additional data, function call `default_api:find_in_document` , position 4. Please refer to https://aistudio.google.com/docs/thought-signatures for more details."
+                    }
+                });
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(format!("data: {frame}\n\n")))
+                    .unwrap()
+            }
+            "http_context" => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":{"message":"contents[3].parts[0]: Tool type of tool_call part does not match with tool call context."}})),
+            )
+                .into_response(),
+            "unusable_requires_action" => {
+                let frames = [
+                    json!({"event_type":"interaction.created","interaction":{"id":"bg-u1"}}),
+                    json!({"event_type":"step.start","index":0,"step":{"type":"thought","signature":"t-only"}}),
+                    json!({"event_type":"step.stop","index":0}),
+                    json!({"event_type":"interaction.completed","interaction":{"id":"bg-u1","status":"requires_action"}}),
+                ];
+                let sse: String = frames.iter().map(|f| format!("data: {f}\n\n")).collect();
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(sse))
+                    .unwrap()
+            }
+            "generic_400" => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":{"message":"invalid function parameters"}})),
+            )
+                .into_response(),
+            "auth_401" => (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":{"message":"API key not valid."}})),
+            )
+                .into_response(),
+            _ => unreachable!(),
+        }
+    }
+
+    async fn poll() -> Json<serde_json::Value> {
+        Json(json!({
+            "id": "bg-u1",
+            "status": "requires_action",
+            "steps": [{"type":"thought","signature":"t-only"}]
+        }))
+    }
+
+    async fn remove() -> StatusCode {
+        StatusCode::NO_CONTENT
+    }
+
+    use axum::response::IntoResponse;
+    let state = Case::default();
+    let app = Router::new()
+        .route("/v1beta/interactions", post(interact))
+        .route("/v1beta/interactions/{id}", get(poll).delete(remove))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = GeminiClient::new(
+        format!("http://{addr}"),
+        "gemini-4-argon".into(),
+        "key".into(),
+        false,
+        None,
+    );
+    let sink = |_: &str| {};
+
+    for (mode, expected_transient) in [
+        ("sse_sig", true),
+        ("http_context", true),
+        ("unusable_requires_action", true),
+        ("generic_400", false),
+        ("auth_401", false),
+    ] {
+        *state.mode.lock().unwrap() = mode;
+        let err = client
+            .chat_tools_stream(
+                vec![ToolMessage::User("hi".into())],
+                &[],
+                ToolStreamSinks::output_only(&sink),
+            )
+            .await
+            .expect_err(mode);
+        assert_eq!(err.is_transient(), expected_transient, "{mode}: {err}");
+    }
+    server.abort();
 }
 
 #[cfg(test)]

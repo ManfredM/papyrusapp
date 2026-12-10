@@ -42,6 +42,24 @@ pub const MAX_EVENT_LINE_BYTES: usize = 16 * 1024;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, Semaphore};
 
+/// Issue #2214 (REQ-PAP-080): hybrid post-quantum TLS 1.3 CryptoProvider
+/// preferring X25519MLKEM768 via aws-lc-rs.
+pub fn pq_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    debug_assert_eq!(
+        provider.kx_groups.first().map(|g| g.name()),
+        Some(rustls::NamedGroup::X25519MLKEM768),
+        "rustls aws-lc-rs provider must prefer X25519MLKEM768"
+    );
+    Arc::new(provider)
+}
+
+/// Idempotently install the post-quantum aws-lc-rs CryptoProvider as the
+/// process-wide rustls default (REQ-PAP-080, issue #2214).
+pub fn install_default_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Bytes of a streamed document received so far, readable without any lock.
 #[derive(Default)]
 pub struct Progress {
@@ -277,6 +295,7 @@ impl Server {
             Endpoint::builder(presets::N0)
         };
         let endpoint = builder
+            .crypto_provider(pq_crypto_provider())
             .secret_key(registry.secret()?)
             .alpns(vec![ALPN.to_vec()])
             .bind()
@@ -922,6 +941,7 @@ impl Client {
             Endpoint::builder(presets::N0)
         };
         let endpoint = builder
+            .crypto_provider(pq_crypto_provider())
             .secret_key(secret_key(secret)?)
             .bind()
             .await
@@ -1435,7 +1455,7 @@ impl Client {
 #[cfg(test)]
 mod storage_failure_tests {
     use super::*;
-    struct EmptyLibrary;
+    pub(super) struct EmptyLibrary;
     #[async_trait::async_trait]
     impl Library for EmptyLibrary {
         async fn read(&self, _: Request) -> Result<Response> {
@@ -1453,9 +1473,13 @@ mod storage_failure_tests {
         // keeps an unpaired idle connection holding a slot, or lets one device
         // pile up connections.
         let dir = tempfile::tempdir().unwrap();
-        let server = Server::bind(dir.path(), Arc::new(EmptyLibrary), true)
-            .await
-            .unwrap();
+        let server = Server::bind(
+            dir.path(),
+            Arc::new(super::storage_failure_tests::EmptyLibrary),
+            true,
+        )
+        .await
+        .unwrap();
         let idle = Duration::from_millis(300);
         server.set_unauthorized_idle_for_test(idle);
 
@@ -1533,9 +1557,13 @@ mod storage_failure_tests {
         // COUNTEREXAMPLE: a failed directory flush reports success, leaves a
         // live reader connected, or destroys the other device's durable grant.
         let dir = tempfile::tempdir().unwrap();
-        let server = Server::bind(dir.path(), Arc::new(EmptyLibrary), true)
-            .await
-            .unwrap();
+        let server = Server::bind(
+            dir.path(),
+            Arc::new(super::storage_failure_tests::EmptyLibrary),
+            true,
+        )
+        .await
+        .unwrap();
         let mut a = Client::bind(&new_secret().unwrap(), true).await.unwrap();
         let mut b = Client::bind(&new_secret().unwrap(), true).await.unwrap();
         for (phone, name) in [(&mut a, "A"), (&mut b, "B")] {
@@ -2898,6 +2926,7 @@ mod write_state_tests {
         // CONFORMANCE: REQ-PAP-449 / UT-PAP-1156
         // COUNTEREXAMPLE: open_document_events buffers an unbounded NDJSON line above MAX_EVENT_LINE_BYTES (16 KiB).
         let srv = Endpoint::builder(presets::Minimal)
+            .crypto_provider(pq_crypto_provider())
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
@@ -2949,5 +2978,70 @@ mod write_state_tests {
         );
         client.close().await;
         let _ = srv_task.await;
+    }
+
+    #[tokio::test]
+    async fn it_pap_412_companion_negotiates_x25519mlkem768() {
+        // CONFORMANCE: REQ-PAP-080 / IT-PAP-412
+        // COUNTEREXAMPLE: iroh falls back to tls-ring or omits rustls/prefer-post-quantum,
+        // causing Mobile Companion handshakes to negotiate classical-only X25519 instead of X25519MLKEM768.
+        let provider = pq_crypto_provider();
+        assert_eq!(
+            provider.kx_groups.first().map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::bind(
+            dir.path(),
+            Arc::new(super::storage_failure_tests::EmptyLibrary),
+            true,
+        )
+        .await
+        .unwrap();
+        let mut client = Client::bind(&new_secret().unwrap(), true).await.unwrap();
+        client.connect(&server.host()).await.unwrap();
+        let conn = client.connection.as_ref().unwrap();
+        let hs = conn
+            .handshake_data()
+            .expect("handshake data available")
+            .downcast::<noq::crypto::rustls::HandshakeData>()
+            .expect("rustls HandshakeData");
+        assert_eq!(
+            hs.negotiated_key_exchange_group,
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "Companion handshake must negotiate hybrid X25519MLKEM768"
+        );
+        client.close().await;
+
+        // Counterexample: a classical-only X25519 client negotiates X25519 and is rejected by the PQ check.
+        let mut classical = rustls::crypto::aws_lc_rs::default_provider();
+        classical.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        let classical_ep = Endpoint::builder(presets::Minimal)
+            .crypto_provider(Arc::new(classical))
+            .bind()
+            .await
+            .unwrap();
+        let host_id: iroh::EndpointId = server.host().endpoint.parse().unwrap();
+        let mut addr = iroh::EndpointAddr::new(host_id);
+        for ip in server.host().ips {
+            addr = addr.with_ip_addr(ip);
+        }
+        let classical_conn = classical_ep.connect(addr, ALPN).await.unwrap();
+        let classical_hs = classical_conn
+            .handshake_data()
+            .expect("classical handshake data")
+            .downcast::<noq::crypto::rustls::HandshakeData>()
+            .expect("rustls HandshakeData");
+        assert_eq!(
+            classical_hs.negotiated_key_exchange_group,
+            Some(rustls::NamedGroup::X25519)
+        );
+        assert_ne!(
+            classical_hs.negotiated_key_exchange_group,
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        classical_conn.close(0u32.into(), b"done");
+        classical_ep.close().await;
     }
 }

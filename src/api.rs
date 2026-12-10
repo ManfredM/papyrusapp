@@ -144,6 +144,7 @@ pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
         .merge(drop_routes())
         .merge(first_open_guide_routes())
         .merge(whats_new_routes())
+        .route("/identity/attestation", get(identity_key_attestation))
         .route("/identity/backup", post(export_identity_backup))
         .route("/identities", get(list_identities).post(create_identity))
         .route(
@@ -156,6 +157,27 @@ pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
         .route(
             "/identities/{fingerprint}/documents",
             get(identity_documents),
+        )
+        .route("/identities/{fingerprint}/people", get(identity_people))
+        .route(
+            "/identities/{fingerprint}/peers/{identity}",
+            put(rename_identity_peer).delete(forget_identity_peer),
+        )
+        .route(
+            "/identities/{fingerprint}/connections/{identity}/reception",
+            put(set_identity_connection_reception),
+        )
+        .route(
+            "/identities/{fingerprint}/blocklist",
+            post(block_identity_for_profile),
+        )
+        .route(
+            "/identities/{fingerprint}/blocklist/{identity}",
+            axum::routing::delete(unblock_identity_for_profile),
+        )
+        .route(
+            "/identities/{fingerprint}/invitations/{invitation_id}",
+            delete(withdraw_identity_invitation),
         )
         .route("/identities/{fingerprint}/select", post(select_identity))
         .route(

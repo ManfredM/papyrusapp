@@ -181,6 +181,7 @@ impl P2pNode {
             ));
         }
         let endpoint = builder
+            .crypto_provider(papyrus_companion::transport::pq_crypto_provider())
             .secret_key(secret)
             .alpns(vec![
                 ALPN.to_vec(),
@@ -1257,11 +1258,16 @@ mod test_relay_tests {
         let store = PeerStore::new(dir.path().to_path_buf()).unwrap();
         let consent = ConsentStore::new(dir.path().to_path_buf()).unwrap();
         let srv_ep = Endpoint::builder(presets::Minimal)
+            .crypto_provider(papyrus_companion::transport::pq_crypto_provider())
             .alpns(vec![CONNECT_ALPN.to_vec()])
             .bind()
             .await
             .unwrap();
-        let cli_ep = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let cli_ep = Endpoint::builder(presets::Minimal)
+            .crypto_provider(papyrus_companion::transport::pq_crypto_provider())
+            .bind()
+            .await
+            .unwrap();
         let srv_addr = srv_ep.addr();
         let accept_task = tokio::spawn(async move {
             let incoming = srv_ep.accept().await.unwrap();
@@ -1285,5 +1291,156 @@ mod test_relay_tests {
             .await
             .expect("silent CONNECT_ALPN handler must time out")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn it_pap_412_iroh_p2p_and_companion_negotiate_x25519mlkem768() {
+        // CONFORMANCE: REQ-PAP-080 / IT-PAP-412
+        // COUNTEREXAMPLE: iroh falls back to tls-ring or omits rustls/prefer-post-quantum,
+        // causing P2P or Mobile Companion handshakes to negotiate classical-only X25519 instead of X25519MLKEM768.
+        let provider = papyrus_companion::transport::pq_crypto_provider();
+        assert_eq!(
+            provider.kx_groups.first().map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+
+        // 1. Real local P2pNode server + client handshake negotiates X25519MLKEM768 on both sides.
+        let dir_srv = tempfile::TempDir::new().unwrap();
+        let dir_cli = tempfile::TempDir::new().unwrap();
+        let id_srv = NodeIdentity::load_or_generate(&dir_srv.path().join("node.key")).unwrap();
+        let id_cli = NodeIdentity::load_or_generate(&dir_cli.path().join("node.key")).unwrap();
+        let node_srv = P2pNode::bind_local(&id_srv, dir_srv.path()).await.unwrap();
+        let node_cli = P2pNode::bind_local(&id_cli, dir_cli.path()).await.unwrap();
+
+        let srv_addr = node_srv.endpoint.addr();
+        let cli_conn = node_cli
+            .endpoint
+            .connect(srv_addr, CONNECT_ALPN)
+            .await
+            .unwrap();
+        let cli_hs = cli_conn
+            .handshake_data()
+            .expect("client handshake data")
+            .downcast::<noq::crypto::rustls::HandshakeData>()
+            .expect("rustls HandshakeData");
+        assert_eq!(
+            cli_hs.negotiated_key_exchange_group,
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "P2P client must negotiate hybrid X25519MLKEM768"
+        );
+        cli_conn.close(0u32.into(), b"done");
+
+        // Also check server-side HandshakeData directly via a dedicated Minimal PQ endpoint.
+        let srv_ep = Endpoint::builder(presets::Minimal)
+            .crypto_provider(provider.clone())
+            .alpns(vec![CONNECT_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let cli_ep = Endpoint::builder(presets::Minimal)
+            .crypto_provider(provider)
+            .bind()
+            .await
+            .unwrap();
+        let ep_addr = srv_ep.addr();
+        let srv_task = tokio::spawn(async move {
+            let incoming = srv_ep.accept().await.unwrap();
+            let conn = incoming.accept().unwrap().await.unwrap();
+            let hs = conn
+                .handshake_data()
+                .expect("server handshake data")
+                .downcast::<noq::crypto::rustls::HandshakeData>()
+                .expect("rustls HandshakeData");
+            assert_eq!(
+                hs.negotiated_key_exchange_group,
+                Some(rustls::NamedGroup::X25519MLKEM768),
+                "P2P server must negotiate hybrid X25519MLKEM768"
+            );
+            conn.close(0u32.into(), b"done");
+            srv_ep.close().await;
+        });
+        let ep_conn = cli_ep.connect(ep_addr, CONNECT_ALPN).await.unwrap();
+        let ep_hs = ep_conn
+            .handshake_data()
+            .expect("ep client handshake data")
+            .downcast::<noq::crypto::rustls::HandshakeData>()
+            .expect("rustls HandshakeData");
+        assert_eq!(
+            ep_hs.negotiated_key_exchange_group,
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        let _ = srv_task.await;
+        cli_ep.close().await;
+
+        // 2. Real local Companion Server + Client handshake negotiates X25519MLKEM768.
+        let comp_dir = tempfile::TempDir::new().unwrap();
+        #[derive(Default)]
+        struct NoopLib;
+        #[async_trait::async_trait]
+        impl papyrus_companion::Library for NoopLib {
+            async fn read(
+                &self,
+                _req: papyrus_companion::Request,
+            ) -> papyrus_companion::Result<papyrus_companion::Response> {
+                Ok(papyrus_companion::Response::Refused)
+            }
+        }
+        let comp_srv = papyrus_companion::Server::bind(comp_dir.path(), Arc::new(NoopLib), true)
+            .await
+            .unwrap();
+        let mut comp_cli = papyrus_companion::Client::bind(
+            "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+            true,
+        )
+        .await
+        .unwrap();
+        comp_cli.connect(&comp_srv.host()).await.unwrap();
+        let comp_conn_guard = comp_cli.shared_connection();
+        let comp_conn = comp_conn_guard
+            .lock()
+            .unwrap()
+            .as_ref()
+            .cloned()
+            .expect("companion shared connection");
+        let comp_hs = comp_conn
+            .handshake_data()
+            .expect("companion handshake data")
+            .downcast::<noq::crypto::rustls::HandshakeData>()
+            .expect("rustls HandshakeData");
+        assert_eq!(
+            comp_hs.negotiated_key_exchange_group,
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        comp_cli.close().await;
+
+        // 3. Counterexample: classical-only X25519 peer against PQ P2pNode negotiates X25519 only.
+        let mut classical = rustls::crypto::aws_lc_rs::default_provider();
+        classical.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        let classical_ep = Endpoint::builder(presets::Minimal)
+            .crypto_provider(Arc::new(classical))
+            .bind()
+            .await
+            .unwrap();
+        let classical_conn = classical_ep
+            .connect(node_srv.endpoint.addr(), CONNECT_ALPN)
+            .await
+            .unwrap();
+        let classical_hs = classical_conn
+            .handshake_data()
+            .expect("classical handshake data")
+            .downcast::<noq::crypto::rustls::HandshakeData>()
+            .expect("rustls HandshakeData");
+        assert_eq!(
+            classical_hs.negotiated_key_exchange_group,
+            Some(rustls::NamedGroup::X25519)
+        );
+        assert_ne!(
+            classical_hs.negotiated_key_exchange_group,
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        classical_conn.close(0u32.into(), b"done");
+        classical_ep.close().await;
+        node_cli.endpoint.close().await;
+        node_srv.endpoint.close().await;
     }
 }

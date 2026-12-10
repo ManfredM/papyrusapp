@@ -119,7 +119,7 @@ impl RecoverySecret {
     fn wrapping_key(&self) -> Secret32 {
         Secret32(derive(self.0.expose(), "papyrus-vault-v1 wrap"))
     }
-    /// The access key: an Ed25519 key whose seed derives from the secret.
+    /// Earmarked for future removal (#2261): legacy `v1` Ed25519 access key derived from the secret.
     pub fn access_key(&self) -> SigningKey {
         let mut seed = derive(self.0.expose(), "papyrus-vault-v1 access");
         let key = SigningKey::from_bytes(&seed);
@@ -129,10 +129,23 @@ impl RecoverySecret {
     pub fn access_public_key(&self) -> String {
         URL_SAFE_NO_PAD.encode(self.access_key().verifying_key().as_bytes())
     }
-    /// Sign the restore proof `papyrus-vault-restore-v1\n<account>\n<nonce>`.
+    /// Hybrid `v2` `1,984`-byte (`ed25519_pk || ml_dsa_65_pk`) access public key.
+    pub fn access_public_key_v2(&self) -> String {
+        papyrus_core::vault_crypto::derive_recovery_access_public_key_v2(self.0.expose())
+    }
+    /// Earmarked for future removal (#2261): sign the legacy `v1` restore proof `papyrus-vault-restore-v1\n<account>\n<nonce>`.
     pub fn sign_restore(&self, account_id: &str, nonce: &str) -> String {
         let message = format!("papyrus-vault-restore-v1\n{account_id}\n{nonce}");
         URL_SAFE_NO_PAD.encode(self.access_key().sign(message.as_bytes()).to_bytes())
+    }
+    /// Sign the hybrid `v2` restore proof (`ed25519_sig`, `ml_dsa_65_sig`).
+    pub fn sign_restore_v2(
+        &self,
+        account_id: &str,
+        nonce: &str,
+    ) -> Result<(String, String), String> {
+        papyrus_core::vault_crypto::sign_vault_restore_v2(self.0.expose(), account_id, nonce)
+            .map_err(|err| err.to_string())
     }
 
     /// `PV1-` + Crockford base-32 of secret ‖ SHA-256(secret)[0..2], in groups of four.

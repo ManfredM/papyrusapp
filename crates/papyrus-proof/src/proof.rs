@@ -25,7 +25,7 @@
 //! ambiguous — two blocks, unterminated, unparseable — is `Malformed`. There is
 //! no best-effort path, because a best-effort verifier is not a verifier.
 
-use crate::{content_hash, verify_document, LedgerEntry, LedgerError};
+use crate::{content_hash, verify_document, LedgerEntry, LedgerError, ProofSuite, PROOF_SCHEMA_V2};
 
 /// Opening marker of the proof block. Matched as an exact byte string.
 pub const PROOF_OPEN: &str = "<script type=\"application/papyrus-ledger+json\" data-papyrus-proof>";
@@ -122,6 +122,23 @@ pub fn embed(canonical: &str, entry: &LedgerEntry) -> Result<String, ProofError>
     entry
         .validate_shape()
         .map_err(|e| ProofError::Json(e.to_string()))?;
+    if entry.schema == Some(PROOF_SCHEMA_V2) {
+        let suite = entry
+            .alg
+            .as_deref()
+            .and_then(ProofSuite::from_alg)
+            .ok_or_else(|| ProofError::Json("v2 proof missing valid algorithm".into()))?;
+        let pq_sig = entry
+            .pq_signature
+            .as_deref()
+            .ok_or_else(|| ProofError::Json("v2 proof missing pq_signature".into()))?;
+        if pq_sig.len() != suite.pq_sig_bytes() * 2 {
+            return Err(ProofError::Json(format!(
+                "v2 pq_signature must be {} lowercase hex characters",
+                suite.pq_sig_bytes() * 2
+            )));
+        }
+    }
     let json = serde_json::to_string(entry)
         .expect("a LedgerEntry always serializes")
         .replace('&', "\\u0026")
@@ -235,11 +252,7 @@ pub fn verify_presented(artifact: &[u8]) -> Presented {
             debug_assert_eq!(content_hash(canonical.as_bytes()), entry.content_hash);
             Presented {
                 verdict: Verdict::Verified,
-                detail: format!(
-                    "these bytes were signed by the key {}. \
-                     Papyrus does not know who holds that key.",
-                    short_key(&entry.author)
-                ),
+                detail: verified_detail(&entry),
                 entry: Some(entry),
             }
         }
@@ -262,6 +275,22 @@ pub fn verify_presented(artifact: &[u8]) -> Presented {
             detail: e.to_string(),
             entry: Some(entry),
         },
+    }
+}
+
+fn verified_detail(entry: &LedgerEntry) -> String {
+    let key = short_key(&entry.author);
+    if entry.is_post_quantum() {
+        format!(
+            "these bytes were signed by the key {key} (hybrid post-quantum {}). \
+             Papyrus does not know who holds that key.",
+            entry.proof_algorithm()
+        )
+    } else {
+        format!(
+            "these bytes were signed by the key {key} (classical Ed25519). \
+             Papyrus does not know who holds that key."
+        )
     }
 }
 
@@ -805,11 +834,7 @@ impl StreamingVerifier {
                             (
                                 Presented {
                                     verdict: Verdict::Verified,
-                                    detail: format!(
-                                        "these bytes were signed by the key {}. \
-                                         Papyrus does not know who holds that key.",
-                                        short_key(&entry.author)
-                                    ),
+                                    detail: verified_detail(&entry),
                                     entry: Some(entry),
                                 },
                                 title,

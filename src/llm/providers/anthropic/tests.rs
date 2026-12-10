@@ -3140,6 +3140,64 @@ async fn ut_pap_968_anthropic_marks_temporary_failures() {
     }
 }
 
+#[tokio::test]
+async fn ut_pap_968_anthropic_thinking_signature_mismatch_is_retryable() {
+    // CONFORMANCE: REQ-PAP-402 / UT-PAP-968
+    // COUNTEREXAMPLE: Anthropic HTTP 400 Invalid signature in thinking block
+    // leaves is_transient() false, or generic 400 / 401 becomes transient.
+    let scenario = Arc::new(std::sync::Mutex::new((
+        axum::http::StatusCode::BAD_REQUEST,
+        "Invalid `signature` in `thinking` block",
+    )));
+    let scenario_for_route = Arc::clone(&scenario);
+    let app = axum::Router::new().route(
+        "/v1/messages",
+        axum::routing::post(move || {
+            let scenario_for_route = Arc::clone(&scenario_for_route);
+            async move {
+                let (status, message) = *scenario_for_route.lock().unwrap();
+                (
+                    status,
+                    axum::Json(
+                        json!({ "error": { "type": "invalid_request_error", "message": message } }),
+                    ),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut c = client(false);
+    c.base_url = format!("http://{addr}");
+
+    for (status, message, expected) in [
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            "Invalid `signature` in `thinking` block",
+            true,
+        ),
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            "invalid request",
+            false,
+        ),
+        (
+            axum::http::StatusCode::UNAUTHORIZED,
+            "invalid x-api-key",
+            false,
+        ),
+    ] {
+        *scenario.lock().unwrap() = (status, message);
+        let err = c
+            .chat_tools_whole(vec![ToolMessage::User("hello".into())], &[])
+            .await
+            .expect_err(message);
+        assert_eq!(err.is_transient(), expected, "{status} {message}: {err}");
+    }
+    server.abort();
+}
+
 #[test]
 fn ut_pap_983_anthropic_turn_system_text_follows_the_user_message() {
     // CONFORMANCE: REQ-PAP-264 / UT-PAP-983

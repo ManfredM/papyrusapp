@@ -4740,3 +4740,28 @@ async fn ut_pap_968_openai_marks_temporary_failures() {
         assert_eq!(error.is_transient(), temporary, "{status}: {error}");
     }
 }
+
+#[test]
+fn ut_pap_968_openai_incomplete_is_retryable_while_policy_stop_is_not() {
+    // CONFORMANCE: REQ-PAP-402 / UT-PAP-968
+    // COUNTEREXAMPLE: OpenAI response.incomplete (e.g. max_output_tokens)
+    // leaves is_transient() false and strands the user without Try again, or
+    // marks content_filter / misalignment_policy_violation as retryable.
+    let incomplete_tokens = response_terminal_error(&json!({
+        "status": "incomplete",
+        "incomplete_details": { "reason": "max_output_tokens" }
+    }));
+    assert!(incomplete_tokens.is_transient(), "{incomplete_tokens}");
+
+    let content_filter = response_terminal_error(&json!({
+        "status": "incomplete",
+        "incomplete_details": { "reason": "content_filter" }
+    }));
+    assert!(!content_filter.is_transient(), "{content_filter}");
+
+    let safety = response_terminal_error(&json!({
+        "status": "incomplete",
+        "error": { "code": "misalignment_policy_violation", "message": "safety stop" }
+    }));
+    assert!(!safety.is_transient(), "{safety}");
+}

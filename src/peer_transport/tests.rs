@@ -1084,7 +1084,10 @@ async fn ut_pap_147_control_channel_is_bounded_and_reveals_nothing() {
     // A compile-time bound: the channel an uninvited identity can reach
     // must stay orders of magnitude smaller than the artifact limit, so a
     // later change to either constant fails the build rather than a test.
-    const _: () = assert!(MAX_CONNECT_BYTES == 8 * 1024);
+    // CONFORMANCE: REQ-PAP-146 / UT-PAP-147
+    // COUNTEREXAMPLE: MAX_CONNECT_BYTES left at 8 KiB rejects valid hybrid v3
+    // post-quantum `SignedInvitation` redemptions with "connection message is too large".
+    const _: () = assert!(MAX_CONNECT_BYTES == 32 * 1024);
     const _: () = assert!(MAX_ARTIFACT_BYTES / MAX_CONNECT_BYTES >= 1000);
 
     let a_dir = TempDir::new().unwrap();
@@ -1199,6 +1202,12 @@ async fn ut_pap_147_control_channel_is_bounded_and_reveals_nothing() {
         .consent()
         .issue_invitation(&a_id, &a.endpoint_id(), 7, "", &[])
         .unwrap();
+    let encoded_token = invitation.encode().unwrap();
+    assert!(
+        encoded_token.len() > 8 * 1024,
+        "hybrid v3 SignedInvitation exceeds legacy 8 KiB connect cap ({} bytes)",
+        encoded_token.len()
+    );
     b.redeem_invitation_to_addr(a.endpoint_addr(), &invitation, false)
         .await
         .unwrap();
@@ -1926,4 +1935,57 @@ async fn ut_pap_147_corrupt_blocklist_fails_closed() {
         a.consent().admit(&b_id.fingerprint()).unwrap(),
         Admission::Unknown
     );
+}
+
+/// UT-PAP-1223 (traces to DET-PAP-121)
+// CONFORMANCE: REQ-PAP-146 / UT-PAP-1223
+// COUNTEREXAMPLE: MAX_CONNECT_BYTES left at 8 KiB rejects valid hybrid v3 SignedInvitation redemptions with "connection message is too large".
+#[tokio::test]
+async fn ut_pap_1223_hybrid_v3_invitation_redeems_within_connect_cap() {
+    const _: () = assert!(MAX_CONNECT_BYTES == 32 * 1024);
+    const _: () = assert!(MAX_ARTIFACT_BYTES / MAX_CONNECT_BYTES >= 1000);
+
+    let a_dir = TempDir::new().unwrap();
+    let b_dir = TempDir::new().unwrap();
+    let a_id = NodeIdentity::load_or_generate(&a_dir.path().join("node.key")).unwrap();
+    let b_id = NodeIdentity::load_or_generate(&b_dir.path().join("node.key")).unwrap();
+    let a = P2pNode::bind_local(&a_id, a_dir.path()).await.unwrap();
+    let b = P2pNode::bind_local(&b_id, b_dir.path()).await.unwrap();
+
+    a.set_accept_requests(false);
+    let invitation = a
+        .consent()
+        .issue_invitation(&a_id, &a.endpoint_id(), 7, "", &[])
+        .unwrap();
+    let encoded = invitation.encode().unwrap();
+    assert!(
+        encoded.len() > 8 * 1024,
+        "hybrid v3 SignedInvitation must exceed legacy 8 KiB cap (got {} bytes)",
+        encoded.len()
+    );
+    assert!(
+        serde_json::to_vec(&ConnectRequest::Redeem { token: encoded })
+            .unwrap()
+            .len()
+            <= MAX_CONNECT_BYTES
+    );
+
+    b.redeem_invitation_to_addr(a.endpoint_addr(), &invitation, false)
+        .await
+        .expect("hybrid v3 SignedInvitation redeems cleanly within 32 KiB connect cap");
+    assert_eq!(
+        a.consent().admit(&b_id.fingerprint()).unwrap(),
+        Admission::Consented
+    );
+    assert!(b
+        .send_connect(
+            a.endpoint_addr(),
+            &ConnectRequest::Request {
+                endpoint: b.endpoint_id(),
+                note: "x".repeat(MAX_CONNECT_BYTES + 1),
+            },
+        )
+        .await
+        .is_err());
+    assert!(a.consent().list_requests().unwrap().is_empty());
 }

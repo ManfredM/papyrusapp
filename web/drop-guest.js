@@ -714,6 +714,8 @@
     storage = null,
     fetchImpl = (...args) => globalThis.fetch(...args),
     wasmValidate = null,
+    wasmCrypto = null,
+    getWasmCrypto = null,
   }) {
     let info = null;
     let bundle = null;
@@ -1076,7 +1078,10 @@
     async function submitReturn(note = null) {
       if (!bundle || !guestToken) throw new Error('Drop is locked');
       const payload = await buildAndValidateReturnPayload(note);
-      const envelope = await cryptoApi.sealReturnPayload(dropId, bundle.sender_return_pub_b64url, payload);
+      const envelope = await cryptoApi.sealReturnPayload(dropId, bundle.sender_return_pub_b64url, payload, {
+        wasmCrypto,
+        getWasmCrypto,
+      });
       const res = await fetchImpl(`${storeOrigin}/v1/drops/${encodeURIComponent(dropId)}/return`, {
         method: 'POST',
         headers: buildHeaders({
@@ -1182,6 +1187,8 @@
       } catch (_) {}
     }
 
+    const wasmIntegrity =
+      doc.querySelector('meta[name="papyrus-wasm-integrity"]')?.getAttribute('content')?.trim() || '';
     const controller = createSessionController({
       dropId,
       urlSecretB64: effectiveUrlSecret,
@@ -1189,6 +1196,13 @@
       previewKey: effectivePreviewKey,
       cryptoApi,
       storage,
+      getWasmCrypto: typeof cryptoApi.loadBrowserDropWasmCrypto === 'function'
+        ? () => cryptoApi.loadBrowserDropWasmCrypto({
+          wasmUrl: '/papyrus_web_wasm.wasm',
+          wasmIntegrity,
+          defaultFetch: true,
+        })
+        : null,
     });
 
     let uiPhase = 'loading'; // loading | unlock | workspace | returned | error

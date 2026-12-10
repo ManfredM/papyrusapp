@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use getrandom::fill as random_fill;
+use papyrus_proof::{
+    hex_decode, verify_pq_payload, ProofSuite, ML_DSA_65_PK_BYTES, ML_DSA_65_SIG_BYTES,
+};
 use serde::{Deserialize, Serialize};
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
@@ -26,15 +29,17 @@ use crate::ledger::identity::NodeIdentity;
 /// acted on; short enough that a forgotten invitation closes itself.
 pub const DEFAULT_INVITATION_TTL_DAYS: i64 = 7;
 /// An encoded invitation is rejected above this size *before* any parse.
-pub const MAX_INVITATION_BYTES: usize = 4096;
+pub const MAX_INVITATION_BYTES: usize = 16384;
 /// Bounds on the one field an unknown party controls (DET-PAP-122).
 pub const MAX_NOTE_CHARS: usize = 280;
 /// A full queue refuses; it never evicts, so a flood of fresh identities
 /// cannot displace a genuine pending request.
 pub const MAX_PENDING_REQUESTS: usize = 32;
 
-const INVITATION_VERSION: u8 = 2;
-const INVITATION_DOMAIN: &[u8] = b"papyrus-invitation-v2\0";
+const INVITATION_VERSION: u8 = 3;
+const INVITATION_DOMAIN_V3: &[u8] = b"papyrus-invitation-v3\0";
+const INVITATION_PQ_CONTEXT: &[u8] = b"papyrus-invitation-v3";
+const INVITATION_ALG_V3: &str = "ed25519+ml-dsa-65";
 
 #[derive(Debug)]
 pub enum ConsentError {
@@ -184,6 +189,12 @@ pub fn usable_suggested_name(value: &str) -> String {
 pub struct SignedInvitation {
     pub payload: InvitationPayload,
     pub signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_signature: Option<String>,
 }
 
 impl SignedInvitation {
@@ -253,6 +264,15 @@ impl ConsentStore {
         };
         store.ensure_migrated()?;
         Ok(store)
+    }
+
+    /// Construct a read-only handle over a profile root without creating or
+    /// migrating files on disk (DET-PAP-395).
+    pub fn open_readonly(root: PathBuf) -> Self {
+        Self {
+            root,
+            lock: Arc::new(Mutex::new(())),
+        }
     }
 
     fn consent_path(&self) -> PathBuf {
@@ -397,7 +417,13 @@ impl ConsentStore {
             expires_at: format_rfc3339(expires)?,
             display_name: usable_suggested_name(display_name),
         };
-        let signature = hex_encode(&identity.sign(&canonical_invitation(&payload)?).to_bytes());
+        let alg = INVITATION_ALG_V3.to_string();
+        let pq_public_key = identity.ml_dsa_65_public_key_hex();
+        let canonical = canonical_invitation_v3(&payload, &alg, &pq_public_key)?;
+        let signature = hex_encode(&identity.sign(&canonical).to_bytes());
+        let (_, pq_signature) = identity
+            .sign_pq(ProofSuite::HybridMlDsa65, &canonical, INVITATION_PQ_CONTEXT)
+            .map_err(|error| ConsentError::Invalid(error.to_string()))?;
 
         let _guard = self.guard()?;
         let mut invitations =
@@ -413,7 +439,13 @@ impl ConsentStore {
         write_json_atomic(&self.invitations_path(), &invitations)?;
         drop(_guard);
 
-        Ok(SignedInvitation { payload, signature })
+        Ok(SignedInvitation {
+            payload,
+            signature,
+            alg: Some(alg),
+            pq_public_key: Some(pq_public_key),
+            pq_signature: Some(pq_signature),
+        })
     }
 
     /// Withdraw an unused invitation.
@@ -786,16 +818,55 @@ pub fn verify_invitation(token: &SignedInvitation) -> Result<(), ConsentError> {
         .ok_or_else(|| ConsentError::Invalid("invitation signature is invalid".into()))?;
     let key = VerifyingKey::from_bytes(&public)
         .map_err(|_| ConsentError::Invalid("invitation issuer key is invalid".into()))?;
-    key.verify(
-        &canonical_invitation(&token.payload)?,
-        &Signature::from_bytes(&signature),
-    )
-    .map_err(|_| ConsentError::Invalid("invitation signature is invalid".into()))
+    match token.payload.version {
+        INVITATION_VERSION => {
+            if token.alg.as_deref() != Some(INVITATION_ALG_V3) {
+                return Err(ConsentError::Invalid("unsupported invitation".into()));
+            }
+            let (Some(pq_pk_hex), Some(pq_sig_hex)) = (
+                token.pq_public_key.as_deref(),
+                token.pq_signature.as_deref(),
+            ) else {
+                return Err(ConsentError::Invalid(
+                    "invitation signature is invalid".into(),
+                ));
+            };
+            let pq_pk = hex_decode(pq_pk_hex)
+                .map_err(|_| ConsentError::Invalid("invitation issuer key is invalid".into()))?;
+            let pq_sig = hex_decode(pq_sig_hex)
+                .map_err(|_| ConsentError::Invalid("invitation signature is invalid".into()))?;
+            if pq_pk.len() != ML_DSA_65_PK_BYTES || pq_sig.len() != ML_DSA_65_SIG_BYTES {
+                return Err(ConsentError::Invalid(
+                    "invitation signature is invalid".into(),
+                ));
+            }
+            let canonical = canonical_invitation_v3(&token.payload, INVITATION_ALG_V3, pq_pk_hex)?;
+            key.verify(&canonical, &Signature::from_bytes(&signature))
+                .map_err(|_| ConsentError::Invalid("invitation signature is invalid".into()))?;
+            if !verify_pq_payload(
+                ProofSuite::HybridMlDsa65,
+                &pq_pk,
+                &canonical,
+                INVITATION_PQ_CONTEXT,
+                &pq_sig,
+            ) {
+                return Err(ConsentError::Invalid(
+                    "invitation signature is invalid".into(),
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(ConsentError::Invalid("unsupported invitation".into())),
+    }
 }
 
-fn canonical_invitation(payload: &InvitationPayload) -> Result<Vec<u8>, ConsentError> {
-    let mut bytes = INVITATION_DOMAIN.to_vec();
-    bytes.extend_from_slice(&serde_json::to_vec(payload)?);
+fn canonical_invitation_v3(
+    payload: &InvitationPayload,
+    alg: &str,
+    pq_public_key: &str,
+) -> Result<Vec<u8>, ConsentError> {
+    let mut bytes = INVITATION_DOMAIN_V3.to_vec();
+    bytes.extend_from_slice(&serde_json::to_vec(&(payload, alg, pq_public_key))?);
     Ok(bytes)
 }
 
@@ -1266,6 +1337,60 @@ mod tests {
         // A round trip through the user-facing encoding is lossless.
         let encoded = blocked_token.encode().unwrap();
         assert_eq!(SignedInvitation::decode(&encoded).unwrap(), blocked_token);
+    }
+
+    #[test]
+    fn ut_pap_1218_invitation_v3_hybrid_signatures_and_v2_rejection() {
+        // CONFORMANCE: REQ-PAP-080 / UT-PAP-1218; REQ-PAP-080 / UT-PAP-1221
+        // COUNTEREXAMPLE: A v3 invitation with a corrupted ML-DSA-65 signature still verifies, downgrading v3 -> v2 with PQ fields passes, or a legacy classical v2 invitation is still accepted.
+        let dir = TempDir::new().unwrap();
+        let store = store(&dir);
+        let id = identity(&dir);
+        let token = store
+            .issue_invitation(
+                &id,
+                &id.fingerprint(),
+                7,
+                "Alice",
+                &["ip:127.0.0.1:4321".into()],
+            )
+            .unwrap();
+        assert_eq!(token.payload.version, 3);
+        assert_eq!(token.alg.as_deref(), Some(INVITATION_ALG_V3));
+        assert!(token.pq_public_key.is_some());
+        assert!(token.pq_signature.is_some());
+        verify_invitation(&token).unwrap();
+
+        let encoded = token.encode().unwrap();
+        assert!(encoded.len() <= MAX_INVITATION_BYTES);
+        assert_eq!(SignedInvitation::decode(&encoded).unwrap(), token);
+
+        // Corrupt ML-DSA-65 signature -> rejected.
+        let mut bad_pq = token.clone();
+        let mut sig = bad_pq.pq_signature.clone().unwrap();
+        let flipped = if sig.starts_with('a') { "b" } else { "a" };
+        sig.replace_range(0..1, flipped);
+        bad_pq.pq_signature = Some(sig);
+        assert!(verify_invitation(&bad_pq).is_err());
+
+        // Downgrading v3 -> v2 with or without PQ fields is rejected fail-closed.
+        let mut downgrade = token.clone();
+        downgrade.payload.version = 2;
+        assert!(verify_invitation(&downgrade).is_err());
+
+        let mut v2_payload = token.payload;
+        v2_payload.version = 2;
+        let mut v2_bytes = b"papyrus-invitation-v2\0".to_vec();
+        v2_bytes.extend_from_slice(&serde_json::to_vec(&v2_payload).unwrap());
+        let v2_sig = hex_encode(&id.sign(&v2_bytes).to_bytes());
+        let v2_token = SignedInvitation {
+            payload: v2_payload,
+            signature: v2_sig,
+            alg: None,
+            pq_public_key: None,
+            pq_signature: None,
+        };
+        assert!(verify_invitation(&v2_token).is_err());
     }
 
     /// UT-PAP-145 (traces to DET-PAP-120)
@@ -1896,7 +2021,7 @@ mod tests {
                 ],
             )
             .unwrap();
-        assert_eq!(token.payload.version, 2);
+        assert_eq!(token.payload.version, INVITATION_VERSION);
         assert_eq!(
             token.payload.paths,
             vec![

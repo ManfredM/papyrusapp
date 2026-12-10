@@ -33,6 +33,14 @@
     let syncingNow = false;
     const isTemporaryMode = adapter?.mode === 'temporary';
     const vaultCustody = custody || adapter?.custody || null;
+    const pairingCrypto =
+      coordinator && typeof coordinator.callHttp === 'function' && typeof vaultSync?.createWasmPairingCrypto === 'function'
+        ? vaultSync.createWasmPairingCrypto((req) => coordinator.callHttp(req))
+        : null;
+    const recoveryCrypto =
+      coordinator && typeof coordinator.callHttp === 'function' && typeof vaultSync?.createWasmVaultRecoveryCrypto === 'function'
+        ? vaultSync.createWasmVaultRecoveryCrypto((req) => coordinator.callHttp(req))
+        : null;
     const VAULT_CUSTODY_SERVICE = 'Papyrus Vault';
     const VAULT_STORAGE_KEYS = {
       account: 'papyrus-web-vault-account',
@@ -606,6 +614,7 @@
         storeOrigin: cfg.storeOrigin,
         label: navigator.userAgent.includes('Safari') && !navigator.userAgent.includes('Chrome') ? 'Safari Web' : 'Browser Web',
         fetchImpl: storeFetch,
+        pairingCrypto,
       });
       pairStatusText = 'Waiting for approval from your signed-in computer or browser…';
       emitVaultChanged();
@@ -616,6 +625,7 @@
             storeOrigin: cfg.storeOrigin,
             pairingSession: activePairing,
             fetchImpl: storeFetch,
+            pairingCrypto,
           });
           if (res.status === 'sas_commit') {
             pairStatusText = 'Verifying connection with the approving device…';
@@ -681,6 +691,7 @@
           shortCode: code,
           secretBundle: { vaultMasterKeyB64: masterKeyB64, providerKeys: pks },
           fetchImpl: storeFetch,
+          pairingCrypto,
         });
         approveStatusText = `Approved device (${res.account_id}).`;
         await refreshConnectedDevices().catch(() => {});
@@ -693,6 +704,7 @@
         deviceToken: currentToken,
         shortCode: code,
         fetchImpl: storeFetch,
+        pairingCrypto,
       });
       pendingSasApproval = sasSession;
       approveStatusText = 'Confirm that this 6-digit verification code matches the other device.';
@@ -728,6 +740,7 @@
         sasSession: session,
         secretBundle: { vaultMasterKeyB64: masterKeyB64, providerKeys: pks },
         fetchImpl: storeFetch,
+        pairingCrypto,
       });
       approveStatusText = `Approved device (${res.account_id}).`;
       await refreshConnectedDevices().catch(() => {});
@@ -891,6 +904,7 @@
           recoveryCode,
           label: navigator.userAgent.includes('Safari') && !navigator.userAgent.includes('Chrome') ? 'Safari Web' : 'Browser Web',
           fetchImpl: storeFetch,
+          recoveryCrypto,
         });
         recoveryStatusText = 'Unlocked Vault with Recovery Code.';
         await linkExistingVault({

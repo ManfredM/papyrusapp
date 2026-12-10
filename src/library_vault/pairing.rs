@@ -7,20 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use aes_gcm::{
-    aead::{Aead, Payload},
-    Aes256Gcm, KeyInit, Nonce,
-};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use hkdf::Hkdf;
-use ring::{
-    agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256},
-    rand::SystemRandom,
-};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -30,13 +21,6 @@ use crate::secrets;
 pub const PRODUCTION_WEB_ORIGIN: &str = "https://app.papyrusapp.net";
 pub const WEB_URL_ENV: &str = "PAPYRUS_WEB_URL";
 const SHORT_ALPHABET: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-
-#[derive(Serialize, Deserialize)]
-struct PairingEnvelope {
-    v: u8,
-    iv: String,
-    ct: String,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,71 +199,64 @@ pub fn build_secret_bundle(
         .map_err(|e| format!("Cannot serialize pairing bundle: {e}"))
 }
 
-pub fn generate_sas_approver_keypair() -> Result<(EphemeralPrivateKey, String, String), String> {
-    let rng = SystemRandom::new();
-    let priv_key = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
-        .map_err(|_| "Failed to generate pairing key.".to_string())?;
-    let pub_key = priv_key
-        .compute_public_key()
-        .map_err(|_| "Failed to derive pairing public key.".to_string())?;
-    let approver_pub_b64u = URL_SAFE_NO_PAD.encode(pub_key.as_ref());
-    let mut nonce = [0u8; 16];
-    getrandom::fill(&mut nonce).map_err(|e| format!("Random generator failed: {e}"))?;
-    let approver_nonce_b64u = URL_SAFE_NO_PAD.encode(nonce);
-    Ok((priv_key, approver_pub_b64u, approver_nonce_b64u))
+pub enum PairingApproverSession {
+    V2(papyrus_core::pairing::HybridEncapsulation),
 }
 
-pub fn seal_ecdh_pairing_with_key(
-    priv_key: EphemeralPrivateKey,
+pub fn prepare_approver_session(
+    requester_pub_b64u: &str,
+) -> Result<(PairingApproverSession, String, String), String> {
+    if papyrus_core::pairing::is_hybrid_requester_public_key_b64u(requester_pub_b64u) {
+        let mut seed = Zeroizing::new([0u8; papyrus_core::pairing::ENCAPS_SEED_BYTES]);
+        getrandom::fill(&mut *seed).map_err(|e| format!("Random generator failed: {e}"))?;
+        let encap = papyrus_core::pairing::encapsulate_requester_key(requester_pub_b64u, *seed)
+            .map_err(|e| e.to_string())?;
+        let approver_pub_b64u = encap.approver_public_key_b64u.clone();
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|e| format!("Random generator failed: {e}"))?;
+        let approver_nonce_b64u = URL_SAFE_NO_PAD.encode(nonce);
+        return Ok((
+            PairingApproverSession::V2(encap),
+            approver_pub_b64u,
+            approver_nonce_b64u,
+        ));
+    }
+    Err("Requester pairing key is invalid.".to_string())
+}
+
+pub fn seal_pairing_with_session(
+    session: PairingApproverSession,
     pair_id: &str,
     short_code: &str,
     requester_pub_b64u: &str,
     payload_json: &[u8],
 ) -> Result<String, String> {
-    let req_pub_bytes = URL_SAFE_NO_PAD
-        .decode(requester_pub_b64u.trim())
-        .map_err(|_| "Requester pairing key is invalid.".to_string())?;
-    let peer_pub = UnparsedPublicKey::new(&ECDH_P256, &req_pub_bytes);
-    let aes_key_bytes = agreement::agree_ephemeral(priv_key, &peer_pub, |shared| {
-        let salt = format!("papyrus-device-pair-v1\0{pair_id}");
-        let hkdf = Hkdf::<Sha256>::new(Some(salt.as_bytes()), shared);
-        let mut okm = Zeroizing::new([0u8; 32]);
-        hkdf.expand(b"pairing-aes-gcm-256", &mut *okm)
-            .expect("32 bytes is valid HKDF output length");
-        okm
-    })
-    .map_err(|_| "Requester pairing key is not a valid P-256 key.".to_string())?;
-
-    let mut iv = [0u8; 12];
-    getrandom::fill(&mut iv).map_err(|e| format!("Random generator failed: {e}"))?;
-    let aad = format!("papyrus-pair-payload-v1\0{pair_id}\0{short_code}");
-    let cipher = Aes256Gcm::new_from_slice(&*aes_key_bytes).expect("AES-256 key size");
-    let ct = cipher
-        .encrypt(
-            &Nonce::from(iv),
-            Payload {
-                msg: payload_json,
-                aad: aad.as_bytes(),
-            },
-        )
-        .map_err(|_| "Failed to encrypt pairing bundle.".to_string())?;
-    serde_json::to_string(&PairingEnvelope {
-        v: 1,
-        iv: URL_SAFE_NO_PAD.encode(iv),
-        ct: URL_SAFE_NO_PAD.encode(ct),
-    })
-    .map_err(|e| e.to_string())
+    match session {
+        PairingApproverSession::V2(encap) => {
+            let mut iv = [0u8; papyrus_core::pairing::PAIRING_IV_BYTES];
+            getrandom::fill(&mut iv).map_err(|e| format!("Random generator failed: {e}"))?;
+            papyrus_core::pairing::seal_pairing_v2_with_encapsulation(
+                &encap,
+                pair_id,
+                short_code,
+                requester_pub_b64u,
+                payload_json,
+                iv,
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
 }
 
-pub fn seal_ecdh_pairing(
+pub fn seal_pairing(
     pair_id: &str,
     short_code: &str,
     requester_pub_b64u: &str,
     payload_json: &[u8],
 ) -> Result<(String, String), String> {
-    let (priv_key, approver_pub_b64u, _) = generate_sas_approver_keypair()?;
-    let envelope = seal_ecdh_pairing_with_key(
-        priv_key,
+    let (session, approver_pub_b64u, _) = prepare_approver_session(requester_pub_b64u)?;
+    let envelope = seal_pairing_with_session(
+        session,
         pair_id,
         short_code,
         requester_pub_b64u,
@@ -392,53 +369,34 @@ mod tests {
             "0 and 1 are excluded"
         );
 
-        // Simulate requester P-256 ephemeral keypair
-        let rng = SystemRandom::new();
-        let req_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
-        let req_pub_b64u = URL_SAFE_NO_PAD.encode(req_priv.compute_public_key().unwrap().as_ref());
+        // Hybrid X-Wing v2 pairing round trip and bad-AAD refusal
+        let (req_pub_b64u, stored_seed) = papyrus_core::pairing::generate_requester_keypair(
+            [0x11u8; papyrus_core::pairing::REQUESTER_SEED_BYTES],
+        )
+        .unwrap();
 
         let vk = VaultKey::generate().unwrap();
         let bundle = build_secret_bundle(&vk, false).unwrap();
         let (approver_pub_b64u, envelope_json) =
-            seal_ecdh_pairing("pair-1", "ABCD-EFGH", &req_pub_b64u, &bundle).unwrap();
+            seal_pairing("pair-1", "ABCD-EFGH", &req_pub_b64u, &bundle).unwrap();
 
-        let approver_pub_bytes = URL_SAFE_NO_PAD.decode(&approver_pub_b64u).unwrap();
-        let peer = UnparsedPublicKey::new(&ECDH_P256, &approver_pub_bytes);
-        let aes_bytes = agreement::agree_ephemeral(req_priv, &peer, |shared| {
-            let hk = Hkdf::<Sha256>::new(Some(b"papyrus-device-pair-v1\0pair-1"), shared);
-            let mut okm = [0u8; 32];
-            hk.expand(b"pairing-aes-gcm-256", &mut okm).unwrap();
-            okm
-        })
+        let plain = papyrus_core::pairing::open_pairing_v2(
+            &stored_seed,
+            "pair-1",
+            "ABCD-EFGH",
+            &approver_pub_b64u,
+            &envelope_json,
+        )
         .unwrap();
-
-        let parsed: PairingEnvelope = serde_json::from_str(&envelope_json).unwrap();
-        let iv: [u8; 12] = URL_SAFE_NO_PAD
-            .decode(&parsed.iv)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let ct = URL_SAFE_NO_PAD.decode(&parsed.ct).unwrap();
-        let cipher = Aes256Gcm::new_from_slice(&aes_bytes).unwrap();
-        let plain = cipher
-            .decrypt(
-                &Nonce::from(iv),
-                Payload {
-                    msg: &ct,
-                    aad: b"papyrus-pair-payload-v1\0pair-1\0ABCD-EFGH",
-                },
-            )
-            .unwrap();
-        assert_eq!(&plain, &*bundle);
-        assert!(cipher
-            .decrypt(
-                &Nonce::from(iv),
-                Payload {
-                    msg: &ct,
-                    aad: b"papyrus-pair-payload-v1\0pair-1\0WXYZ-2345",
-                },
-            )
-            .is_err());
+        assert_eq!(&*plain, &*bundle);
+        assert!(papyrus_core::pairing::open_pairing_v2(
+            &stored_seed,
+            "pair-1",
+            "WXYZ-2345",
+            &approver_pub_b64u,
+            &envelope_json,
+        )
+        .is_err());
 
         // Browser launch URL retires #connect= secrets and gates PAPYRUS_STORE_TEST_KEY on development builds (issue #2019).
         assert_eq!(
@@ -482,11 +440,14 @@ mod tests {
         // CONFORMANCE: REQ-PAP-446 / UT-PAP-1154
         // COUNTEREXAMPLE: substituted requester_public_key passes QR #pk= commitment
         // verification or derives an identical 6-digit SAS code.
-        let rng = SystemRandom::new();
-        let req_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
-        let req_pub = URL_SAFE_NO_PAD.encode(req_priv.compute_public_key().unwrap().as_ref());
-        let att_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
-        let att_pub = URL_SAFE_NO_PAD.encode(att_priv.compute_public_key().unwrap().as_ref());
+        let (req_pub, _) = papyrus_core::pairing::generate_requester_keypair(
+            [0x22u8; papyrus_core::pairing::REQUESTER_SEED_BYTES],
+        )
+        .unwrap();
+        let (att_pub, _) = papyrus_core::pairing::generate_requester_keypair(
+            [0x33u8; papyrus_core::pairing::REQUESTER_SEED_BYTES],
+        )
+        .unwrap();
 
         let commit = pk_commitment(&req_pub).unwrap();
         assert_eq!(commit.len(), 43);
@@ -521,5 +482,94 @@ mod tests {
             "nonceA-12345678",
         );
         assert_ne!(code_honest, code_mitm);
+    }
+
+    #[test]
+    fn ut_pap_1215_desktop_pairing_v2_round_trip_qr_sas_and_v1_compat() {
+        // CONFORMANCE: REQ-PAP-446 / UT-PAP-1215
+        // COUNTEREXAMPLE: Desktop pairing downgrades hybrid X-Wing keys to v1, fails to bind full
+        // hybrid keys into #pk= or SAS, rejects valid v1 transition keys, or accepts invalid keys.
+        let mut req_seed = [0u8; papyrus_core::pairing::REQUESTER_SEED_BYTES];
+        getrandom::fill(&mut req_seed).unwrap();
+        let (req_pub_v2, stored_seed) =
+            papyrus_core::pairing::generate_requester_keypair(req_seed).unwrap();
+        assert_eq!(
+            URL_SAFE_NO_PAD.decode(&req_pub_v2).unwrap().len(),
+            papyrus_core::pairing::HYBRID_REQUESTER_PK_BYTES
+        );
+
+        let vk = VaultKey::generate().unwrap();
+        let bundle = build_secret_bundle(&vk, false).unwrap();
+
+        // 1. 1-step QR path with v2 X-Wing key
+        let commit_v2 = pk_commitment(&req_pub_v2).unwrap();
+        assert_eq!(commit_v2.len(), 43);
+        assert!(verify_pk_commitment(&req_pub_v2, &commit_v2).is_ok());
+
+        let (app_pub_qr, env_qr) =
+            seal_pairing("pair-dt-1", "ABCD-EFGH", &req_pub_v2, &bundle).unwrap();
+        assert_eq!(
+            URL_SAFE_NO_PAD.decode(&app_pub_qr).unwrap().len(),
+            papyrus_core::pairing::HYBRID_APPROVER_PK_BYTES
+        );
+        let env_val: serde_json::Value = serde_json::from_str(&env_qr).unwrap();
+        assert_eq!(env_val["v"], 2);
+        assert_eq!(
+            env_val["suite"],
+            papyrus_core::pairing::PAIRING_SUITE_XWING_V1
+        );
+        let plain_qr = papyrus_core::pairing::open_pairing_v2(
+            &stored_seed,
+            "pair-dt-1",
+            "ABCD-EFGH",
+            &app_pub_qr,
+            &env_qr,
+        )
+        .unwrap();
+        assert_eq!(&*plain_qr, &*bundle);
+
+        // 2. 2-step SAS path with v2 X-Wing key
+        let (sas_session, app_pub_sas, app_nonce) = prepare_approver_session(&req_pub_v2).unwrap();
+        assert!(matches!(sas_session, PairingApproverSession::V2(_)));
+        let commit_sas = compute_sas_commit(
+            "pair-dt-2",
+            "WXYZ-2345",
+            &req_pub_v2,
+            &app_pub_sas,
+            &app_nonce,
+        );
+        assert_eq!(commit_sas.len(), 43);
+        let sas_code = compute_sas_code(
+            "pair-dt-2",
+            "WXYZ-2345",
+            &req_pub_v2,
+            &app_pub_sas,
+            "nonce-req-v2-1234",
+            &app_nonce,
+        );
+        assert_eq!(sas_code.len(), 7);
+        let env_sas =
+            seal_pairing_with_session(sas_session, "pair-dt-2", "WXYZ-2345", &req_pub_v2, &bundle)
+                .unwrap();
+        let plain_sas = papyrus_core::pairing::open_pairing_v2(
+            &stored_seed,
+            "pair-dt-2",
+            "WXYZ-2345",
+            &app_pub_sas,
+            &env_sas,
+        )
+        .unwrap();
+        assert_eq!(&*plain_sas, &*bundle);
+
+        // 3. Classical 65-byte P-256 requester keys and invalid keys are rejected fail-closed (UT-PAP-1221).
+        // CONFORMANCE: REQ-PAP-080 / UT-PAP-1221
+        // COUNTEREXAMPLE: prepare_approver_session or seal_pairing accepts a 65-byte P-256 v1 requester key.
+        let mut fake_p256 = vec![0x04u8; 65];
+        fake_p256[1] = 0x55;
+        let req_pub_v1 = URL_SAFE_NO_PAD.encode(&fake_p256);
+        assert!(prepare_approver_session(&req_pub_v1).is_err());
+        assert!(seal_pairing("pair-dt-v1", "2345-6789", &req_pub_v1, &bundle).is_err());
+
+        assert!(prepare_approver_session("not-a-valid-key").is_err());
     }
 }

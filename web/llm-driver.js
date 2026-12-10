@@ -202,19 +202,32 @@
     }
     const prompt = String(requestBody.message || requestBody.prompt || '');
     const userTs = new Date().toISOString();
+    const turnBody = {
+      role: 'user',
+      provider,
+      message: prompt,
+      timestamp: userTs,
+      acknowledge_shield_downgrade: Boolean(requestBody.acknowledge_shield_downgrade),
+    };
+    if (requestBody.comment_reference && typeof requestBody.comment_reference === 'object' && !Array.isArray(requestBody.comment_reference)) {
+      turnBody.comment_reference = requestBody.comment_reference;
+    }
+    if (Array.isArray(requestBody.mentions)) {
+      turnBody.mentions = requestBody.mentions;
+    }
+    if (Array.isArray(requestBody.skills)) {
+      turnBody.skills = requestBody.skills;
+    }
+    if (typeof requestBody.skill === 'string' && requestBody.skill.trim()) {
+      turnBody.skill = requestBody.skill.trim();
+    }
 
     // 1. Always pass through WASM first so Privacy Shield 409 guard runs identically to desktop.
     const wasmRes = await coordinator.callHttp({
       method: 'POST',
       path: `/api/documents/${encodeURIComponent(docId)}/chat`,
       headers: {},
-      body: {
-        role: 'user',
-        provider,
-        message: prompt,
-        timestamp: userTs,
-        acknowledge_shield_downgrade: Boolean(requestBody.acknowledge_shield_downgrade),
-      },
+      body: turnBody,
     });
     if (wasmRes.status === 409) {
       return new Response(JSON.stringify(wasmRes.body || {}), {
@@ -251,7 +264,11 @@
     const systemPrompt = docData ? buildSystemPrompt(docData) : '';
 
     const history = Array.isArray(wasmRes.body?.turns) ? wasmRes.body.turns.slice(0, -1) : [];
-    const reqSpec = buildProviderRequest(provider, model, prompt, apiKey, history, systemPrompt, thinking);
+    const targetHtml = typeof requestBody.target === 'string' ? requestBody.target.trim() : '';
+    const providerPrompt = targetHtml
+      ? `Target passage HTML:\n${targetHtml}\n\nUser instruction:\n${prompt}`
+      : prompt;
+    const reqSpec = buildProviderRequest(provider, model, providerPrompt, apiKey, history, systemPrompt, thinking);
     let upstream;
     try {
       upstream = await callWithOptionalRelay({

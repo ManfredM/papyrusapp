@@ -16,6 +16,9 @@ use serde_json::json;
 
 use crate::ledger::identity::NodeIdentity;
 use crate::secrets;
+use papyrus_proof::ProofSuite;
+
+pub const HYBRID_PQ_ALG: &str = "ed25519+ml-dsa-65";
 
 pub const PRODUCTION_ORIGIN: &str = "https://store.papyrusapp.net";
 pub const STORE_URL_ENV: &str = "PAPYRUS_STORE_URL";
@@ -79,14 +82,6 @@ pub fn store_base() -> Result<String, String> {
         std::env::var(STORE_URL_ENV).ok().as_deref(),
         development_build(),
     )
-}
-
-/// The five-line connect message the identity signs (DET-PAP-369).
-/// The exact message an identity signs to get a listed document (issue
-/// #1697, DET-PAP-420): format tag, Store origin, fingerprint, listing id and
-/// the Store's one-time code.
-pub fn get_message(origin: &str, fingerprint: &str, item_id: &str, code: &str) -> String {
-    ["papyrus-store-get-v1", origin, fingerprint, item_id, code].join("\n")
 }
 
 /// A listing id as one path segment: the Store's 22 URL-safe characters only.
@@ -284,13 +279,38 @@ pub struct StoreItem {
     pub plugin_name: Option<String>,
 }
 
-pub fn connect_message(origin: &str, fingerprint: &str, challenge_id: &str, code: &str) -> String {
+pub fn connect_message_v2(
+    origin: &str,
+    fingerprint: &str,
+    challenge_id: &str,
+    code: &str,
+    pq_public_key_b64: &str,
+) -> String {
     [
-        "papyrus-store-connect-v1",
+        "papyrus-store-connect-v2",
         origin,
         fingerprint,
         challenge_id,
         code,
+        pq_public_key_b64,
+    ]
+    .join("\n")
+}
+
+pub fn get_message_v2(
+    origin: &str,
+    fingerprint: &str,
+    item_id: &str,
+    code: &str,
+    pq_public_key_b64: &str,
+) -> String {
+    [
+        "papyrus-store-get-v2",
+        origin,
+        fingerprint,
+        item_id,
+        code,
+        pq_public_key_b64,
     ]
     .join("\n")
 }
@@ -672,13 +692,25 @@ impl StoreClient {
                     .json(&json!({"fingerprint": fingerprint})),
             )
             .await?;
-        let message = connect_message(
+        let pq_public_key_b64 = URL_SAFE_NO_PAD.encode(identity.ml_dsa_65_public_key_bytes());
+        let message = connect_message_v2(
             &self.origin,
             &fingerprint,
             &challenge.challenge_id,
             &challenge.code,
+            &pq_public_key_b64,
         );
         let signature = identity.sign(message.as_bytes());
+        let (_, pq_sig_hex) = identity
+            .sign_pq(
+                ProofSuite::HybridMlDsa65,
+                message.as_bytes(),
+                b"papyrus-store-connect-v2",
+            )
+            .map_err(|error| StoreError::new("signing_failed", error.to_string()))?;
+        let pq_sig_bytes = papyrus_proof::hex_decode(&pq_sig_hex)
+            .map_err(|error| StoreError::new("signing_failed", error.to_string()))?;
+        let pq_signature_b64 = URL_SAFE_NO_PAD.encode(pq_sig_bytes);
         let token: Token = self
             .json(
                 self.http
@@ -688,6 +720,9 @@ impl StoreClient {
                         "fingerprint": fingerprint,
                         "public_key": URL_SAFE_NO_PAD.encode(identity.public_key().as_bytes()),
                         "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+                        "alg": HYBRID_PQ_ALG,
+                        "pq_public_key": pq_public_key_b64,
+                        "pq_signature": pq_signature_b64,
                         "label": label,
                     })),
             )
@@ -1249,19 +1284,47 @@ impl StoreClient {
         nonce: &str,
         signature: &str,
     ) -> StoreResult<VaultSession> {
+        self.restore_complete_with_pq(account_id, nonce, signature, None, None)
+            .await
+    }
+
+    pub async fn restore_complete_v2(
+        &self,
+        account_id: &str,
+        nonce: &str,
+        signature: &str,
+        pq_signature: &str,
+    ) -> StoreResult<VaultSession> {
+        self.restore_complete_with_pq(
+            account_id,
+            nonce,
+            signature,
+            Some(HYBRID_PQ_ALG),
+            Some(pq_signature),
+        )
+        .await
+    }
+
+    async fn restore_complete_with_pq(
+        &self,
+        account_id: &str,
+        nonce: &str,
+        signature: &str,
+        alg: Option<&str>,
+        pq_signature: Option<&str>,
+    ) -> StoreResult<VaultSession> {
         #[derive(Deserialize)]
         struct Opened {
             session: String,
             expires_ms: u64,
         }
         let url = self.vault_url(account_id, "restore/complete")?;
-        let opened: Opened = self
-            .json(
-                self.http
-                    .post(url)
-                    .json(&json!({"nonce": nonce, "signature": signature})),
-            )
-            .await?;
+        let mut body = json!({"nonce": nonce, "signature": signature});
+        if let (Some(alg), Some(pq_sig)) = (alg, pq_signature) {
+            body["alg"] = json!(alg);
+            body["pq_signature"] = json!(pq_sig);
+        }
+        let opened: Opened = self.json(self.http.post(url).json(&body)).await?;
         Ok(VaultSession::restore(
             account_id.into(),
             opened.session,
@@ -1615,10 +1678,27 @@ impl StoreClient {
                 .await
             })
             .await?;
-        let message = get_message(&self.origin, &fingerprint, id, &code.code);
+        let pq_public_key_b64 = URL_SAFE_NO_PAD.encode(identity.ml_dsa_65_public_key_bytes());
+        let message = get_message_v2(
+            &self.origin,
+            &fingerprint,
+            id,
+            &code.code,
+            &pq_public_key_b64,
+        );
         let signature = identity.sign(message.as_bytes());
+        let (_, pq_sig_hex) = identity
+            .sign_pq(
+                ProofSuite::HybridMlDsa65,
+                message.as_bytes(),
+                b"papyrus-store-get-v2",
+            )
+            .map_err(|error| StoreError::new("signing_failed", error.to_string()))?;
+        let pq_sig_bytes = papyrus_proof::hex_decode(&pq_sig_hex)
+            .map_err(|error| StoreError::new("signing_failed", error.to_string()))?;
         let public_key_b64 = URL_SAFE_NO_PAD.encode(identity.public_key().as_bytes());
         let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
+        let pq_signature_b64 = URL_SAFE_NO_PAD.encode(pq_sig_bytes);
         self.retry_read(|| async {
             self.bytes(
                 self.http
@@ -1628,6 +1708,9 @@ impl StoreClient {
                         "public_key": public_key_b64,
                         "code": code.code,
                         "signature": signature_b64,
+                        "alg": HYBRID_PQ_ALG,
+                        "pq_public_key": pq_public_key_b64,
+                        "pq_signature": pq_signature_b64,
                     })),
                 MAX_ARTIFACT_RESPONSE_BYTES,
             )
@@ -1727,18 +1810,23 @@ mod tests {
     use sha2::Digest as _;
 
     #[test]
-    fn ut_pap_886_the_connect_message_is_the_five_specified_lines() {
+    fn ut_pap_886_the_connect_message_is_the_six_specified_lines() {
         // CONFORMANCE: REQ-PAP-370 / UT-PAP-886
         // COUNTEREXAMPLE: the app signs a message the Store does not rebuild byte for byte, so every connect fails or a signature for one origin works at another.
-        let message = connect_message(
+        let message = connect_message_v2(
             "https://store.papyrusapp.net",
             &"ab".repeat(32),
             "challenge-id",
             "challenge-code",
+            "pq-pk-b64",
         );
         assert_eq!(
             message.as_bytes(),
-            format!("papyrus-store-connect-v1\nhttps://store.papyrusapp.net\n{}\nchallenge-id\nchallenge-code", "ab".repeat(32)).as_bytes()
+            format!(
+                "papyrus-store-connect-v2\nhttps://store.papyrusapp.net\n{}\nchallenge-id\nchallenge-code\npq-pk-b64",
+                "ab".repeat(32)
+            )
+            .as_bytes()
         );
         assert!(!message.ends_with('\n'));
     }
@@ -1943,14 +2031,15 @@ mod tests {
         // CONFORMANCE: REQ-PAP-418 / UT-PAP-1040
         // COUNTEREXAMPLE: the app signs a get message the Store does not rebuild byte for byte, or a listing id with a slash or dot reaches a Store path.
         assert_eq!(
-            get_message(
+            get_message_v2(
                 "https://store.papyrusapp.net",
                 &"ab".repeat(32),
                 "abcdefghijklmnopqrstuv",
-                "nonce.123.mac"
+                "nonce.123.mac",
+                "pq-pk-b64",
             ),
             format!(
-                "papyrus-store-get-v1\nhttps://store.papyrusapp.net\n{}\nabcdefghijklmnopqrstuv\nnonce.123.mac",
+                "papyrus-store-get-v2\nhttps://store.papyrusapp.net\n{}\nabcdefghijklmnopqrstuv\nnonce.123.mac\npq-pk-b64",
                 "ab".repeat(32)
             )
         );

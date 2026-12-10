@@ -118,6 +118,13 @@ function stageWasmBinary() {
     const updated = upsertWasmIntegrityMeta(readFileSync(distIndexPath, 'utf8'), wasmIntegrity);
     writeFileSync(distIndexPath, updated);
   }
+  const distDropPath = join(DIST_DIR, 'drop.html');
+  if (wasmIntegrity && existsSync(distDropPath)) {
+    const updatedDrop = upsertWasmIntegrityMeta(readFileSync(distDropPath, 'utf8'), wasmIntegrity);
+    writeFileSync(distDropPath, updatedDrop);
+    const webDropPath = join(DIST_DIR, 'web', 'drop.html');
+    if (existsSync(webDropPath)) writeFileSync(webDropPath, updatedDrop);
+  }
 }
 
 function copyStaticRuntime(distDir = DIST_DIR) {
@@ -284,6 +291,9 @@ export function assembleFullWebApp({ distDir = DIST_DIR } = {}) {
         /(<meta name="viewport"[^>]*>)/i,
         `$1\n<meta http-equiv="Content-Security-Policy" content="${STRICT_APP_CSP}">`,
       );
+    }
+    if (wasmIntegrity && guestPage === 'drop.html') {
+      pageHtml = upsertWasmIntegrityMeta(pageHtml, wasmIntegrity);
     }
     pageHtml = syncHtmlScriptIntegrity(pageHtml, resolveDistAsset);
     writeFileSync(join(distDir, guestPage), pageHtml);

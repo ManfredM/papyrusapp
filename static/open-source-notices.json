@@ -1973,6 +1973,16 @@
    "version": "0.3.107"
   },
   {
+   "license": "Apache-2.0 OR MIT",
+   "name": "keccak",
+   "version": "0.2.2"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "kem",
+   "version": "0.3.0"
+  },
+  {
    "license": "MIT OR Apache-2.0",
    "name": "landlock",
    "version": "0.4.8"
@@ -2261,6 +2271,21 @@
    "license": "MIT",
    "name": "mistralrs-vision",
    "version": "0.9.0"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "ml-dsa",
+   "version": "0.1.3"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "ml-kem",
+   "version": "0.3.7"
+  },
+  {
+   "license": "Apache-2.0 OR MIT",
+   "name": "module-lattice",
+   "version": "0.2.6"
   },
   {
    "license": "MIT OR Apache-2.0",
@@ -3503,6 +3528,16 @@
    "version": "0.11.1"
   },
   {
+   "license": "MIT OR Apache-2.0",
+   "name": "sha3",
+   "version": "0.12.0"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "shake",
+   "version": "0.1.0"
+  },
+  {
    "license": "MIT",
    "name": "sharded-slab",
    "version": "0.1.7"
@@ -3583,6 +3618,11 @@
    "version": "0.4.12"
   },
   {
+   "license": "Apache-2.0 OR MIT",
+   "name": "slh-dsa",
+   "version": "0.2.0"
+  },
+  {
    "license": "Zlib",
    "name": "slotmap",
    "version": "1.1.1"
@@ -3636,6 +3676,11 @@
    "license": "Apache-2.0",
    "name": "spm_precompiled",
    "version": "0.1.4"
+  },
+  {
+   "license": "MIT OR Apache-2.0",
+   "name": "sponge-cursor",
+   "version": "0.1.0"
   },
   {
    "license": "MIT OR Apache-2.0",

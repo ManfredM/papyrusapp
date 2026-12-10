@@ -284,7 +284,10 @@ fn authoring_continuation_routes() -> Router<AppState> {
             "/documents/{id}/helper-consents",
             post(decide_helper_consent),
         )
-        .route("/documents/{id}/turns/active", get(list_active_durable_turns))
+        .route(
+            "/documents/{id}/turns/active",
+            get(list_active_durable_turns),
+        )
         .route("/documents/{id}/turns/{turn_id}", get(get_durable_turn))
         .route(
             "/documents/{id}/turns/{turn_id}/events",
@@ -475,12 +478,11 @@ async fn assign_helper_jobs(
         .assign_from_json(&id, &doc.body_html, &req.jobs)
         .map_err(ApiError::BadRequest)?;
     if req.run {
-        let choice = document_writing_choice(&state, &id)?.ok_or_else(|| {
-            ApiError::ModelUnavailable {
+        let choice =
+            document_writing_choice(&state, &id)?.ok_or_else(|| ApiError::ModelUnavailable {
                 reference: None,
                 reason: "No model is chosen; choose a model first.".into(),
-            }
-        })?;
+            })?;
         state
             .models
             .ensure_catalogue(Some(&choice.model.to_string()))
@@ -2185,11 +2187,12 @@ fn activate_requested_skills(
     let mut activated = Vec::new();
     for name in requested_skill_names(req) {
         if let Ok(skill) = plugins.activate_skill(&name) {
-            if !activated.iter().any(
-                |item: &crate::plugins::authoring::ActivatedPluginSkill| {
+            if !activated
+                .iter()
+                .any(|item: &crate::plugins::authoring::ActivatedPluginSkill| {
                     item.skill.name == skill.skill.name
-                },
-            ) {
+                })
+            {
                 activated.push(skill);
             }
         }
@@ -2610,7 +2613,9 @@ fn commit_review_scoped(
     Ok(ReviewScopedCommit::Committed(Box::new(meta)))
 }
 
-fn parse_workspace_choice(value: &serde_json::Value) -> Option<crate::model_selection::ModelChoice> {
+fn parse_workspace_choice(
+    value: &serde_json::Value,
+) -> Option<crate::model_selection::ModelChoice> {
     if value.is_null() {
         return None;
     }
@@ -2881,15 +2886,8 @@ async fn chat_document_stream(
             }));
         }
     }
-    let (history, mut recorder, prepared) = admit_conversation(
-        &state,
-        ctx.store.clone(),
-        &id,
-        &req,
-        fallback_choice,
-        None,
-    )
-    .await?;
+    let (history, mut recorder, prepared) =
+        admit_conversation(&state, ctx.store.clone(), &id, &req, fallback_choice, None).await?;
     let llm = prepared.client.clone();
     if crate::debug_enabled() {
         eprintln!(
@@ -3505,7 +3503,8 @@ async fn chat_with_tools_stream(
     // The plan rule is an instruction, so it comes before the source section,
     // which ends with the sources' JSON. Progressive-catalogue turns keep
     // plan_steps discoverable via find_tools + call_tool and omit the inline prose.
-    if delivery_eligible && !crate::authoring::local_tools::uses_progressive_catalogue(&llm.name()) {
+    if delivery_eligible && !crate::authoring::local_tools::uses_progressive_catalogue(&llm.name())
+    {
         prompt_suffix.push_str("\n\n");
         prompt_suffix.push_str(crate::authoring::prompt::PLAN_STEPS_RULE);
     }
@@ -3787,11 +3786,11 @@ async fn chat_with_tools_stream(
                     Some((usage, persisted))
                 } else { None };
                 let message = error.to_string();
-                let visible = match recorder.fail_retryable(&message, error.is_transient()) {
+                let visible = match recorder.fail_retryable(&message, error.is_retryable_in_dialog()) {
                     Ok(()) => message,
                     Err(store_error) => store_error.to_string(),
                 };
-                let mut failure = json!({ "type": "error", "message": visible, "cause": error.failure_cause(), "retryable": error.is_transient(), "failure_timestamp": recorder.terminal_timestamp });
+                let mut failure = json!({ "type": "error", "message": visible, "cause": error.failure_cause(), "retryable": error.is_retryable_in_dialog(), "failure_timestamp": recorder.terminal_timestamp });
                 if let Some((usage, persisted)) = failed_usage {
                     failure["usage"] = usage;
                     failure["usage_persisted"] = json!(persisted);
@@ -4011,7 +4010,7 @@ async fn chat_with_tools_stream(
                 );
                 recorder.set_usage(usage.clone());
                 let message = error.to_string();
-                let visible = match recorder.fail_retryable(&message, error.is_transient()) {
+                let visible = match recorder.fail_retryable(&message, error.is_retryable_in_dialog()) {
                     Ok(()) => message,
                     Err(store_error) => store_error.to_string(),
                 };
@@ -4019,7 +4018,7 @@ async fn chat_with_tools_stream(
                     "type": "error",
                     "message": visible,
                     "cause": error.failure_cause(),
-                    "retryable": error.is_transient(),
+                    "retryable": error.is_retryable_in_dialog(),
                     "failure_timestamp": recorder.terminal_timestamp,
                     "usage": usage,
                     "usage_persisted": recorder.usage_persisted(),
@@ -4400,7 +4399,7 @@ async fn chat_with_tools_stream(
                 );
                 recorder.set_usage(usage.clone());
                 let message = e.to_string();
-                let visible = match recorder.fail_retryable(&message, e.is_transient()) {
+                let visible = match recorder.fail_retryable(&message, e.is_retryable_in_dialog()) {
                     Ok(()) => message,
                     Err(store_error) => store_error.to_string(),
                 };
@@ -4408,7 +4407,7 @@ async fn chat_with_tools_stream(
                     "type": "error",
                     "message": visible,
                     "cause": e.failure_cause(),
-                    "retryable": e.is_transient(),
+                    "retryable": e.is_retryable_in_dialog(),
                     "failure_timestamp": recorder.terminal_timestamp,
                     "usage": usage,
                     "usage_persisted": recorder.usage_persisted(),
@@ -4778,15 +4777,13 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             source: request.source.clone(),
             document_id: request.document_id.clone(),
         };
-        let refuse = |reason: &str, detail: &str| {
-            papyrus_companion::Response::ConversationSent {
-                document: doc_ref.clone(),
-                accepted: false,
-                turn_id: None,
-                client_message_id: request.client_message_id.clone(),
-                reason: Some(reason.to_string()),
-                detail: Some(detail.to_string()),
-            }
+        let refuse = |reason: &str, detail: &str| papyrus_companion::Response::ConversationSent {
+            document: doc_ref.clone(),
+            accepted: false,
+            turn_id: None,
+            client_message_id: request.client_message_id.clone(),
+            reason: Some(reason.to_string()),
+            detail: Some(detail.to_string()),
         };
         if let Some(turn_id) = self
             .state
@@ -5056,11 +5053,11 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
 }
 
 pub fn register_companion_authoring_host(state: &AppState) {
-    state.identities.set_companion_authoring(Arc::new(
-        AppCompanionAuthoringHost {
+    state
+        .identities
+        .set_companion_authoring(Arc::new(AppCompanionAuthoringHost {
             state: state.clone(),
-        },
-    ));
+        }));
 }
 
 fn preflight_usage_json(usage: &crate::llm::TokenUsage) -> serde_json::Value {

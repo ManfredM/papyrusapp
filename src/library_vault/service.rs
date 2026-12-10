@@ -69,7 +69,7 @@ pub struct PageState {
 }
 
 struct PendingSasApproval {
-    priv_key: ring::agreement::EphemeralPrivateKey,
+    approver_session: pairing::PairingApproverSession,
     pair_id: String,
     short_code: String,
     requester_public_key: String,
@@ -393,7 +393,7 @@ impl VaultService {
             .create_vault(
                 &fingerprint,
                 &account_id,
-                &recovery.access_public_key(),
+                &recovery.access_public_key_v2(),
                 &wrapped,
             )
             .await
@@ -468,7 +468,7 @@ impl VaultService {
             .await
             .map_err(from_store)?;
         self.client
-            .change_recovery(&session, &recovery.access_public_key(), &wrapped)
+            .change_recovery(&session, &recovery.access_public_key_v2(), &wrapped)
             .await
             .map_err(from_store)?;
         self.update_state(|value| {
@@ -1012,7 +1012,7 @@ impl VaultService {
                 .map_err(|m| Refusal::new("pk_mismatch", m))?;
             let bundle = pairing::build_secret_bundle(&vault_key, include_keys)
                 .map_err(|m| Refusal::new("failed", m))?;
-            let (approver_pub, sealed) = pairing::seal_ecdh_pairing(
+            let (approver_pub, sealed) = pairing::seal_pairing(
                 &lookup.pair_id,
                 &lookup.short_code,
                 &lookup.requester_public_key,
@@ -1035,9 +1035,10 @@ impl VaultService {
             });
         }
 
-        // Manual 8-character code path (issue #1996): 2-step Vaudenay Commitment-SAS.
-        let (priv_key, approver_pub, approver_nonce) =
-            pairing::generate_sas_approver_keypair().map_err(|m| Refusal::new("failed", m))?;
+        // Manual 8-character code path (issue #1996 / #2216): 2-step Vaudenay Commitment-SAS.
+        let (approver_session, approver_pub, approver_nonce) =
+            pairing::prepare_approver_session(&lookup.requester_public_key)
+                .map_err(|m| Refusal::new("failed", m))?;
         let sas_commit = pairing::compute_sas_commit(
             &lookup.pair_id,
             &lookup.short_code,
@@ -1097,7 +1098,7 @@ impl VaultService {
         let pair_id = lookup.pair_id.clone();
         let label = lookup.requester_label.clone();
         *self.pending_sas.lock().unwrap() = Some(PendingSasApproval {
-            priv_key,
+            approver_session,
             pair_id: lookup.pair_id,
             short_code: lookup.short_code,
             requester_public_key: lookup.requester_public_key,
@@ -1137,8 +1138,8 @@ impl VaultService {
         let (_fp, _account_id, vault_key) = self.active_vault()?;
         let bundle = pairing::build_secret_bundle(&vault_key, pending.include_keys)
             .map_err(|m| Refusal::new("failed", m))?;
-        let sealed = pairing::seal_ecdh_pairing_with_key(
-            pending.priv_key,
+        let sealed = pairing::seal_pairing_with_session(
+            pending.approver_session,
             &pending.pair_id,
             &pending.short_code,
             &pending.requester_public_key,
@@ -1555,17 +1556,6 @@ mod tests {
     async fn ut_pap_1154_desktop_approves_ecdh_pairing_handoff_and_revokes_devices() {
         // CONFORMANCE: REQ-PAP-446 / UT-PAP-1154
         // COUNTEREXAMPLE: Desktop cannot approve browser short codes, handoff fails to issue a claimable fragment, or revoking a connected device leaves it active.
-        use aes_gcm::{
-            aead::{Aead, Payload},
-            Aes256Gcm, KeyInit, Nonce,
-        };
-        use hkdf::Hkdf;
-        use ring::{
-            agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256},
-            rand::SystemRandom,
-        };
-        use sha2::Sha256;
-
         let fake = FakeStore::start().await;
         let dir = tempfile::tempdir().unwrap();
         let identity = NodeIdentity::load_or_generate(&dir.path().join("node.key")).unwrap();
@@ -1585,10 +1575,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
 
-        // 1. Secondary browser starts ECDH pairing -> Desktop approves short code
-        let rng = SystemRandom::new();
-        let req_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
-        let req_pub = URL_SAFE_NO_PAD.encode(req_priv.compute_public_key().unwrap().as_ref());
+        // 1. Secondary browser starts hybrid X-Wing pairing -> Desktop approves short code
+        let mut req_seed = [0u8; papyrus_core::pairing::REQUESTER_SEED_BYTES];
+        getrandom::fill(&mut req_seed).unwrap();
+        let (req_pub, req_stored_seed) =
+            papyrus_core::pairing::generate_requester_keypair(req_seed).unwrap();
         // CONFORMANCE: REQ-PAP-080 / UT-PAP-1166
         // COUNTEREXAMPLE: bypassing src/http_client.rs with a direct client constructor in src/ fails scripts/validate-security-policy.py.
         let http = crate::http_client::client();
@@ -1605,7 +1596,7 @@ mod tests {
         let pair_id = start_json["pair_id"].as_str().unwrap();
         let claim_secret = start_json["claim_secret"].as_str().unwrap();
 
-        // 1. Secondary browser starts ECDH pairing -> wrong #pk= commitment fails before sealing;
+        // 1. Secondary browser starts X-Wing pairing -> wrong #pk= commitment fails before sealing;
         // valid QR #pk= commitment approves in 1 step.
         let req_pk_commit = pairing::pk_commitment(&req_pub).unwrap();
         let bad_qr = format!(
@@ -1639,48 +1630,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(claim_res["status"], "approved");
-        let approver_pub = URL_SAFE_NO_PAD
-            .decode(claim_res["approver_public_key"].as_str().unwrap())
-            .unwrap();
-        let aes_bytes = agreement::agree_ephemeral(
-            req_priv,
-            &UnparsedPublicKey::new(&ECDH_P256, &approver_pub),
-            |shared| {
-                let salt = format!("papyrus-device-pair-v1\0{pair_id}");
-                let mut okm = [0u8; 32];
-                Hkdf::<Sha256>::new(Some(salt.as_bytes()), shared)
-                    .expand(b"pairing-aes-gcm-256", &mut okm)
-                    .unwrap();
-                okm
-            },
+        let approver_pub = claim_res["approver_public_key"].as_str().unwrap();
+        let env_str = claim_res["encrypted_payload"].as_str().unwrap();
+        let plain = papyrus_core::pairing::open_pairing_v2(
+            &req_stored_seed,
+            pair_id,
+            short_code,
+            approver_pub,
+            env_str,
         )
         .unwrap();
-        let env: serde_json::Value =
-            serde_json::from_str(claim_res["encrypted_payload"].as_str().unwrap()).unwrap();
-        let iv: [u8; 12] = URL_SAFE_NO_PAD
-            .decode(env["iv"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let ct = URL_SAFE_NO_PAD.decode(env["ct"].as_str().unwrap()).unwrap();
-        let aad = format!("papyrus-pair-payload-v1\0{pair_id}\0{short_code}");
-        let plain = Aes256Gcm::new_from_slice(&aes_bytes)
-            .unwrap()
-            .decrypt(
-                &Nonce::from(iv),
-                Payload {
-                    msg: &ct,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .unwrap();
         let bundle: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         assert!(bundle["vaultMasterKeyB64"].as_str().is_some());
 
         // 1b. Secondary browser starts manual 8-char code pairing -> Vaudenay Commitment-SAS
         // requires requester nonce, matching 6-digit SAS, and explicit confirm before sealing.
-        let req2_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
-        let req2_pub = URL_SAFE_NO_PAD.encode(req2_priv.compute_public_key().unwrap().as_ref());
+        let mut req2_seed = [0u8; papyrus_core::pairing::REQUESTER_SEED_BYTES];
+        getrandom::fill(&mut req2_seed).unwrap();
+        let (req2_pub, _) = papyrus_core::pairing::generate_requester_keypair(req2_seed).unwrap();
         let mut req2_nonce_bytes = [0u8; 16];
         getrandom::fill(&mut req2_nonce_bytes).unwrap();
         let req2_nonce = URL_SAFE_NO_PAD.encode(req2_nonce_bytes);
@@ -1790,6 +1757,208 @@ mod tests {
         );
         let disconnected = service.open_web_app_url().await.unwrap_err();
         assert_eq!(disconnected.error, "not_connected");
+
+        if let Some(id) = state::load(&support).account_id {
+            let _ = secrets::delete_item(secrets::VAULT_SERVICE, &id);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn it_pap_414_hybrid_xwing_v2_and_v1_compat_device_pairing() {
+        // CONFORMANCE: REQ-PAP-446 / IT-PAP-414
+        // COUNTEREXAMPLE: Desktop VaultService seals hybrid X-Wing v2 requests as v1, skips
+        // QR #pk= commitment over 1,216-byte hybrid public keys, or fails v1 transition requests.
+        let fake = FakeStore::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let identity = NodeIdentity::load_or_generate(&dir.path().join("node.key")).unwrap();
+        fake.allow(&identity.fingerprint(), 1 << 30);
+        let root = dir.path().join("data");
+        let support = dir.path().join("support");
+        std::fs::create_dir_all(&root).unwrap();
+        let service = Arc::new(VaultService::new(
+            &root,
+            &support,
+            StoreClient::with_origin(&fake.origin),
+            "test",
+        ));
+        service.enable(&identity).await.unwrap();
+        service.confirm_recovery_code().await.unwrap();
+        while service.backup_running() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        // 1. QR #pk= 1-step hybrid X-Wing v2 pairing
+        let mut req1_seed = [0u8; papyrus_core::pairing::REQUESTER_SEED_BYTES];
+        getrandom::fill(&mut req1_seed).unwrap();
+        let (req1_pub, req1_stored_seed) =
+            papyrus_core::pairing::generate_requester_keypair(req1_seed).unwrap();
+        let http = crate::http_client::client();
+        let start1: serde_json::Value = http
+            .post(format!("{}/v1/vaults/pair/start", fake.origin))
+            .json(
+                &serde_json::json!({ "requester_public_key": req1_pub, "label": "Safari PQ Web" }),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let code1 = start1["short_code"].as_str().unwrap();
+        let pair1 = start1["pair_id"].as_str().unwrap();
+        let secret1 = start1["claim_secret"].as_str().unwrap();
+
+        let bad_qr =
+            format!("papyrus-pair://v1/{code1}#pk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        let mismatch = service
+            .approve_browser_pairing(&bad_qr, false)
+            .await
+            .unwrap_err();
+        assert_eq!(mismatch.error, "pk_mismatch");
+
+        let commit1 = pairing::pk_commitment(&req1_pub).unwrap();
+        let valid_qr = format!("papyrus-pair://v1/{code1}#pk={commit1}");
+        let approved = service
+            .approve_browser_pairing(&valid_qr, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            approved,
+            PairingApprovalOutcome::Approved {
+                label: "Safari PQ Web".into()
+            }
+        );
+
+        let claim1: serde_json::Value = http
+            .get(format!("{}/v1/vaults/pair/{pair1}", fake.origin))
+            .header("x-papyrus-pair-claim", secret1)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(claim1["status"], "approved");
+        let app1_pub = claim1["approver_public_key"].as_str().unwrap();
+        let env1_str = claim1["encrypted_payload"].as_str().unwrap();
+        let env1_val: serde_json::Value = serde_json::from_str(env1_str).unwrap();
+        assert_eq!(env1_val["v"], 2);
+        assert_eq!(
+            env1_val["suite"],
+            papyrus_core::pairing::PAIRING_SUITE_XWING_V1
+        );
+        let plain1 = papyrus_core::pairing::open_pairing_v2(
+            &req1_stored_seed,
+            pair1,
+            code1,
+            app1_pub,
+            env1_str,
+        )
+        .unwrap();
+        let bundle1: serde_json::Value = serde_json::from_slice(&plain1).unwrap();
+        assert!(bundle1["vaultMasterKeyB64"].as_str().is_some());
+
+        // 2. Manual 8-char code 2-step Vaudenay Commitment-SAS with hybrid X-Wing v2
+        let mut req2_seed = [0u8; papyrus_core::pairing::REQUESTER_SEED_BYTES];
+        getrandom::fill(&mut req2_seed).unwrap();
+        let (req2_pub, req2_stored_seed) =
+            papyrus_core::pairing::generate_requester_keypair(req2_seed).unwrap();
+        let mut req2_nonce_bytes = [0u8; 16];
+        getrandom::fill(&mut req2_nonce_bytes).unwrap();
+        let req2_nonce = URL_SAFE_NO_PAD.encode(req2_nonce_bytes);
+        let start2: serde_json::Value = http
+            .post(format!("{}/v1/vaults/pair/start", fake.origin))
+            .json(&serde_json::json!({ "requester_public_key": req2_pub, "label": "Manual Safari PQ" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let code2 = start2["short_code"].as_str().unwrap().to_string();
+        let pair2 = start2["pair_id"].as_str().unwrap().to_string();
+        let secret2 = start2["claim_secret"].as_str().unwrap().to_string();
+
+        let (desktop_sas, req2_sas) =
+            tokio::join!(service.approve_browser_pairing(&code2, false), async {
+                let mut app_pub = None;
+                let mut commit = None;
+                for _ in 0..200 {
+                    let st: serde_json::Value = http
+                        .get(format!("{}/v1/vaults/pair/{pair2}", fake.origin))
+                        .header("x-papyrus-pair-claim", &secret2)
+                        .send()
+                        .await
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    if st["status"] == "sas_commit" && app_pub.is_none() {
+                        app_pub = st["approver_public_key"].as_str().map(str::to_string);
+                        commit = st["sas_commit"].as_str().map(str::to_string);
+                        let nonce_res = http
+                            .post(format!("{}/v1/vaults/pair/{pair2}/sas-nonce", fake.origin))
+                            .header("x-papyrus-pair-claim", &secret2)
+                            .json(&serde_json::json!({ "requester_nonce": req2_nonce }))
+                            .send()
+                            .await
+                            .unwrap();
+                        assert!(nonce_res.status().is_success());
+                    } else if st["status"] == "sas_verify" {
+                        let app_nonce = st["approver_nonce"].as_str().unwrap();
+                        let ap = app_pub.as_deref().unwrap();
+                        let expected_commit =
+                            pairing::compute_sas_commit(&pair2, &code2, &req2_pub, ap, app_nonce);
+                        assert_eq!(expected_commit, commit.as_deref().unwrap());
+                        return pairing::compute_sas_code(
+                            &pair2,
+                            &code2,
+                            &req2_pub,
+                            ap,
+                            &req2_nonce,
+                            app_nonce,
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                panic!("timed out waiting for Desktop v2 sas_verify");
+            });
+        let PairingApprovalOutcome::SasPending {
+            pair_id: pending_pair_id,
+            label: pending_label,
+            sas_code: desktop_code,
+        } = desktop_sas.unwrap()
+        else {
+            panic!("expected SasPending for manual v2 code");
+        };
+        assert_eq!(pending_label, "Manual Safari PQ");
+        assert_eq!(desktop_code, req2_sas);
+        service
+            .confirm_browser_pairing_sas(&pending_pair_id)
+            .await
+            .unwrap();
+
+        let claim2: serde_json::Value = http
+            .get(format!("{}/v1/vaults/pair/{pair2}", fake.origin))
+            .header("x-papyrus-pair-claim", &secret2)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(claim2["status"], "approved");
+        let plain2 = papyrus_core::pairing::open_pairing_v2(
+            &req2_stored_seed,
+            &pair2,
+            &code2,
+            claim2["approver_public_key"].as_str().unwrap(),
+            claim2["encrypted_payload"].as_str().unwrap(),
+        )
+        .unwrap();
+        let bundle2: serde_json::Value = serde_json::from_slice(&plain2).unwrap();
+        assert!(bundle2["vaultMasterKeyB64"].as_str().is_some());
 
         if let Some(id) = state::load(&support).account_id {
             let _ = secrets::delete_item(secrets::VAULT_SERVICE, &id);

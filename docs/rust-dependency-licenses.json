@@ -1,6 +1,6 @@
 {
-  "cargo_lock_sha256": "b3dd42d1b95f234b292b8fab1620d90d462e43ead93ced0461c887638adce191",
-  "package_count": 920,
+  "cargo_lock_sha256": "3f5c4cbf0c8fa1315cbbf8055df10d8918f5a30caaa4f35be5c3b0430af7893f",
+  "package_count": 929,
   "packages": [
     {
       "license": "BSD-2-Clause",
@@ -2127,6 +2127,18 @@
       "version": "0.3.107"
     },
     {
+      "license": "Apache-2.0 OR MIT",
+      "name": "keccak",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.2.2"
+    },
+    {
+      "license": "Apache-2.0 OR MIT",
+      "name": "kem",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.3.0"
+    },
+    {
       "license": "MIT OR Apache-2.0",
       "name": "landlock",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -2473,6 +2485,24 @@
       "name": "mistralrs-vision",
       "source": "git+https://github.com/ManfredM/mistral.rs.git?rev=06097f9e0dc500c816682e72ac5d002f927c4458#06097f9e0dc500c816682e72ac5d002f927c4458",
       "version": "0.9.0"
+    },
+    {
+      "license": "Apache-2.0 OR MIT",
+      "name": "ml-dsa",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.1.3"
+    },
+    {
+      "license": "Apache-2.0 OR MIT",
+      "name": "ml-kem",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.3.7"
+    },
+    {
+      "license": "Apache-2.0 OR MIT",
+      "name": "module-lattice",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.2.6"
     },
     {
       "license": "MIT OR Apache-2.0",
@@ -3963,6 +3993,18 @@
       "version": "0.11.1"
     },
     {
+      "license": "MIT OR Apache-2.0",
+      "name": "sha3",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.12.0"
+    },
+    {
+      "license": "MIT OR Apache-2.0",
+      "name": "shake",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.1.0"
+    },
+    {
       "license": "MIT",
       "name": "sharded-slab",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -4059,6 +4101,12 @@
       "version": "0.4.12"
     },
     {
+      "license": "Apache-2.0 OR MIT",
+      "name": "slh-dsa",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.2.0"
+    },
+    {
       "license": "Zlib",
       "name": "slotmap",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -4123,6 +4171,12 @@
       "name": "spm_precompiled",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "version": "0.1.4"
+    },
+    {
+      "license": "MIT OR Apache-2.0",
+      "name": "sponge-cursor",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.1.0"
     },
     {
       "license": "MIT OR Apache-2.0",

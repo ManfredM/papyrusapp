@@ -5,6 +5,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use papyrus_core::blob_store::{BlobError, BlobStore};
 #[cfg(target_arch = "wasm32")]
 use papyrus_core::blob_store::{
@@ -12,7 +16,16 @@ use papyrus_core::blob_store::{
 };
 use papyrus_core::capabilities::{CapabilityManifest, PlatformKind};
 use papyrus_core::drops::{
-    validate_return_payload, DropEditMode, DropOpenPolicy, DropReturnPayload,
+    open_return_payload_v2, return_public_key_v2, seal_return_payload_v2, validate_return_payload,
+    DropEditMode, DropOpenPolicy, DropReturnPayload, SealedReturnEnvelope, DROP_OUTBOUND_SCHEMA_V2,
+    DROP_RETURN_ENCAPS_SEED_BYTES, DROP_RETURN_PK_V2_BYTES, DROP_RETURN_SEED_V2_BYTES,
+    DROP_RETURN_SUITE_XWING_V1,
+};
+use papyrus_core::pairing::{
+    decode_b64u_exact, encapsulate_requester_key, generate_requester_keypair, open_pairing_v2,
+    seal_pairing_v2_with_encapsulation, HybridEncapsulation, ENCAPS_SEED_BYTES,
+    HYBRID_SHARED_SECRET_BYTES, PAIRING_ENVELOPE_V2, PAIRING_IV_BYTES, PAIRING_SUITE_XWING_V1,
+    REQUESTER_SEED_BYTES,
 };
 use papyrus_core::search::LexicalIndex;
 use papyrus_core::stores::{
@@ -21,8 +34,17 @@ use papyrus_core::stores::{
     CoreStoreError, CoreToolSettings,
 };
 use papyrus_core::turns::{DecisionResolution, DurableTurnStore};
+use papyrus_core::vault_crypto::{
+    derive_recovery_access_public_key_v2, sign_recovery_device_v2, sign_vault_restore_v2,
+    VAULT_RECOVERY_ALG_V2,
+};
 use papyrus_proof::proof::{verify_presented, Verdict};
+use papyrus_proof::{
+    hex_encode, ml_dsa_65_signing_key_from_seed, ml_dsa_65_verifying_key_bytes_for,
+    sign_ml_dsa_65_with_key,
+};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 pub const TRUST_BOUNDARY_NOTICE: &str = "Papyrus Web runs locally inside your browser using WebAssembly and OPFS; because its static code is served from app.papyrusapp.net, trusting the hosted web app requires trusting app.papyrusapp.net rather than an offline signed desktop binary.";
 
@@ -657,6 +679,23 @@ pub async fn dispatch_http(store: Arc<dyn BlobStore>, req: HttpRequest) -> HttpR
             if let Some(changed) = req.body.get("changed").and_then(|v| v.as_bool()) {
                 extra.insert("changed".into(), serde_json::json!(changed));
             }
+            if let Some(comment_ref) = req.body.get("comment_reference").filter(|v| v.is_object()) {
+                extra.insert("comment_reference".into(), comment_ref.clone());
+            }
+            if let Some(mentions) = req.body.get("mentions").filter(|v| v.is_array()) {
+                extra.insert("mentions".into(), mentions.clone());
+            }
+            if let Some(skills) = req.body.get("skills").filter(|v| v.is_array()) {
+                extra.insert("skills".into(), skills.clone());
+            }
+            if let Some(skill) = req
+                .body
+                .get("skill")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                extra.insert("skill".into(), serde_json::json!(skill));
+            }
             let docs = BlobDocumentStore::new(store, "documents");
             let existing = match docs.read_chat(id).await {
                 Ok(v) => v,
@@ -944,11 +983,16 @@ pub async fn dispatch_http(store: Arc<dyn BlobStore>, req: HttpRequest) -> HttpR
                 Verdict::Unsigned => "unsigned",
                 Verdict::Malformed => "malformed",
             };
+            let entry = presented.entry.as_ref();
             HttpResponse::json(
                 200,
                 serde_json::json!({
                     "verdict": verdict,
                     "detail": presented.detail,
+                    "proof_schema": entry.map(|e| e.proof_schema()),
+                    "proof_algorithm": entry.map(|e| e.proof_algorithm()),
+                    "proof_strength": entry.map(|e| e.proof_strength()),
+                    "pq_fingerprint": entry.and_then(|e| e.pq_fingerprint()),
                 }),
             )
         }
@@ -982,6 +1026,147 @@ pub async fn dispatch_http(store: Arc<dyn BlobStore>, req: HttpRequest) -> HttpR
             }
         }
 
+        ("POST", ["drops", "return", "v2", "keygen"]) => {
+            let mut seed = Zeroizing::new([0u8; DROP_RETURN_SEED_V2_BYTES]);
+            if let Err(err) = getrandom::fill(&mut *seed) {
+                return HttpResponse::json(
+                    500,
+                    serde_json::json!({ "error": format!("rng_failed: {err}") }),
+                );
+            }
+            let pk = return_public_key_v2(&seed);
+            HttpResponse::json(
+                200,
+                serde_json::json!({
+                    "schema": DROP_OUTBOUND_SCHEMA_V2,
+                    "suite": DROP_RETURN_SUITE_XWING_V1,
+                    "sender_return_pub_b64url": URL_SAFE_NO_PAD.encode(pk),
+                    "sender_return_seed_b64url": URL_SAFE_NO_PAD.encode(&*seed),
+                }),
+            )
+        }
+
+        ("POST", ["drops", "return", "v2", "seal"]) => {
+            #[derive(Deserialize)]
+            struct SealDropReturnRequest {
+                drop_id: String,
+                sender_return_pub_b64url: String,
+                payload: DropReturnPayload,
+                #[serde(default)]
+                encaps_seed_b64url: Option<String>,
+                #[serde(default)]
+                nonce_b64url: Option<String>,
+            }
+            let parsed: SealDropReturnRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(
+                        400,
+                        serde_json::json!({ "error": "invalid_seal_request", "message": err.to_string() }),
+                    )
+                }
+            };
+            let sender_pub = match decode_b64u_exact::<DROP_RETURN_PK_V2_BYTES>(
+                &parsed.sender_return_pub_b64url,
+                "sender_return_pub_b64url",
+            ) {
+                Ok(pk) => pk,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let encaps_seed = match parsed.encaps_seed_b64url {
+                Some(raw) => match decode_b64u_exact::<DROP_RETURN_ENCAPS_SEED_BYTES>(
+                    &raw,
+                    "encaps_seed_b64url",
+                ) {
+                    Ok(s) => Zeroizing::new(s),
+                    Err(err) => {
+                        return HttpResponse::json(
+                            400,
+                            serde_json::json!({ "error": err.to_string() }),
+                        )
+                    }
+                },
+                None => {
+                    let mut s = Zeroizing::new([0u8; DROP_RETURN_ENCAPS_SEED_BYTES]);
+                    if let Err(err) = getrandom::fill(&mut *s) {
+                        return HttpResponse::json(
+                            500,
+                            serde_json::json!({ "error": format!("rng_failed: {err}") }),
+                        );
+                    }
+                    s
+                }
+            };
+            let nonce = match parsed.nonce_b64url {
+                Some(raw) => match decode_b64u_exact::<12>(&raw, "nonce_b64url") {
+                    Ok(n) => n,
+                    Err(err) => {
+                        return HttpResponse::json(
+                            400,
+                            serde_json::json!({ "error": err.to_string() }),
+                        )
+                    }
+                },
+                None => {
+                    let mut n = [0u8; 12];
+                    if let Err(err) = getrandom::fill(&mut n) {
+                        return HttpResponse::json(
+                            500,
+                            serde_json::json!({ "error": format!("rng_failed: {err}") }),
+                        );
+                    }
+                    n
+                }
+            };
+            match seal_return_payload_v2(
+                &parsed.drop_id,
+                &sender_pub,
+                &encaps_seed,
+                &nonce,
+                &parsed.payload,
+            ) {
+                Ok(envelope) => HttpResponse::json(200, serde_json::to_value(envelope).unwrap()),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            }
+        }
+
+        ("POST", ["drops", "return", "v2", "open"]) => {
+            #[derive(Deserialize)]
+            struct OpenDropReturnRequest {
+                drop_id: String,
+                sender_return_seed_b64url: String,
+                envelope: SealedReturnEnvelope,
+            }
+            let parsed: OpenDropReturnRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(
+                        400,
+                        serde_json::json!({ "error": "invalid_open_request", "message": err.to_string() }),
+                    )
+                }
+            };
+            let sender_seed = match decode_b64u_exact::<DROP_RETURN_SEED_V2_BYTES>(
+                &parsed.sender_return_seed_b64url,
+                "sender_return_seed_b64url",
+            ) {
+                Ok(s) => Zeroizing::new(s),
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            match open_return_payload_v2(&parsed.drop_id, &sender_seed, &parsed.envelope) {
+                Ok(payload) => HttpResponse::json(200, serde_json::to_value(payload).unwrap()),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            }
+        }
+
         ("GET", ["shield-choices"]) => {
             let shield = BlobShieldChoicesStore::new(store);
             match shield.load_all().await {
@@ -989,6 +1174,386 @@ pub async fn dispatch_http(store: Arc<dyn BlobStore>, req: HttpRequest) -> HttpR
                     HttpResponse::json(200, serde_json::to_value(choices.value).unwrap())
                 }
                 Err(err) => map_store_error(err),
+            }
+        }
+
+        ("POST", ["vault", "pairing", "v2", "keygen"]) => {
+            let mut seed = Zeroizing::new([0u8; REQUESTER_SEED_BYTES]);
+            if let Err(err) = getrandom::fill(&mut *seed) {
+                return HttpResponse::json(
+                    500,
+                    serde_json::json!({ "error": format!("rng_failed: {err}") }),
+                );
+            }
+            match generate_requester_keypair(*seed) {
+                Ok((public_key, stored_seed)) => HttpResponse::json(
+                    200,
+                    serde_json::json!({
+                        "v": PAIRING_ENVELOPE_V2,
+                        "suite": PAIRING_SUITE_XWING_V1,
+                        "public_key": public_key,
+                        "secret_seed": URL_SAFE_NO_PAD.encode(&*stored_seed),
+                    }),
+                ),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            }
+        }
+
+        ("POST", ["vault", "pairing", "v2", "encapsulate"]) => {
+            #[derive(Deserialize)]
+            struct EncapsulateRequest {
+                requester_public_key: String,
+            }
+            let parsed: EncapsulateRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let mut seed = Zeroizing::new([0u8; ENCAPS_SEED_BYTES]);
+            if let Err(err) = getrandom::fill(&mut *seed) {
+                return HttpResponse::json(
+                    500,
+                    serde_json::json!({ "error": format!("rng_failed: {err}") }),
+                );
+            }
+            match encapsulate_requester_key(&parsed.requester_public_key, *seed) {
+                Ok(encap) => HttpResponse::json(
+                    200,
+                    serde_json::json!({
+                        "v": PAIRING_ENVELOPE_V2,
+                        "suite": PAIRING_SUITE_XWING_V1,
+                        "approver_public_key": encap.approver_public_key_b64u,
+                        "epk": encap.epk_b64u,
+                        "kem_ct": encap.kem_ct_b64u,
+                        "shared_secret": URL_SAFE_NO_PAD.encode(&*encap.shared_secret),
+                    }),
+                ),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            }
+        }
+
+        ("POST", ["vault", "pairing", "v2", "seal"]) => {
+            #[derive(Deserialize)]
+            struct SealRequest {
+                pair_id: String,
+                short_code: String,
+                requester_public_key: String,
+                payload_b64: String,
+                #[serde(default)]
+                approver_public_key: Option<String>,
+                #[serde(default)]
+                epk: Option<String>,
+                #[serde(default)]
+                kem_ct: Option<String>,
+                #[serde(default)]
+                shared_secret: Option<String>,
+            }
+            let parsed: SealRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let payload = match STANDARD.decode(parsed.payload_b64.trim()) {
+                Ok(bytes) => Zeroizing::new(bytes),
+                Err(_) => {
+                    return HttpResponse::json(
+                        400,
+                        serde_json::json!({ "error": "payload_b64 must be standard base64" }),
+                    )
+                }
+            };
+            let encap = match (
+                parsed.approver_public_key,
+                parsed.epk,
+                parsed.kem_ct,
+                parsed.shared_secret,
+            ) {
+                (Some(app_pk), Some(epk), Some(kem_ct), Some(ss_b64u)) => {
+                    let ss_bytes = match decode_b64u_exact::<HYBRID_SHARED_SECRET_BYTES>(
+                        &ss_b64u,
+                        "shared_secret",
+                    ) {
+                        Ok(b) => Zeroizing::new(b),
+                        Err(err) => {
+                            return HttpResponse::json(
+                                400,
+                                serde_json::json!({ "error": err.to_string() }),
+                            )
+                        }
+                    };
+                    HybridEncapsulation {
+                        approver_public_key_b64u: app_pk,
+                        epk_b64u: epk,
+                        kem_ct_b64u: kem_ct,
+                        shared_secret: ss_bytes,
+                    }
+                }
+                (None, None, None, None) => {
+                    let mut seed = Zeroizing::new([0u8; ENCAPS_SEED_BYTES]);
+                    if let Err(err) = getrandom::fill(&mut *seed) {
+                        return HttpResponse::json(
+                            500,
+                            serde_json::json!({ "error": format!("rng_failed: {err}") }),
+                        );
+                    }
+                    match encapsulate_requester_key(&parsed.requester_public_key, *seed) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return HttpResponse::json(
+                                400,
+                                serde_json::json!({ "error": err.to_string() }),
+                            )
+                        }
+                    }
+                }
+                _ => {
+                    return HttpResponse::json(
+                        400,
+                        serde_json::json!({ "error": "incomplete encapsulation parameters" }),
+                    )
+                }
+            };
+            let mut iv = [0u8; PAIRING_IV_BYTES];
+            if let Err(err) = getrandom::fill(&mut iv) {
+                return HttpResponse::json(
+                    500,
+                    serde_json::json!({ "error": format!("rng_failed: {err}") }),
+                );
+            }
+            match seal_pairing_v2_with_encapsulation(
+                &encap,
+                &parsed.pair_id,
+                &parsed.short_code,
+                &parsed.requester_public_key,
+                &payload,
+                iv,
+            ) {
+                Ok(envelope) => HttpResponse::json(
+                    200,
+                    serde_json::json!({
+                        "approver_public_key": encap.approver_public_key_b64u,
+                        "envelope": envelope,
+                    }),
+                ),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            }
+        }
+
+        ("POST", ["vault", "pairing", "v2", "open"]) => {
+            #[derive(Deserialize)]
+            struct OpenRequest {
+                pair_id: String,
+                short_code: String,
+                secret_seed: String,
+                approver_public_key: String,
+                envelope: String,
+            }
+            let parsed: OpenRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let seed =
+                match decode_b64u_exact::<REQUESTER_SEED_BYTES>(&parsed.secret_seed, "secret_seed")
+                {
+                    Ok(b) => Zeroizing::new(b),
+                    Err(err) => {
+                        return HttpResponse::json(
+                            400,
+                            serde_json::json!({ "error": err.to_string() }),
+                        )
+                    }
+                };
+            match open_pairing_v2(
+                &seed,
+                &parsed.pair_id,
+                &parsed.short_code,
+                &parsed.approver_public_key,
+                &parsed.envelope,
+            ) {
+                Ok(plain) => HttpResponse::json(
+                    200,
+                    serde_json::json!({
+                        "payload_b64": STANDARD.encode(&*plain),
+                    }),
+                ),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            }
+        }
+
+        ("POST", ["vault", "recovery", "v2", "access-key"]) => {
+            #[derive(Deserialize)]
+            struct AccessKeyRequest {
+                recovery_secret_b64url: String,
+            }
+            let parsed: AccessKeyRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let secret = match decode_b64u_exact::<32>(
+                &parsed.recovery_secret_b64url,
+                "recovery_secret_b64url",
+            ) {
+                Ok(b) => Zeroizing::new(b),
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            HttpResponse::json(
+                200,
+                serde_json::json!({
+                    "alg": VAULT_RECOVERY_ALG_V2,
+                    "access_public_key": derive_recovery_access_public_key_v2(&secret),
+                }),
+            )
+        }
+
+        ("POST", ["vault", "recovery", "v2", "sign-restore"]) => {
+            #[derive(Deserialize)]
+            struct SignRestoreRequest {
+                recovery_secret_b64url: String,
+                account_id: String,
+                nonce: String,
+            }
+            let parsed: SignRestoreRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let secret = match decode_b64u_exact::<32>(
+                &parsed.recovery_secret_b64url,
+                "recovery_secret_b64url",
+            ) {
+                Ok(b) => Zeroizing::new(b),
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            match sign_vault_restore_v2(&secret, &parsed.account_id, &parsed.nonce) {
+                Ok((signature, pq_signature)) => HttpResponse::json(
+                    200,
+                    serde_json::json!({
+                        "alg": VAULT_RECOVERY_ALG_V2,
+                        "signature": signature,
+                        "pq_signature": pq_signature,
+                    }),
+                ),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            }
+        }
+
+        ("POST", ["vault", "recovery", "v2", "sign-device"]) => {
+            #[derive(Deserialize)]
+            struct SignDeviceRequest {
+                recovery_secret_b64url: String,
+                origin: String,
+                account_id: String,
+                nonce: String,
+            }
+            let parsed: SignDeviceRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let secret = match decode_b64u_exact::<32>(
+                &parsed.recovery_secret_b64url,
+                "recovery_secret_b64url",
+            ) {
+                Ok(b) => Zeroizing::new(b),
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            match sign_recovery_device_v2(
+                &secret,
+                &parsed.origin,
+                &parsed.account_id,
+                &parsed.nonce,
+            ) {
+                Ok((signature, pq_signature)) => HttpResponse::json(
+                    200,
+                    serde_json::json!({
+                        "alg": VAULT_RECOVERY_ALG_V2,
+                        "signature": signature,
+                        "pq_signature": pq_signature,
+                    }),
+                ),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            }
+        }
+
+        ("POST", ["pqc", "ml-dsa-65", "sign"]) => {
+            #[derive(Deserialize)]
+            struct MlDsaSignRequest {
+                seed_b64url: String,
+                message_b64url: String,
+                context_b64url: String,
+            }
+            let parsed: MlDsaSignRequest = match serde_json::from_value(req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let seed = match decode_b64u_exact::<32>(&parsed.seed_b64url, "seed_b64url") {
+                Ok(b) => Zeroizing::new(b),
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let msg = match URL_SAFE_NO_PAD.decode(&parsed.message_b64url) {
+                Ok(b) => b,
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let ctx = match URL_SAFE_NO_PAD.decode(&parsed.context_b64url) {
+                Ok(b) if b.len() <= 255 => b,
+                Ok(_) => {
+                    return HttpResponse::json(
+                        400,
+                        serde_json::json!({ "error": "context exceeds 255 bytes" }),
+                    )
+                }
+                Err(err) => {
+                    return HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
+            };
+            let sk = ml_dsa_65_signing_key_from_seed(&seed);
+            let pk = ml_dsa_65_verifying_key_bytes_for(&sk);
+            match sign_ml_dsa_65_with_key(&sk, &msg, &ctx) {
+                Ok(sig) => HttpResponse::json(
+                    200,
+                    serde_json::json!({
+                        "alg": VAULT_RECOVERY_ALG_V2,
+                        "public_key_b64url": URL_SAFE_NO_PAD.encode(&pk),
+                        "public_key_hex": hex_encode(&pk),
+                        "signature_b64url": URL_SAFE_NO_PAD.encode(&sig),
+                        "signature_hex": hex_encode(&sig),
+                    }),
+                ),
+                Err(err) => {
+                    HttpResponse::json(400, serde_json::json!({ "error": err.to_string() }))
+                }
             }
         }
 
@@ -1484,5 +2049,451 @@ mod tests {
             dealloc(std::ptr::null_mut(), 0);
             dealloc(std::ptr::null_mut(), 16);
         }
+    }
+
+    /// CONFORMANCE: REQ-PAP-447 / UT-PAP-1213
+    /// COUNTEREXAMPLE: `POST /api/documents/{id}/chat` drops inline-comment
+    /// `comment_reference`, `mentions`, `skills`, or `skill` metadata before persistence.
+    #[test]
+    fn ut_pap_1213_chat_preserves_inline_comment_metadata() {
+        futures::executor::block_on(async {
+            let store: Arc<dyn BlobStore> = Arc::new(MemoryBlobStore::new());
+            let created = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/documents".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({ "title": "Web comment parity" }),
+                },
+            )
+            .await;
+            assert_eq!(created.status, 201);
+            let doc_id = created.body["id"].as_str().unwrap().to_string();
+
+            let posted = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: format!("/api/documents/{doc_id}/chat"),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "role": "user",
+                        "provider": "openai",
+                        "message": "/ste Tighten @Brief",
+                        "timestamp": "2026-12-10T05:35:00Z",
+                        "comment_reference": { "quote": "Old text", "anchor": "a1b2c3d4e5f60708", "tag": "p" },
+                        "mentions": [{ "id": "doc-2", "title": "Brief", "kind": "document" }],
+                        "skills": [{ "plugin_name": "ste-plugin", "skill_name": "ste", "command": "/ste" }],
+                        "skill": "ste"
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(posted.status, 200);
+            let turn = &posted.body["turns"][0];
+            assert_eq!(turn["comment_reference"]["anchor"], "a1b2c3d4e5f60708");
+            assert_eq!(turn["mentions"][0]["id"], "doc-2");
+            assert_eq!(turn["skills"][0]["command"], "/ste");
+            assert_eq!(turn["skill"], "ste");
+
+            let fetched = dispatch_http(
+                store,
+                HttpRequest {
+                    method: "GET".into(),
+                    path: format!("/api/documents/{doc_id}/chat"),
+                    headers: BTreeMap::new(),
+                    body: serde_json::Value::Null,
+                },
+            )
+            .await;
+            assert_eq!(fetched.status, 200);
+            assert_eq!(fetched.body[0], *turn);
+        });
+    }
+
+    /// CONFORMANCE: REQ-PAP-446 / UT-PAP-1215
+    /// COUNTEREXAMPLE: `/api/vault/pairing/v2/{keygen,encapsulate,seal,open}` fails
+    /// round-trip across 1-step or 2-step flows or accepts a tampered `kem_ct` or wrong AAD.
+    #[test]
+    fn ut_pap_1215_wasm_pairing_v2_routes_round_trip_and_reject_tamper() {
+        futures::executor::block_on(async {
+            let store: Arc<dyn BlobStore> = Arc::new(MemoryBlobStore::new());
+
+            let keygen = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/pairing/v2/keygen".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::Value::Null,
+                },
+            )
+            .await;
+            assert_eq!(keygen.status, 200);
+            assert_eq!(keygen.body["v"], 2);
+            assert_eq!(keygen.body["suite"], PAIRING_SUITE_XWING_V1);
+            let req_pub = keygen.body["public_key"].as_str().unwrap().to_string();
+            let secret_seed = keygen.body["secret_seed"].as_str().unwrap().to_string();
+
+            // 1. Direct 1-step seal + open
+            let payload_b64 = STANDARD.encode(br#"{"vaultMasterKeyB64":"TEST","providerKeys":{}}"#);
+            let sealed_1step = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/pairing/v2/seal".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "pair_id": "pair-wasm-1",
+                        "short_code": "ABCD-EFGH",
+                        "requester_public_key": req_pub,
+                        "payload_b64": payload_b64,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(sealed_1step.status, 200);
+            let app_pk_1 = sealed_1step.body["approver_public_key"].as_str().unwrap();
+            let env_1 = sealed_1step.body["envelope"].as_str().unwrap();
+
+            let opened_1step = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/pairing/v2/open".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "pair_id": "pair-wasm-1",
+                        "short_code": "ABCD-EFGH",
+                        "secret_seed": secret_seed,
+                        "approver_public_key": app_pk_1,
+                        "envelope": env_1,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(opened_1step.status, 200);
+            assert_eq!(opened_1step.body["payload_b64"], payload_b64);
+
+            // 2. 2-step SAS encapsulate -> seal -> open
+            let encap = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/pairing/v2/encapsulate".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({ "requester_public_key": req_pub }),
+                },
+            )
+            .await;
+            assert_eq!(encap.status, 200);
+            let app_pk_2 = encap.body["approver_public_key"].as_str().unwrap();
+
+            let sealed_2step = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/pairing/v2/seal".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "pair_id": "pair-wasm-2",
+                        "short_code": "WXYZ-2345",
+                        "requester_public_key": req_pub,
+                        "payload_b64": payload_b64,
+                        "approver_public_key": app_pk_2,
+                        "epk": encap.body["epk"],
+                        "kem_ct": encap.body["kem_ct"],
+                        "shared_secret": encap.body["shared_secret"],
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(sealed_2step.status, 200);
+            assert_eq!(sealed_2step.body["approver_public_key"], app_pk_2);
+
+            let env_2 = sealed_2step.body["envelope"].as_str().unwrap();
+            let opened_2step = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/pairing/v2/open".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "pair_id": "pair-wasm-2",
+                        "short_code": "WXYZ-2345",
+                        "secret_seed": secret_seed,
+                        "approver_public_key": app_pk_2,
+                        "envelope": env_2,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(opened_2step.status, 200);
+            assert_eq!(opened_2step.body["payload_b64"], payload_b64);
+
+            // Counterexample: wrong pair_id or tampered kem_ct rejected (400)
+            let bad_aad = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/pairing/v2/open".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "pair_id": "pair-wrong",
+                        "short_code": "WXYZ-2345",
+                        "secret_seed": secret_seed,
+                        "approver_public_key": app_pk_2,
+                        "envelope": env_2,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(bad_aad.status, 400);
+
+            let mut env_obj: serde_json::Value = serde_json::from_str(env_2).unwrap();
+            let mut kem_ct_bytes = URL_SAFE_NO_PAD
+                .decode(env_obj["kem_ct"].as_str().unwrap())
+                .unwrap();
+            kem_ct_bytes[0] ^= 0x80;
+            env_obj["kem_ct"] = serde_json::json!(URL_SAFE_NO_PAD.encode(kem_ct_bytes));
+            let bad_kem = dispatch_http(
+                store,
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/pairing/v2/open".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "pair_id": "pair-wasm-2",
+                        "short_code": "WXYZ-2345",
+                        "secret_seed": secret_seed,
+                        "approver_public_key": app_pk_2,
+                        "envelope": serde_json::to_string(&env_obj).unwrap(),
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(bad_kem.status, 400);
+        });
+    }
+
+    /// CONFORMANCE: REQ-PAP-452 / UT-PAP-1216
+    /// COUNTEREXAMPLE: `/api/drops/return/v2/{keygen,seal,open}` fails round-trip or accepts a
+    /// tampered `kem_ct`, downgraded `v: 1` envelope, or mismatched `drop_id`.
+    #[test]
+    fn ut_pap_1216_wasm_drop_return_v2_routes_and_rejections() {
+        futures::executor::block_on(async {
+            let store: Arc<dyn BlobStore> = Arc::new(MemoryBlobStore::new());
+            let keygen = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/return/v2/keygen".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::Value::Null,
+                },
+            )
+            .await;
+            assert_eq!(keygen.status, 200);
+            assert_eq!(keygen.body["schema"], 2);
+            assert_eq!(keygen.body["suite"], DROP_RETURN_SUITE_XWING_V1);
+            let pub_b64 = keygen.body["sender_return_pub_b64url"].as_str().unwrap();
+            let seed_b64 = keygen.body["sender_return_seed_b64url"].as_str().unwrap();
+
+            let payload = serde_json::json!({
+                "schema": 1,
+                "drop_id": "DropWasmV2000000000001",
+                "edit_mode": "fill_open_parts",
+                "state": { "patient": "Safari Guest" },
+                "deleted": [],
+                "text": {},
+                "body_html": null,
+                "note": "WASM sealed",
+                "returned_at": "2026-12-10T09:00:00Z"
+            });
+            let sealed = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/return/v2/seal".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "drop_id": "DropWasmV2000000000001",
+                        "sender_return_pub_b64url": pub_b64,
+                        "payload": payload,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(sealed.status, 200);
+            assert_eq!(sealed.body["v"], 2);
+            assert_eq!(sealed.body["suite"], DROP_RETURN_SUITE_XWING_V1);
+
+            let opened = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/return/v2/open".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "drop_id": "DropWasmV2000000000001",
+                        "sender_return_seed_b64url": seed_b64,
+                        "envelope": sealed.body,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(opened.status, 200);
+            assert_eq!(opened.body["state"]["patient"], "Safari Guest");
+
+            // Counterexamples: wrong drop_id, v: 1 downgrade, tampered kem_ct rejected (400)
+            let wrong_id = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/return/v2/open".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "drop_id": "DropWrongId00000000009",
+                        "sender_return_seed_b64url": seed_b64,
+                        "envelope": sealed.body,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(wrong_id.status, 400);
+
+            let mut downgraded = sealed.body.clone();
+            downgraded["v"] = serde_json::json!(1);
+            let bad_downgrade = dispatch_http(
+                store.clone(),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/return/v2/open".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "drop_id": "DropWasmV2000000000001",
+                        "sender_return_seed_b64url": seed_b64,
+                        "envelope": downgraded,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(bad_downgrade.status, 400);
+
+            let mut tampered = sealed.body.clone();
+            let mut kem_raw = URL_SAFE_NO_PAD
+                .decode(tampered["kem_ct"].as_str().unwrap())
+                .unwrap();
+            kem_raw[0] ^= 0xff;
+            tampered["kem_ct"] = serde_json::json!(URL_SAFE_NO_PAD.encode(kem_raw));
+            let bad_kem = dispatch_http(
+                store,
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/drops/return/v2/open".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "drop_id": "DropWasmV2000000000001",
+                        "sender_return_seed_b64url": seed_b64,
+                        "envelope": tampered,
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(bad_kem.status, 400);
+
+            // Vault recovery v2 access-key + sign-restore + sign-device.
+            let recovery_secret_b64 = URL_SAFE_NO_PAD.encode([0x77_u8; 32]);
+            let access_res = dispatch_http(
+                Arc::new(MemoryBlobStore::new()),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/recovery/v2/access-key".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({ "recovery_secret_b64url": recovery_secret_b64 }),
+                },
+            )
+            .await;
+            assert_eq!(access_res.status, 200);
+            assert_eq!(access_res.body["alg"], "ed25519+ml-dsa-65");
+            let pk_raw = URL_SAFE_NO_PAD
+                .decode(access_res.body["access_public_key"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(pk_raw.len(), 1984);
+
+            let restore_res = dispatch_http(
+                Arc::new(MemoryBlobStore::new()),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/recovery/v2/sign-restore".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "recovery_secret_b64url": recovery_secret_b64,
+                        "account_id": "acct-wasm",
+                        "nonce": "nonce-wasm-1",
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(restore_res.status, 200);
+            assert_eq!(restore_res.body["alg"], "ed25519+ml-dsa-65");
+            assert_eq!(
+                URL_SAFE_NO_PAD
+                    .decode(restore_res.body["pq_signature"].as_str().unwrap())
+                    .unwrap()
+                    .len(),
+                3309
+            );
+
+            let device_res = dispatch_http(
+                Arc::new(MemoryBlobStore::new()),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/vault/recovery/v2/sign-device".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "recovery_secret_b64url": recovery_secret_b64,
+                        "origin": "https://store.example",
+                        "account_id": "acct-wasm",
+                        "nonce": "nonce-wasm-2",
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(device_res.status, 200);
+            assert_eq!(device_res.body["alg"], "ed25519+ml-dsa-65");
+            assert_eq!(
+                URL_SAFE_NO_PAD
+                    .decode(device_res.body["pq_signature"].as_str().unwrap())
+                    .unwrap()
+                    .len(),
+                3309
+            );
+
+            let pqc_sign_res = dispatch_http(
+                Arc::new(MemoryBlobStore::new()),
+                HttpRequest {
+                    method: "POST".into(),
+                    path: "/api/pqc/ml-dsa-65/sign".into(),
+                    headers: BTreeMap::new(),
+                    body: serde_json::json!({
+                        "seed_b64url": URL_SAFE_NO_PAD.encode([0x88_u8; 32]),
+                        "message_b64url": URL_SAFE_NO_PAD.encode(b"hello-pq"),
+                        "context_b64url": URL_SAFE_NO_PAD.encode(b"papyrus-store-connect-v2"),
+                    }),
+                },
+            )
+            .await;
+            assert_eq!(pqc_sign_res.status, 200);
+            assert_eq!(
+                pqc_sign_res.body["public_key_hex"].as_str().unwrap().len(),
+                3904
+            );
+            assert_eq!(
+                pqc_sign_res.body["signature_hex"].as_str().unwrap().len(),
+                6618
+            );
+        });
     }
 }

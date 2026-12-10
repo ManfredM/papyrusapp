@@ -210,17 +210,7 @@ impl Storage {
         {
             return Err(corrupt("ledger record disagrees with selected head"));
         }
-        let public: [u8; 32] = hex_decode(&head.author)?
-            .try_into()
-            .map_err(|_| corrupt("ledger author length"))?;
-        let signature =
-            Signature::from_slice(&hex_decode(&record.entry.signature)?).map_err(corrupt)?;
-        VerifyingKey::from_bytes(&public)
-            .map_err(corrupt)?
-            .verify(&record.entry.signing_payload(), &signature)
-            .map_err(|_| LedgerError::BadSignature {
-                index: record.entry.index,
-            })?;
+        verify_signature(&record.entry)?;
         Ok(Some(record))
     }
     pub(super) fn latest(&self, head: &Head, id: &str) -> Result<Option<Record>, LedgerError> {
@@ -469,6 +459,10 @@ mod tests {
                     timestamp: "2026-09-20T00:00:00Z".into(),
                     peer: None,
                     signature: String::new(),
+                    schema: None,
+                    alg: None,
+                    pq_author: None,
+                    pq_signature: None,
                 };
                 entry.signature = hex_encode(&identity.sign(&entry.signing_payload()).to_bytes());
                 entries.push(entry);
@@ -567,6 +561,10 @@ mod tests {
                     timestamp: "2026-09-21T00:00:00Z".into(),
                     peer: None,
                     signature: String::new(),
+                    schema: None,
+                    alg: None,
+                    pq_author: None,
+                    pq_signature: None,
                 };
                 entry.signature = hex_encode(&identity.sign(&entry.signing_payload()).to_bytes());
                 entries.push(entry);
@@ -637,6 +635,10 @@ mod tests {
             timestamp: "t".into(),
             peer: None,
             signature: String::new(),
+            schema: None,
+            alg: None,
+            pq_author: None,
+            pq_signature: None,
         };
         entry.signature = hex_encode(&identity.sign(&entry.signing_payload()).to_bytes());
         fs::write(&ledger.path, serde_json::to_vec(&entry).unwrap()).unwrap();
@@ -926,6 +928,10 @@ mod tests {
             timestamp: "t".into(),
             peer: None,
             signature: String::new(),
+            schema: None,
+            alg: None,
+            pq_author: None,
+            pq_signature: None,
         };
         entry.signature = hex_encode(&identity.sign(&entry.signing_payload()).to_bytes());
         let original = serde_json::to_vec(&entry).unwrap();

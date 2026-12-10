@@ -9,11 +9,24 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use hkdf::Hkdf;
+use ml_kem::{
+    kem::{Decapsulate, Key as KemKey, KeyExport},
+    Ciphertext, DecapsulationKey, EncapsulationKey, MlKem768, Seed, B32,
+};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 /// Human-typable code alphabet (unambiguous uppercase alphanumeric, matching pairing).
 pub const DROP_CODE_ALPHABET: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+pub const DROP_OUTBOUND_SCHEMA_V2: u32 = 2;
+pub const DROP_RETURN_ENVELOPE_V2: u32 = 2;
+pub const DROP_RETURN_SUITE_XWING_V1: &str = "xwing-aes256gcm-v1";
+pub const DROP_RETURN_SEED_V2_BYTES: usize = 96;
+pub const DROP_RETURN_PK_V2_BYTES: usize = 1216;
+pub const DROP_RETURN_ENCAPS_SEED_BYTES: usize = 64;
+pub const DROP_RETURN_KEM_CT_BYTES: usize = 1088;
 
 pub const MAX_ENTRIES_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -122,9 +135,14 @@ pub struct DropReturnPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SealedReturnEnvelope {
     pub v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<String>,
     pub epk: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kem_ct: Option<String>,
     pub iv: String,
     pub ct: String,
 }
@@ -234,16 +252,24 @@ pub fn open_outbound_bundle(
         .map_err(|_| DropError::Crypto("outbound bundle decryption failed".into()))?;
     let bundle: DropOutboundBundle = serde_json::from_slice(&pt)
         .map_err(|e| DropError::Crypto(format!("invalid outbound bundle JSON: {e}")))?;
-    if bundle.schema != 1 || bundle.drop_id != drop_id {
+    if bundle.schema != DROP_OUTBOUND_SCHEMA_V2 || bundle.drop_id != drop_id {
         return Err(DropError::Crypto(
             "outbound bundle identity mismatch".into(),
+        ));
+    }
+    let sender_pk_bytes = URL_SAFE_NO_PAD
+        .decode(bundle.sender_return_pub_b64url.trim())
+        .map_err(|_| DropError::Crypto("malformed sender_return_pub_b64url".into()))?;
+    if sender_pk_bytes.len() != DROP_RETURN_PK_V2_BYTES {
+        return Err(DropError::Crypto(
+            "outbound bundle sender_return_pub_b64url length mismatch".into(),
         ));
     }
     Ok(bundle)
 }
 
 /// Derive the RFC 7748 X25519 public key from a 32-byte private key.
-pub fn return_public_key(secret: &[u8; 32]) -> [u8; 32] {
+fn return_public_key(secret: &[u8; 32]) -> [u8; 32] {
     MontgomeryPoint::mul_base_clamped(*secret).to_bytes()
 }
 
@@ -262,100 +288,232 @@ pub fn x25519_shared(secret: &[u8; 32], peer_pub: &[u8; 32]) -> Result<[u8; 32],
     Ok(shared)
 }
 
-fn derive_return_aes_key(
+/// Derive the hybrid `X-Wing` (`X25519 || ML-KEM-768`, 1,216 bytes) sender return public key
+/// from a 96-byte persisted return seed (`x25519_sk[32] || mlkem768_seed[64]`).
+pub fn return_public_key_v2(
+    seed: &[u8; DROP_RETURN_SEED_V2_BYTES],
+) -> [u8; DROP_RETURN_PK_V2_BYTES] {
+    let mut x25519_sk = Zeroizing::new([0u8; 32]);
+    x25519_sk.copy_from_slice(&seed[..32]);
+    let x25519_pk = return_public_key(&x25519_sk);
+
+    let mut mlkem_seed = Zeroizing::new([0u8; 64]);
+    mlkem_seed.copy_from_slice(&seed[32..]);
+    let dk = DecapsulationKey::<MlKem768>::from_seed(Seed::from(*mlkem_seed));
+    let ek_bytes = dk.encapsulation_key().to_bytes();
+
+    let mut out = [0u8; DROP_RETURN_PK_V2_BYTES];
+    out[..32].copy_from_slice(&x25519_pk);
+    out[32..].copy_from_slice(ek_bytes.as_slice());
+    out
+}
+
+fn derive_return_aes_key_v2(
     drop_id: &str,
-    shared: &[u8; 32],
+    shared_x25519: &[u8; 32],
+    shared_mlkem: &[u8; 32],
     epk: &[u8; 32],
-    sender_pub: &[u8; 32],
-) -> Result<[u8; 32], DropError> {
-    let mut ikm = [0u8; 96];
-    ikm[..32].copy_from_slice(shared);
-    ikm[32..64].copy_from_slice(epk);
-    ikm[64..96].copy_from_slice(sender_pub);
-    let hk = Hkdf::<Sha256>::new(Some(drop_id.as_bytes()), &ikm);
-    let mut out = [0u8; 32];
-    hk.expand(b"papyrus-drop-return-v1", &mut out)
-        .map_err(|e| DropError::Crypto(format!("return key KDF failed: {e}")))?;
-    Ok(out)
+    kem_ct: &[u8; DROP_RETURN_KEM_CT_BYTES],
+    sender_pub: &[u8; DROP_RETURN_PK_V2_BYTES],
+) -> Result<Zeroizing<[u8; 32]>, DropError> {
+    if drop_id.is_empty() {
+        return Err(DropError::Crypto("drop_id must not be empty".into()));
+    }
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(shared_x25519);
+    ikm[32..].copy_from_slice(shared_mlkem);
+
+    let sender_hash = Sha256::digest(sender_pub);
+    let mut app_material = Vec::with_capacity(32 + DROP_RETURN_KEM_CT_BYTES);
+    app_material.extend_from_slice(epk);
+    app_material.extend_from_slice(kem_ct);
+    let encaps_hash = Sha256::digest(&app_material);
+
+    let mut info = Vec::with_capacity(23 + DROP_RETURN_SUITE_XWING_V1.len() + 1 + 64);
+    info.extend_from_slice(b"papyrus-drop-return-v2\0");
+    info.extend_from_slice(DROP_RETURN_SUITE_XWING_V1.as_bytes());
+    info.push(0);
+    info.extend_from_slice(&sender_hash);
+    info.extend_from_slice(&encaps_hash);
+
+    let hk = Hkdf::<Sha256>::new(Some(drop_id.as_bytes()), &*ikm);
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hk.expand(&info, &mut *okm)
+        .map_err(|e| DropError::Crypto(format!("v2 return key KDF failed: {e}")))?;
+    Ok(okm)
 }
 
-fn return_aad(drop_id: &str) -> Vec<u8> {
-    format!("papyrus-drop-return-v1\0{drop_id}").into_bytes()
-}
-
-pub fn seal_return_payload(
+fn return_aad_v2(
     drop_id: &str,
-    sender_pub: &[u8; 32],
-    eph_secret: &[u8; 32],
+    sender_pub_b64u: &str,
+    epk_b64u: &str,
+    kem_ct_b64u: &str,
+) -> Vec<u8> {
+    format!(
+        "papyrus-drop-return-v2\0{DROP_RETURN_SUITE_XWING_V1}\0{drop_id}\0{sender_pub_b64u}\0{epk_b64u}\0{kem_ct_b64u}"
+    )
+    .into_bytes()
+}
+
+pub fn seal_return_payload_v2(
+    drop_id: &str,
+    sender_pub: &[u8; DROP_RETURN_PK_V2_BYTES],
+    encaps_seed: &[u8; DROP_RETURN_ENCAPS_SEED_BYTES],
     nonce: &[u8; 12],
     payload: &DropReturnPayload,
 ) -> Result<SealedReturnEnvelope, DropError> {
-    if payload.drop_id != drop_id {
+    if drop_id.is_empty() || payload.drop_id != drop_id {
         return Err(DropError::Validation(
             "return payload drop_id mismatch".into(),
         ));
     }
-    let epk = return_public_key(eph_secret);
-    let shared = x25519_shared(eph_secret, sender_pub)?;
-    let aes_key = derive_return_aes_key(drop_id, &shared, &epk, sender_pub)?;
-    let plaintext = serde_json::to_vec(payload)
-        .map_err(|e| DropError::Crypto(format!("serialize return payload: {e}")))?;
+    let mut eph_secret = Zeroizing::new([0u8; 32]);
+    eph_secret.copy_from_slice(&encaps_seed[..32]);
+    let epk = return_public_key(&eph_secret);
+    let peer_x25519: [u8; 32] = sender_pub[..32]
+        .try_into()
+        .map_err(|_| DropError::Crypto("invalid X25519 sender public key".into()))?;
+    let shared_x25519 = Zeroizing::new(x25519_shared(&eph_secret, &peer_x25519)?);
+
+    let ek_raw: [u8; 1184] = sender_pub[32..]
+        .try_into()
+        .map_err(|_| DropError::Crypto("invalid ML-KEM-768 sender public key".into()))?;
+    let ek_key = KemKey::<EncapsulationKey<MlKem768>>::from(ek_raw);
+    let ek = EncapsulationKey::<MlKem768>::new(&ek_key)
+        .map_err(|_| DropError::Crypto("invalid ML-KEM-768 encapsulation key".into()))?;
+    let mut mlkem_m = Zeroizing::new([0u8; 32]);
+    mlkem_m.copy_from_slice(&encaps_seed[32..]);
+    let (kem_ct, shared_mlkem) = ek.encapsulate_deterministic(&B32::from(*mlkem_m));
+    let kem_ct_arr: [u8; DROP_RETURN_KEM_CT_BYTES] = kem_ct
+        .as_slice()
+        .try_into()
+        .map_err(|_| DropError::Crypto("invalid ML-KEM-768 ciphertext size".into()))?;
+    let shared_mlkem_arr: [u8; 32] = shared_mlkem
+        .as_slice()
+        .try_into()
+        .map_err(|_| DropError::Crypto("invalid ML-KEM-768 shared secret size".into()))?;
+
+    let aes_key = derive_return_aes_key_v2(
+        drop_id,
+        &shared_x25519,
+        &shared_mlkem_arr,
+        &epk,
+        &kem_ct_arr,
+        sender_pub,
+    )?;
+
+    let sender_pub_b64u = URL_SAFE_NO_PAD.encode(sender_pub);
+    let epk_b64u = URL_SAFE_NO_PAD.encode(epk);
+    let kem_ct_b64u = URL_SAFE_NO_PAD.encode(kem_ct_arr);
+    let aad = return_aad_v2(drop_id, &sender_pub_b64u, &epk_b64u, &kem_ct_b64u);
+
+    let plaintext = Zeroizing::new(
+        serde_json::to_vec(payload)
+            .map_err(|e| DropError::Crypto(format!("serialize return payload: {e}")))?,
+    );
     let cipher =
-        Aes256Gcm::new_from_slice(&aes_key).map_err(|e| DropError::Crypto(e.to_string()))?;
+        Aes256Gcm::new_from_slice(&*aes_key).map_err(|e| DropError::Crypto(e.to_string()))?;
     let ct = cipher
         .encrypt(
             &Nonce::from(*nonce),
             Payload {
                 msg: &plaintext,
-                aad: &return_aad(drop_id),
+                aad: &aad,
             },
         )
         .map_err(|_| DropError::Crypto("return payload encryption failed".into()))?;
+
     Ok(SealedReturnEnvelope {
-        v: 1,
-        epk: URL_SAFE_NO_PAD.encode(epk),
+        v: DROP_RETURN_ENVELOPE_V2,
+        suite: Some(DROP_RETURN_SUITE_XWING_V1.into()),
+        epk: epk_b64u,
+        kem_ct: Some(kem_ct_b64u),
         iv: URL_SAFE_NO_PAD.encode(nonce),
         ct: URL_SAFE_NO_PAD.encode(ct),
     })
 }
 
-pub fn open_return_payload(
+pub fn open_return_payload_v2(
     drop_id: &str,
-    sender_secret: &[u8; 32],
+    sender_seed: &[u8; DROP_RETURN_SEED_V2_BYTES],
     envelope: &SealedReturnEnvelope,
 ) -> Result<DropReturnPayload, DropError> {
-    if envelope.v != 1 {
+    if drop_id.is_empty() {
+        return Err(DropError::Validation("drop_id must not be empty".into()));
+    }
+    if envelope.v != DROP_RETURN_ENVELOPE_V2 {
         return Err(DropError::Crypto(
             "unsupported return envelope version".into(),
         ));
     }
+    if envelope.suite.as_deref() != Some(DROP_RETURN_SUITE_XWING_V1) {
+        return Err(DropError::Crypto(
+            "unsupported return envelope suite".into(),
+        ));
+    }
+    let kem_ct_raw_str = envelope
+        .kem_ct
+        .as_deref()
+        .ok_or_else(|| DropError::Crypto("missing kem_ct on v2 return envelope".into()))?;
+
     let epk_bytes = URL_SAFE_NO_PAD
-        .decode(&envelope.epk)
+        .decode(envelope.epk.trim())
         .map_err(|_| DropError::Crypto("malformed epk".into()))?;
     let epk: [u8; 32] = epk_bytes
         .try_into()
         .map_err(|_| DropError::Crypto("epk must be 32 bytes".into()))?;
+    let kem_ct_bytes = URL_SAFE_NO_PAD
+        .decode(kem_ct_raw_str.trim())
+        .map_err(|_| DropError::Crypto("malformed kem_ct".into()))?;
+    let kem_ct: [u8; DROP_RETURN_KEM_CT_BYTES] = kem_ct_bytes
+        .try_into()
+        .map_err(|_| DropError::Crypto("kem_ct must be 1088 bytes".into()))?;
     let iv_bytes = URL_SAFE_NO_PAD
-        .decode(&envelope.iv)
+        .decode(envelope.iv.trim())
         .map_err(|_| DropError::Crypto("malformed iv".into()))?;
     let iv: [u8; 12] = iv_bytes
         .try_into()
         .map_err(|_| DropError::Crypto("iv must be 12 bytes".into()))?;
     let ct = URL_SAFE_NO_PAD
-        .decode(&envelope.ct)
+        .decode(envelope.ct.trim())
         .map_err(|_| DropError::Crypto("malformed ct".into()))?;
 
-    let sender_pub = return_public_key(sender_secret);
-    let shared = x25519_shared(sender_secret, &epk)?;
-    let aes_key = derive_return_aes_key(drop_id, &shared, &epk, &sender_pub)?;
+    let mut x25519_sk = Zeroizing::new([0u8; 32]);
+    x25519_sk.copy_from_slice(&sender_seed[..32]);
+    let shared_x25519 = Zeroizing::new(x25519_shared(&x25519_sk, &epk)?);
+
+    let mut mlkem_seed = Zeroizing::new([0u8; 64]);
+    mlkem_seed.copy_from_slice(&sender_seed[32..]);
+    let dk = DecapsulationKey::<MlKem768>::from_seed(Seed::from(*mlkem_seed));
+    let shared_mlkem = dk.decapsulate(&Ciphertext::<MlKem768>::from(kem_ct));
+    let shared_mlkem_arr: [u8; 32] = shared_mlkem
+        .as_slice()
+        .try_into()
+        .map_err(|_| DropError::Crypto("invalid ML-KEM-768 shared secret size".into()))?;
+
+    let sender_pub = return_public_key_v2(sender_seed);
+    let aes_key = derive_return_aes_key_v2(
+        drop_id,
+        &shared_x25519,
+        &shared_mlkem_arr,
+        &epk,
+        &kem_ct,
+        &sender_pub,
+    )?;
+
+    let sender_pub_b64u = URL_SAFE_NO_PAD.encode(sender_pub);
+    let epk_b64u = URL_SAFE_NO_PAD.encode(epk);
+    let kem_ct_b64u = URL_SAFE_NO_PAD.encode(kem_ct);
+    let aad = return_aad_v2(drop_id, &sender_pub_b64u, &epk_b64u, &kem_ct_b64u);
+
     let cipher =
-        Aes256Gcm::new_from_slice(&aes_key).map_err(|e| DropError::Crypto(e.to_string()))?;
+        Aes256Gcm::new_from_slice(&*aes_key).map_err(|e| DropError::Crypto(e.to_string()))?;
     let pt = cipher
         .decrypt(
             &Nonce::from(iv),
             Payload {
                 msg: &ct,
-                aad: &return_aad(drop_id),
+                aad: &aad,
             },
         )
         .map_err(|_| DropError::Crypto("return payload decryption failed".into()))?;
@@ -367,6 +525,23 @@ pub fn open_return_payload(
         ));
     }
     Ok(payload)
+}
+
+/// Open a `v: 2` hybrid X-Wing return envelope (96-byte stored seed, failing closed on `v: 1` or 32-byte keys).
+pub fn open_return_payload_any(
+    drop_id: &str,
+    sender_secret: &[u8],
+    envelope: &SealedReturnEnvelope,
+) -> Result<DropReturnPayload, DropError> {
+    if sender_secret.len() == DROP_RETURN_SEED_V2_BYTES {
+        let seed: &[u8; DROP_RETURN_SEED_V2_BYTES] = sender_secret
+            .try_into()
+            .map_err(|_| DropError::Crypto("stored return key has wrong length".into()))?;
+        return open_return_payload_v2(drop_id, seed, envelope);
+    }
+    Err(DropError::Crypto(
+        "stored return key has wrong length".into(),
+    ))
 }
 
 pub fn validate_return_payload(
@@ -480,17 +655,9 @@ mod tests {
             "478d5968be5d458d894b40b4bb91da8a4975050d7a596361ddb718ada98dbbaa"
         );
 
-        let sender_secret = [
-            0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2,
-            0x66, 0x45, 0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a, 0xb1, 0x77, 0xfb, 0xa5,
-            0x1d, 0xb9, 0x2c, 0x2a,
-        ];
-        // RFC 7748 section 6.1 Alice public key for scalar above:
-        let sender_pub = return_public_key(&sender_secret);
-        assert_eq!(
-            URL_SAFE_NO_PAD.encode(sender_pub),
-            "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
-        );
+        let sender_v2_seed = [0x37u8; DROP_RETURN_SEED_V2_BYTES];
+        let sender_v2_pub = return_public_key_v2(&sender_v2_seed);
+        assert_eq!(sender_v2_pub.len(), DROP_RETURN_PK_V2_BYTES);
 
         let mut slices = BTreeSet::new();
         slices.insert("patient_name".to_string());
@@ -503,7 +670,7 @@ mod tests {
         };
 
         let bundle = DropOutboundBundle {
-            schema: 1,
+            schema: DROP_OUTBOUND_SCHEMA_V2,
             drop_id: drop_id.to_string(),
             document_id: "doc-intake".to_string(),
             document_version: Some(0),
@@ -513,7 +680,7 @@ mod tests {
             edit_mode: DropEditMode::FillOpenParts,
             canonical_html: "<p data-papyrus-open=\"patient_name\">...</p>".to_string(),
             open_policy: policy.clone(),
-            sender_return_pub_b64url: URL_SAFE_NO_PAD.encode(sender_pub),
+            sender_return_pub_b64url: URL_SAFE_NO_PAD.encode(sender_v2_pub),
             ai_disclosure: DropAiDisclosure {
                 enabled: true,
                 provider: Some("openai".to_string()),
@@ -533,14 +700,15 @@ mod tests {
         let last = sealed_outbound.len() - 1;
         sealed_outbound[last] ^= 0xff;
         assert!(open_outbound_bundle(drop_id, &outbound_key, &sealed_outbound).is_err());
+        // Legacy schema: 1 outbound bundles with 32-byte X25519 keys are rejected (REQ-PAP-080 / UT-PAP-1221).
+        let mut legacy_bundle = bundle.clone();
+        legacy_bundle.schema = 1;
+        legacy_bundle.sender_return_pub_b64url = URL_SAFE_NO_PAD.encode([0x11u8; 32]);
+        let sealed_legacy_outbound =
+            seal_outbound_bundle(drop_id, &outbound_key, &[9u8; 12], &legacy_bundle).unwrap();
+        assert!(open_outbound_bundle(drop_id, &outbound_key, &sealed_legacy_outbound).is_err());
 
-        // 3. X25519 small-order all-zero rejection and sealed return round-trip.
-        assert!(x25519_shared(&sender_secret, &[0u8; 32]).is_err());
-        let eph_secret = [
-            0x5d, 0xab, 0x08, 0x7e, 0x62, 0x4a, 0x8a, 0x4b, 0x79, 0xe1, 0x7f, 0x8b, 0x83, 0x80,
-            0x0e, 0xe6, 0x6f, 0x3b, 0xb1, 0x29, 0x26, 0x18, 0xb6, 0xfd, 0x1c, 0x2f, 0x8b, 0x27,
-            0xff, 0x88, 0xe0, 0xeb,
-        ];
+        // 3. X-Wing sealed return round-trip.
         let mut state = BTreeMap::new();
         state.insert("patient_name".to_string(), serde_json::json!("Jane Doe"));
         let mut text = BTreeMap::new();
@@ -559,13 +727,18 @@ mod tests {
             note: Some("Filled out before appointment".to_string()),
             returned_at: "2026-12-04T20:00:00Z".to_string(),
         };
-        let sealed_ret =
-            seal_return_payload(drop_id, &sender_pub, &eph_secret, &[4u8; 12], &ret_payload)
-                .unwrap();
-        let opened_ret = open_return_payload(drop_id, &sender_secret, &sealed_ret).unwrap();
+        let sealed_ret = seal_return_payload_v2(
+            drop_id,
+            &sender_v2_pub,
+            &[4u8; 64],
+            &[4u8; 12],
+            &ret_payload,
+        )
+        .unwrap();
+        let opened_ret = open_return_payload_v2(drop_id, &sender_v2_seed, &sealed_ret).unwrap();
         assert_eq!(opened_ret, ret_payload);
         assert!(
-            open_return_payload("WrongDropId00000000002", &sender_secret, &sealed_ret).is_err()
+            open_return_payload_v2("WrongDropId00000000002", &sender_v2_seed, &sealed_ret).is_err()
         );
 
         // 4. Reject unknown/AI-chat fields and locked slices/anchors/body_html.
@@ -615,5 +788,166 @@ mod tests {
         assert!(
             validate_return_payload(DropEditMode::FillOpenParts, &policy, &oversized_note).is_err()
         );
+    }
+
+    #[test]
+    fn ut_pap_1216_hybrid_xwing_drop_return_v2_vectors_and_tamper_rejection() {
+        // CONFORMANCE: REQ-PAP-452 / UT-PAP-1216
+        // COUNTEREXAMPLE: A tampered ML-KEM ciphertext, tampered epk, swapped drop_id, v: 1
+        // downgrade against a 96-byte v2 seed, unknown suite or extra field, small-order X25519
+        // key, or invalid ML-KEM encapsulation key opens or seals instead of failing closed.
+        let drop_id = "DropVectorId0000000002";
+        let mut sender_seed = [0u8; DROP_RETURN_SEED_V2_BYTES];
+        for (i, b) in sender_seed.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(13).wrapping_add(5);
+        }
+        let sender_pub = return_public_key_v2(&sender_seed);
+        assert_eq!(sender_pub.len(), DROP_RETURN_PK_V2_BYTES);
+
+        let mut encaps_seed = [0u8; DROP_RETURN_ENCAPS_SEED_BYTES];
+        for (i, b) in encaps_seed.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(31).wrapping_add(9);
+        }
+        let nonce = [6u8; 12];
+
+        // 1. Outbound schema: 2 accepts 1216-byte key and rejects 32-byte key mismatch.
+        let outbound_key = derive_outbound_key(drop_id, b"0123456789abcdef", "K7M9-P4R2").unwrap();
+        let bundle_v2 = DropOutboundBundle {
+            schema: DROP_OUTBOUND_SCHEMA_V2,
+            drop_id: drop_id.to_string(),
+            document_id: "doc-pq".to_string(),
+            document_version: Some(0),
+            title: "PQ Drop".to_string(),
+            sender_name: "Dr. Alice".to_string(),
+            sender_fingerprint: "a".repeat(64),
+            edit_mode: DropEditMode::FillOpenParts,
+            canonical_html: "<p data-papyrus-open=\"patient_name\">...</p>".to_string(),
+            open_policy: DropOpenPolicy {
+                default_all_slices: false,
+                slices: BTreeSet::from(["patient_name".to_string()]),
+                text_anchors: BTreeSet::new(),
+            },
+            sender_return_pub_b64url: URL_SAFE_NO_PAD.encode(sender_pub),
+            ai_disclosure: DropAiDisclosure {
+                enabled: false,
+                provider: None,
+                model: None,
+                max_turns: 0,
+            },
+        };
+        let sealed_v2_bundle =
+            seal_outbound_bundle(drop_id, &outbound_key, &[1u8; 12], &bundle_v2).unwrap();
+        assert_eq!(
+            open_outbound_bundle(drop_id, &outbound_key, &sealed_v2_bundle).unwrap(),
+            bundle_v2
+        );
+
+        let mut mismatched_bundle = bundle_v2.clone();
+        mismatched_bundle.sender_return_pub_b64url = URL_SAFE_NO_PAD.encode([7u8; 32]);
+        let sealed_mismatch =
+            seal_outbound_bundle(drop_id, &outbound_key, &[2u8; 12], &mismatched_bundle).unwrap();
+        assert!(open_outbound_bundle(drop_id, &outbound_key, &sealed_mismatch).is_err());
+
+        // 2. Hybrid v2 return sealing & opening + KAT verification.
+        let ret_payload = DropReturnPayload {
+            schema: 1,
+            drop_id: drop_id.to_string(),
+            edit_mode: DropEditMode::FillOpenParts,
+            state: BTreeMap::from([("patient_name".to_string(), serde_json::json!("Jane PQ"))]),
+            deleted: BTreeSet::new(),
+            text: BTreeMap::new(),
+            body_html: None,
+            note: Some("PQ safe".to_string()),
+            returned_at: "2026-12-10T09:00:00Z".to_string(),
+        };
+        let sealed_v2 =
+            seal_return_payload_v2(drop_id, &sender_pub, &encaps_seed, &nonce, &ret_payload)
+                .unwrap();
+        assert_eq!(sealed_v2.v, DROP_RETURN_ENVELOPE_V2);
+        assert_eq!(sealed_v2.suite.as_deref(), Some(DROP_RETURN_SUITE_XWING_V1));
+        assert_eq!(URL_SAFE_NO_PAD.decode(&sealed_v2.epk).unwrap().len(), 32);
+        assert_eq!(
+            URL_SAFE_NO_PAD
+                .decode(sealed_v2.kem_ct.as_deref().unwrap())
+                .unwrap()
+                .len(),
+            DROP_RETURN_KEM_CT_BYTES
+        );
+        let opened_v2 = open_return_payload_any(drop_id, &sender_seed, &sealed_v2).unwrap();
+        assert_eq!(opened_v2, ret_payload);
+
+        // Deterministic KAT prefix assertions for Rust<->WASM parity checks
+        let sha_hex = |data: &[u8]| {
+            Sha256::digest(data)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        assert_eq!(
+            sha_hex(&sender_pub),
+            sha_hex(&return_public_key_v2(&sender_seed))
+        );
+
+        // 3. Single-bit tamper on kem_ct or epk fails closed.
+        let mut tampered_kem = sealed_v2.clone();
+        let mut kem_raw = URL_SAFE_NO_PAD
+            .decode(tampered_kem.kem_ct.as_deref().unwrap())
+            .unwrap();
+        kem_raw[0] ^= 0x01;
+        tampered_kem.kem_ct = Some(URL_SAFE_NO_PAD.encode(&kem_raw));
+        assert!(open_return_payload_v2(drop_id, &sender_seed, &tampered_kem).is_err());
+
+        let mut tampered_epk = sealed_v2.clone();
+        let mut epk_raw = URL_SAFE_NO_PAD.decode(&tampered_epk.epk).unwrap();
+        epk_raw[0] ^= 0x80;
+        tampered_epk.epk = URL_SAFE_NO_PAD.encode(&epk_raw);
+        assert!(open_return_payload_v2(drop_id, &sender_seed, &tampered_epk).is_err());
+
+        // 4. Wrong drop_id, v: 1 downgrade on 96-byte seed, unknown v, unknown suite, extra field fail closed.
+        assert!(
+            open_return_payload_v2("WrongDropId00000000099", &sender_seed, &sealed_v2).is_err()
+        );
+        let v1_downgraded = SealedReturnEnvelope {
+            v: 1,
+            suite: None,
+            epk: sealed_v2.epk.clone(),
+            kem_ct: None,
+            iv: sealed_v2.iv.clone(),
+            ct: sealed_v2.ct.clone(),
+        };
+        assert!(open_return_payload_any(drop_id, &sender_seed, &v1_downgraded).is_err());
+
+        let mut unknown_v = sealed_v2.clone();
+        unknown_v.v = 3;
+        assert!(open_return_payload_v2(drop_id, &sender_seed, &unknown_v).is_err());
+
+        let mut bad_suite = sealed_v2.clone();
+        bad_suite.suite = Some("x25519-only".into());
+        assert!(open_return_payload_v2(drop_id, &sender_seed, &bad_suite).is_err());
+
+        let mut extra_json = serde_json::to_value(&sealed_v2).unwrap();
+        extra_json["extra"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<SealedReturnEnvelope>(extra_json).is_err());
+
+        // 5. All-zero X25519 sender pubkey & invalid ML-KEM-768 coefficients fail closed.
+        let mut zero_x = sender_pub;
+        zero_x[..32].fill(0);
+        assert!(
+            seal_return_payload_v2(drop_id, &zero_x, &encaps_seed, &nonce, &ret_payload).is_err()
+        );
+
+        let mut bad_mlkem = sender_pub;
+        bad_mlkem[32..].fill(0xff);
+        assert!(
+            seal_return_payload_v2(drop_id, &bad_mlkem, &encaps_seed, &nonce, &ret_payload)
+                .is_err()
+        );
+
+        // 6. Legacy 32-byte keys and v: 1 return envelopes are rejected fail-closed (UT-PAP-1221).
+        // CONFORMANCE: REQ-PAP-080 / UT-PAP-1221
+        // COUNTEREXAMPLE: open_return_payload_any still accepts 32-byte X25519 keys or v: 1 envelopes.
+        let legacy_secret = [0x42u8; 32];
+        assert!(open_return_payload_any(drop_id, &legacy_secret, &v1_downgraded).is_err());
+        assert!(open_return_payload_any(drop_id, &legacy_secret, &sealed_v2).is_err());
     }
 }

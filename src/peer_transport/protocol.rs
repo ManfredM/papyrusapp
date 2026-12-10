@@ -14,9 +14,11 @@ pub(crate) const MAX_ACK_BYTES: usize = 4096;
 /// admission rules, bounds, and failure modes are independent of transport
 /// that only consented identities can reach (DET-PAP-121).
 pub const CONNECT_ALPN: &[u8] = b"papyrus/connect/1";
-/// Three orders of magnitude below `MAX_ARTIFACT_BYTES`: this is the one
-/// channel an uninvited identity can reach, so it must be cheapest to refuse.
-pub const MAX_CONNECT_BYTES: usize = 8 * 1024;
+/// Three orders of magnitude below `MAX_ARTIFACT_BYTES` (2048x smaller) while
+/// accommodating hybrid post-quantum (`Ed25519` + `ML-DSA-65`) `SignedInvitation`
+/// v3 redemptions (`MAX_INVITATION_BYTES` = 16 KiB): this is the one channel an
+/// uninvited identity can reach, so it must be cheapest to refuse.
+pub const MAX_CONNECT_BYTES: usize = 32 * 1024;
 
 /// One refusal for every rejected connection, whatever the reason. Blocked and
 /// merely-uninvited identities must be indistinguishable from outside.

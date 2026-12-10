@@ -1,6 +1,7 @@
 # Rust
 /target/
 /crates/papyrus-companion/target/
+/crates/papyrus-web-wasm/target/
 /mobile/build/
 /mobile/.build/
 /mobile/PapyrusMobile.xcodeproj/

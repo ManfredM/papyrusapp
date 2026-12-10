@@ -1555,14 +1555,32 @@ impl LlmClient for AnthropicClient {
     }
 }
 
-/// DET-PAP-403: a busy, rate-limited or failing Anthropic answer is marked
-/// temporary; the wording is unchanged.
+fn is_thinking_signature_mismatch(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .map(|message| {
+                    let lower = message.to_ascii_lowercase();
+                    lower.contains("signature") && lower.contains("thinking")
+                })
+        })
+        .unwrap_or(false)
+}
+
+/// DET-PAP-403: a busy, rate-limited, failing, or signature-mismatched
+/// Anthropic answer is marked temporary; the wording is unchanged.
 fn provider_error(
     prefix: &str,
     status: reqwest::StatusCode,
     request_id: Option<&str>,
     body: &str,
 ) -> LlmError {
+    if status == reqwest::StatusCode::BAD_REQUEST && is_thinking_signature_mismatch(body) {
+        return LlmError::transient(classify_provider_error(prefix, status, request_id, body));
+    }
     match classify_provider_error(prefix, status, request_id, body) {
         refusal @ LlmError::Inference(_) => refusal,
         error => LlmError::transient_if(status, error),

@@ -334,6 +334,7 @@ unsafe fn execute_input<'a>(text: *const c_char) -> Result<&'a str> {
 /// `seed` must point to a valid NUL-terminated UTF-8 string for this call.
 #[no_mangle]
 pub unsafe extern "C" fn papyrus_mobile_new(seed: *const c_char) -> *mut Mobile {
+    crate::transport::install_default_crypto_provider();
     catch_unwind(AssertUnwindSafe(|| {
         let seed = unsafe { input(seed) }.ok()?;
         let runtime = tokio::runtime::Builder::new_multi_thread()

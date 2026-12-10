@@ -12,8 +12,148 @@
 
   const DROP_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
   const DROP_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+  const DROP_OUTBOUND_SCHEMA_V2 = 2;
+  const DROP_RETURN_SUITE_XWING_V1 = 'xwing-aes256gcm-v1';
+  const DROP_RETURN_PK_V2_BYTES = 1216;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  let defaultDropWasmCrypto = null;
+  let browserDropWasmPromise = null;
+  let browserDropWasmCacheKey = '';
+
+  function setDefaultDropWasmCrypto(impl) {
+    defaultDropWasmCrypto = impl || null;
+  }
+
+  function createWasmDropCrypto(callHttp) {
+    if (typeof callHttp !== 'function') return null;
+    async function invoke(path, body = null) {
+      const res = await callHttp({ method: 'POST', path, headers: {}, body });
+      if (!res || res.status < 200 || res.status >= 300) {
+        const msg =
+          res?.body?.message
+          || res?.body?.error
+          || `WASM drop route ${path} failed (${res?.status ?? 'no response'})`;
+        throw new Error(msg);
+      }
+      return res.body;
+    }
+    return {
+      keygenReturnV2() {
+        return invoke('/api/drops/return/v2/keygen');
+      },
+      sealReturnV2({ dropId, senderReturnPubB64url, payload, encapsSeedB64url = null, nonceB64url = null }) {
+        const body = {
+          drop_id: dropId,
+          sender_return_pub_b64url: senderReturnPubB64url,
+          payload,
+        };
+        if (encapsSeedB64url) body.encaps_seed_b64url = encapsSeedB64url;
+        if (nonceB64url) body.nonce_b64url = nonceB64url;
+        return invoke('/api/drops/return/v2/seal', body);
+      },
+      openReturnV2({ dropId, senderReturnSeedB64url, envelope }) {
+        return invoke('/api/drops/return/v2/open', {
+          drop_id: dropId,
+          sender_return_seed_b64url: senderReturnSeedB64url,
+          envelope,
+        });
+      },
+    };
+  }
+
+  async function sha384Integrity(bytes) {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-384', bytes));
+    let bin = '';
+    for (let i = 0; i < digest.length; i += 1) bin += String.fromCharCode(digest[i]);
+    return `sha384-${btoa(bin)}`;
+  }
+
+  async function loadBrowserDropWasmCrypto({
+    wasmUrl = '/papyrus_web_wasm.wasm',
+    wasmIntegrity = '',
+    fetchImpl = (...args) => globalThis.fetch(...args),
+    defaultFetch = false,
+  } = {}) {
+    if (defaultDropWasmCrypto) return defaultDropWasmCrypto;
+    const expected = typeof wasmIntegrity === 'string' ? wasmIntegrity.trim() : '';
+    const cacheKey = `${wasmUrl}|${expected}`;
+    if (defaultFetch && browserDropWasmPromise && browserDropWasmCacheKey === cacheKey) {
+      return browserDropWasmPromise;
+    }
+    const loader = (async () => {
+      const resp = await fetchImpl(wasmUrl, { redirect: 'error' });
+      if (!resp || !resp.ok) {
+        throw new Error(`Failed to fetch Drop WASM module (${resp?.status ?? 'network error'})`);
+      }
+      if (resp.url && typeof globalThis.location?.href === 'string' && typeof URL === 'function') {
+        const resolved = new URL(resp.url, globalThis.location.href);
+        const expectedOrigin = globalThis.location.origin || new URL(globalThis.location.href).origin;
+        if (resolved.origin !== expectedOrigin) {
+          throw new Error('WASM response resolved to a non-matching origin.');
+        }
+      }
+      const bytes = await resp.arrayBuffer();
+      if (expected) {
+        if (!/^sha384-[A-Za-z0-9+/=]{64}$/.test(expected) || (await sha384Integrity(bytes)) !== expected) {
+          throw new Error('WASM core SHA-384 integrity verification failed.');
+        }
+      }
+      let wasmExports = null;
+      const returnBytesToWasm = (outBytes) => {
+        const ptr = wasmExports.alloc(4 + outBytes.length);
+        const buf = wasmExports.memory.buffer;
+        new DataView(buf, ptr, 4).setUint32(0, outBytes.length, true);
+        new Uint8Array(buf, ptr + 4, outBytes.length).set(outBytes);
+        return ptr;
+      };
+      const { instance } = await WebAssembly.instantiate(bytes, {
+        env: {
+          host_random_fill(destPtr, len) {
+            try {
+              const start = destPtr >>> 0;
+              const total = len >>> 0;
+              if (total === 0) return 0;
+              const buf = wasmExports.memory.buffer;
+              if (start > buf.byteLength || total > buf.byteLength - start) return -1;
+              for (let offset = 0; offset < total; offset += 65536) {
+                const slice = new Uint8Array(buf, start + offset, Math.min(65536, total - offset));
+                crypto.getRandomValues(slice);
+              }
+              return 0;
+            } catch (_) {
+              return -1;
+            }
+          },
+          host_blob_rpc(_reqPtr, _reqLen) {
+            return returnBytesToWasm(encoder.encode(JSON.stringify({ ok: false, error: 'unsupported' })));
+          },
+        },
+      });
+      wasmExports = instance.exports;
+      return createWasmDropCrypto(async (request) => {
+        const reqBytes = encoder.encode(JSON.stringify(request));
+        const ptr = wasmExports.alloc(reqBytes.length);
+        new Uint8Array(wasmExports.memory.buffer, ptr, reqBytes.length).set(reqBytes);
+        const outPtr = wasmExports.handle_http(ptr, reqBytes.length);
+        wasmExports.dealloc(ptr, reqBytes.length);
+        const view = new DataView(wasmExports.memory.buffer, outPtr, 4);
+        const len = view.getUint32(0, true);
+        const out = new Uint8Array(wasmExports.memory.buffer, outPtr + 4, len).slice();
+        wasmExports.dealloc(outPtr, 4 + len);
+        return JSON.parse(decoder.decode(out));
+      });
+    })();
+    if (defaultFetch) {
+      browserDropWasmCacheKey = cacheKey;
+      browserDropWasmPromise = loader.catch((err) => {
+        browserDropWasmPromise = null;
+        throw err;
+      });
+      return browserDropWasmPromise;
+    }
+    return loader;
+  }
 
   function toBase64Url(bytes) {
     const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -117,8 +257,12 @@
     const aad = encoder.encode(`papyrus-drop-outbound-v1\0${dropId}`);
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, aesKey, ct);
     const bundle = JSON.parse(decoder.decode(pt));
-    if (!bundle || bundle.schema !== 1 || bundle.drop_id !== dropId) {
+    if (!bundle || bundle.schema !== DROP_OUTBOUND_SCHEMA_V2 || bundle.drop_id !== dropId) {
       throw new Error('outbound bundle identity mismatch');
+    }
+    const senderPub = fromBase64Url(bundle.sender_return_pub_b64url);
+    if (senderPub.byteLength !== DROP_RETURN_PK_V2_BYTES) {
+      throw new Error('outbound bundle sender_return_pub_b64url length mismatch');
     }
     return bundle;
   }
@@ -129,12 +273,12 @@
     return acc === 0;
   }
 
-  async function deriveReturnAesKey(dropId, sharedBytes, epkBytes, senderPubBytes) {
-    const ikm = concatBytes(sharedBytes, epkBytes, senderPubBytes);
-    return hkdfSha256(ikm, encoder.encode(dropId), 'papyrus-drop-return-v1', 32);
-  }
-
-  async function sealReturnPayload(dropId, senderPubBytes, payloadObj, { ephKeyPair = null, nonce = null } = {}) {
+  async function sealReturnPayload(
+    dropId,
+    senderPubBytes,
+    payloadObj,
+    { ephKeyPair: _ephKeyPair = null, nonce = null, encapsSeed = null, wasmCrypto = null, getWasmCrypto = null } = {},
+  ) {
     if (!payloadObj || payloadObj.drop_id !== dropId) {
       throw new Error('return payload drop_id mismatch');
     }
@@ -142,54 +286,58 @@
       throw new Error('AI chat transcript must never be included in return payload');
     }
     const senderPub = senderPubBytes instanceof Uint8Array ? senderPubBytes : fromBase64Url(senderPubBytes);
-    if (senderPub.byteLength !== 32) throw new Error('sender return public key must be 32 bytes');
-
-    const peerKey = await crypto.subtle.importKey('raw', senderPub, 'X25519', false, []);
-    const pair = ephKeyPair || (await crypto.subtle.generateKey('X25519', true, ['deriveBits']));
-    const epk = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
-    const shared = new Uint8Array(
-      await crypto.subtle.deriveBits({ name: 'X25519', public: peerKey }, pair.privateKey, 256),
-    );
-    if (isAllZero(shared)) throw new Error('small-order or invalid X25519 public key');
-
-    const aesKeyBytes = await deriveReturnAesKey(dropId, shared, epk, senderPub);
-    const aesKey = await importAesGcm(aesKeyBytes, ['encrypt']);
-    const iv = nonce instanceof Uint8Array ? nonce : crypto.getRandomValues(new Uint8Array(12));
-    if (iv.byteLength !== 12) throw new Error('nonce must be 12 bytes');
-    const aad = encoder.encode(`papyrus-drop-return-v1\0${dropId}`);
-    const pt = encoder.encode(JSON.stringify(payloadObj));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, aesKey, pt));
-    return {
-      v: 1,
-      epk: toBase64Url(epk),
-      iv: toBase64Url(iv),
-      ct: toBase64Url(ct),
-    };
+    if (senderPub.byteLength !== DROP_RETURN_PK_V2_BYTES) {
+      throw new Error('sender return public key must be 1216 bytes (X-Wing v2)');
+    }
+    let wasmImpl = wasmCrypto || defaultDropWasmCrypto;
+    if (!wasmImpl && typeof getWasmCrypto === 'function') {
+      wasmImpl = await getWasmCrypto();
+    }
+    if (!wasmImpl || typeof wasmImpl.sealReturnV2 !== 'function') {
+      throw new Error('Post-quantum drop WASM core is not initialized.');
+    }
+    return wasmImpl.sealReturnV2({
+      dropId,
+      senderReturnPubB64url: toBase64Url(senderPub),
+      payload: payloadObj,
+      encapsSeedB64url: encapsSeed ? toBase64Url(encapsSeed) : null,
+      nonceB64url: nonce ? toBase64Url(nonce) : null,
+    });
   }
 
-  async function openReturnPayload(dropId, senderKeyPair, envelope) {
-    if (!envelope || envelope.v !== 1) throw new Error('unsupported return envelope version');
-    const epk = fromBase64Url(envelope.epk);
-    const iv = fromBase64Url(envelope.iv);
-    const ct = fromBase64Url(envelope.ct);
-    if (epk.byteLength !== 32 || iv.byteLength !== 12) throw new Error('malformed return envelope');
-
-    const senderPub = new Uint8Array(await crypto.subtle.exportKey('raw', senderKeyPair.publicKey));
-    const peerKey = await crypto.subtle.importKey('raw', epk, 'X25519', false, []);
-    const shared = new Uint8Array(
-      await crypto.subtle.deriveBits({ name: 'X25519', public: peerKey }, senderKeyPair.privateKey, 256),
-    );
-    if (isAllZero(shared)) throw new Error('small-order or invalid X25519 public key');
-
-    const aesKeyBytes = await deriveReturnAesKey(dropId, shared, epk, senderPub);
-    const aesKey = await importAesGcm(aesKeyBytes, ['decrypt']);
-    const aad = encoder.encode(`papyrus-drop-return-v1\0${dropId}`);
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, aesKey, ct);
-    const payload = JSON.parse(decoder.decode(pt));
-    if (!payload || payload.schema !== 1 || payload.drop_id !== dropId) {
-      throw new Error('return payload identity mismatch');
+  async function openReturnPayload(
+    dropId,
+    senderKeyOrSeed,
+    envelope,
+    { wasmCrypto = null, getWasmCrypto = null } = {},
+  ) {
+    if (!envelope || typeof envelope !== 'object') {
+      throw new Error('malformed return envelope');
     }
-    return payload;
+    if (envelope.v !== 2) {
+      throw new Error('unsupported return envelope version');
+    }
+    if (envelope.suite !== DROP_RETURN_SUITE_XWING_V1) {
+      throw new Error('unsupported return envelope suite');
+    }
+    let wasmImpl = wasmCrypto || defaultDropWasmCrypto;
+    if (!wasmImpl && typeof getWasmCrypto === 'function') {
+      wasmImpl = await getWasmCrypto();
+    }
+    if (!wasmImpl || typeof wasmImpl.openReturnV2 !== 'function') {
+      throw new Error('Post-quantum drop WASM core is not initialized.');
+    }
+    const seedB64 = typeof senderKeyOrSeed === 'string'
+      ? senderKeyOrSeed
+      : (senderKeyOrSeed instanceof Uint8Array ? toBase64Url(senderKeyOrSeed) : '');
+    if (!seedB64) {
+      throw new Error('sender return v2 seed is required');
+    }
+    return wasmImpl.openReturnV2({
+      dropId,
+      senderReturnSeedB64url: seedB64,
+      envelope,
+    });
   }
 
   function draftStorageKey(dropId) {
@@ -342,6 +490,8 @@
 
   return {
     DROP_CODE_ALPHABET,
+    DROP_OUTBOUND_SCHEMA_V2,
+    DROP_RETURN_SUITE_XWING_V1,
     toBase64Url,
     fromBase64Url,
     normalizeUnlockCode,
@@ -351,6 +501,9 @@
     openOutboundBundle,
     sealReturnPayload,
     openReturnPayload,
+    createWasmDropCrypto,
+    setDefaultDropWasmCrypto,
+    loadBrowserDropWasmCrypto,
     saveEncryptedDraft,
     loadEncryptedDraft,
     clearEncryptedDraft,

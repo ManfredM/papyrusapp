@@ -497,7 +497,7 @@ mod tests {
         use std::collections::BTreeMap;
         // Run-time path from the package root (DD-094: no compile-time repo paths).
         let dir = std::path::Path::new("crates/papyrus-proof/tests/corpus");
-        let expected_verdicts: [(&str, &str); 14] = [
+        let expected_verdicts: [(&str, &str); 21] = [
             ("verified", "verified"),
             ("body-flipped", "tampered"),
             ("banner-flipped", "tampered"),
@@ -512,15 +512,25 @@ mod tests {
             ("relocated", "malformed"),
             ("empty", "unsigned"),
             ("not-utf8", "malformed"),
+            ("verified-v2-mldsa65", "verified"),
+            ("verified-v2-slhdsa128s", "verified"),
+            ("v2-ed25519-corrupted", "bad_signature"),
+            ("v2-pq-corrupted", "bad_signature"),
+            ("v2-pq-missing", "bad_signature"),
+            ("v2-tampered-body", "tampered"),
+            ("v2-unknown-alg", "malformed"),
         ];
-        if std::env::var("PAPYRUS_WRITE_PROOF_CORPUS").as_deref() == Ok("1") {
-            let titled = |body: &str| {
-                canonical(body).replacen(
-                    "<head>",
-                    "<head><title> Bericht &amp; Plan &lt;2026&gt; </title>",
-                    1,
-                )
-            };
+        let write_all = std::env::var("PAPYRUS_WRITE_PROOF_CORPUS").as_deref() == Ok("1");
+        let write_v2 =
+            write_all || std::env::var("PAPYRUS_WRITE_V2_PROOF_CORPUS").as_deref() == Ok("1");
+        let titled = |body: &str| {
+            canonical(body).replacen(
+                "<head>",
+                "<head><title> Bericht &amp; Plan &lt;2026&gt; </title>",
+                1,
+            )
+        };
+        if write_all {
             let (_d, ledger, identity) = setup();
             let canon = titled("<h1>Bericht</h1><p>Grüße — 90 €</p>");
             let entry = ledger
@@ -623,9 +633,88 @@ mod tests {
             for (name, bytes) in &files {
                 std::fs::write(dir.join(format!("{name}.html")), bytes).unwrap();
             }
+        }
+        if write_v2 {
+            std::fs::create_dir_all(dir).unwrap();
+            let (_d_v2, l_v2, id_v2) = setup();
+            let v2_canon = titled("<h1>Bericht v2</h1><p>Hybrid PQ — 90 €</p>");
+            let e_ml = l_v2
+                .record_with_suite(
+                    &id_v2,
+                    "doc-corpus-v2-ml",
+                    v2_canon.as_bytes(),
+                    "2026-12-10T12:00:00Z".into(),
+                    None,
+                    crate::ledger::DocumentVersionExpectation::Any,
+                    None,
+                    crate::ledger::ProofSuite::HybridMlDsa65,
+                )
+                .unwrap();
+            let art_ml = embed(&v2_canon, &e_ml).unwrap();
+            let e_slh = l_v2
+                .record_with_suite(
+                    &id_v2,
+                    "doc-corpus-v2-slh",
+                    v2_canon.as_bytes(),
+                    "2026-12-10T12:01:00Z".into(),
+                    None,
+                    crate::ledger::DocumentVersionExpectation::Any,
+                    None,
+                    crate::ledger::ProofSuite::HybridSlhDsaSha2_128s,
+                )
+                .unwrap();
+            let art_slh = embed(&v2_canon, &e_slh).unwrap();
+            let mut v2_ed_bad = e_ml.clone();
+            let ed0 = v2_ed_bad.signature.remove(0);
+            v2_ed_bad
+                .signature
+                .insert(0, if ed0 == '0' { '1' } else { '0' });
+            let mut v2_pq_bad = e_ml.clone();
+            let mut pq_s = v2_pq_bad.pq_signature.clone().unwrap();
+            let pq0 = pq_s.remove(0);
+            pq_s.insert(0, if pq0 == '0' { '1' } else { '0' });
+            v2_pq_bad.pq_signature = Some(pq_s);
+            let mut v2_pq_miss = e_ml.clone();
+            v2_pq_miss.pq_signature = None;
+            let miss_json = serde_json::to_string(&v2_pq_miss).unwrap();
+            let v2_pq_missing_html = v2_canon.replacen(
+                BODY_CLOSE,
+                &format!("{PROOF_OPEN}{miss_json}{PROOF_CLOSE}{BODY_CLOSE}"),
+                1,
+            );
+            let mut v2_bad_alg = e_ml.clone();
+            v2_bad_alg.alg = Some("ed25519+ml-dsa-99".into());
+            let bad_alg_json = serde_json::to_string(&v2_bad_alg).unwrap();
+            let v2_bad_alg_html = v2_canon.replacen(
+                BODY_CLOSE,
+                &format!("{PROOF_OPEN}{bad_alg_json}{PROOF_CLOSE}{BODY_CLOSE}"),
+                1,
+            );
+            let v2_files: Vec<(&str, Vec<u8>)> = vec![
+                ("verified-v2-mldsa65", art_ml.clone().into_bytes()),
+                ("verified-v2-slhdsa128s", art_slh.into_bytes()),
+                (
+                    "v2-ed25519-corrupted",
+                    embed(&v2_canon, &v2_ed_bad).unwrap().into_bytes(),
+                ),
+                (
+                    "v2-pq-corrupted",
+                    embed(&v2_canon, &v2_pq_bad).unwrap().into_bytes(),
+                ),
+                ("v2-pq-missing", v2_pq_missing_html.into_bytes()),
+                (
+                    "v2-tampered-body",
+                    art_ml.replacen("90 €", "99 €", 1).into_bytes(),
+                ),
+                ("v2-unknown-alg", v2_bad_alg_html.into_bytes()),
+            ];
+            for (name, bytes) in &v2_files {
+                std::fs::write(dir.join(format!("{name}.html")), bytes).unwrap();
+            }
             let mut expected = BTreeMap::new();
-            for (name, bytes) in &files {
-                expected.insert(name.to_string(), report(bytes));
+            for (name, _) in &expected_verdicts {
+                let bytes = std::fs::read(dir.join(format!("{name}.html"))).unwrap();
+                expected.insert((*name).to_string(), report(&bytes));
             }
             std::fs::write(
                 dir.join("expected.json"),
@@ -661,6 +750,15 @@ mod tests {
             expected["resigned-other-key"]["author"], verified["author"],
             "re-signed by another key names that key"
         );
+        assert_eq!(verified["proof_strength"], "classical");
+        assert_eq!(
+            expected["verified-v2-mldsa65"]["proof_strength"],
+            "hybrid_post_quantum"
+        );
+        assert_eq!(
+            expected["verified-v2-slhdsa128s"]["proof_strength"],
+            "hybrid_post_quantum"
+        );
     }
 
     /// The fields the Store reads from its verifier (DET-PAP-421), computed with the shared code.
@@ -675,6 +773,9 @@ mod tests {
             "timestamp": entry.map(|e| e.timestamp.clone()),
             "content_hash": entry.map(|e| e.content_hash.clone()),
             "title": std::str::from_utf8(bytes).map(title_of).unwrap_or_default(),
+            "proof_algorithm": entry.map(|e| e.proof_algorithm()),
+            "proof_strength": entry.map(|e| e.proof_strength()),
+            "pq_fingerprint": entry.and_then(|e| e.pq_fingerprint()),
         })
     }
 }

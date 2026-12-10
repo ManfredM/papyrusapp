@@ -572,6 +572,10 @@ async fn verify_presented_route(
         out["version"] = json!(version);
         out["timestamp"] = json!(e.timestamp);
         out["peer"] = json!(e.peer);
+        out["proof_schema"] = json!(e.proof_schema());
+        out["proof_algorithm"] = json!(e.proof_algorithm());
+        out["proof_strength"] = json!(e.proof_strength());
+        out["pq_fingerprint"] = json!(e.pq_fingerprint());
         if presented.verdict == crate::ledger::proof::Verdict::Verified {
             out["peer_available"] =
                 json!(ctx.p2p.is_some() && crate::p2p::has_valid_introduction(&e));
@@ -696,30 +700,28 @@ async fn import_peer(
 /// REQ-PAP-154 / DET-PAP-136: each saved peer carries backend-computed
 /// `outbound`, `inbound`, and `relationship`. People and Send display those
 /// fields; they do not recompute them.
-async fn list_peers(DocumentState(state): DocumentState) -> Result<Response, ApiError> {
-    let ctx = state.identity_runtime();
-    let p2p = ctx
-        .p2p
-        .as_ref()
-        .ok_or_else(|| ApiError::BadRequest("P2P is unavailable".into()))?;
-    let peers = p2p.store().list_peers().map_err(ApiError::P2p)?;
-    let inbound: std::collections::HashSet<String> = p2p
-        .consent()
+fn build_peer_rows(
+    peer_store: &crate::p2p::PeerStore,
+    consent_store: &crate::consent::ConsentStore,
+    share_store: &crate::shares::ShareStore,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    let peers = peer_store.list_peers().map_err(ApiError::P2p)?;
+    let inbound: std::collections::HashSet<String> = consent_store
         .list_consent()
         .map_err(ApiError::Consent)?
         .into_iter()
         .map(|row| row.identity)
         .collect();
     let used_ours = crate::connection_state::used_invitation_identities(
-        p2p.consent()
+        consent_store
             .list_invitations()
             .map_err(ApiError::Consent)?
             .into_iter()
             .map(|row| row.state),
     );
     let delivered =
-        crate::connection_state::delivered_identities(&ctx.shares.all().map_err(ApiError::P2p)?);
-    let rows: Vec<serde_json::Value> = peers
+        crate::connection_state::delivered_identities(&share_store.all().map_err(ApiError::P2p)?);
+    Ok(peers
         .into_iter()
         .map(|peer| {
             let outbound = crate::connection_state::outbound_state(
@@ -738,7 +740,105 @@ async fn list_peers(DocumentState(state): DocumentState) -> Result<Response, Api
             }
             row
         })
-        .collect();
+        .collect())
+}
+
+fn build_shares_peers(
+    share_store: &crate::shares::ShareStore,
+    doc_store: &crate::store::DocumentStore,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    let all_records = share_store.all().map_err(ApiError::P2p)?;
+    let mut titles: std::collections::BTreeMap<String, Option<String>> =
+        std::collections::BTreeMap::new();
+    for record in &all_records {
+        if record.peer.is_none() || titles.contains_key(&record.document) {
+            continue;
+        }
+        let title = match doc_store.read_meta(&record.document) {
+            Ok(meta) => Some(meta.title),
+            Err(StoreError::NotFound) => None,
+            Err(error) => return Err(ApiError::Store(error)),
+        };
+        titles.insert(record.document.clone(), title);
+    }
+    let mut by_peer: std::collections::BTreeMap<&str, Vec<&crate::shares::ShareRecord>> =
+        std::collections::BTreeMap::new();
+    let mut peer_order: Vec<&str> = Vec::new();
+    for record in &all_records {
+        let Some(peer) = record.peer.as_deref() else {
+            continue;
+        };
+        if !titles.get(&record.document).is_some_and(Option::is_some) {
+            continue;
+        }
+        by_peer.entry(peer).or_default().push(record);
+        peer_order.retain(|id| *id != peer);
+        peer_order.push(peer);
+    }
+    Ok(peer_order
+        .iter()
+        .rev()
+        .map(|identity| {
+            let deliveries = &by_peer[identity];
+            json!({
+                "identity": identity,
+                "count": deliveries.len(),
+                "deliveries": deliveries.iter().map(|record| json!({
+                    "document": record.document,
+                    "title": titles[&record.document],
+                    "version": record.version,
+                    "at": record.at,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect())
+}
+
+fn update_peer_in_stores(
+    peer_store: &crate::p2p::PeerStore,
+    authors: &crate::authors::AuthorStore,
+    identity: &str,
+    request: &RenamePeerRequest,
+) -> Result<crate::p2p::PeerInfo, ApiError> {
+    let previous = peer_store.peer(identity).map_err(ApiError::P2p)?;
+    if request.label.is_none() && request.send_suspended.is_none() {
+        return Err(ApiError::BadRequest(
+            "peer update requires a label or send-suspended change".into(),
+        ));
+    }
+    if let Some(label) = request.label.as_deref() {
+        authors.ensure_label_available(identity, label)?;
+    }
+    let peer = if let Some(suspended) = request.send_suspended {
+        peer_store
+            .set_send_suspended(identity, suspended)
+            .map_err(ApiError::P2p)?
+    } else {
+        previous.clone()
+    };
+    let peer = if let Some(label) = request.label.as_deref() {
+        peer_store
+            .rename_peer(identity, label)
+            .map_err(ApiError::P2p)?
+    } else {
+        peer
+    };
+    if let Some(label) = request.label.as_deref() {
+        if let Err(error) = authors.sync_peer_label(identity, label) {
+            let _ = peer_store.rename_peer(identity, &previous.label);
+            return Err(ApiError::Author(error));
+        }
+    }
+    Ok(peer)
+}
+
+async fn list_peers(DocumentState(state): DocumentState) -> Result<Response, ApiError> {
+    let ctx = state.identity_runtime();
+    let p2p = ctx
+        .p2p
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest("P2P is unavailable".into()))?;
+    let rows = build_peer_rows(p2p.store(), p2p.consent(), &ctx.shares)?;
     Ok(Json(json!(rows)).into_response())
 }
 
@@ -752,35 +852,7 @@ async fn rename_peer(
         .p2p
         .as_ref()
         .ok_or_else(|| ApiError::BadRequest("P2P is unavailable".into()))?;
-    let previous = p2p.store().peer(&identity).map_err(ApiError::P2p)?;
-    if request.label.is_none() && request.send_suspended.is_none() {
-        return Err(ApiError::BadRequest(
-            "peer update requires a label or send-suspended change".into(),
-        ));
-    }
-    if let Some(label) = request.label.as_deref() {
-        ctx.authors.ensure_label_available(&identity, label)?;
-    }
-    let peer = if let Some(suspended) = request.send_suspended {
-        p2p.store()
-            .set_send_suspended(&identity, suspended)
-            .map_err(ApiError::P2p)?
-    } else {
-        previous.clone()
-    };
-    let peer = if let Some(label) = request.label.as_deref() {
-        p2p.store()
-            .rename_peer(&identity, label)
-            .map_err(ApiError::P2p)?
-    } else {
-        peer
-    };
-    if let Some(label) = request.label.as_deref() {
-        if let Err(error) = ctx.authors.sync_peer_label(&identity, label) {
-            let _ = p2p.store().rename_peer(&identity, &previous.label);
-            return Err(ApiError::Author(error));
-        }
-    }
+    let peer = update_peer_in_stores(p2p.store(), &ctx.authors, &identity, &request)?;
     Ok(Json(json!(peer)).into_response())
 }
 

@@ -111,6 +111,15 @@ impl PeerStore {
         })
     }
 
+    /// Construct a read-only handle over a profile root without creating
+    /// directories or files on disk (DET-PAP-395).
+    pub fn open_readonly(root: PathBuf) -> Self {
+        Self {
+            root,
+            lock: Arc::new(Mutex::new(())),
+        }
+    }
+
     fn peers_path(&self) -> PathBuf {
         self.root.join("peers.json")
     }

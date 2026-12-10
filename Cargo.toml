@@ -1,6 +1,6 @@
 [package]
 name = "papyrus"
-version = "0.27.0"
+version = "0.28.0"
 rust-version = "1.100"
 edition = "2021"
 description = "Universal HTML document editor — local Rust server, browser UI, design management"
@@ -56,8 +56,8 @@ image = { version = "0.25.9", default-features = false, features = [
     "tiff",
     "webp",
 ] }
-iroh = "1.4.1"
-iroh-relay = { version = "1.4.1", features = ["server"], optional = true }
+iroh = { version = "1.4.1", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
+iroh-relay = { version = "1.4.1", default-features = false, features = ["server", "tls-aws-lc-rs"], optional = true }
 # REQ-PAP-430 / DD-202 (issue #1756): Monty runs model-written Python in the
 # separate papyrus-script helper; the server uses only its wire types and the
 # out-of-memory exit code. Pinned exactly: Monty moves fast and is updated
@@ -93,6 +93,8 @@ mistralrs = { git = "https://github.com/ManfredM/mistral.rs.git", rev = "06097f9
 regex = "1"
 # Already in the pinned, audited rustls/reqwest graph (`ring 0.17.14`), so this introduces no new package.
 ring = "0.17"
+# REQ-PAP-080 / IT-PAP-412 (issue #2214): enforce hybrid post-quantum TLS 1.3 (X25519MLKEM768) via aws-lc-rs.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 # DET-PAP-154: streaming resampler for a browser whose AudioContext declines
 # the 16 kHz capture hint (Firefox feeds the microphone at device rate).
 # Already in the audited graph through mistralrs-audio.
@@ -119,6 +121,7 @@ zeroize = "1"
 similar = { version = "3.2.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+noq = { version = "1.5", default-features = false, features = ["rustls-aws-lc-rs"] }
 tokio = { version = "1", features = ["test-util"] }
 http-body-util = "0.1"
 # IT-PAP-098's WebSocket client against the real listener; same crate the
@@ -192,5 +195,15 @@ debug = "line-tables-only"
 # REQ-PAP-075 / DET-PAP-045 (issue #2145): dev builds verify multi-10-GB GGUF
 # checkpoints on startup; keep sha2 optimized without restoring debug info.
 [profile.dev.package.sha2]
+opt-level = 3
+debug = false
+
+# REQ-PAP-080 / DET-PAP-045 (issue #2218): keep ML-DSA-65 and SLH-DSA-SHA2-128s
+# optimized in dev/test builds without debug info so ledger/proof tests run fast.
+[profile.dev.package.ml-dsa]
+opt-level = 3
+debug = false
+
+[profile.dev.package.slh-dsa]
 opt-level = 3
 debug = false

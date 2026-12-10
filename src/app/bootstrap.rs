@@ -28,6 +28,7 @@ pub(crate) fn shutdown_runtime(runtime: tokio::runtime::Runtime) {
 }
 
 pub(crate) fn run_main() {
+    papyrus_companion::transport::install_default_crypto_provider();
     // REQ-PAP-164/165 / DET-PAP-152: no bundle, provider, document or peer
     // bootstrap in the child; the parent supplies its private initialization.
     if std::env::args().nth(1).as_deref() == Some("--speech-worker") {

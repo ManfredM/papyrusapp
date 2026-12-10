@@ -945,8 +945,10 @@ fn response_terminal_error(value: &Value) -> LlmError {
         bounded_provider_text(code),
         bounded_provider_text(reason)
     ));
-    // DET-PAP-403: a server error or rate limit on OpenAI's side is temporary.
-    if crate::llm::transient_error_kind(code) {
+    // DET-PAP-403: a server error, rate limit, or non-policy incomplete stop
+    // on OpenAI's side is recoverable in the dialog.
+    let incomplete_retryable = status == "incomplete" && reason != "content_filter";
+    if crate::llm::transient_error_kind(code) || incomplete_retryable {
         LlmError::transient(error)
     } else {
         error

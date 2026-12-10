@@ -12,14 +12,14 @@ use std::sync::Mutex;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use papyrus_core::drops::{
-    derive_outbound_key, derive_unlock_verifier, open_return_payload, return_public_key,
+    derive_outbound_key, derive_unlock_verifier, open_return_payload_any, return_public_key_v2,
     seal_outbound_bundle, validate_return_payload, DropAiDisclosure, DropEditMode,
     DropError as CoreDropError, DropOpenPolicy, DropOutboundBundle, DropReturnPayload,
-    SealedReturnEnvelope, DROP_CODE_ALPHABET,
+    SealedReturnEnvelope, DROP_CODE_ALPHABET, DROP_OUTBOUND_SCHEMA_V2, DROP_RETURN_SEED_V2_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::reader_access::{open_slices, open_text_blocks, OpenSlices};
 use crate::secrets;
@@ -424,10 +424,10 @@ impl DropStore {
 
         let unlock_code = generate_unlock_code()?;
 
-        let mut return_priv = [0u8; 32];
-        getrandom::fill(&mut return_priv)
+        let mut return_seed = Zeroizing::new([0u8; DROP_RETURN_SEED_V2_BYTES]);
+        getrandom::fill(&mut *return_seed)
             .map_err(|e| DropError::InvalidInput(format!("RNG failed: {e}")))?;
-        let return_pub = return_public_key(&return_priv);
+        let return_pub = return_public_key_v2(&return_seed);
         let return_pub_b64 = URL_SAFE_NO_PAD.encode(return_pub);
 
         let verifier_bytes = derive_unlock_verifier(&drop_id, &unlock_code)?;
@@ -440,7 +440,7 @@ impl DropStore {
             .unwrap_or_else(|| Self::default_edit_mode_for_html(&input.canonical_html));
 
         let bundle = DropOutboundBundle {
-            schema: 1,
+            schema: DROP_OUTBOUND_SCHEMA_V2,
             drop_id: drop_id.clone(),
             document_id: input.document_id.clone(),
             document_version: input.document_version,
@@ -461,11 +461,10 @@ impl DropStore {
         let sealed_bytes = seal_outbound_bundle(&drop_id, &outbound_key, &nonce, &bundle)?;
         let outbound_b64 = URL_SAFE_NO_PAD.encode(sealed_bytes);
 
-        let mut priv_b64 = URL_SAFE_NO_PAD.encode(return_priv);
-        return_priv.zeroize();
+        let mut seed_b64 = Zeroizing::new(URL_SAFE_NO_PAD.encode(*return_seed));
         let secret_res =
-            secrets::set_item(DROP_SERVICE, &return_secret_account(&drop_id), &priv_b64);
-        priv_b64.zeroize();
+            secrets::set_item(DROP_SERVICE, &return_secret_account(&drop_id), &seed_b64);
+        seed_b64.zeroize();
         secret_res.map_err(DropError::SecretStore)?;
 
         let canonical_sha256 = sha256_hex(input.canonical_html.as_bytes());
@@ -624,18 +623,15 @@ impl DropStore {
                     "return private key is no longer present for this drop".into(),
                 )
             })?;
-        let priv_vec = URL_SAFE_NO_PAD
-            .decode(priv_b64.trim())
-            .map_err(|_| DropError::SecretStore("stored return key is corrupted".into()))?;
+        let priv_vec = Zeroizing::new(
+            URL_SAFE_NO_PAD
+                .decode(priv_b64.trim())
+                .map_err(|_| DropError::SecretStore("stored return key is corrupted".into()))?,
+        );
         priv_b64.zeroize();
-        let mut priv_arr: [u8; 32] = priv_vec
-            .try_into()
-            .map_err(|_| DropError::SecretStore("stored return key has wrong length".into()))?;
 
         let envelope: SealedReturnEnvelope = serde_json::from_slice(envelope_bytes)?;
-        let payload = open_return_payload(drop_id, &priv_arr, &envelope);
-        priv_arr.zeroize();
-        let payload = payload?;
+        let payload = open_return_payload_any(drop_id, &priv_vec, &envelope)?;
         if payload.edit_mode != record.edit_mode {
             return Err(DropError::PolicyViolation(
                 "returned edit_mode does not match the drop's authorized mode".into(),
@@ -970,7 +966,6 @@ fn build_code_email_draft(title: &str, unlock_code: &str, expiry_days: u32) -> E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use papyrus_core::drops::seal_return_payload;
 
     fn enable_test_keychain() {
         #[cfg(target_os = "macos")]
@@ -1082,7 +1077,8 @@ mod tests {
             .expect("return private key stored");
         assert!(!drops_json.contains(&stored_priv));
 
-        let sender_pub: [u8; 32] = URL_SAFE_NO_PAD
+        assert_eq!(bundle.schema, DROP_OUTBOUND_SCHEMA_V2);
+        let sender_pub: [u8; 1216] = URL_SAFE_NO_PAD
             .decode(&bundle.sender_return_pub_b64url)
             .unwrap()
             .try_into()
@@ -1100,10 +1096,10 @@ mod tests {
             note: None,
             returned_at: "2026-12-04T12:00:00Z".into(),
         };
-        let forged_env = seal_return_payload(
+        let forged_env = papyrus_core::drops::seal_return_payload_v2(
             &drop_id,
             &sender_pub,
-            &[7u8; 32],
+            &[7u8; 64],
             &[9u8; 12],
             &forged_slice_payload,
         )
@@ -1127,10 +1123,10 @@ mod tests {
             note: None,
             returned_at: "2026-12-04T12:00:00Z".into(),
         };
-        let forged_text_env = seal_return_payload(
+        let forged_text_env = papyrus_core::drops::seal_return_payload_v2(
             &drop_id,
             &sender_pub,
-            &[8u8; 32],
+            &[8u8; 64],
             &[10u8; 12],
             &forged_text_payload,
         )
@@ -1158,10 +1154,10 @@ mod tests {
             note: Some("Signed today".into()),
             returned_at: "2026-12-04T12:01:00Z".into(),
         };
-        let valid_env = seal_return_payload(
+        let valid_env = papyrus_core::drops::seal_return_payload_v2(
             &drop_id,
             &sender_pub,
-            &[11u8; 32],
+            &[11u8; 64],
             &[12u8; 12],
             &valid_payload,
         )
@@ -1252,5 +1248,118 @@ mod tests {
             ),
             format!("https://papyrus-web-preview.manfred-c32.workers.dev/drop/{drop_id}#k=secret123&preview_key=pk%2Bsecret%2F%3D")
         );
+    }
+
+    #[test]
+    fn it_pap_415_desktop_hybrid_xwing_drop_creation_pickup_and_v1_compat() {
+        // CONFORMANCE: REQ-PAP-452 / IT-PAP-415
+        // COUNTEREXAMPLE: Desktop DropStore emits classical schema: 1 bundles for new drops,
+        // accepts a v: 1 downgrade envelope for a 96-byte v: 2 drop, or fails to open an
+        // in-flight 32-byte v: 1 drop during the transition window.
+        enable_test_keychain();
+        let dir = tempfile::TempDir::new().unwrap();
+        let drops = DropStore::open(dir.path());
+        let prepared = drops
+            .build_outbound_drop(CreateDropInput {
+                document_id: "doc-pqc-1".into(),
+                document_version: Some(0),
+                source_document_id: None,
+                source_version: None,
+                title: "PQC Intake".into(),
+                sender_name: "Alice".into(),
+                sender_fingerprint: "a".repeat(64),
+                canonical_html: "<p>Confidential</p>".into(),
+                recipient_label: "Bob".into(),
+                edit_mode: Some(DropEditMode::FullEdit),
+                expiry_days: Some(7),
+                ai: DropAiDisclosure {
+                    enabled: false,
+                    provider: None,
+                    model: None,
+                    max_turns: 0,
+                },
+            })
+            .unwrap();
+        let drop_id = prepared.record.drop_id.clone();
+        let url_secret = URL_SAFE_NO_PAD.decode(&prepared.url_secret_b64).unwrap();
+        let out_key = derive_outbound_key(&drop_id, &url_secret, &prepared.unlock_code).unwrap();
+        let bundle = papyrus_core::drops::open_outbound_bundle(
+            &drop_id,
+            &out_key,
+            &URL_SAFE_NO_PAD.decode(&prepared.outbound_b64).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bundle.schema, DROP_OUTBOUND_SCHEMA_V2);
+        let sender_pub: [u8; 1216] = URL_SAFE_NO_PAD
+            .decode(&bundle.sender_return_pub_b64url)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let stored_seed = secrets::get_item(DROP_SERVICE, &return_secret_account(&drop_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            URL_SAFE_NO_PAD.decode(stored_seed.trim()).unwrap().len(),
+            DROP_RETURN_SEED_V2_BYTES
+        );
+
+        let ret_payload = DropReturnPayload {
+            schema: 1,
+            drop_id: drop_id.clone(),
+            edit_mode: DropEditMode::FullEdit,
+            state: BTreeMap::new(),
+            deleted: BTreeSet::new(),
+            text: BTreeMap::new(),
+            body_html: Some("<p>Returned safely</p>".into()),
+            note: Some("X-Wing returned".into()),
+            returned_at: "2026-12-10T09:15:00Z".into(),
+        };
+
+        // 1. Downgrading a 96-byte v2 drop to a v1 envelope must fail closed.
+        let v1_downgrade = papyrus_core::drops::SealedReturnEnvelope {
+            v: 1,
+            suite: None,
+            epk: URL_SAFE_NO_PAD.encode([3u8; 32]),
+            kem_ct: None,
+            iv: URL_SAFE_NO_PAD.encode([4u8; 12]),
+            ct: URL_SAFE_NO_PAD.encode(b"fake-ciphertext"),
+        };
+        assert!(drops
+            .process_return_ciphertext(&drop_id, &serde_json::to_vec(&v1_downgrade).unwrap())
+            .is_err());
+
+        // 2. Tampering kem_ct on a v2 envelope must fail closed.
+        let mut valid_v2 = papyrus_core::drops::seal_return_payload_v2(
+            &drop_id,
+            &sender_pub,
+            &[5u8; 64],
+            &[6u8; 12],
+            &ret_payload,
+        )
+        .unwrap();
+        let mut kem_bytes = URL_SAFE_NO_PAD
+            .decode(valid_v2.kem_ct.as_deref().unwrap())
+            .unwrap();
+        kem_bytes[0] ^= 0xff;
+        valid_v2.kem_ct = Some(URL_SAFE_NO_PAD.encode(&kem_bytes));
+        assert!(drops
+            .process_return_ciphertext(&drop_id, &serde_json::to_vec(&valid_v2).unwrap())
+            .is_err());
+
+        // 3. Legacy 32-byte v: 1 drop secret in Keychain is rejected fail-closed (UT-PAP-1221).
+        // CONFORMANCE: REQ-PAP-080 / UT-PAP-1221
+        // COUNTEREXAMPLE: Desktop process_return_ciphertext still accepts a 32-byte X25519 secret or v: 1 envelope.
+        let legacy_priv = [0x33u8; 32];
+        secrets::set_item(
+            DROP_SERVICE,
+            &return_secret_account(&drop_id),
+            &URL_SAFE_NO_PAD.encode(legacy_priv),
+        )
+        .unwrap();
+        assert!(drops
+            .process_return_ciphertext(&drop_id, &serde_json::to_vec(&v1_downgrade).unwrap())
+            .is_err());
+
+        let _ = drops.mark_revoked(&drop_id);
     }
 }

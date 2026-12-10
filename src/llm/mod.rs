@@ -341,6 +341,18 @@ impl LlmError {
         matches!(self, LlmError::Transient(_))
     }
 
+    /// REQ-PAP-402 / DET-PAP-403 (issue #2254): whether a dialog turn failure
+    /// should offer **Try again** when no document edits landed. Covers all
+    /// transient provider faults plus mid-stream/protocol failures across every
+    /// provider, while excluding local configuration/schema errors and unmarked
+    /// refusals/auth/balance/policy blocks.
+    pub fn is_retryable_in_dialog(&self) -> bool {
+        if self.failure_cause() == "configuration" {
+            return false;
+        }
+        self.is_transient() || matches!(self.inner(), LlmError::Protocol(_))
+    }
+
     /// The error without its temporary marker, for code that matches a
     /// specific variant.
     pub fn inner(&self) -> &LlmError {

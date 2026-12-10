@@ -1,8 +1,7 @@
-// Papyrus Web Vault sync controller: supports both backwards-compatible
-// snapshot handover AND Issue #1952 multi-computer per-document concurrent sync,
-// automatic conflict copies, index-first hydration, opt-in encrypted provider-key
-// sync, WebCrypto ECDH P-256 device pairing, focus/poll propagation, and
-// sign-out wipe (REQ-PAP-445, REQ-PAP-446, DET-PAP-465, DET-PAP-468).
+// Papyrus Web Vault sync controller: client-side encrypted chunks and manifests
+// (`HKDF-SHA256` + `AES-256-GCM`), hybrid X-Wing device pairing (`v: 2` via
+// `papyrus-web-wasm`), focus/poll propagation, and sign-out wipe
+// (REQ-PAP-445, REQ-PAP-446, REQ-PAP-080, DET-PAP-465, DET-PAP-468).
 (function (root, factory) {
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -12,8 +11,155 @@
 
   const WORKING_SYNC_DEBOUNCE_MS = 10000;
   const DEFAULT_POLL_INTERVAL_MS = 30000;
+  const PAIRING_SUITE_XWING_V1 = 'xwing-hkdf-sha256-aes256gcm-v1';
+  const HYBRID_REQUESTER_PK_BYTES = 1216;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  let defaultPairingCrypto = null;
+  let defaultVaultRecoveryCrypto = null;
+
+  function setDefaultPairingCrypto(impl) {
+    defaultPairingCrypto = impl || null;
+  }
+
+  function setDefaultVaultRecoveryCrypto(impl) {
+    defaultVaultRecoveryCrypto = impl || null;
+  }
+
+  function bytesToBase64(bytes) {
+    const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    let bin = '';
+    for (let i = 0; i < arr.length; i += 1) bin += String.fromCharCode(arr[i]);
+    return btoa(bin);
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(String(b64 || ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function createWasmPairingCrypto(callHttp) {
+    if (typeof callHttp !== 'function') return null;
+    async function invoke(path, body = null) {
+      const res = await callHttp({ method: 'POST', path, headers: {}, body });
+      if (!res || res.status < 200 || res.status >= 300) {
+        const msg =
+          res?.body?.message
+          || res?.body?.error
+          || `WASM pairing route ${path} failed (${res?.status ?? 'no response'})`;
+        throw new Error(msg);
+      }
+      return res.body;
+    }
+    return {
+      async keygen() {
+        const b = await invoke('/api/vault/pairing/v2/keygen');
+        return {
+          version: b.v,
+          suite: b.suite,
+          publicKey: b.public_key,
+          secretSeed: b.secret_seed,
+        };
+      },
+      async encapsulate(requesterPublicKey) {
+        const b = await invoke('/api/vault/pairing/v2/encapsulate', {
+          requester_public_key: requesterPublicKey,
+        });
+        return {
+          version: b.v,
+          suite: b.suite,
+          approverPublicKey: b.approver_public_key,
+          epk: b.epk,
+          kemCt: b.kem_ct,
+          sharedSecret: b.shared_secret,
+        };
+      },
+      async seal({
+        pairId,
+        shortCode,
+        requesterPublicKey,
+        payloadB64,
+        approverPublicKey = null,
+        epk = null,
+        kemCt = null,
+        sharedSecret = null,
+      }) {
+        const body = {
+          pair_id: pairId,
+          short_code: shortCode,
+          requester_public_key: requesterPublicKey,
+          payload_b64: payloadB64,
+        };
+        if (approverPublicKey && epk && kemCt && sharedSecret) {
+          body.approver_public_key = approverPublicKey;
+          body.epk = epk;
+          body.kem_ct = kemCt;
+          body.shared_secret = sharedSecret;
+        }
+        const b = await invoke('/api/vault/pairing/v2/seal', body);
+        return {
+          approverPublicKey: b.approver_public_key,
+          envelope: b.envelope,
+        };
+      },
+      async open({ pairId, shortCode, secretSeed, approverPublicKey, envelope }) {
+        const b = await invoke('/api/vault/pairing/v2/open', {
+          pair_id: pairId,
+          short_code: shortCode,
+          secret_seed: secretSeed,
+          approver_public_key: approverPublicKey,
+          envelope,
+        });
+        return b.payload_b64;
+      },
+    };
+  }
+
+  function createWasmVaultRecoveryCrypto(callHttp) {
+    if (typeof callHttp !== 'function') return null;
+    async function invoke(path, body) {
+      const res = await callHttp({ method: 'POST', path, headers: {}, body });
+      if (!res || res.status < 200 || res.status >= 300) {
+        const msg =
+          res?.body?.message
+          || res?.body?.error
+          || `WASM vault recovery route ${path} failed (${res?.status ?? 'no response'})`;
+        throw new Error(msg);
+      }
+      return res.body;
+    }
+    return {
+      async accessKey(recoverySecretBytes) {
+        const b = await invoke('/api/vault/recovery/v2/access-key', {
+          recovery_secret_b64url: toBase64Url(recoverySecretBytes),
+        });
+        return b.access_public_key;
+      },
+      async signDevice(recoverySecretBytes, origin, accountId, nonce) {
+        const b = await invoke('/api/vault/recovery/v2/sign-device', {
+          recovery_secret_b64url: toBase64Url(recoverySecretBytes),
+          origin,
+          account_id: accountId,
+          nonce,
+        });
+        return {
+          alg: b.alg,
+          signature: b.signature,
+          pqSignature: b.pq_signature,
+        };
+      },
+    };
+  }
+
+  function isHybridRequesterKey(b64u) {
+    try {
+      return fromBase64Url(String(b64u || '').trim()).byteLength === HYBRID_REQUESTER_PK_BYTES;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function normalizedSettingSubpath(relativePath) {
     const normalized = String(relativePath || '').replace(/\\/g, '/');
@@ -469,31 +615,7 @@
     return opened.bytes;
   }
 
-  // ---- Zero-knowledge ECDH P-256 device pairing (Issue #1952) -----------
-
-  async function derivePairingKey(privateKey, peerRawPubKeyB64u, pairId) {
-    const peerKey = await crypto.subtle.importKey(
-      'raw',
-      fromBase64Url(peerRawPubKeyB64u),
-      { name: 'ECDH', namedCurve: 'P-256' },
-      false,
-      [],
-    );
-    const sharedBits = await crypto.subtle.deriveBits({ name: 'ECDH', public: peerKey }, privateKey, 256);
-    const hkdfKey = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-    return crypto.subtle.deriveKey(
-      {
-        name: 'HKDF',
-        hash: 'SHA-256',
-        salt: encoder.encode(`papyrus-device-pair-v1\0${pairId}`),
-        info: encoder.encode('pairing-aes-gcm-256'),
-      },
-      hkdfKey,
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['encrypt', 'decrypt'],
-    );
-  }
+  // ---- Zero-knowledge X-Wing device pairing (DET-PAP-467, #2216, #2262) -
 
   async function pkCommitment(pubKeyB64u) {
     const raw = fromBase64Url(String(pubKeyB64u || '').trim());
@@ -559,11 +681,19 @@
     return `${hi}-${lo}`;
   }
 
-  async function startPairing({ storeOrigin, label = 'Browser device', fetchImpl = (...args) => globalThis.fetch(...args) }) {
+  async function startPairing({
+    storeOrigin,
+    label = 'Browser device',
+    fetchImpl = (...args) => globalThis.fetch(...args),
+    pairingCrypto = null,
+  }) {
+    const cryptoImpl = pairingCrypto || defaultPairingCrypto;
+    if (!cryptoImpl || typeof cryptoImpl.keygen !== 'function') {
+      throw new Error('Post-quantum pairing WASM core is not initialized.');
+    }
     const base = String(storeOrigin).replace(/\/+$/, '');
-    const keyPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-    const pubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', keyPair.publicKey));
-    const requesterPublicKey = toBase64Url(pubRaw);
+    const kp = await cryptoImpl.keygen();
+    const requesterPublicKey = kp.publicKey;
     const requesterPkCommit = await pkCommitment(requesterPublicKey);
     const requesterNonce = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
     const res = await fetchImpl(`${base}/v1/vaults/pair/start`, {
@@ -574,6 +704,8 @@
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || data.error || `Pairing start failed (${res.status})`);
     return {
+      version: 2,
+      suite: PAIRING_SUITE_XWING_V1,
       pairId: data.pair_id,
       shortCode: data.short_code,
       claimSecret: data.claim_secret,
@@ -582,7 +714,8 @@
       requesterPkCommit,
       requesterNonce,
       qrUri: `papyrus-pair://v1/${data.short_code}#pk=${requesterPkCommit}`,
-      privateKey: keyPair.privateKey,
+      secretSeed: kp.secretSeed,
+      privateKey: null,
       approverPublicKey: null,
       sasCommit: null,
       sasCode: null,
@@ -702,55 +835,81 @@
     recoveryCode,
     label = 'Browser Web',
     fetchImpl = (...args) => globalThis.fetch(...args),
+    recoveryCrypto = defaultVaultRecoveryCrypto,
   }) {
     const base = String(storeOrigin || '').replace(/\/+$/, '');
     const secret = await parseRecoveryCode(recoveryCode);
     let keys;
+    let challenge = null;
+    let useHybrid = false;
     try {
       keys = await deriveRecoveryKeys(secret);
+      const tryChallenge = async (accessPublicKey) => {
+        const chRes = await fetchImpl(`${base}/v1/vaults/restore/challenge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ access_public_key: accessPublicKey }),
+        });
+        const chData = await chRes.json().catch(() => ({}));
+        return { chRes, chData };
+      };
+      if (recoveryCrypto && typeof recoveryCrypto.accessKey === 'function' && typeof recoveryCrypto.signDevice === 'function') {
+        const v2Key = await recoveryCrypto.accessKey(secret);
+        const v2Attempt = await tryChallenge(v2Key);
+        if (v2Attempt.chRes.ok) {
+          challenge = v2Attempt.chData;
+          useHybrid = true;
+        } else if (v2Attempt.chData.error !== 'vault_missing') {
+          throw new Error(v2Attempt.chData.message || v2Attempt.chData.error || `Recovery challenge failed (${v2Attempt.chRes.status})`);
+        }
+      }
+      if (!challenge) {
+        // Earmarked for future removal (#2261): legacy 32-byte v1 Vault recovery fallback.
+        const v1Attempt = await tryChallenge(keys.accessPublicKey);
+        if (!v1Attempt.chRes.ok) {
+          if (v1Attempt.chData.error === 'vault_missing') {
+            throw new Error('This code does not open a Vault.');
+          }
+          throw new Error(v1Attempt.chData.message || v1Attempt.chData.error || `Recovery challenge failed (${v1Attempt.chRes.status})`);
+        }
+        challenge = v1Attempt.chData;
+      }
+      const accountId = challenge.account_id;
+      const nonce = challenge.nonce;
+      const canonicalOrigin = new URL(base).origin;
+      const proofBody = { nonce, label };
+      if (useHybrid) {
+        const signed = await recoveryCrypto.signDevice(secret, canonicalOrigin, accountId, nonce);
+        proofBody.alg = signed.alg;
+        proofBody.signature = signed.signature;
+        proofBody.pq_signature = signed.pqSignature;
+      } else {
+        const proofMsg = encoder.encode(`papyrus-vault-recovery-device-v1\n${canonicalOrigin}\n${accountId}\n${nonce}`);
+        const sigBytes = new Uint8Array(await crypto.subtle.sign('Ed25519', keys.accessSigningKey, proofMsg));
+        proofBody.signature = toBase64Url(sigBytes);
+      }
+      const unlockRes = await fetchImpl(`${base}/v1/vaults/${encodeURIComponent(accountId)}/recovery/device`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(proofBody),
+      });
+      const unlockData = await unlockRes.json().catch(() => ({}));
+      if (!unlockRes.ok) {
+        throw new Error(unlockData.message || unlockData.error || `Recovery unlock failed (${unlockRes.status})`);
+      }
+      const masterKeyBytes = await unwrapVaultKey(unlockData.wrapped_key, keys.wrappingKey, accountId);
+      let bin = '';
+      for (let i = 0; i < masterKeyBytes.length; i += 1) bin += String.fromCharCode(masterKeyBytes[i]);
+      const vaultMasterKeyB64 = btoa(bin);
+      masterKeyBytes.fill(0);
+      return {
+        accountId: unlockData.account_id || accountId,
+        deviceToken: unlockData.device_token,
+        vaultMasterKeyB64,
+      };
     } finally {
       secret.fill(0);
     }
-    const chRes = await fetchImpl(`${base}/v1/vaults/restore/challenge`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ access_public_key: keys.accessPublicKey }),
-    });
-    const chData = await chRes.json().catch(() => ({}));
-    if (!chRes.ok) {
-      if (chData.error === 'vault_missing') {
-        throw new Error('This code does not open a Vault.');
-      }
-      throw new Error(chData.message || chData.error || `Recovery challenge failed (${chRes.status})`);
-    }
-    const accountId = chData.account_id;
-    const nonce = chData.nonce;
-    const canonicalOrigin = new URL(base).origin;
-    const proofMsg = encoder.encode(`papyrus-vault-recovery-device-v1\n${canonicalOrigin}\n${accountId}\n${nonce}`);
-    const sigBytes = new Uint8Array(await crypto.subtle.sign('Ed25519', keys.accessSigningKey, proofMsg));
-    const unlockRes = await fetchImpl(`${base}/v1/vaults/${encodeURIComponent(accountId)}/recovery/device`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        nonce,
-        signature: toBase64Url(sigBytes),
-        label,
-      }),
-    });
-    const unlockData = await unlockRes.json().catch(() => ({}));
-    if (!unlockRes.ok) {
-      throw new Error(unlockData.message || unlockData.error || `Recovery unlock failed (${unlockRes.status})`);
-    }
-    const masterKeyBytes = await unwrapVaultKey(unlockData.wrapped_key, keys.wrappingKey, accountId);
-    let bin = '';
-    for (let i = 0; i < masterKeyBytes.length; i += 1) bin += String.fromCharCode(masterKeyBytes[i]);
-    const vaultMasterKeyB64 = btoa(bin);
-    masterKeyBytes.fill(0);
-    return {
-      accountId: unlockData.account_id || accountId,
-      deviceToken: unlockData.device_token,
-      vaultMasterKeyB64,
-    };
   }
 
   async function approvePairing({
@@ -759,6 +918,7 @@
     shortCode,
     secretBundle,
     fetchImpl = (...args) => globalThis.fetch(...args),
+    pairingCrypto = null,
   }) {
     const base = String(storeOrigin).replace(/\/+$/, '');
     const parsed = parsePairingInput(shortCode);
@@ -777,21 +937,21 @@
       throw new Error('Pairing public key did not match the QR code. Possible tampering — pairing cancelled.');
     }
 
-    const approverPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-    const approverPub = toBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', approverPair.publicKey)));
-    const aesKey = await derivePairingKey(approverPair.privateKey, lookup.requester_public_key, lookup.pair_id);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const aad = encoder.encode(`papyrus-pair-payload-v1\0${lookup.pair_id}\0${lookup.short_code}`);
-    const ct = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: aad },
-      aesKey,
-      encoder.encode(JSON.stringify(secretBundle)),
-    );
-    const wrapped = JSON.stringify({
-      v: 1,
-      iv: toBase64Url(iv),
-      ct: toBase64Url(new Uint8Array(ct)),
+    if (!isHybridRequesterKey(lookup.requester_public_key)) {
+      throw new Error('Requester pairing key is invalid.');
+    }
+    const cryptoImpl = pairingCrypto || defaultPairingCrypto;
+    if (!cryptoImpl || typeof cryptoImpl.seal !== 'function') {
+      throw new Error('Post-quantum pairing WASM core is not initialized.');
+    }
+    const sealed = await cryptoImpl.seal({
+      pairId: lookup.pair_id,
+      shortCode: lookup.short_code,
+      requesterPublicKey: lookup.requester_public_key,
+      payloadB64: bytesToBase64(encoder.encode(JSON.stringify(secretBundle))),
     });
+    const approverPub = sealed.approverPublicKey;
+    const wrapped = sealed.envelope;
 
     const appRes = await fetchImpl(`${base}/v1/vaults/pair/approve`, {
       method: 'POST',
@@ -818,6 +978,7 @@
     fetchImpl = (...args) => globalThis.fetch(...args),
     pollTimeoutMs = 15000,
     pollIntervalMs = 100,
+    pairingCrypto = null,
   }) {
     const base = String(storeOrigin).replace(/\/+$/, '');
     const parsed = parsePairingInput(shortCode);
@@ -828,8 +989,17 @@
     const lookup = await lookupRes.json();
     if (!lookupRes.ok) throw new Error(lookup.message || lookup.error || `Pairing code lookup failed (${lookupRes.status})`);
 
-    const approverPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-    const approverPublicKey = toBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', approverPair.publicKey)));
+    if (!isHybridRequesterKey(lookup.requester_public_key)) {
+      throw new Error('Requester pairing key is invalid.');
+    }
+    const cryptoImpl = pairingCrypto || defaultPairingCrypto;
+    if (!cryptoImpl || typeof cryptoImpl.encapsulate !== 'function') {
+      throw new Error('Post-quantum pairing WASM core is not initialized.');
+    }
+    const version = 2;
+    const encap = await cryptoImpl.encapsulate(lookup.requester_public_key);
+    const approverPublicKey = encap.approverPublicKey;
+    const approverPrivateKey = null;
     const approverNonce = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
     const sasCommit = await computeSasCommit(
       lookup.pair_id,
@@ -898,12 +1068,14 @@
       approverNonce,
     );
     return {
+      version,
+      encap,
       pairId: lookup.pair_id,
       shortCode: lookup.short_code,
       requesterPublicKey: lookup.requester_public_key,
       requesterLabel: lookup.requester_label,
       approverPublicKey,
-      approverPrivateKey: approverPair.privateKey,
+      approverPrivateKey,
       sasCode,
       expiresMs: lookup.expires_ms,
     };
@@ -915,25 +1087,27 @@
     sasSession,
     secretBundle,
     fetchImpl = (...args) => globalThis.fetch(...args),
+    pairingCrypto = null,
   }) {
     const base = String(storeOrigin).replace(/\/+$/, '');
-    const aesKey = await derivePairingKey(
-      sasSession.approverPrivateKey,
-      sasSession.requesterPublicKey,
-      sasSession.pairId,
-    );
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const aad = encoder.encode(`papyrus-pair-payload-v1\0${sasSession.pairId}\0${sasSession.shortCode}`);
-    const ct = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: aad },
-      aesKey,
-      encoder.encode(JSON.stringify(secretBundle)),
-    );
-    const wrapped = JSON.stringify({
-      v: 1,
-      iv: toBase64Url(iv),
-      ct: toBase64Url(new Uint8Array(ct)),
+    const cryptoImpl = pairingCrypto || defaultPairingCrypto;
+    if (!cryptoImpl || typeof cryptoImpl.seal !== 'function') {
+      throw new Error('Post-quantum pairing WASM core is not initialized.');
+    }
+    if (!sasSession?.encap) {
+      throw new Error('Pairing session missing hybrid encapsulation.');
+    }
+    const sealed = await cryptoImpl.seal({
+      pairId: sasSession.pairId,
+      shortCode: sasSession.shortCode,
+      requesterPublicKey: sasSession.requesterPublicKey,
+      payloadB64: bytesToBase64(encoder.encode(JSON.stringify(secretBundle))),
+      approverPublicKey: sasSession.approverPublicKey,
+      epk: sasSession.encap.epk,
+      kemCt: sasSession.encap.kemCt,
+      sharedSecret: sasSession.encap.sharedSecret,
     });
+    const wrapped = sealed.envelope;
     const appRes = await fetchImpl(`${base}/v1/vaults/pair/approve`, {
       method: 'POST',
       headers: {
@@ -956,6 +1130,7 @@
     storeOrigin,
     pairingSession,
     fetchImpl = (...args) => globalThis.fetch(...args),
+    pairingCrypto = null,
   }) {
     const base = String(storeOrigin).replace(/\/+$/, '');
     const res = await fetchImpl(`${base}/v1/vaults/pair/${encodeURIComponent(pairingSession.pairId)}`, {
@@ -1019,22 +1194,26 @@
     }
 
     const envelope = JSON.parse(data.encrypted_payload);
-    const aesKey = await derivePairingKey(
-      pairingSession.privateKey,
-      data.approver_public_key,
-      pairingSession.pairId,
-    );
-    const aad = encoder.encode(`papyrus-pair-payload-v1\0${pairingSession.pairId}\0${pairingSession.shortCode}`);
-    const plain = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: fromBase64Url(envelope.iv), additionalData: aad },
-      aesKey,
-      fromBase64Url(envelope.ct),
-    );
+    if (!envelope || envelope.v !== 2 || envelope.suite !== PAIRING_SUITE_XWING_V1) {
+      throw new Error('Pairing payload violated post-quantum v2 envelope policy.');
+    }
+    const cryptoImpl = pairingCrypto || defaultPairingCrypto;
+    if (!cryptoImpl || typeof cryptoImpl.open !== 'function') {
+      throw new Error('Post-quantum pairing WASM core is not initialized.');
+    }
+    const payloadB64 = await cryptoImpl.open({
+      pairId: pairingSession.pairId,
+      shortCode: pairingSession.shortCode,
+      secretSeed: pairingSession.secretSeed,
+      approverPublicKey: data.approver_public_key,
+      envelope: data.encrypted_payload,
+    });
+    const plainBytes = base64ToBytes(payloadB64);
     return {
       status: 'approved',
       accountId: data.account_id,
       deviceToken: data.device_token,
-      secretBundle: JSON.parse(decoder.decode(plain)),
+      secretBundle: JSON.parse(decoder.decode(plainBytes)),
     };
   }
 
@@ -1713,6 +1892,11 @@
     deriveRecoveryKeys,
     unwrapVaultKey,
     unlockWithRecoveryCode,
+    PAIRING_SUITE_XWING_V1,
+    createWasmPairingCrypto,
+    setDefaultPairingCrypto,
+    createWasmVaultRecoveryCrypto,
+    setDefaultVaultRecoveryCrypto,
     startPairing,
     approvePairing,
     beginPairingSas,

@@ -917,6 +917,14 @@ impl IdentityRegistry {
         }
     }
 
+    /// Validate that `fingerprint` names an established profile and return its
+    /// directory root without selecting or mutating it (DET-PAP-395).
+    pub fn established_profile_dir(&self, fingerprint: &str) -> Result<PathBuf, IdentitiesError> {
+        let fingerprint = validate_fingerprint(fingerprint)?;
+        self.require_established(&fingerprint)?;
+        Ok(profile_dir(&self.data_dir, &fingerprint))
+    }
+
     fn staging_dir(&self) -> Result<PathBuf, IdentitiesError> {
         let mut suffix = [0u8; 8];
         getrandom::fill(&mut suffix)

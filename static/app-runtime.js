@@ -2093,6 +2093,11 @@ window.PapyrusApp = {
   // by the server from package metadata. Absent or pending is never shown as 0.
   const identityDocumentFootprints = new Map();
   let identityFootprintGeneration = 0;
+  // Issue #2246 (REQ-PAP-395 / DET-PAP-395): cached people projections for
+  // non-active live identities, refreshed per identity list generation.
+  const identityPeopleCache = new Map();
+  let identityPeopleGeneration = 0;
+  let identityPeopleRequestSeq = 0;
   let retiredIdentityProfiles = [];
   let selectedIdentityFingerprint = null;
   let peopleCreatingIdentity = false;
@@ -2165,6 +2170,10 @@ window.PapyrusApp = {
     try {
       await refreshIdentities();
       await refreshPeers();
+      if (selectedIdentityFingerprint && !isActiveIdentityFingerprint(selectedIdentityFingerprint)
+        && identityProfiles.some(profile => profile.fingerprint === selectedIdentityFingerprint)) {
+        await loadIdentityPeople(selectedIdentityFingerprint, { force: true });
+      }
     } catch (error) {
       peopleFeedback = { text: error.message, kind: 'error' };
     }
@@ -2542,9 +2551,108 @@ window.PapyrusApp = {
     return { documentsText: text, storageText: text };
   }
 
+  function activeIdentityFingerprint() {
+    return identityProfiles.find(profile => profile.active)?.fingerprint || null;
+  }
+
+  function isActiveIdentityFingerprint(fingerprint) {
+    return Boolean(fingerprint && fingerprint === activeIdentityFingerprint());
+  }
+
+  function peopleSignature(people) {
+    return JSON.stringify((people || []).map(person => [
+      person.identity,
+      person.name,
+      person.relationship,
+      person.receive,
+      person.send,
+      person.sharedDocuments?.length || 0,
+      person.lastExchangeAt || '',
+    ]));
+  }
+
+  function shownPeopleFor(fingerprint = selectedIdentityFingerprint) {
+    const profile = selectedIdentityProfile(fingerprint);
+    if (!profile || profile.lifecycle === 'retired') return [];
+    if (profile.active) return peopleProjection.people;
+    return identityPeopleCache.get(fingerprint)?.people || [];
+  }
+
+  async function loadIdentityPeople(fingerprint, { force = false } = {}) {
+    const profile = identityProfiles.find(item => item.fingerprint === fingerprint);
+    if (!profile) return [];
+    if (profile.active) return peopleProjection.people;
+    const generation = identityPeopleGeneration;
+    const known = identityPeopleCache.get(fingerprint);
+    if (!force && known && known.generation === generation) {
+      return known.people || [];
+    }
+    const requestId = ++identityPeopleRequestSeq;
+    const priorPeople = known?.people || [];
+    const priorSignature = known?.signature ?? '';
+    identityPeopleCache.set(fingerprint, {
+      generation,
+      requestId,
+      state: 'pending',
+      people: priorPeople,
+      signature: priorSignature,
+    });
+    try {
+      const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/people');
+      const currentEntry = identityPeopleCache.get(fingerprint);
+      if (!currentEntry || currentEntry.requestId !== requestId) return currentEntry?.people || priorPeople;
+      const people = projectPeopleRows({
+        peers: data?.peers || [],
+        connections: data?.connections || [],
+        inboxGroups: data?.inbox_grouped || [],
+        sharedPeers: data?.shares?.peers || [],
+      });
+      const signature = peopleSignature(people);
+      identityPeopleCache.set(fingerprint, {
+        generation,
+        requestId,
+        state: 'ready',
+        people,
+        signature,
+      });
+      if (peopleVisible && selectedIdentityFingerprint === fingerprint
+        && !peopleDialog?.querySelector('.inline-name-edit')
+        && (known?.state !== 'ready' || signature !== priorSignature)) {
+        renderPeopleDialog();
+      }
+      return people;
+    } catch (error) {
+      const currentEntry = identityPeopleCache.get(fingerprint);
+      if (currentEntry && currentEntry.requestId === requestId) {
+        identityPeopleCache.set(fingerprint, { ...currentEntry, state: 'failed' });
+        if (peopleVisible && selectedIdentityFingerprint === fingerprint) {
+          identityMessage(error.message, 'error');
+        }
+      }
+      return priorPeople;
+    }
+  }
+
+  async function refreshShownPeople(fingerprint = selectedIdentityFingerprint) {
+    if (!fingerprint || isActiveIdentityFingerprint(fingerprint)) {
+      await refreshPeers();
+      if (peopleVisible) renderPeopleDialog();
+      return;
+    }
+    await loadIdentityPeople(fingerprint, { force: true });
+    if (peopleVisible) renderPeopleDialog();
+  }
+
   function identityModel(profile) {
     const view = identityPresentation(profile);
     const facts = identityDocumentFacts(profile);
+    let people = [];
+    if (view.state === 'active') {
+      people = peopleProjection.people;
+    } else if (view.state === 'inactive') {
+      loadIdentityPeople(profile.fingerprint);
+      people = identityPeopleCache.get(profile.fingerprint)?.people || [];
+    }
     return {
       fingerprint: profile.fingerprint,
       name: identityDisplayName(profile),
@@ -2557,7 +2665,8 @@ window.PapyrusApp = {
       acceptRequests: Boolean(profile.accept_requests),
       documentsText: facts.documentsText,
       storageText: facts.storageText,
-      peopleCount: view.state === 'active' ? peopleProjection.people.length : 0,
+      people,
+      peopleCount: people.length,
       canBackup: view.canBackup,
       canRetire: view.canRetire,
       canDelete: view.canDelete,
@@ -2613,7 +2722,16 @@ window.PapyrusApp = {
       peopleHistoryLimit = 20;
       peopleRouteTransition = null;
       renderPeopleDialog();
+      if (!isActiveIdentityFingerprint(fingerprint)
+        && identityProfiles.some(profile => profile.fingerprint === fingerprint)) {
+        loadIdentityPeople(fingerprint, { force: true });
+      }
     };
+    const scopedPath = (targetFingerprint, activePath, scopedSuffix) => (
+      !targetFingerprint || isActiveIdentityFingerprint(targetFingerprint)
+        ? activePath
+        : '/identities/' + encodeURIComponent(targetFingerprint) + scopedSuffix
+    );
     return {
       // REQ-PAP-395: choosing an identity shows it; only Use switches to it.
       'select-identity'({ dataset }) { showIdentity(dataset.identityFingerprint); },
@@ -2624,9 +2742,13 @@ window.PapyrusApp = {
         // REQ-PAP-189 / IT-PAP-114: the public peer route owns the field name
         // `label`; the inline editor's semantic value is deliberately named
         // `name` only inside the generic controller contract.
-        await api('/peers/' + encodeURIComponent(dataset.personIdentity), { method: 'PUT', body: JSON.stringify({ label: name }) });
-        await Promise.all([refreshIdentities(), refreshPeers()]);
-        renderPeopleDialog();
+        const targetFingerprint = selectedIdentityFingerprint;
+        await api(
+          scopedPath(targetFingerprint, '/peers/' + encodeURIComponent(dataset.personIdentity), '/peers/' + encodeURIComponent(dataset.personIdentity)),
+          { method: 'PUT', body: JSON.stringify({ label: name }) },
+        );
+        await refreshIdentities();
+        await refreshShownPeople(targetFingerprint);
       },
       finishRename({ reason }) { if (reason !== 'saved') renderPeopleDialog(); },
       'select-person'({ dataset }) {
@@ -2657,7 +2779,7 @@ window.PapyrusApp = {
         renderPeopleDialog();
       },
       'activate-identity'({ dataset, control }) { const profile = selectedIdentityProfile(dataset.identityFingerprint); if (profile) return activateIdentity(profile, control); },
-      'request-permission'({ dataset }) { const person = peopleProjection.people.find(item => item.identity === dataset.personIdentity); openAskDialog(dataset.personIdentity, person?.name || ''); },
+      'request-permission'({ dataset }) { const person = shownPeopleFor(selectedIdentityFingerprint).find(item => item.identity === dataset.personIdentity); openAskDialog(dataset.personIdentity, person?.name || ''); },
       'create-invitation'({ dataset }) {
         peopleHowConnecting = false;
         localStorage.setItem('papyrus.howConnectingSeen', '1');
@@ -2685,28 +2807,40 @@ window.PapyrusApp = {
         } catch (error) { identityMessage(error.message, 'error'); }
       },
       async 'withdraw-invitation'({ dataset, control }) {
+        const targetFingerprint = selectedIdentityFingerprint;
         control.disabled = true;
         try {
-          await api('/invitations/' + encodeURIComponent(dataset.invitationId), { method: 'DELETE' });
-          await refreshPeers();
+          await api(
+            scopedPath(targetFingerprint, '/invitations/' + encodeURIComponent(dataset.invitationId), '/invitations/' + encodeURIComponent(dataset.invitationId)),
+            { method: 'DELETE' },
+          );
+          await refreshShownPeople(targetFingerprint);
         } catch (error) { identityMessage(error.message, 'error'); }
       },
       async 'toggle-person-receive'({ checked, dataset, control }) {
+        const targetFingerprint = selectedIdentityFingerprint;
         control.disabled = true;
         try {
-          await api('/connections/' + encodeURIComponent(dataset.personIdentity) + '/reception', { method: 'PUT', body: JSON.stringify({ enabled: checked }) });
-          await refreshPeers();
+          await api(
+            scopedPath(targetFingerprint, '/connections/' + encodeURIComponent(dataset.personIdentity) + '/reception', '/connections/' + encodeURIComponent(dataset.personIdentity) + '/reception'),
+            { method: 'PUT', body: JSON.stringify({ enabled: checked }) },
+          );
+          await refreshShownPeople(targetFingerprint);
         } catch (error) { identityMessage(error.message, 'error'); }
       },
       async 'toggle-person-send'({ checked, dataset, control }) {
+        const targetFingerprint = selectedIdentityFingerprint;
         control.disabled = true;
         try {
-          await api('/peers/' + encodeURIComponent(dataset.personIdentity), { method: 'PUT', body: JSON.stringify({ send_suspended: !checked }) });
-          await refreshPeers();
+          await api(
+            scopedPath(targetFingerprint, '/peers/' + encodeURIComponent(dataset.personIdentity), '/peers/' + encodeURIComponent(dataset.personIdentity)),
+            { method: 'PUT', body: JSON.stringify({ send_suspended: !checked }) },
+          );
+          await refreshShownPeople(targetFingerprint);
         } catch (error) { identityMessage(error.message, 'error'); }
       },
-      'block-person'({ dataset }) { const person = peopleProjection.people.find(item => item.identity === dataset.personIdentity); return blockIdentity(dataset.personIdentity, person?.name || ''); },
-      'unblock-person'({ dataset }) { const person = peopleProjection.people.find(item => item.identity === dataset.personIdentity); return unblockIdentity(dataset.personIdentity, person?.name || ''); },
+      'block-person'({ dataset }) { const person = shownPeopleFor(selectedIdentityFingerprint).find(item => item.identity === dataset.personIdentity); return blockIdentity(dataset.personIdentity, person?.name || '', selectedIdentityFingerprint); },
+      'unblock-person'({ dataset }) { const person = shownPeopleFor(selectedIdentityFingerprint).find(item => item.identity === dataset.personIdentity); return unblockIdentity(dataset.personIdentity, person?.name || '', selectedIdentityFingerprint); },
     };
   }
 
@@ -2850,6 +2984,11 @@ window.PapyrusApp = {
     const data = await api('/identities');
     identityProfiles = data.identities || [];
     identityFootprintGeneration += 1; // a fresh list measures afresh
+    identityPeopleGeneration += 1;
+    const liveFingerprints = new Set(identityProfiles.map(profile => profile.fingerprint));
+    for (const key of identityPeopleCache.keys()) {
+      if (!liveFingerprints.has(key)) identityPeopleCache.delete(key);
+    }
     retiredIdentityProfiles = (data.retired || []).map(profile => ({ ...profile, lifecycle: 'retired', active: false }));
     const active = identityProfiles.find(profile => profile.active);
     if (!selectedIdentityFingerprint || ![...identityProfiles, ...retiredIdentityProfiles].some(profile => profile.fingerprint === selectedIdentityFingerprint)) {
@@ -4085,7 +4224,9 @@ window.PapyrusApp = {
   }
   function openInviteDialog(personIdentity = null) {
     issuedInvitation = null;
-    const person = peopleProjection.people.find(entry => entry.identity === personIdentity);
+    const shownPeople = typeof shownPeopleFor === 'function' ? shownPeopleFor(selectedIdentityFingerprint) : peopleProjection.people;
+    const person = shownPeople.find(entry => entry.identity === personIdentity)
+      || peopleProjection.people.find(entry => entry.identity === personIdentity);
     inviteDraft = { personName: person?.name || '', email: '', days: 7, feedback: null, busy: false };
     renderInviteDialog(true);
   }
@@ -4168,27 +4309,44 @@ window.PapyrusApp = {
   renderRedeemDialog();
   renderAskDialog();
 
+  function scopedIdentityBase(identityFingerprint) {
+    if (!identityFingerprint || (typeof isActiveIdentityFingerprint === 'function' && isActiveIdentityFingerprint(identityFingerprint))) {
+      return '';
+    }
+    return '/identities/' + encodeURIComponent(identityFingerprint);
+  }
+
   // REQ-PAP-143 / DET-PAP-117: block an identity (from a peer or a received
   // Inbox item) behind the shared destructive confirmation, or lift the block.
-  async function blockIdentity(identity, label) {
+  async function blockIdentity(identity, label, identityFingerprint = null) {
     if (!(await appConfirm(t('peer.blockDetail'), t('peer.block'), t('action.cancel'), 'danger-primary', true, t('peer.blockTitle')))) return;
+    const base = scopedIdentityBase(identityFingerprint);
     try {
-      const blocked = await api('/blocklist', {
+      const blocked = await api(base + '/blocklist', {
         method: 'POST', body: JSON.stringify({ identity, label: label || '' }),
       });
       peerStatus(t('peer.blocked', { name: (blocked.label && blocked.label.trim()) || shortIdentity(identity) }), 'success');
-      await refreshPeers();
+      if (base && typeof refreshShownPeople === 'function') {
+        await refreshShownPeople(identityFingerprint);
+      } else {
+        await refreshPeers();
+      }
       // Issue #1481: the confirmation returns focus to a button inside People,
       // which the refresh's typing guard reads as interaction; an explicit
       // relationship change always redraws the list.
       if (peopleVisible) renderPeopleDialog();
     } catch (error) { peerStatus(error.message, 'error'); }
   }
-  async function unblockIdentity(identity, label) {
+  async function unblockIdentity(identity, label, identityFingerprint = null) {
+    const base = scopedIdentityBase(identityFingerprint);
     try {
-      await api('/blocklist/' + encodeURIComponent(identity), { method: 'DELETE' });
+      await api(base + '/blocklist/' + encodeURIComponent(identity), { method: 'DELETE' });
       peerStatus(t('peer.unblocked', { name: (label && label.trim()) || shortIdentity(identity) }), 'success');
-      await refreshPeers();
+      if (base && typeof refreshShownPeople === 'function') {
+        await refreshShownPeople(identityFingerprint);
+      } else {
+        await refreshPeers();
+      }
       // Issue #1481: the confirmation returns focus to a button inside People,
       // which the refresh's typing guard reads as interaction; an explicit
       // relationship change always redraws the list.
@@ -4206,11 +4364,71 @@ window.PapyrusApp = {
       if (peopleVisible) renderPeopleDialog();
     } catch (error) { peerStatus(error.message, 'error'); }
   }
-  async function forgetPerson(identity) {
+  async function forgetPerson(identity, identityFingerprint = selectedIdentityFingerprint) {
+    const base = scopedIdentityBase(identityFingerprint);
     try {
-      await api('/peers/' + encodeURIComponent(identity), { method: 'DELETE' });
-      await refreshPeers();
+      await (!base
+        ? api('/peers/' + encodeURIComponent(identity), { method: 'DELETE' })
+        : api(base + '/peers/' + encodeURIComponent(identity), { method: 'DELETE' }));
+      if (base && typeof refreshShownPeople === 'function') {
+        await refreshShownPeople(identityFingerprint);
+      } else {
+        await refreshPeers();
+      }
     } catch (error) { peerStatus(error.message, 'error'); }
+  }
+
+  function projectPeopleRows({ peers = [], connections = [], inboxGroups = [], sharedPeers = [] } = {}) {
+    const connectionsMap = connections instanceof Map
+      ? connections
+      : new Map((connections || []).map(item => [item.identity, item]));
+    return (peers || []).map(peer => {
+      const outbound = peer.outbound === ADMITTED || peer.outbound === UNTESTED || peer.outbound === CLOSED
+        ? peer.outbound
+        : CLOSED;
+      const personToUser = peer.inbound === true;
+      const userToPerson = outbound === ADMITTED || outbound === UNTESTED;
+      const relationship = peer.relationship === 'connected' || peer.relationship === 'partly-connected'
+        || peer.relationship === 'remembered'
+        ? peer.relationship
+        : 'remembered';
+      const sharedDocuments = [];
+      for (const group of (inboxGroups || []).filter(entry => entry.author === peer.identity)) {
+        for (const version of group.versions || [group]) {
+          sharedDocuments.push({
+            direction: 'in',
+            title: (group.title && group.title.trim()) || group.document_id,
+            version: t('verify.version', { version: version.version }),
+            at: version.received_at || group.received_at || '',
+          });
+        }
+      }
+      const sentHistory = (sharedPeers || []).find(entry => entry.identity === peer.identity);
+      for (const delivery of sentHistory?.deliveries || []) {
+        sharedDocuments.push({
+          direction: 'out',
+          title: delivery.title || delivery.document,
+          version: t('verify.version', { version: delivery.version }),
+          at: delivery.at || '',
+        });
+      }
+      sharedDocuments.sort((a, b) => (b.at ? Date.parse(b.at) : 0) - (a.at ? Date.parse(a.at) : 0));
+      for (const entry of sharedDocuments) entry.displayAt = entry.at ? formatDate(entry.at) : '';
+      return {
+        identity: peer.identity,
+        name: peer.label || t('peer.unlabelled'),
+        fingerprint: peer.identity,
+        userToPerson,
+        personToUser,
+        relationship,
+        receive: Boolean(personToUser) && connectionsMap.get(peer.identity)?.receive_suspended !== true,
+        send: peer.send_suspended !== true,
+        canUseInvitation: false,
+        sharedDocuments,
+        connectedAt: peer.admitted_at ? formatDate(peer.admitted_at) : '',
+        lastExchangeAt: sharedDocuments[0]?.at ? formatDate(sharedDocuments[0].at) : '',
+      };
+    });
   }
   // REQ-PAP-229 / DET-PAP-202: the saved clear name accompanies, never replaces, identity.
   function inboxIdentitySignature(author, label) {
@@ -4260,52 +4478,11 @@ window.PapyrusApp = {
         .map(entry => entry.identity),
     );
     peopleProjection.blocked = blocked;
-    peopleProjection.people = peers.map(peer => {
-      const outbound = peer.outbound === ADMITTED || peer.outbound === UNTESTED || peer.outbound === CLOSED
-        ? peer.outbound
-        : CLOSED;
-      const personToUser = peer.inbound === true;
-      const userToPerson = outbound === ADMITTED || outbound === UNTESTED;
-      const relationship = peer.relationship === 'connected' || peer.relationship === 'partly-connected'
-        || peer.relationship === 'remembered'
-        ? peer.relationship
-        : 'remembered';
-      const sharedDocuments = [];
-      for (const group of (inboxGroups || []).filter(entry => entry.author === peer.identity)) {
-        for (const version of group.versions || [group]) {
-          sharedDocuments.push({
-            direction: 'in',
-            title: (group.title && group.title.trim()) || group.document_id,
-            version: t('verify.version', { version: version.version }),
-            at: version.received_at || group.received_at || '',
-          });
-        }
-      }
-      const sentHistory = (sharedOverview?.peers || []).find(entry => entry.identity === peer.identity);
-      for (const delivery of sentHistory?.deliveries || []) {
-        sharedDocuments.push({
-          direction: 'out',
-          title: delivery.title || delivery.document,
-          version: t('verify.version', { version: delivery.version }),
-          at: delivery.at || '',
-        });
-      }
-      sharedDocuments.sort((a, b) => (b.at ? Date.parse(b.at) : 0) - (a.at ? Date.parse(a.at) : 0));
-      for (const entry of sharedDocuments) entry.displayAt = entry.at ? formatDate(entry.at) : '';
-      return {
-        identity: peer.identity,
-        name: peer.label || t('peer.unlabelled'),
-        fingerprint: peer.identity,
-        userToPerson,
-        personToUser,
-        relationship,
-        receive: Boolean(personToUser) && connectionsByIdentity.get(peer.identity)?.receive_suspended !== true,
-        send: peer.send_suspended !== true,
-        canUseInvitation: false,
-        sharedDocuments,
-        connectedAt: peer.admitted_at ? formatDate(peer.admitted_at) : '',
-        lastExchangeAt: sharedDocuments[0]?.at ? formatDate(sharedDocuments[0].at) : '',
-      };
+    peopleProjection.people = projectPeopleRows({
+      peers,
+      connections: connectionsByIdentity,
+      inboxGroups,
+      sharedPeers: sharedOverview?.peers || [],
     });
     const signature = JSON.stringify(peopleProjection.people.map(person => [
       person.identity, person.name, person.relationship, person.receive, person.send,

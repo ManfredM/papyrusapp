@@ -640,3 +640,47 @@ async fn ut_pap_968_temporary_failures_are_marked_without_changing_what_the_auth
         "LLM unavailable: cannot reach the provider"
     );
 }
+
+#[test]
+fn ut_pap_968_dialog_retryability_covers_protocol_and_excludes_configuration_and_refusals() {
+    // CONFORMANCE: REQ-PAP-402 / UT-PAP-968
+    // COUNTEREXAMPLE: non-configuration Protocol errors (toolless
+    // tool_calls/requires_action/tool_use, incomplete streams, unparsed local
+    // tool calls) return is_retryable_in_dialog() == false and strand the chat,
+    // or configuration schema errors / unmarked refusals / auth become retryable.
+    for retryable in [
+        LlmError::transient(LlmError::Unavailable("provider busy".into())),
+        LlmError::Protocol("xAI generation incomplete: max_output_tokens".into()),
+        LlmError::Protocol(
+            "Moonshot stopped for tool_calls without any tool calls (received: reasoning)".into(),
+        ),
+        LlmError::Protocol(
+            "Ollama stopped with done_reason=tool_calls without any tool calls (received: thinking)"
+                .into(),
+        ),
+        LlmError::Protocol(
+            "llama.cpp stopped for tool_calls without any tool calls (received: content)".into(),
+        ),
+        LlmError::Protocol("native model returned unparsed tool call".into()),
+        LlmError::Protocol("Anthropic stream ended without stop_reason".into()),
+    ] {
+        assert!(!retryable.is_transient() || matches!(retryable, LlmError::Transient(_)));
+        assert!(retryable.is_retryable_in_dialog(), "{retryable}");
+    }
+
+    for not_retryable in [
+        LlmError::Protocol(
+            "invalid OpenAI strict tool schema in view_image at $.properties.source_id: missing type"
+                .into(),
+        ),
+        LlmError::Unavailable("Gemini returned 401 Unauthorized: API key not valid.".into()),
+        LlmError::Inference("xAI generation returned 400 Bad Request: invalid request".into()),
+        LlmError::ContextOverflow {
+            prompt_tokens: Some(9000),
+            context_window: Some(8192),
+            detail: "context window exceeded".into(),
+        },
+    ] {
+        assert!(!not_retryable.is_retryable_in_dialog(), "{not_retryable}");
+    }
+}

@@ -13,8 +13,14 @@ use aes_gcm::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use papyrus_proof::{
+    derive_ml_dsa_65_signing_key, derive_slh_dsa_sha2_128s_verifying_key_bytes, hex_encode,
+    hybrid_sign_bytes, ml_dsa_65_verifying_key_bytes_for, pq_key_fingerprint,
+    sign_ml_dsa_65_with_key, sign_pq_payload, IdentityKeyAttestation, MlDsa65SigningKey,
+    ProofSuite, IDENTITY_KEY_BINDING_CONTEXT,
+};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const MANIFEST_FILE: &str = "identity.json";
 const PENDING_KEY_FILE: &str = "node.key.next";
@@ -52,6 +58,7 @@ impl From<io::Error> for IdentityError {
 
 pub struct NodeIdentity {
     signing_key: SigningKey,
+    ml_dsa_signing_key: MlDsa65SigningKey,
     path: PathBuf,
 }
 
@@ -231,6 +238,81 @@ impl NodeIdentity {
         self.signing_key.sign(message)
     }
 
+    pub fn ml_dsa_65_public_key_bytes(&self) -> Vec<u8> {
+        ml_dsa_65_verifying_key_bytes_for(&self.ml_dsa_signing_key)
+    }
+
+    pub fn ml_dsa_65_public_key_hex(&self) -> String {
+        hex_encode(&self.ml_dsa_65_public_key_bytes())
+    }
+
+    pub fn ml_dsa_65_fingerprint(&self) -> String {
+        pq_key_fingerprint(&self.ml_dsa_65_public_key_bytes())
+    }
+
+    pub fn slh_dsa_sha2_128s_public_key_hex(&self) -> String {
+        let seed = Zeroizing::new(self.signing_key.to_bytes());
+        hex_encode(&derive_slh_dsa_sha2_128s_verifying_key_bytes(&seed))
+    }
+
+    /// Compute the deterministic post-quantum verifying key (hex) and
+    /// signature (hex) for `suite` over `message` with `context`.
+    pub fn sign_pq(
+        &self,
+        suite: ProofSuite,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<(String, String), IdentityError> {
+        match suite {
+            ProofSuite::HybridMlDsa65 => {
+                let sig = sign_ml_dsa_65_with_key(&self.ml_dsa_signing_key, message, context)
+                    .map_err(|e| IdentityError::Crypto(e.to_string()))?;
+                Ok((self.ml_dsa_65_public_key_hex(), hex_encode(&sig)))
+            }
+            ProofSuite::HybridSlhDsaSha2_128s => {
+                let seed = Zeroizing::new(self.signing_key.to_bytes());
+                let pk = derive_slh_dsa_sha2_128s_verifying_key_bytes(&seed);
+                let sig = sign_pq_payload(&seed, suite, message, context)
+                    .map_err(|e| IdentityError::Crypto(e.to_string()))?;
+                Ok((hex_encode(&pk), hex_encode(&sig)))
+            }
+        }
+    }
+
+    /// Generate a dual-signed key-binding attestation linking this node's
+    /// classical `Ed25519` fingerprint to its post-quantum key for `suite`.
+    pub fn key_binding_attestation(
+        &self,
+        suite: ProofSuite,
+        timestamp: String,
+    ) -> Result<IdentityKeyAttestation, IdentityError> {
+        let seed = Zeroizing::new(self.signing_key.to_bytes());
+        let pq_pub = match suite {
+            ProofSuite::HybridMlDsa65 => self.ml_dsa_65_public_key_bytes(),
+            ProofSuite::HybridSlhDsaSha2_128s => {
+                derive_slh_dsa_sha2_128s_verifying_key_bytes(&seed)
+            }
+        };
+        let pq_fingerprint = pq_key_fingerprint(&pq_pub);
+        let mut att = IdentityKeyAttestation {
+            schema: 1,
+            alg: suite.as_alg().to_string(),
+            author: self.fingerprint(),
+            pq_author: hex_encode(&pq_pub),
+            pq_fingerprint,
+            timestamp,
+            ed25519_signature: String::new(),
+            pq_signature: String::new(),
+        };
+        let payload = att.signing_payload();
+        let (ed_sig, pq_sig) =
+            hybrid_sign_bytes(&seed, suite, &payload, IDENTITY_KEY_BINDING_CONTEXT)
+                .map_err(|e| IdentityError::Crypto(e.to_string()))?;
+        att.ed25519_signature = ed_sig;
+        att.pq_signature = pq_sig;
+        Ok(att)
+    }
+
     /// Internal transport seed (DET-PAP-039). It is copied only into iroh's
     /// in-process SecretKey constructor and is never serialized or exposed by
     /// the HTTP API.
@@ -376,9 +458,11 @@ fn fingerprint_for_seed(seed: &[u8; 32]) -> String {
 fn load_existing(path: &Path) -> Result<NodeIdentity, IdentityError> {
     let mut seed = load_seed(path)?;
     let signing_key = SigningKey::from_bytes(&seed);
+    let ml_dsa_signing_key = derive_ml_dsa_65_signing_key(&seed);
     seed.zeroize();
     Ok(NodeIdentity {
         signing_key,
+        ml_dsa_signing_key,
         path: path.to_path_buf(),
     })
 }
@@ -708,5 +792,50 @@ mod tests {
             !source.path().join(PENDING_KEY_FILE).exists(),
             "and is consumed, so it cannot activate twice"
         );
+    }
+
+    // CONFORMANCE: REQ-PAP-054 / UT-PAP-1217
+    // COUNTEREXAMPLE: recovery restore yields different ML-DSA-65 or SLH-DSA keys, or key-binding attestation fails verification.
+    #[test]
+    fn ut_pap_1217_hybrid_pq_seed_recovery_and_attestation() {
+        let source = TempDir::new().unwrap();
+        let id = NodeIdentity::load_or_generate(&source.path().join("node.key")).unwrap();
+        let ml_fp = id.ml_dsa_65_fingerprint();
+        let ml_pk = id.ml_dsa_65_public_key_hex();
+        let att_ml = id
+            .key_binding_attestation(ProofSuite::HybridMlDsa65, "2026-12-10T10:00:00Z".into())
+            .unwrap();
+        assert!(att_ml.verify().is_ok());
+        assert_eq!(att_ml.author, id.fingerprint());
+        assert_eq!(att_ml.pq_fingerprint, ml_fp);
+
+        let att_slh = id
+            .key_binding_attestation(
+                ProofSuite::HybridSlhDsaSha2_128s,
+                "2026-12-10T10:00:00Z".into(),
+            )
+            .unwrap();
+        assert!(att_slh.verify().is_ok());
+
+        let export = id.export_recovery().unwrap();
+        let restored_dir = TempDir::new().unwrap();
+        restore_recovery(
+            restored_dir.path(),
+            export.backup.as_bytes(),
+            &export.recovery_code,
+        )
+        .unwrap();
+        let restored =
+            NodeIdentity::load_or_generate(&restored_dir.path().join("node.key")).unwrap();
+        assert_eq!(restored.ml_dsa_65_public_key_hex(), ml_pk);
+        assert_eq!(restored.ml_dsa_65_fingerprint(), ml_fp);
+        let att_slh2 = restored
+            .key_binding_attestation(
+                ProofSuite::HybridSlhDsaSha2_128s,
+                "2026-12-10T10:00:00Z".into(),
+            )
+            .unwrap();
+        assert_eq!(att_slh2.pq_author, att_slh.pq_author);
+        assert!(att_slh2.verify().is_ok());
     }
 }

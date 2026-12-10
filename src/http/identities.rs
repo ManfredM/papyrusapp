@@ -34,6 +34,8 @@ async fn node_info(State(state): State<AppState>) -> Json<serde_json::Value> {
         "capabilities": capabilities,
         "fingerprint": ctx.identity.fingerprint(),
         "algorithm": "ed25519",
+        "proof_algorithm": papyrus_proof::PROOF_ALG_ED25519_ML_DSA_65,
+        "pq_fingerprint": ctx.identity.ml_dsa_65_fingerprint(),
         "p2p_endpoint": ctx.p2p.as_ref().map(|p| p.endpoint_id()),
         "first_open_guide": state.presented_first_open_guide().as_str(),
     }))
@@ -155,6 +157,34 @@ mod build_kind_tests {
             assert!(inputs.contains(&format!("\"{root}\"")), "missing {root}");
         }
     }
+}
+
+#[derive(Deserialize)]
+struct IdentityAttestationQuery {
+    alg: Option<String>,
+}
+
+/// GET /api/identity/attestation — opt-in dual-signed attestation binding this
+/// node's classical Ed25519 fingerprint to its post-quantum verifying key.
+async fn identity_key_attestation(
+    State(state): State<AppState>,
+    Query(query): Query<IdentityAttestationQuery>,
+) -> Result<Response, ApiError> {
+    let suite = match query.alg.as_deref() {
+        None => papyrus_proof::ProofSuite::HybridMlDsa65,
+        Some(raw) => papyrus_proof::ProofSuite::from_alg(raw)
+            .ok_or_else(|| ApiError::BadRequest(format!("unsupported attestation alg: {raw}")))?,
+    };
+    let timestamp = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "2026-12-10T00:00:00Z".to_string());
+    let ctx = state.identity_runtime();
+    let attestation = ctx.identity.key_binding_attestation(suite, timestamp)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(attestation),
+    )
+        .into_response())
 }
 
 /// POST /api/identity/backup — deliberate ciphertext export (REQ-PAP-071).
@@ -320,14 +350,13 @@ fn active_p2p(state: &AppState) -> Result<Arc<crate::p2p::P2pNode>, ApiError> {
         .ok_or_else(|| ApiError::BadRequest("P2P is unavailable".into()))
 }
 
-/// GET /api/connections — identities that may send to me, with how each was
-/// granted. Joined with the peer registry for the device-local name, which is
-/// presentation only and never an identity claim.
-async fn list_connections(State(state): State<AppState>) -> Result<Response, ApiError> {
-    let p2p = active_p2p(&state)?;
-    let peers = p2p.store().list_peers().map_err(ApiError::P2p)?;
-    let connections = p2p.consent().list_consent().map_err(ApiError::Consent)?;
-    let rows: Vec<serde_json::Value> = connections
+fn build_connection_rows(
+    peer_store: &crate::p2p::PeerStore,
+    consent_store: &crate::consent::ConsentStore,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    let peers = peer_store.list_peers().map_err(ApiError::P2p)?;
+    let connections = consent_store.list_consent().map_err(ApiError::Consent)?;
+    Ok(connections
         .into_iter()
         .map(|connection| {
             let label = peers
@@ -343,7 +372,139 @@ async fn list_connections(State(state): State<AppState>) -> Result<Response, Api
                 "label": label,
             })
         })
-        .collect();
+        .collect())
+}
+
+fn resolve_identity_peer_stores(
+    state: &AppState,
+    fingerprint: &str,
+) -> Result<(String, std::path::PathBuf, crate::p2p::PeerStore, crate::consent::ConsentStore), ApiError> {
+    let dir = state.identities.established_profile_dir(fingerprint)?;
+    let validated = fingerprint.to_string();
+    if let Some(p2p) = state.identities.bound_endpoint(&validated) {
+        return Ok((validated, dir, p2p.store().clone(), p2p.consent().clone()));
+    }
+    let peer_store = crate::p2p::PeerStore::new(dir.clone()).map_err(ApiError::P2p)?;
+    let consent_store = crate::consent::ConsentStore::new(dir.clone()).map_err(ApiError::Consent)?;
+    Ok((validated, dir, peer_store, consent_store))
+}
+
+/// GET /api/identities/{fingerprint}/people — read-only people projection for
+/// any established identity without selecting or mutating it (REQ-PAP-395 /
+/// DET-PAP-395, issue #2246).
+async fn identity_people(
+    State(state): State<AppState>,
+    Path(fingerprint): Path<String>,
+) -> Result<Response, ApiError> {
+    let identities = state.identities.clone();
+    let payload = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, ApiError> {
+        let dir = identities.established_profile_dir(&fingerprint)?;
+        let peer_store = crate::p2p::PeerStore::open_readonly(dir.clone());
+        let consent_store = crate::consent::ConsentStore::open_readonly(dir.clone());
+        let share_store = crate::shares::ShareStore::new(&dir);
+        let doc_store =
+            crate::store::DocumentStore::for_companion_read(dir.join("documents"), fingerprint);
+        let peers = build_peer_rows(&peer_store, &consent_store, &share_store)?;
+        let connections = build_connection_rows(&peer_store, &consent_store)?;
+        let inbox_grouped = peer_store.list_inbox_grouped().map_err(ApiError::P2p)?;
+        let shares_peers = build_shares_peers(&share_store, &doc_store)?;
+        Ok(json!({
+            "peers": peers,
+            "connections": connections,
+            "inbox_grouped": inbox_grouped,
+            "shares": { "peers": shares_peers },
+        }))
+    })
+    .await
+    .map_err(|error| ApiError::BadRequest(format!("cannot read people: {error}")))??;
+    Ok(Json(payload).into_response())
+}
+
+async fn rename_identity_peer(
+    State(state): State<AppState>,
+    Path((fingerprint, identity)): Path<(String, String)>,
+    Json(request): Json<RenamePeerRequest>,
+) -> Result<Response, ApiError> {
+    let sensitive = state.identities.sensitive().await;
+    let (validated, dir, peer_store, _) = resolve_identity_peer_stores(&state, &fingerprint)?;
+    let authors = if validated == sensitive.fingerprint {
+        (*sensitive.authors).clone()
+    } else {
+        crate::authors::AuthorStore::new(&dir)
+    };
+    let peer = update_peer_in_stores(&peer_store, &authors, &identity, &request)?;
+    Ok(Json(json!(peer)).into_response())
+}
+
+async fn forget_identity_peer(
+    State(state): State<AppState>,
+    Path((fingerprint, identity)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let _sensitive = state.identities.sensitive().await;
+    let (_, _, peer_store, consent_store) = resolve_identity_peer_stores(&state, &fingerprint)?;
+    crate::consent::forget_person(&peer_store, &consent_store, &identity)
+        .map_err(ApiError::Consent)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn set_identity_connection_reception(
+    State(state): State<AppState>,
+    Path((fingerprint, identity)): Path<(String, String)>,
+    Json(request): Json<ConnectionReceptionRequest>,
+) -> Result<Response, ApiError> {
+    let _sensitive = state.identities.sensitive().await;
+    let (_, _, _, consent_store) = resolve_identity_peer_stores(&state, &fingerprint)?;
+    consent_store
+        .set_receive_suspended(&identity, !request.enabled)
+        .map_err(ApiError::Consent)?;
+    Ok(Json(json!({ "enabled": request.enabled })).into_response())
+}
+
+async fn block_identity_for_profile(
+    State(state): State<AppState>,
+    Path(fingerprint): Path<String>,
+    Json(request): Json<BlockIdentityRequest>,
+) -> Result<Response, ApiError> {
+    let _sensitive = state.identities.sensitive().await;
+    let (_, _, peer_store, consent_store) = resolve_identity_peer_stores(&state, &fingerprint)?;
+    let blocked = crate::consent::block_identity(
+        &peer_store,
+        &consent_store,
+        &request.identity,
+        &request.label,
+    )
+    .map_err(ApiError::Consent)?;
+    Ok(Json(json!(blocked)).into_response())
+}
+
+async fn unblock_identity_for_profile(
+    State(state): State<AppState>,
+    Path((fingerprint, identity)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let _sensitive = state.identities.sensitive().await;
+    let (_, _, peer_store, _) = resolve_identity_peer_stores(&state, &fingerprint)?;
+    crate::consent::unblock_identity(&peer_store, &identity).map_err(ApiError::Consent)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn withdraw_identity_invitation(
+    State(state): State<AppState>,
+    Path((fingerprint, invitation_id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let _sensitive = state.identities.sensitive().await;
+    let (_, _, _, consent_store) = resolve_identity_peer_stores(&state, &fingerprint)?;
+    consent_store
+        .withdraw_invitation(&invitation_id)
+        .map_err(ApiError::Consent)?;
+    Ok(Json(json!({ "withdrawn": true })).into_response())
+}
+
+/// GET /api/connections — identities that may send to me, with how each was
+/// granted. Joined with the peer registry for the device-local name, which is
+/// presentation only and never an identity claim.
+async fn list_connections(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let p2p = active_p2p(&state)?;
+    let rows = build_connection_rows(p2p.store(), p2p.consent())?;
     Ok(Json(json!(rows)).into_response())
 }
 

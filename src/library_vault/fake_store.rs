@@ -14,6 +14,10 @@ use axum::routing::{any, post};
 use axum::{Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use papyrus_core::vault_crypto::{
+    VAULT_RECOVERY_ALG_V2, VAULT_RECOVERY_V2_PK_BYTES, VAULT_RESTORE_V2_CTX,
+};
+use papyrus_proof::{verify_pq_payload, ProofSuite, ML_DSA_65_PK_BYTES, ML_DSA_65_SIG_BYTES};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -229,6 +233,54 @@ fn error(status: StatusCode, code: &str) -> Response {
     (status, Json(json!({"error": code, "message": code}))).into_response()
 }
 
+fn verify_fake_challenge_sig(
+    body: &Value,
+    fingerprint: &str,
+    build_message_v2: impl FnOnce(&str) -> String,
+    context_v2: &[u8],
+) -> bool {
+    let public = URL_SAFE_NO_PAD
+        .decode(body["public_key"].as_str().unwrap_or_default())
+        .unwrap_or_default();
+    let signature = URL_SAFE_NO_PAD
+        .decode(body["signature"].as_str().unwrap_or_default())
+        .unwrap_or_default();
+    let (Ok(public), Ok(signature)) = (
+        <[u8; 32]>::try_from(public.as_slice()),
+        <[u8; 64]>::try_from(signature.as_slice()),
+    ) else {
+        return false;
+    };
+    if crate::library_vault::chunks::hex(&public) != fingerprint {
+        return false;
+    }
+    let Ok(ed_pk) = VerifyingKey::from_bytes(&public) else {
+        return false;
+    };
+    let ed_sig = Signature::from_bytes(&signature);
+    let alg = body.get("alg").and_then(Value::as_str);
+    if alg != Some(VAULT_RECOVERY_ALG_V2) {
+        return false;
+    }
+    let pq_pk_b64 = body["pq_public_key"].as_str().unwrap_or_default();
+    let pq_pk = URL_SAFE_NO_PAD.decode(pq_pk_b64).unwrap_or_default();
+    let pq_sig = URL_SAFE_NO_PAD
+        .decode(body["pq_signature"].as_str().unwrap_or_default())
+        .unwrap_or_default();
+    if pq_pk.len() != ML_DSA_65_PK_BYTES || pq_sig.len() != ML_DSA_65_SIG_BYTES {
+        return false;
+    }
+    let message = build_message_v2(pq_pk_b64);
+    ed_pk.verify(message.as_bytes(), &ed_sig).is_ok()
+        && verify_pq_payload(
+            ProofSuite::HybridMlDsa65,
+            &pq_pk,
+            message.as_bytes(),
+            context_v2,
+            &pq_sig,
+        )
+}
+
 fn digest(text: &str) -> String {
     crate::library_vault::chunks::hex(&Sha256::digest(text.as_bytes()))
 }
@@ -310,28 +362,15 @@ async fn complete(State(state): State<Shared>, Json(body): Json<Value>) -> Respo
     }
     entry.2 = true;
     let code = entry.1.clone();
-    let public = URL_SAFE_NO_PAD
-        .decode(body["public_key"].as_str().unwrap_or_default())
-        .unwrap_or_default();
-    let signature = URL_SAFE_NO_PAD
-        .decode(body["signature"].as_str().unwrap_or_default())
-        .unwrap_or_default();
-    let Ok(public) = <[u8; 32]>::try_from(public.as_slice()) else {
-        return error(StatusCode::UNAUTHORIZED, "unauthorized");
-    };
-    if crate::library_vault::chunks::hex(&public) != fingerprint {
-        return error(StatusCode::UNAUTHORIZED, "unauthorized");
-    }
-    let Ok(signature) = <[u8; 64]>::try_from(signature.as_slice()) else {
-        return error(StatusCode::UNAUTHORIZED, "unauthorized");
-    };
-    let message = crate::store_client::connect_message(&s.origin, &fingerprint, &id, &code);
-    let verified = VerifyingKey::from_bytes(&public)
-        .map(|key| {
-            key.verify(message.as_bytes(), &Signature::from_bytes(&signature))
-                .is_ok()
-        })
-        .unwrap_or(false);
+    let origin = s.origin.clone();
+    let verified = verify_fake_challenge_sig(
+        &body,
+        &fingerprint,
+        |pq_pk_b64| {
+            crate::store_client::connect_message_v2(&origin, &fingerprint, &id, &code, pq_pk_b64)
+        },
+        b"papyrus-store-connect-v2",
+    );
     if !verified {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
@@ -967,15 +1006,41 @@ async fn ledger(
         let signature = URL_SAFE_NO_PAD
             .decode(body["signature"].as_str().unwrap_or_default())
             .unwrap_or_default();
-        let message = format!("papyrus-vault-restore-v1\n{account}\n{nonce}");
-        let ok = <[u8; 32]>::try_from(public.as_slice())
-            .ok()
-            .and_then(|p| VerifyingKey::from_bytes(&p).ok())
-            .zip(<[u8; 64]>::try_from(signature.as_slice()).ok())
-            .is_some_and(|(key, sig)| {
-                key.verify(message.as_bytes(), &Signature::from_bytes(&sig))
-                    .is_ok()
-            });
+        let Ok(sig_arr) = <[u8; 64]>::try_from(signature.as_slice()) else {
+            return error(StatusCode::UNAUTHORIZED, "unauthorized");
+        };
+        let ed_sig = Signature::from_bytes(&sig_arr);
+        let alg = body.get("alg").and_then(Value::as_str);
+        let ok = if public.len() == 32 {
+            if !matches!(alg, None | Some("ed25519")) || !body["pq_signature"].is_null() {
+                false
+            } else {
+                let message = format!("papyrus-vault-restore-v1\n{account}\n{nonce}");
+                VerifyingKey::from_bytes(public[..32].try_into().unwrap())
+                    .is_ok_and(|key| key.verify(message.as_bytes(), &ed_sig).is_ok())
+            }
+        } else if public.len() == VAULT_RECOVERY_V2_PK_BYTES {
+            let pq_sig = URL_SAFE_NO_PAD
+                .decode(body["pq_signature"].as_str().unwrap_or_default())
+                .unwrap_or_default();
+            if alg != Some(VAULT_RECOVERY_ALG_V2) || pq_sig.len() != ML_DSA_65_SIG_BYTES {
+                false
+            } else {
+                let message = format!("papyrus-vault-restore-v2\n{account}\n{nonce}");
+                let ed_ok = VerifyingKey::from_bytes(public[..32].try_into().unwrap())
+                    .is_ok_and(|key| key.verify(message.as_bytes(), &ed_sig).is_ok());
+                ed_ok
+                    && verify_pq_payload(
+                        ProofSuite::HybridMlDsa65,
+                        &public[32..],
+                        message.as_bytes(),
+                        VAULT_RESTORE_V2_CTX,
+                        &pq_sig,
+                    )
+            }
+        } else {
+            false
+        };
         if !ok {
             return error(StatusCode::UNAUTHORIZED, "unauthorized");
         }
@@ -1550,24 +1615,15 @@ async fn store_get(
     if s.get_codes.remove(&code) != Some((fingerprint.clone(), id.clone())) {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let public = URL_SAFE_NO_PAD
-        .decode(body["public_key"].as_str().unwrap_or_default())
-        .unwrap_or_default();
-    let signature = URL_SAFE_NO_PAD
-        .decode(body["signature"].as_str().unwrap_or_default())
-        .unwrap_or_default();
-    let (Ok(public), Ok(signature)) = (
-        <[u8; 32]>::try_from(public.as_slice()),
-        <[u8; 64]>::try_from(signature.as_slice()),
-    ) else {
-        return error(StatusCode::UNAUTHORIZED, "unauthorized");
-    };
-    let message = crate::store_client::get_message(&s.origin, &fingerprint, &id, &code);
-    let verified = crate::library_vault::chunks::hex(&public) == fingerprint
-        && VerifyingKey::from_bytes(&public).is_ok_and(|key| {
-            key.verify(message.as_bytes(), &Signature::from_bytes(&signature))
-                .is_ok()
-        });
+    let origin = s.origin.clone();
+    let verified = verify_fake_challenge_sig(
+        &body,
+        &fingerprint,
+        |pq_pk_b64| {
+            crate::store_client::get_message_v2(&origin, &fingerprint, &id, &code, pq_pk_b64)
+        },
+        b"papyrus-store-get-v2",
+    );
     if !verified {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
     }

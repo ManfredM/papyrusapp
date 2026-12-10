@@ -18,8 +18,8 @@
       "integrity": "sha384-JmP/fUSV8kKG8cas07Fgr8dszNVlniN2goZ87xlhhJyvuqqXAaRFNxfg9lKots5G"
     },
     "drop-crypto.js": {
-      "bytes": 14683,
-      "integrity": "sha384-GE0ndaJot9Gpuc0LW1kbGNHCNIkTJU1kBhp2aKTGygPK+naCXJeGdsPjd+TMpyP8"
+      "bytes": 19820,
+      "integrity": "sha384-C32EP/MNQXyZn2mSzuTEeIXAoA+nuUYPmiyZMTz3dTnQdyatreF/g+fgqWnLtIFw"
     },
     "drop-frame-host.js": {
       "bytes": 26204,
@@ -30,8 +30,8 @@
       "integrity": "sha384-FzuaTTNXHPAFIwsRYkZ9PnYvI8AUIgTZVkJQkhC6+ImVsvwBQgRUJx3Al0dF/l1r"
     },
     "drop-guest.js": {
-      "bytes": 89332,
-      "integrity": "sha384-w/SBWD7sQ6PA9o5RQDHtfbfl7hI9eCbFhc5IOOgvRFVSfe8qm0qROWhA46oR2RDy"
+      "bytes": 89824,
+      "integrity": "sha384-CFfOWbmAMh3Pcd4R+p5LftrOyge/gfLCoi5QV7xImMNIMwwrPrIHcbIxO2kwux6I"
     },
     "drop.html": {
       "bytes": 4824,
@@ -39,15 +39,15 @@
     },
     "index.html": {
       "bytes": 1881,
-      "integrity": "sha384-XuRIR0SKn6SKXPs6ER5MjkbPW8+kal/91cEMsRXHyINSxjKlh7XkvrAZ+Fma0euc"
+      "integrity": "sha384-LCoyFKTeSdZwPiWuVwvbvflcByqHj6QSFBjTzMgj3lRVRdlgd3Pa5v5Eb5OKniz4"
     },
     "key-custody.js": {
       "bytes": 13027,
       "integrity": "sha384-OJpyxKTpeZahE4hVij7ThD1tAq4z6vJ98fUAqzcMzyFMGidbcPk1QRaIcfWPyoDp"
     },
     "llm-driver.js": {
-      "bytes": 16889,
-      "integrity": "sha384-/4akmT3jhRN15Ox0VhUsaOmEK9hxdo+m7x4qwbQkBLj7zBhH1xwvVRBUchbqYK33"
+      "bytes": 17687,
+      "integrity": "sha384-xoNw58/VYtunSwxct8v54Xbp2beVayV1l/a9cdm5A5xbbHw9HfpvGrjRiyHrHPHL"
     },
     "qr-svg.js": {
       "bytes": 12247,
@@ -66,16 +66,16 @@
       "integrity": "sha384-DRmDTgEioJP2jJRTNTgVy4wyoKXWgfRC8ysfD8OrcrlB4qr0ODCo9JWXDq/bnTS9"
     },
     "vault-sync.js": {
-      "bytes": 65428,
-      "integrity": "sha384-o3oBDuUbltWqTSFgY53nNRU3PpkwL6gW67Vc4CcSqz36W1hQ9hb6yf2SqbBQe7am"
+      "bytes": 71642,
+      "integrity": "sha384-7+UUJJNbMjFoecTrbJgWKLRtqSt78VW5mXxnwaDEZgtXcfiUoel5+VsxSsKAReHw"
     },
     "web-app-adapter.js": {
       "bytes": 199518,
       "integrity": "sha384-HeMNZHl8i5uUjqtHhwbcYYFSE2b73+7CorACIF09AklvHqDN3lDtBg2KDlbnbRmn"
     },
     "web-cloud-ui.js": {
-      "bytes": 38261,
-      "integrity": "sha384-/LvL/nyUpvPzP73L2JoZmOZp//SjDVkChvth7pPibV9ZVyWfK6YkA9fyBOYbTD64"
+      "bytes": 38913,
+      "integrity": "sha384-hSXPUpM6lM9k8jEFUvlBdcFjSv8GmHtJb9g6r4PEoDRy8IlbstbJiOyWRRw9BB5U"
     },
     "web-transport.js": {
       "bytes": 2827,

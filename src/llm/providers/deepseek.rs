@@ -779,10 +779,16 @@ impl LlmClient for DeepSeekClient {
             let digest = |line: &str, assembler: &mut ChunkAssembler| -> Result<(), LlmError> {
                 if let Some(value) = sse_value(line)? {
                     if value.get("error").is_some() {
-                        return Err(map_provider_error(
-                            reqwest::StatusCode::BAD_REQUEST,
-                            &value.to_string(),
-                        ));
+                        let code = value["error"]["code"]
+                            .as_str()
+                            .or_else(|| value["error"]["type"].as_str())
+                            .unwrap_or_default();
+                        let status = if crate::llm::transient_error_kind(code) {
+                            reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            reqwest::StatusCode::BAD_REQUEST
+                        };
+                        return Err(map_provider_error(status, &value.to_string()));
                     }
                     if let Some(text) = assembler.apply(&value) {
                         (streams.output)(&text);
@@ -849,6 +855,53 @@ mod tests {
                 .expect_err("scripted failure");
             assert_eq!(error.is_transient(), temporary, "{status}: {error}");
         }
+    }
+
+    #[tokio::test]
+    async fn ut_pap_968_deepseek_sse_transient_error_is_retryable() {
+        // CONFORMANCE: REQ-PAP-402 / UT-PAP-968
+        // COUNTEREXAMPLE: DeepSeek inline SSE server_error/overloaded_error is
+        // mapped as non-transient HTTP 400 and drops retryability, or inline
+        // invalid_request_error is marked transient.
+        let code = Arc::new(std::sync::Mutex::new("server_error"));
+        let code_for_route = Arc::clone(&code);
+        let app = axum::Router::new().route(
+            "/chat/completions",
+            axum::routing::post(move || {
+                let code_for_route = Arc::clone(&code_for_route);
+                async move {
+                    let kind = *code_for_route.lock().unwrap();
+                    let body = format!(
+                        "data: {}\n\n",
+                        json!({"error": {"code": kind, "message": format!("stream {kind}")}})
+                    );
+                    axum::response::Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(axum::body::Body::from(body))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client =
+            DeepSeekClient::new(format!("http://{addr}"), "deepseek-chat".into(), "k".into());
+        let sink = |_: &str| {};
+
+        for (kind, expected) in [("server_error", true), ("invalid_request_error", false)] {
+            *code.lock().unwrap() = kind;
+            let err = client
+                .chat_tools_stream(
+                    vec![ToolMessage::User("hello".into())],
+                    &[],
+                    ToolStreamSinks::output_only(&sink),
+                )
+                .await
+                .expect_err(kind);
+            assert_eq!(err.is_transient(), expected, "{kind}: {err}");
+        }
+        server.abort();
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
 

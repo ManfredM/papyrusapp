@@ -73,30 +73,49 @@ pub async fn inspect_with_floor(
     support: Option<&Path>,
 ) -> Result<Inspected, String> {
     let recovery = RecoverySecret::parse(code).map_err(|_| MISTYPED.to_string())?;
-    let (account_id, nonce) = client
-        .restore_challenge(&recovery.access_public_key())
+    let (account_id, nonce, use_hybrid) = match client
+        .restore_challenge(&recovery.access_public_key_v2())
         .await
-        .map_err(|error| {
-            if error.code == "vault_missing" {
-                NO_VAULT.to_string()
-            } else {
-                error.message
-            }
-        })?;
-    let session = client
-        .restore_complete(
-            &account_id,
-            &nonce,
-            &recovery.sign_restore(&account_id, &nonce),
-        )
-        .await
-        .map_err(|error| {
-            if error.code == "unauthorized" {
-                NO_VAULT.to_string()
-            } else {
-                error.message
-            }
-        })?;
+    {
+        Ok((account_id, nonce)) => (account_id, nonce, true),
+        Err(error) if error.code == "vault_missing" => {
+            let (account_id, nonce) = client
+                .restore_challenge(&recovery.access_public_key())
+                .await
+                .map_err(|error| {
+                    if error.code == "vault_missing" {
+                        NO_VAULT.to_string()
+                    } else {
+                        error.message
+                    }
+                })?;
+            (account_id, nonce, false)
+        }
+        Err(error) => return Err(error.message),
+    };
+    let session = if use_hybrid {
+        let (signature, pq_signature) = recovery
+            .sign_restore_v2(&account_id, &nonce)
+            .map_err(|_| UNREADABLE.to_string())?;
+        client
+            .restore_complete_v2(&account_id, &nonce, &signature, &pq_signature)
+            .await
+    } else {
+        client
+            .restore_complete(
+                &account_id,
+                &nonce,
+                &recovery.sign_restore(&account_id, &nonce),
+            )
+            .await
+    }
+    .map_err(|error| {
+        if error.code == "unauthorized" {
+            NO_VAULT.to_string()
+        } else {
+            error.message
+        }
+    })?;
     let wrapped = client
         .get_key(&session)
         .await
@@ -1057,5 +1076,64 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err, UNREADABLE, "rollback {gen_id} must be rejected");
         }
+    }
+
+    #[tokio::test]
+    async fn it_pap_417_desktop_hybrid_connect_get_and_vault_recovery() {
+        // CONFORMANCE: REQ-PAP-080 / IT-PAP-417
+        // COUNTEREXAMPLE: Desktop inspect() fails on a 1,984-byte v2 Vault or fails v1 fallback,
+        // or a v1 downgrade / corrupted ML-DSA-65 proof succeeds on restore/complete.
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+        let mut r = backed_up().await;
+        let recovery_v2 = RecoverySecret::generate().unwrap();
+        let pk_v2 = recovery_v2.access_public_key_v2();
+        assert_eq!(URL_SAFE_NO_PAD.decode(&pk_v2).unwrap().len(), 1984);
+        {
+            let mut state = r.s.fake.state.lock().unwrap();
+            let vault = state.vaults.get_mut(&r.s.account_id).unwrap();
+            vault.wrapped_key = keys::wrap(&r.s.vault, &recovery_v2, &r.s.account_id).unwrap();
+            vault.access_public_key = pk_v2.clone();
+        }
+        // Desktop restore::inspect succeeds via v2 hybrid proof.
+        let inspected_v2 = inspect(&r.s.client, &recovery_v2.code()).await.unwrap();
+        assert_eq!(inspected_v2.account_id, r.s.account_id);
+        assert_eq!(
+            inspected_v2.vault.to_secret_string(),
+            r.s.vault.to_secret_string()
+        );
+
+        // Legacy v1 restore_complete against a v2 Vault is rejected (downgrade blocked).
+        let (acct, nonce) = r.s.client.restore_challenge(&pk_v2).await.unwrap();
+        let downgrade =
+            r.s.client
+                .restore_complete(&acct, &nonce, &recovery_v2.sign_restore(&acct, &nonce))
+                .await
+                .unwrap_err();
+        assert_eq!(downgrade.code, "unauthorized");
+
+        // Corrupted ML-DSA-65 signature on v2 restore_complete is rejected.
+        let (acct2, nonce2) = r.s.client.restore_challenge(&pk_v2).await.unwrap();
+        let (ed_sig, mut pq_sig) = recovery_v2.sign_restore_v2(&acct2, &nonce2).unwrap();
+        let flip = if pq_sig.starts_with('A') { "B" } else { "A" };
+        pq_sig.replace_range(0..1, flip);
+        let bad_pq =
+            r.s.client
+                .restore_complete_v2(&acct2, &nonce2, &ed_sig, &pq_sig)
+                .await
+                .unwrap_err();
+        assert_eq!(bad_pq.code, "unauthorized");
+
+        // Existing v1 (32-byte) Vault still restores cleanly via automatic v2->v1 fallback.
+        let recovery_v1 = RecoverySecret::generate().unwrap();
+        {
+            let mut state = r.s.fake.state.lock().unwrap();
+            let vault = state.vaults.get_mut(&r.s.account_id).unwrap();
+            vault.wrapped_key = keys::wrap(&r.s.vault, &recovery_v1, &r.s.account_id).unwrap();
+            vault.access_public_key = recovery_v1.access_public_key();
+        }
+        r.code = recovery_v1.code();
+        let inspected_v1 = inspect(&r.s.client, &r.code).await.unwrap();
+        assert_eq!(inspected_v1.account_id, r.s.account_id);
     }
 }

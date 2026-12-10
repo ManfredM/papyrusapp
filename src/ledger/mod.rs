@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use identity::NodeIdentity;
 
 pub use papyrus_proof::{
-    content_hash, verify_document, LedgerEntry, LedgerError, PeerIntroduction, GENESIS_HASH,
+    content_hash, verify_document, IdentityKeyAttestation, LedgerEntry, LedgerError,
+    PeerIntroduction, ProofSuite, GENESIS_HASH, LEDGER_V2_PQ_CONTEXT, PROOF_ALG_ED25519_ML_DSA_65,
+    PROOF_ALG_ED25519_SLH_DSA_SHA2_128S, PROOF_SCHEMA_V2,
 };
 use papyrus_proof::{hex_decode, hex_encode, verify_signature};
 
@@ -184,6 +186,32 @@ impl Ledger {
         expectation: DocumentVersionExpectation,
         floor: Option<u64>,
     ) -> Result<LedgerEntry, LedgerError> {
+        self.record_with_suite(
+            identity,
+            document_id,
+            doc_bytes,
+            timestamp,
+            peer,
+            expectation,
+            floor,
+            ProofSuite::HybridMlDsa65,
+        )
+    }
+
+    /// Record a signed publication using an explicit hybrid post-quantum
+    /// signature `suite` (`ed25519+ml-dsa-65` default or archival `ed25519+slh-dsa-sha2-128s`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_suite(
+        &self,
+        identity: &NodeIdentity,
+        document_id: &str,
+        doc_bytes: &[u8],
+        timestamp: String,
+        peer: Option<PeerIntroduction>,
+        expectation: DocumentVersionExpectation,
+        floor: Option<u64>,
+        suite: ProofSuite,
+    ) -> Result<LedgerEntry, LedgerError> {
         let _held = self
             .append_lock
             .lock()
@@ -214,6 +242,10 @@ impl Ledger {
         let index = head.count;
         let prev_hash = head.tip.clone();
         let author = hex_encode(identity.public_key().as_bytes());
+        let pq_author = match suite {
+            ProofSuite::HybridMlDsa65 => identity.ml_dsa_65_public_key_hex(),
+            ProofSuite::HybridSlhDsaSha2_128s => identity.slh_dsa_sha2_128s_public_key_hex(),
+        };
         let mut entry = LedgerEntry {
             index,
             document_version: Some(document_version),
@@ -224,9 +256,18 @@ impl Ledger {
             timestamp,
             peer,
             signature: String::new(),
+            schema: Some(PROOF_SCHEMA_V2),
+            alg: Some(suite.as_alg().to_string()),
+            pq_author: Some(pq_author),
+            pq_signature: None,
         };
-        let signature = identity.sign(&entry.signing_payload());
+        let payload = entry.signing_payload();
+        let signature = identity.sign(&payload);
         entry.signature = hex_encode(&signature.to_bytes());
+        let (_pq_pk, pq_sig_hex) = identity
+            .sign_pq(suite, &payload, LEDGER_V2_PQ_CONTEXT)
+            .map_err(|e| LedgerError::Corrupt(e.to_string()))?;
+        entry.pq_signature = Some(pq_sig_hex);
 
         storage.append(identity, &head, &entry, document_version)?;
         Ok(entry)
@@ -551,14 +592,12 @@ mod tests {
             .record(&id, "legacy", b"one", "2026-07-12T10:00:00Z".into())
             .unwrap();
         assert!(legacy.peer.is_none());
-        assert_eq!(
-            legacy
-                .signing_payload()
-                .iter()
-                .filter(|b| **b == b'\n')
-                .count(),
-            6
-        );
+        let baseline_lines = legacy
+            .signing_payload()
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count();
+        assert_eq!(baseline_lines, 9);
         assert!(verify_document(b"one", &legacy).is_ok());
 
         let intro = PeerIntroduction {
@@ -575,6 +614,14 @@ mod tests {
                 Some(intro.clone()),
             )
             .unwrap();
+        assert_eq!(
+            introduced
+                .signing_payload()
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count(),
+            baseline_lines + 1
+        );
         assert_eq!(introduced.peer, Some(intro));
         assert!(verify_document(b"two", &introduced).is_ok());
 
@@ -649,6 +696,10 @@ mod tests {
                 timestamp: "2026-07-19T10:01:00Z".into(),
                 peer: None,
                 signature: String::new(),
+                schema: None,
+                alg: None,
+                pq_author: None,
+                pq_signature: None,
             };
             legacy.signature = hex_encode(&id.sign(&legacy.signing_payload()).to_bytes());
             legacy_entries.push(legacy);
@@ -666,5 +717,51 @@ mod tests {
         assert_eq!(legacy_ledger.version_for_entry(&reloaded[1]).unwrap(), 0);
         assert_eq!(legacy_ledger.version_for_entry(&reloaded[2]).unwrap(), 1);
         assert_eq!(reloaded[2].display_version(), 2);
+    }
+
+    // CONFORMANCE: REQ-PAP-054 / UT-PAP-1217
+    // COUNTEREXAMPLE: a mixed v1 -> v2 hash chain fails verification, or tampering with the v2 pq_signature goes undetected in verify_chain.
+    #[test]
+    fn ut_pap_1217_mixed_v1_v2_ledger_chain_and_pq_tamper() {
+        let (dir, ledger, id) = setup();
+        let mut v1 = LedgerEntry {
+            index: 0,
+            document_version: Some(0),
+            document_id: "doc-mixed".into(),
+            prev_hash: GENESIS_HASH.into(),
+            content_hash: content_hash(b"v1-body"),
+            author: id.fingerprint(),
+            timestamp: "2026-12-09T10:00:00Z".into(),
+            peer: None,
+            signature: String::new(),
+            schema: None,
+            alg: None,
+            pq_author: None,
+            pq_signature: None,
+        };
+        v1.signature = hex_encode(&id.sign(&v1.signing_payload()).to_bytes());
+        fs::write(&ledger.path, serde_json::to_string(&v1).unwrap() + "\n").unwrap();
+
+        let v2 = ledger
+            .record(&id, "doc-mixed", b"v2-body", "2026-12-10T10:00:00Z".into())
+            .unwrap();
+        assert_eq!(v2.proof_schema(), 2);
+        assert_eq!(v2.proof_algorithm(), PROOF_ALG_ED25519_ML_DSA_65);
+        assert_eq!(v2.prev_hash, v1.entry_hash());
+
+        let reopened = Ledger::new(dir.path().join("ledger.jsonl"));
+        let all = reopened.read_all().unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(verify_chain(&all).is_ok());
+
+        let mut forged = all.clone();
+        let mut pq_sig = forged[1].pq_signature.clone().unwrap();
+        let ch = pq_sig.remove(0);
+        pq_sig.insert(0, if ch == '0' { '1' } else { '0' });
+        forged[1].pq_signature = Some(pq_sig);
+        assert!(matches!(
+            verify_chain(&forged),
+            Err(LedgerError::BadSignature { index: 1 })
+        ));
     }
 }

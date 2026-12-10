@@ -860,7 +860,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         interrupted: changed,
                         failed: (!changed).then(|| error.to_string()),
                         failed_cause: (!changed).then(|| error.failure_cause().into()),
-                        failed_retryable: !changed && error.is_transient(),
+                        failed_retryable: !changed && error.is_retryable_in_dialog(),
                     });
                 }
                 native_call_correction_attempts += 1;
@@ -2595,7 +2595,7 @@ pub(crate) async fn run_conversation_tool_loop(
                             interrupted: false,
                             failed: Some(error.to_string()),
                             failed_cause: Some(error.failure_cause().into()),
-                            failed_retryable: error.is_transient(),
+                            failed_retryable: error.is_retryable_in_dialog(),
                         });
                     }
                     return Err(error);

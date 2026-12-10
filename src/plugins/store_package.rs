@@ -1,8 +1,9 @@
 //! Signed passive Agent Plugins 1.0.0 skill packages for the Papyrus Store
-//! (REQ-PAP-456, REQ-PAP-457, DET-PAP-480, issue #2177).
+//! (REQ-PAP-456, REQ-PAP-457, REQ-PAP-080, DET-PAP-480, issue #2177, #2220).
 //!
-//! Enforces the exact `papyrus-skill-package-v1` canonical payload, Ed25519
-//! signature, and passive-only file allowlist shared with `store/src/skill_verifier.mjs`.
+//! Enforces `papyrus-skill-package-v2` (hybrid `Ed25519 + ML-DSA-65`) and
+//! legacy `papyrus-skill-package-v1` (Ed25519-only read compatibility) shared
+//! with `store/src/skill_verifier.mjs`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,6 +15,9 @@ use base64::{
     Engine,
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use papyrus_proof::{
+    hex_decode, verify_pq_payload, ProofSuite, ML_DSA_65_PK_BYTES, ML_DSA_65_SIG_BYTES,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -25,7 +29,11 @@ use crate::{
     },
 };
 
-pub const SKILL_PACKAGE_FORMAT: &str = "papyrus-skill-package-v1";
+// Earmarked for future removal (#2261): legacy Ed25519-only skill package format.
+pub const SKILL_PACKAGE_FORMAT_V1: &str = "papyrus-skill-package-v1";
+pub const SKILL_PACKAGE_FORMAT: &str = "papyrus-skill-package-v2";
+pub const SKILL_PACKAGE_ALG_V2: &str = "ed25519+ml-dsa-65";
+pub const SKILL_PACKAGE_V2_CTX: &[u8] = b"papyrus-skill-package-v2";
 pub const MAX_SKILL_PACKAGE_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_SKILL_FILE_BYTES: usize = 1024 * 1024;
 pub const MAX_SKILL_PACKAGE_FILES: usize = 64;
@@ -54,15 +62,21 @@ pub struct SkillPackageFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedSkillPackage {
     pub format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alg: Option<String>,
     pub plugin_name: String,
     pub version_index: u64,
     pub title: String,
     pub timestamp: String,
     pub author: String,
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key: Option<String>,
     pub files: Vec<SkillPackageFile>,
     pub content_hash: String,
     pub signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +160,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn canonical_payload(
+fn valid_hex_len(value: &str, expected_bytes: usize) -> bool {
+    value.len() == expected_bytes * 2
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn canonical_payload_v1(
     plugin_name: &str,
     version_index: u64,
     title: &str,
@@ -155,12 +176,37 @@ fn canonical_payload(
     files: &[(&str, String)],
 ) -> String {
     let mut lines = Vec::with_capacity(7 + files.len());
-    lines.push(SKILL_PACKAGE_FORMAT.to_string());
+    lines.push(SKILL_PACKAGE_FORMAT_V1.to_string());
     lines.push(plugin_name.to_string());
     lines.push(version_index.to_string());
     lines.push(title.to_string());
     lines.push(timestamp.to_string());
     lines.push(author.to_string());
+    lines.push(files.len().to_string());
+    for (path, digest) in files {
+        lines.push(format!("{path}\t{digest}"));
+    }
+    lines.join("\n")
+}
+
+fn canonical_payload_v2(
+    plugin_name: &str,
+    version_index: u64,
+    title: &str,
+    timestamp: &str,
+    author: &str,
+    pq_public_key: &str,
+    files: &[(&str, String)],
+) -> String {
+    let mut lines = Vec::with_capacity(9 + files.len());
+    lines.push(SKILL_PACKAGE_FORMAT.to_string());
+    lines.push(SKILL_PACKAGE_ALG_V2.to_string());
+    lines.push(plugin_name.to_string());
+    lines.push(version_index.to_string());
+    lines.push(title.to_string());
+    lines.push(timestamp.to_string());
+    lines.push(author.to_string());
+    lines.push(pq_public_key.to_string());
     lines.push(files.len().to_string());
     for (path, digest) in files {
         lines.push(format!("{path}\t{digest}"));
@@ -376,16 +422,25 @@ pub fn build_signed_skill_package(
         .iter()
         .map(|(path, bytes)| (path.as_str(), sha256_hex(bytes)))
         .collect();
-    let canonical = canonical_payload(
+    let pq_public_key = identity.ml_dsa_65_public_key_hex();
+    let canonical = canonical_payload_v2(
         &manifest.name,
         version_index,
         clean_title,
         timestamp,
         &author,
+        &pq_public_key,
         &file_digests,
     );
     let content_hash = sha256_hex(canonical.as_bytes());
     let signature = URL_SAFE_NO_PAD.encode(identity.sign(canonical.as_bytes()).to_bytes());
+    let (_, pq_signature) = identity
+        .sign_pq(
+            ProofSuite::HybridMlDsa65,
+            canonical.as_bytes(),
+            SKILL_PACKAGE_V2_CTX,
+        )
+        .map_err(|error| error.to_string())?;
     let files = entries
         .into_iter()
         .map(|(path, bytes)| SkillPackageFile {
@@ -396,15 +451,18 @@ pub fn build_signed_skill_package(
 
     let envelope = SignedSkillPackage {
         format: SKILL_PACKAGE_FORMAT.into(),
+        alg: Some(SKILL_PACKAGE_ALG_V2.into()),
         plugin_name: manifest.name,
         version_index,
         title: clean_title.to_string(),
         timestamp: timestamp.to_string(),
         author,
         public_key,
+        pq_public_key: Some(pq_public_key),
         files,
         content_hash,
         signature,
+        pq_signature: Some(pq_signature),
     };
     let encoded = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
     if encoded.len() > MAX_SKILL_PACKAGE_BYTES {
@@ -413,7 +471,7 @@ pub fn build_signed_skill_package(
     Ok(encoded)
 }
 
-/// Verify an untrusted `papyrus-skill-package-v1` JSON payload.
+/// Verify an untrusted `papyrus-skill-package-v2` (or legacy `v1`) JSON payload.
 pub fn verify_signed_skill_package(bytes: &[u8]) -> SkillPackageVerification {
     if bytes.is_empty() || bytes.len() > MAX_SKILL_PACKAGE_BYTES {
         return malformed();
@@ -424,9 +482,45 @@ pub fn verify_signed_skill_package(bytes: &[u8]) -> SkillPackageVerification {
     let Ok(pkg) = serde_json::from_str::<SignedSkillPackage>(json_text) else {
         return malformed();
     };
-    if pkg.format != SKILL_PACKAGE_FORMAT || !valid_skill_slug(&pkg.plugin_name) {
+    let is_v2 = match pkg.format.as_str() {
+        SKILL_PACKAGE_FORMAT => true,
+        SKILL_PACKAGE_FORMAT_V1 => false,
+        _ => return malformed(),
+    };
+    if !valid_skill_slug(&pkg.plugin_name) {
         return malformed();
     }
+    let pq_pair: Option<(String, Vec<u8>, Vec<u8>)> = if is_v2 {
+        let Some(alg) = pkg.alg.as_deref() else {
+            return malformed();
+        };
+        if alg != SKILL_PACKAGE_ALG_V2 {
+            return malformed();
+        }
+        let (Some(pq_pk_hex), Some(pq_sig_hex)) =
+            (pkg.pq_public_key.as_deref(), pkg.pq_signature.as_deref())
+        else {
+            return malformed();
+        };
+        if !valid_hex_len(pq_pk_hex, ML_DSA_65_PK_BYTES)
+            || !valid_hex_len(pq_sig_hex, ML_DSA_65_SIG_BYTES)
+        {
+            return malformed();
+        }
+        let (Ok(pq_pk_bytes), Ok(pq_sig_bytes)) = (hex_decode(pq_pk_hex), hex_decode(pq_sig_hex))
+        else {
+            return malformed();
+        };
+        Some((pq_pk_hex.to_string(), pq_pk_bytes, pq_sig_bytes))
+    } else {
+        if !matches!(pkg.alg.as_deref(), None | Some("ed25519"))
+            || pkg.pq_public_key.is_some()
+            || pkg.pq_signature.is_some()
+        {
+            return malformed();
+        }
+        None
+    };
     if pkg.version_index == 0 {
         return malformed();
     }
@@ -559,20 +653,42 @@ pub fn verify_signed_skill_package(bytes: &[u8]) -> SkillPackageVerification {
         return malformed();
     }
 
-    let canonical = canonical_payload(
-        &pkg.plugin_name,
-        pkg.version_index,
-        &pkg.title,
-        &pkg.timestamp,
-        &pkg.author,
-        &file_digests,
-    );
+    let canonical = match pq_pair.as_ref() {
+        Some((pq_pk_hex, _, _)) => canonical_payload_v2(
+            &pkg.plugin_name,
+            pkg.version_index,
+            &pkg.title,
+            &pkg.timestamp,
+            &pkg.author,
+            pq_pk_hex,
+            &file_digests,
+        ),
+        None => canonical_payload_v1(
+            &pkg.plugin_name,
+            pkg.version_index,
+            &pkg.title,
+            &pkg.timestamp,
+            &pkg.author,
+            &file_digests,
+        ),
+    };
     let computed_hash = sha256_hex(canonical.as_bytes());
     let verdict = if computed_hash != pkg.content_hash {
         SkillPackageVerdict::Tampered
     } else if verifying_key
         .verify(canonical.as_bytes(), &Signature::from_bytes(&sig_bytes))
         .is_err()
+        || pq_pair
+            .as_ref()
+            .is_some_and(|(_, pq_pk_bytes, pq_sig_bytes)| {
+                !verify_pq_payload(
+                    ProofSuite::HybridMlDsa65,
+                    pq_pk_bytes,
+                    canonical.as_bytes(),
+                    SKILL_PACKAGE_V2_CTX,
+                    pq_sig_bytes,
+                )
+            })
     {
         SkillPackageVerdict::BadSignature
     } else {
@@ -1086,5 +1202,88 @@ mod tests {
         assert_eq!(binary.kind, "asset");
         assert_eq!(binary.text, None);
         assert_eq!(binary.size_bytes, png_bytes.len());
+    }
+
+    #[test]
+    fn ut_pap_1218_skill_package_v2_hybrid_signatures_and_v1_compat() {
+        // CONFORMANCE: REQ-PAP-080 / UT-PAP-1218
+        // COUNTEREXAMPLE: `build_signed_skill_package` emits v1 without ML-DSA-65, a corrupted
+        // ML-DSA-65 signature still yields `Verified`, or hybrid fields are accepted on v1.
+        let (_dir, id) = test_identity();
+        let pkg_dir = tempfile::tempdir().unwrap();
+        write_sample_plugin(pkg_dir.path(), "hybrid-skill");
+        let bytes = build_signed_skill_package(
+            pkg_dir.path(),
+            &id,
+            1,
+            "Hybrid Skill",
+            "2026-12-10T10:00:00Z",
+        )
+        .unwrap();
+        let mut envelope: SignedSkillPackage = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(envelope.format, SKILL_PACKAGE_FORMAT);
+        assert_eq!(envelope.alg.as_deref(), Some(SKILL_PACKAGE_ALG_V2));
+        assert!(envelope.pq_public_key.is_some());
+        assert!(envelope.pq_signature.is_some());
+        assert_eq!(
+            verify_signed_skill_package(&bytes).verdict,
+            SkillPackageVerdict::Verified
+        );
+
+        // Corrupt ML-DSA-65 signature -> BadSignature.
+        let mut bad_pq_sig = envelope.clone();
+        let mut sig = bad_pq_sig.pq_signature.clone().unwrap();
+        let replacement = if sig.starts_with('a') { "b" } else { "a" };
+        sig.replace_range(0..1, replacement);
+        bad_pq_sig.pq_signature = Some(sig);
+        assert_eq!(
+            verify_signed_skill_package(&serde_json::to_vec(&bad_pq_sig).unwrap()).verdict,
+            SkillPackageVerdict::BadSignature
+        );
+
+        // Downgrade v2 to v1 while retaining PQ fields -> Malformed.
+        envelope.format = SKILL_PACKAGE_FORMAT_V1.into();
+        assert_eq!(
+            verify_signed_skill_package(&serde_json::to_vec(&envelope).unwrap()).verdict,
+            SkillPackageVerdict::Malformed
+        );
+
+        // Clean legacy v1 payload remains accepted for transition compatibility.
+        let canonical_v1 = canonical_payload_v1(
+            &envelope.plugin_name,
+            envelope.version_index,
+            &envelope.title,
+            &envelope.timestamp,
+            &envelope.author,
+            &envelope
+                .files
+                .iter()
+                .map(|f| {
+                    (
+                        f.path.as_str(),
+                        sha256_hex(&STANDARD.decode(&f.content_b64).unwrap()),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        let legacy = SignedSkillPackage {
+            format: SKILL_PACKAGE_FORMAT_V1.into(),
+            alg: None,
+            plugin_name: envelope.plugin_name,
+            version_index: envelope.version_index,
+            title: envelope.title,
+            timestamp: envelope.timestamp,
+            author: envelope.author,
+            public_key: envelope.public_key,
+            pq_public_key: None,
+            files: envelope.files,
+            content_hash: sha256_hex(canonical_v1.as_bytes()),
+            signature: URL_SAFE_NO_PAD.encode(id.sign(canonical_v1.as_bytes()).to_bytes()),
+            pq_signature: None,
+        };
+        assert_eq!(
+            verify_signed_skill_package(&serde_json::to_vec(&legacy).unwrap()).verdict,
+            SkillPackageVerdict::Verified
+        );
     }
 }

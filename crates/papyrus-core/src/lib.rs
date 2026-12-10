@@ -4,6 +4,7 @@
 pub mod blob_store;
 pub mod capabilities;
 pub mod drops;
+pub mod pairing;
 pub mod search;
 pub mod stores;
 pub mod sync;
@@ -293,6 +294,10 @@ mod tests {
                 timestamp: "2026-12-01T20:05:00Z".into(),
                 peer: None,
                 signature: hex_encode(&[9u8; 64]),
+                schema: None,
+                alg: None,
+                pq_author: None,
+                pq_signature: None,
             };
             let lv1 = profile.append_ledger(None, &entry).await.unwrap();
             assert_eq!(profile.read_ledger().await.unwrap().value.len(), 1);

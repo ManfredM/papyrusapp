@@ -17,6 +17,7 @@ export const FRAGMENTS = [
   'design-workspace.js',
   'settings.js',
   'ambient-workspace.js',
+  'rich-composer.js',
   'authoring.js',
   'bootstrap.js',
 ];

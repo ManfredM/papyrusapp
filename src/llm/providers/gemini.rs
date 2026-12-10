@@ -850,6 +850,7 @@ impl GeminiClient {
             }
         }
         strip_input_echo(&mut value, &body["input"]);
+        normalize_interaction_steps(&mut value);
         let usage = parse_usage(&value);
         let response = match parse_interaction_response(&value) {
             Ok(response) => response,
@@ -1095,6 +1096,15 @@ fn normalize_replay_step(mut step: serde_json::Value) -> serde_json::Value {
         step["search_type"] = json!("web_search");
     }
     step
+}
+
+fn normalize_interaction_steps(value: &mut serde_json::Value) {
+    if let Some(steps) = value["steps"].as_array_mut() {
+        for step in steps.iter_mut() {
+            let normalized = normalize_replay_step(std::mem::take(step));
+            *step = normalized;
+        }
+    }
 }
 
 fn protocol_invalid_message(message: &str) -> bool {
@@ -1366,9 +1376,15 @@ pub(crate) fn parse_interaction_response(
         Ok(ToolChatResponse::Message(text))
     } else {
         let status = v["status"].as_str().unwrap_or("unknown");
-        Err(LlmError::Protocol(format!(
-            "Gemini interaction has no usable steps (status: {status})"
-        )))
+        let detail = if status == "incomplete" {
+            format!("Gemini interaction has no usable steps (status: {status})")
+        } else {
+            format!(
+                "Gemini interaction has no usable steps (status: {status}; steps: {})",
+                step_types(steps).join(", ")
+            )
+        };
+        Err(LlmError::Protocol(detail))
     }
 }
 
@@ -1402,6 +1418,7 @@ pub(crate) struct StreamAssembler {
     fragments: std::collections::HashMap<usize, String>,
     status: Option<String>,
     usage: Option<serde_json::Value>,
+    terminal_steps: Option<Vec<serde_json::Value>>,
     /// Provider-acknowledged retained interaction ids. Gemini normally emits
     /// the same id at creation and completion; keeping both lets the caller
     /// durably own even a conflicting provider response before failing closed.
@@ -1510,6 +1527,10 @@ impl StreamAssembler {
                 let interaction = &payload["interaction"];
                 self.status = interaction["status"].as_str().map(str::to_string);
                 self.usage = Some(interaction["usage"].clone());
+                if let Some(steps) = interaction["steps"].as_array().filter(|s| !s.is_empty()) {
+                    self.terminal_steps =
+                        Some(steps.iter().cloned().map(normalize_replay_step).collect());
+                }
                 self.terminal_id = interaction["id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
@@ -1566,6 +1587,10 @@ impl StreamAssembler {
         self.terminal_id
             .clone()
             .or_else(|| self.ids.first().cloned())
+    }
+
+    fn take_terminal_steps(&mut self) -> Option<Vec<serde_json::Value>> {
+        self.terminal_steps.take()
     }
 
     pub(crate) fn finish(self) -> (serde_json::Value, Option<TokenUsage>) {
@@ -2156,17 +2181,73 @@ impl GeminiClient {
             ));
         }
         let stored = assembler.stored_id();
-        let (value, usage) = assembler.finish();
+        let terminal_steps = assembler.take_terminal_steps();
+        let (value, mut usage) = assembler.finish();
         let response = match parse_interaction_response(&value) {
             Ok(response) => response,
-            Err(error) => {
-                // REQ-PAP-273 / DET-PAP-269: the terminal stored id resolves
-                // remote ownership independently of whether the terminal
-                // status/steps can be interpreted as a usable answer.
-                if let (Some(guard), Some(id)) = (request_guard.take(), stored.clone()) {
-                    guard.known_unusable(id)?;
+            Err(mut error) => {
+                let mut recovered = None;
+                if value["status"].as_str() == Some("requires_action") {
+                    if let Some(steps) = terminal_steps {
+                        let mut candidate = json!({
+                            "status": "requires_action",
+                            "steps": steps,
+                        });
+                        strip_input_echo(&mut candidate, &body["input"]);
+                        if let Ok(parsed) = parse_interaction_response(&candidate) {
+                            recovered = Some(parsed);
+                        }
+                    }
+                    if recovered.is_none() {
+                        if let Some(id) = stored.as_deref() {
+                            if let Ok(mut polled) = self.poll_interaction(id).await {
+                                strip_input_echo(&mut polled, &body["input"]);
+                                normalize_interaction_steps(&mut polled);
+                                match parse_interaction_response(&polled) {
+                                    Ok(parsed) => {
+                                        if usage.is_none() {
+                                            usage = parse_usage(&polled);
+                                        }
+                                        recovered = Some(parsed);
+                                    }
+                                    Err(polled_err) => {
+                                        protocol_trace(
+                                            "unusable-polled",
+                                            body.get("previous_interaction_id")
+                                                .and_then(|v| v.as_str()),
+                                            polled["steps"]
+                                                .as_array()
+                                                .map(Vec::as_slice)
+                                                .unwrap_or(&[]),
+                                            &format!(
+                                                "status={}",
+                                                polled["status"].as_str().unwrap_or("unknown")
+                                            ),
+                                        );
+                                        error = polled_err;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                return Err(error);
+                if let Some(parsed) = recovered {
+                    parsed
+                } else {
+                    protocol_trace(
+                        "unusable",
+                        body.get("previous_interaction_id").and_then(|v| v.as_str()),
+                        value["steps"].as_array().map(Vec::as_slice).unwrap_or(&[]),
+                        &format!("status={}", value["status"].as_str().unwrap_or("unknown")),
+                    );
+                    // REQ-PAP-273 / DET-PAP-269: the terminal stored id resolves
+                    // remote ownership independently of whether the terminal
+                    // status/steps can be interpreted as a usable answer.
+                    if let (Some(guard), Some(id)) = (request_guard.take(), stored.clone()) {
+                        guard.known_unusable(id)?;
+                    }
+                    return Err(error);
+                }
             }
         };
         if let Some(guard) = request_guard.take() {
@@ -5146,6 +5227,259 @@ fn ut_pap_245_gemini_mcp_large_catalogue_and_call_roundtrip() {
         }
         assert_mcp_test_call(parse_interaction_response(&json!({"status":"completed","steps":[{"type":"function_call","id":"call_mcp","name":"mcp__fixture__tool_0","arguments":mcp_test_envelope()}]})).unwrap());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ut_pap_027_gemini_requires_action_stream_recovers_and_reports_step_types() {
+    // CONFORMANCE: REQ-PAP-024 / UT-PAP-027
+    // CONFORMANCE: REQ-PAP-024 / UT-PAP-020
+    // COUNTEREXAMPLE: stream_step ignores interaction.completed.steps or skips
+    // the GET /v1beta/interactions/{id} fallback on status: requires_action,
+    // or non-incomplete unusable-step errors omit the received step types.
+    use axum::{
+        extract::{Path as AxumPath, State},
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    // 1. interaction.completed carries steps with echoed input + function_call -> no GET needed.
+    #[derive(Clone, Default)]
+    struct TerminalStepsState {
+        gets: Arc<AtomicUsize>,
+        deletes: Arc<Mutex<Vec<String>>>,
+    }
+    let state1 = TerminalStepsState::default();
+    let app1 = Router::new()
+        .route(
+            "/v1beta/interactions",
+            post(|| async {
+                let frames = [
+                    json!({"event_type":"interaction.created","interaction":{"id":"bg-term-1"}}),
+                    json!({"event_type":"step.start","index":0,"step":{"type":"thought","signature":"t-sig"}}),
+                    json!({"event_type":"step.stop","index":0}),
+                    json!({
+                        "event_type":"interaction.completed",
+                        "interaction":{
+                            "id":"bg-term-1",
+                            "status":"requires_action",
+                            "steps":[
+                                {"type":"user_input","content":[{"type":"text","text":"hi"}]},
+                                {"type":"thought","signature":"t-sig"},
+                                {"type":"function_call","id":"call-term","name":"get_outline","arguments":{},"signature":"f-sig"}
+                            ],
+                            "usage":{"total_input_tokens":10,"total_output_tokens":5,"total_tokens":15}
+                        }
+                    }),
+                ];
+                let mut sse = String::new();
+                for f in frames {
+                    sse.push_str(&format!("data: {f}\n\n"));
+                }
+                sse.push_str("data: [DONE]\n\n");
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(sse))
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/v1beta/interactions/{id}",
+            get(|State(st): State<TerminalStepsState>| async move {
+                st.gets.fetch_add(1, Ordering::SeqCst);
+                StatusCode::NOT_FOUND
+            })
+            .delete(|State(st): State<TerminalStepsState>, AxumPath(id): AxumPath<String>| async move {
+                st.deletes.lock().unwrap().push(id);
+                StatusCode::NO_CONTENT
+            }),
+        )
+        .with_state(state1.clone());
+    let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    let srv1 = tokio::spawn(async move { axum::serve(listener1, app1).await.unwrap() });
+    let client1 = GeminiClient::new(
+        format!("http://{addr1}"),
+        "gemini-4-neon".into(),
+        "key".into(),
+        true,
+        Some("high".into()),
+    );
+    let sink = |_: &str| {};
+    let step1 = client1
+        .chat_tools_stream(
+            vec![ToolMessage::User("hi".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .expect("interaction.completed steps must recover requires_action");
+    srv1.abort();
+    assert_eq!(state1.gets.load(Ordering::SeqCst), 0);
+    let ToolChatResponse::Calls(calls1) = step1.response else {
+        panic!("expected recovered calls");
+    };
+    assert_eq!(calls1.len(), 1);
+    assert_eq!(calls1[0].id, "call-term");
+    assert_eq!(calls1[0].name, "get_outline");
+    let meta_steps1 = calls1[0].meta.as_ref().unwrap()["steps"]
+        .as_array()
+        .unwrap();
+    assert_eq!(meta_steps1.len(), 2, "echoed user_input must be stripped");
+
+    // 2. interaction.completed omits steps -> single GET recovers echoed input + normalized google_search_call + function_call.
+    #[derive(Clone, Default)]
+    struct PollState {
+        gets: Arc<AtomicUsize>,
+        deletes: Arc<Mutex<Vec<String>>>,
+        polled_payload: Arc<Mutex<serde_json::Value>>,
+    }
+    let state2 = PollState {
+        polled_payload: Arc::new(Mutex::new(json!({
+            "id": "bg-poll-2",
+            "status": "requires_action",
+            "steps": [
+                {"type":"user_input","content":[{"type":"text","text":"check"}]},
+                {"type":"thought","signature":"t-2"},
+                {"type":"google_search_call","id":"s-2","signature":"s-sig","arguments":{"queries":["ste"]}},
+                {"type":"google_search_result","call_id":"s-2","signature":"r-sig","result":[]},
+                {"type":"function_call","id":"call-poll","name":"read_element","arguments":{"id":"p1"},"signature":"f-2"}
+            ],
+            "usage": {"total_input_tokens":20,"total_output_tokens":7,"total_tokens":27}
+        }))),
+        ..Default::default()
+    };
+    let app2 = Router::new()
+        .route(
+            "/v1beta/interactions",
+            post(|| async {
+                let frames = [
+                    json!({"event_type":"interaction.created","interaction":{"id":"bg-poll-2"}}),
+                    json!({"event_type":"step.start","index":0,"step":{"type":"thought","signature":"t-2"}}),
+                    json!({"event_type":"step.stop","index":0}),
+                    json!({"event_type":"interaction.completed","interaction":{"id":"bg-poll-2","status":"requires_action"}}),
+                ];
+                let mut sse = String::new();
+                for f in frames {
+                    sse.push_str(&format!("data: {f}\n\n"));
+                }
+                sse.push_str("data: [DONE]\n\n");
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(sse))
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/v1beta/interactions/{id}",
+            get(|State(st): State<PollState>, headers: HeaderMap| async move {
+                assert_eq!(headers["x-goog-api-key"], "key-2");
+                st.gets.fetch_add(1, Ordering::SeqCst);
+                Json(st.polled_payload.lock().unwrap().clone())
+            })
+            .delete(|State(st): State<PollState>, AxumPath(id): AxumPath<String>| async move {
+                st.deletes.lock().unwrap().push(id);
+                StatusCode::NO_CONTENT
+            }),
+        )
+        .with_state(state2.clone());
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let srv2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+    let client2 = GeminiClient::new(
+        format!("http://{addr2}"),
+        "gemini-4-neon".into(),
+        "key-2".into(),
+        true,
+        Some("high".into()),
+    );
+    let step2 = client2
+        .chat_tools_stream(
+            vec![ToolMessage::User("check".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .expect("GET fallback must recover requires_action steps");
+    assert_eq!(state2.gets.load(Ordering::SeqCst), 1);
+    assert_eq!(state2.deletes.lock().unwrap().as_slice(), ["bg-poll-2"]);
+    let ToolChatResponse::Calls(calls2) = step2.response else {
+        panic!("expected calls from GET fallback");
+    };
+    assert_eq!(calls2[0].id, "call-poll");
+    assert_eq!(calls2[0].name, "read_element");
+    let meta_steps2 = calls2[0].meta.as_ref().unwrap()["steps"]
+        .as_array()
+        .unwrap();
+    assert_eq!(meta_steps2.len(), 4, "echoed user_input stripped");
+    assert_eq!(
+        meta_steps2[1]["search_type"], "web_search",
+        "polled google_search_call must be normalized for replay"
+    );
+    assert_eq!(step2.usage.as_ref().and_then(|u| u.total), Some(27));
+
+    // 3. Retained session where GET also returns thought-only requires_action -> names step types + known_unusable cleanup.
+    *state2.polled_payload.lock().unwrap() = json!({
+        "id": "bg-poll-2",
+        "status": "requires_action",
+        "steps": [
+            {"type":"user_input","content":[{"type":"text","text":"check"}]},
+            {"type":"thought","signature":"t-only"}
+        ]
+    });
+    state2.gets.store(0, Ordering::SeqCst);
+    state2.deletes.lock().unwrap().clear();
+    let root = tempfile::tempdir().unwrap();
+    let scope = crate::llm::ConversationScope {
+        profile_dir: root.path(),
+        document_id: "doc-2199",
+    };
+    let owner = GeminiClient::new(
+        format!("http://{addr2}"),
+        "gemini-4-neon".into(),
+        "key-2".into(),
+        true,
+        Some("high".into()),
+    )
+    .with_chaining(true);
+    let bound_session = Arc::new(session::Session::bind(&owner, scope, &[]).unwrap());
+    let mut bound = owner.clone_client();
+    bound.session = Some(bound_session);
+    let err = bound
+        .chat_tools_stream(
+            vec![ToolMessage::User("check".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .expect_err("thought-only requires_action after GET must fail clearly");
+    assert_eq!(state2.gets.load(Ordering::SeqCst), 1);
+    let msg = err.to_string();
+    assert!(
+        msg.contains("status: requires_action") && msg.contains("steps: thought"),
+        "expected step types in protocol error, got: {msg}"
+    );
+    let path = session::document_path(scope);
+    let saved = session::read(&path).unwrap().unwrap();
+    assert_eq!(saved.head, None);
+    assert_eq!(saved.cleanup, ["bg-poll-2"]);
+    session::resume(&owner, &path).await.unwrap();
+    srv2.abort();
+    assert_eq!(state2.deletes.lock().unwrap().as_slice(), ["bg-poll-2"]);
+
+    // 4. Exact incomplete wording remains unchanged.
+    let incomplete_err = parse_interaction_response(&json!({
+        "status": "incomplete",
+        "steps": [{"type": "thought"}]
+    }))
+    .unwrap_err();
+    assert_eq!(
+        incomplete_err.to_string(),
+        "LLM protocol error: Gemini interaction has no usable steps (status: incomplete)"
+    );
 }
 
 #[cfg(test)]

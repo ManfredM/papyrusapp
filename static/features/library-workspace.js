@@ -260,7 +260,7 @@
         await api(this.apiBase+'/navigation/'+encodeURIComponent(event.request_id),{method:'POST',body:JSON.stringify({binding_generation:event.binding_generation,allowed,reason})});
       }};
   }
-  async function sendLibraryChat(message,skill=null){
+  async function sendLibraryChat(message,skill=null,richOptions=null){
     if(!libraryWorkspaceVisible||!libraryConversationView)return false;
     // REQ-PAP-366: document turns keep running while the Library is open; its own conversation waits.
     if(documentTurns.size){status(t('currentWork.libraryChatBusy'),true);return false;}
@@ -291,7 +291,7 @@
       await persistLibraryDraft();
     };
     try{
-      const outcome=await sendChat(message,null,skill,null,null,null,adapter);
+      const outcome=await sendChat(message,null,skill,null,null,null,adapter,null,null,null,richOptions);
       if(!draftFinalized)await adapter.settleDraft(outcome);
       const destination=adapter.destination();
       if(result?.completed&&currentSubmission()&&destination?.kind==='document'&&destination.identity_ref===activeFingerprint){

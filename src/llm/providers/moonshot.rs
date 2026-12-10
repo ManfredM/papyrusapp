@@ -380,6 +380,32 @@ fn parse_tool_response(value: &serde_json::Value) -> Result<ToolChatResponse, Ll
             return Ok(ToolChatResponse::Calls(calls));
         }
     }
+    if let Some(reason) = value["choices"][0]["finish_reason"]
+        .as_str()
+        .filter(|reason| matches!(*reason, "tool_calls" | "function_call"))
+    {
+        let mut fields = Vec::new();
+        if message["reasoning_content"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+        {
+            fields.push("reasoning");
+        }
+        if message["content"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+        {
+            fields.push("content");
+        }
+        let received = if fields.is_empty() {
+            "none".to_string()
+        } else {
+            fields.join(", ")
+        };
+        return Err(LlmError::Protocol(format!(
+            "Moonshot stopped for {reason} without any tool calls (received: {received})"
+        )));
+    }
     Ok(ToolChatResponse::Message(
         message["content"].as_str().unwrap_or_default().to_owned(),
     ))
@@ -438,6 +464,7 @@ pub(crate) struct ChunkAssembler {
     reasoning: String,
     calls: Vec<(String, String, String)>, // (id, name, argument fragments)
     usage: Option<serde_json::Value>,
+    finish_reason: Option<String>,
 }
 
 impl ChunkAssembler {
@@ -445,6 +472,12 @@ impl ChunkAssembler {
     pub(crate) fn apply(&mut self, value: &serde_json::Value) -> Option<String> {
         if let Some(usage) = value.get("usage").filter(|usage| usage.is_object()) {
             self.usage = Some(usage.clone());
+        }
+        if let Some(reason) = value["choices"][0]["finish_reason"]
+            .as_str()
+            .filter(|reason| !reason.is_empty() && *reason != "null")
+        {
+            self.finish_reason = Some(reason.to_string());
         }
         let delta = &value["choices"][0]["delta"];
         if let Some(reasoning) = delta["reasoning_content"].as_str() {
@@ -503,7 +536,11 @@ impl ChunkAssembler {
                 }))
                 .collect::<Vec<_>>());
         }
-        let mut value = json!({ "choices": [{ "message": message }] });
+        let mut choice = json!({ "message": message });
+        if let Some(reason) = self.finish_reason {
+            choice["finish_reason"] = json!(reason);
+        }
+        let mut value = json!({ "choices": [choice] });
         if let Some(usage) = self.usage {
             value["usage"] = usage;
         }
@@ -673,6 +710,22 @@ impl LlmClient for MoonshotClient {
             let mut buffer = Vec::new();
             let digest = |line: &str, assembler: &mut ChunkAssembler| -> Result<(), LlmError> {
                 if let Some(value) = sse_value(line)? {
+                    if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+                        let message = error["message"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| error.to_string());
+                        let code = error["code"]
+                            .as_str()
+                            .or_else(|| error["type"].as_str())
+                            .unwrap_or_default();
+                        let err = LlmError::Unavailable(format!("Moonshot error: {message}"));
+                        return Err(if crate::llm::transient_error_kind(code) {
+                            LlmError::transient(err)
+                        } else {
+                            err
+                        });
+                    }
                     if let Some(text) = assembler.apply(&value) {
                         (streams.output)(&text);
                     }
@@ -1313,4 +1366,89 @@ fn ut_pap_245_moonshot_mcp_catalogue_and_call_roundtrip() {
         }
     }
     assert_mcp_test_call(parse_tool_response(&json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_mcp","type":"function","function":{"name":"mcp__fixture__tool_0","arguments":mcp_test_envelope().to_string()}}]}}]})).unwrap());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ut_pap_020_moonshot_tool_calls_finish_and_sse_error_are_explicit() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-020
+    // COUNTEREXAMPLE: Moonshot stops with finish_reason=tool_calls and empty calls
+    // and silently returns Message(""), or ignores an inline SSE error object.
+    let whole_err = parse_tool_response(&json!({
+        "choices": [{
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "thinking only"
+            }
+        }]
+    }))
+    .unwrap_err();
+    assert!(
+        matches!(whole_err, LlmError::Protocol(ref m) if m.contains("tool_calls") && m.contains("reasoning")),
+        "got {whole_err}"
+    );
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let mode = Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post({
+            let mode = Arc::clone(&mode);
+            move || async move {
+                let sse = if mode.fetch_add(1, Ordering::SeqCst) == 0 {
+                    format!(
+                        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"pondering"}}]}),
+                        json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})
+                    )
+                } else {
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"error":{"code":"server_error","message":"moonshot stream fault"}})
+                    )
+                };
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = MoonshotClient::new(format!("http://{addr}"), "kimi-k3".into(), "key".into());
+    let sink = |_: &str| {};
+    let stream_err = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("go".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(stream_err, LlmError::Protocol(ref m) if m.contains("tool_calls") && m.contains("reasoning")),
+        "got {stream_err}"
+    );
+    let sse_err = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("go".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .unwrap_err();
+    srv.abort();
+    assert!(
+        sse_err.is_transient(),
+        "server_error should be transient: {sse_err}"
+    );
+    assert!(
+        sse_err.to_string().contains("moonshot stream fault"),
+        "got {sse_err}"
+    );
 }

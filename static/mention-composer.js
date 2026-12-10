@@ -17,6 +17,8 @@
 }(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const MENTION_CLASS = 'mention';
   const SOURCE_ATTR = 'data-source-id';
+  const SKILL_CLASS = 'skill-command';
+  const SKILL_ATTR = 'data-skill-name';
   /** Elements a browser wraps a new line in while a rich text field is edited. */
   const BLOCKS = ['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
   const BLOCK_WRAPPERS = new Set(['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
@@ -61,6 +63,14 @@
       && typeof node.getAttribute === 'function'
       && node.getAttribute(SOURCE_ATTR) !== null
       && String(node.className || '').split(/\s+/).includes(MENTION_CLASS);
+  }
+
+  function isSkillCommand(node) {
+    return !!node
+      && node.nodeType === 1
+      && typeof node.getAttribute === 'function'
+      && node.getAttribute(SKILL_ATTR) !== null
+      && String(node.className || '').split(/\s+/).includes(SKILL_CLASS);
   }
 
   function serializeTable(tableNode) {
@@ -160,8 +170,10 @@
     for (let idx = 0; idx < nodes.length; idx++) {
       const child = nodes[idx];
       if (!child) continue;
-      if (isMention(child)) {
-        out += child.textContent || '';
+      if (isMention(child) || isSkillCommand(child)) {
+        out += isSkillCommand(child)
+          ? ('/' + child.getAttribute(SKILL_ATTR))
+          : (child.textContent || '');
         prevEmptyBlock = false;
         prevParagraphBlock = false;
         continue;
@@ -379,8 +391,10 @@
     const ownerTag = String(node.tagName || '').toLowerCase();
     for (let idx = 0; idx < kids.length; idx++) {
       const child = kids[idx];
-      if (isMention(child)) {
-        out += child.textContent || '';
+      if (isMention(child) || isSkillCommand(child)) {
+        out += isSkillCommand(child)
+          ? (child.textContent || ('/' + child.getAttribute(SKILL_ATTR)))
+          : (child.textContent || '');
         prevEmptyBlock = false;
       } else if (child.nodeType === 3) {
         out += normalizeNewlines(child.nodeValue ?? child.data ?? '');
@@ -419,7 +433,7 @@
   function hasRichFormatting(node) {
     if (!node) return false;
     for (const child of node.childNodes || []) {
-      if (isMention(child) || child.nodeType !== 1) continue;
+      if (isMention(child) || isSkillCommand(child) || child.nodeType !== 1) continue;
       const tag = String(child.tagName || '').toLowerCase();
       if (RICH_TAGS.has(tag)) return true;
       if (tag === 'span' && /(?:font-weight|font-style|text-decoration)/i.test(attr(child, 'style'))) return true;
@@ -441,6 +455,58 @@
     const found = upto.match(/(^|\s)@([^@\n]*)$/);
     if (!found) return null;
     return { start: upto.length - found[2].length - 1, query: found[2] };
+  }
+
+  /**
+   * The `/prefix` skill token the caret sits in, or null (REQ-PAP-042,
+   * DET-PAP-199, issue #2198). Matches `/` at the start of text or after
+   * whitespace so non-empty drafts work anywhere while URLs and mid-word
+   * slashes never trigger the picker.
+   */
+  function slashToken(text, caret) {
+    const body = String(text == null ? '' : text);
+    const pos = Math.max(0, Math.min(body.length, caret == null ? body.length : caret));
+    const upto = body.slice(0, pos);
+    const found = upto.match(/(^|\s)\/([A-Za-z0-9_-]*)$/);
+    if (!found) return null;
+    return { start: pos - found[2].length - 1, end: pos, query: found[2] };
+  }
+
+  /**
+   * Extract the first standalone enabled `/<skill-name>` token anywhere in a
+   * submitted message, stripping only that token cleanly and leaving unknown
+   * `/token` text, URLs, and paths verbatim (REQ-PAP-042, DET-PAP-199, #2198).
+   */
+  function parseSkillInvocation(message, skills) {
+    const raw = String(message == null ? '' : message);
+    const known = new Set((Array.isArray(skills) ? skills : []).map(skill => skill && skill.name).filter(Boolean));
+    if (!known.size) return { skill: null, text: raw };
+    for (const match of raw.matchAll(/(^|\s)\/([A-Za-z0-9_-]+)(?=$|\s)/g)) {
+      const name = match[2];
+      if (!known.has(name)) continue;
+      const slashStart = match.index + match[1].length;
+      const tokenEnd = match.index + match[0].length;
+      const before = raw.slice(0, slashStart);
+      const after = raw.slice(tokenEnd);
+      const beforeTrimmed = before.replace(/[ \t]+$/, '');
+      let joined;
+      if (beforeTrimmed && after) {
+        if (beforeTrimmed.endsWith('\n') && after.startsWith('\n')) {
+          joined = beforeTrimmed + after.slice(1);
+        } else if (beforeTrimmed.endsWith('\n') || after.startsWith('\n')) {
+          joined = beforeTrimmed + after.replace(/^[ \t]+/, '');
+        } else {
+          joined = beforeTrimmed + ' ' + after.replace(/^[ \t]+/, '');
+        }
+      } else {
+        joined = beforeTrimmed + after.replace(/^[ \t]+/, '');
+      }
+      return {
+        skill: name,
+        text: joined.trim() || ('Create this content using the ' + name + ' skill.'),
+      };
+    }
+    return { skill: null, text: raw };
   }
 
   /**
@@ -479,6 +545,102 @@
     const more = body.slice(end).match(/^[^\s@\n]*/);
     if (more) end += more[0].length;
     return { start: chosenFor.start, query: body.slice(chosenFor.start + 1, end), end };
+  }
+
+  function locateSkillToken(text, chosenFor) {
+    if (!chosenFor) return null;
+    const body = String(text == null ? '' : text);
+    const opener = '/' + chosenFor.query;
+    if (body.slice(chosenFor.start, chosenFor.start + opener.length) !== opener) return null;
+    const before = chosenFor.start === 0 ? '' : body[chosenFor.start - 1];
+    if (before && !/\s/.test(before)) return null;
+    let end = chosenFor.start + opener.length;
+    const more = body.slice(end).match(/^[A-Za-z0-9_-]*/);
+    if (more) end += more[0].length;
+    return { start: chosenFor.start, query: body.slice(chosenFor.start + 1, end), end };
+  }
+
+  /**
+   * The distinct skill command names invoked by pills in `node`, in order of
+   * first appearance.
+   */
+  function invokedSkills(node) {
+    const names = [];
+    const seen = new Set();
+    const walk = parent => {
+      for (const child of (parent && parent.childNodes) || []) {
+        if (isSkillCommand(child)) {
+          const name = String(child.getAttribute(SKILL_ATTR) || '').trim();
+          if (name && !seen.has(name)) {
+            seen.add(name);
+            names.push(name);
+          }
+        } else if (child.nodeType === 1) {
+          walk(child);
+        }
+      }
+    };
+    walk(node);
+    return names;
+  }
+
+  /** Filter enabled skills matching a typed `/` prefix. */
+  function offerSkillRows(query, skills) {
+    const prefix = String(query == null ? '' : query).toLowerCase();
+    return (skills || []).filter(skill => skill && skill.name && String(skill.name).toLowerCase().startsWith(prefix));
+  }
+
+  /**
+   * Split user message text into ordered plain-text, validated mention, and
+   * validated `/skill` segments for chat-history bubble rendering without HTML
+   * injection or false positives inside URLs/mid-word tokens.
+   */
+  function splitInlineTokens(text, mentions, skills) {
+    const body = String(text == null ? '' : text);
+    if (!body) return [];
+    const mentionList = (mentions || [])
+      .filter(m => m && m.label)
+      .slice()
+      .sort((a, b) => String(b.label).length - String(a.label).length);
+    const skillSet = new Set(
+      (skills || [])
+        .map(s => (typeof s === 'string' ? s : s && s.name))
+        .filter(Boolean),
+    );
+    const matches = [];
+    let i = 0;
+    while (i < body.length) {
+      const ch = body[i];
+      const atBoundary = i === 0 || /\s/.test(body[i - 1]);
+      if (atBoundary && ch === '@' && mentionList.length) {
+        const hit = mentionList.find(m => body.startsWith('@' + m.label, i));
+        if (hit) {
+          matches.push({ type: 'mention', start: i, end: i + 1 + hit.label.length, label: '@' + hit.label, mention: hit });
+          i += 1 + hit.label.length;
+          continue;
+        }
+      }
+      if (atBoundary && ch === '/' && skillSet.size) {
+        const tail = body.slice(i + 1).match(/^([A-Za-z0-9_-]+)(?=$|\s)/);
+        if (tail && skillSet.has(tail[1])) {
+          matches.push({ type: 'skill', start: i, end: i + 1 + tail[1].length, name: tail[1], label: '/' + tail[1] });
+          i += 1 + tail[1].length;
+          continue;
+        }
+      }
+      i += 1;
+    }
+    if (!matches.length) return [{ type: 'text', text: body }];
+    const segments = [];
+    let cursor = 0;
+    for (const match of matches) {
+      if (match.start > cursor) segments.push({ type: 'text', text: body.slice(cursor, match.start) });
+      if (match.type === 'mention') segments.push({ type: 'mention', label: match.label, mention: match.mention });
+      else segments.push({ type: 'skill', name: match.name, label: match.label });
+      cursor = match.end;
+    }
+    if (cursor < body.length) segments.push({ type: 'text', text: body.slice(cursor) });
+    return segments;
   }
 
   /**
@@ -573,8 +735,10 @@
   }
 
   return {
-    MENTION_CLASS, SOURCE_ATTR, isMention, composerText, composerPlainText, hasRichFormatting,
-    mentionToken, locateMentionToken, mentionedSources, needsEmptyNormalization,
-    offerRows, initialHighlight,
+    MENTION_CLASS, SOURCE_ATTR, SKILL_CLASS, SKILL_ATTR, isMention, isSkillCommand,
+    composerText, composerPlainText, hasRichFormatting,
+    mentionToken, locateMentionToken, slashToken, locateSkillToken, parseSkillInvocation,
+    mentionedSources, invokedSkills, needsEmptyNormalization,
+    offerRows, offerSkillRows, initialHighlight, splitInlineTokens,
   };
 }));

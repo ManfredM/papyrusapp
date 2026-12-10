@@ -14,8 +14,19 @@ pub(crate) struct ChatDialogRequest {
     #[serde(default)]
     model_choice: Option<crate::model_selection::ModelChoice>,
     /// A skill invoked with `/name` for this turn (REQ-PAP-042); ignored when
-    /// absent or naming no installed skill.
+    /// absent or naming no installed skill. Kept for single-skill compatibility
+    /// alongside `skills`.
+    #[serde(default)]
     skill: Option<String>,
+    /// REQ-PAP-460 / DET-PAP-484 (issue #2202): ordered list of `/name` skills
+    /// invoked for this turn. Combined with legacy `skill` when present.
+    #[serde(default)]
+    skills: Vec<String>,
+    /// REQ-PAP-460 / DET-PAP-484 (issue #2202): ordered list of mentioned source
+    /// IDs referenced via `@` in this turn; validated server-side against the
+    /// conversation's attached sources.
+    #[serde(default)]
+    mentions: Vec<String>,
     /// DET-PAP-262: true only when the editor's native host injected the
     /// versioned hidden-browser handshake before this turn began.
     #[serde(default)]
@@ -2147,14 +2158,113 @@ struct ChatTurnRecorder {
     questions: Option<crate::authoring::questions::Shared>,
 }
 
+/// REQ-PAP-460 / DET-PAP-484 (issue #2202): server-derived and server-validated
+/// metadata persisted on a user `ChatTurn`.
+#[derive(Clone, Default)]
+struct UserTurnReferences {
+    comment_reference: Option<crate::store::CommentReference>,
+    mentions: Vec<crate::store::ChatTurnMention>,
+    skills: Vec<String>,
+}
+
+fn requested_skill_names(req: &ChatDialogRequest) -> Vec<String> {
+    let mut names = Vec::new();
+    for raw in req.skills.iter().chain(req.skill.iter()) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !names.iter().any(|existing: &String| existing == trimmed) {
+            names.push(trimmed.to_string());
+        }
+    }
+    names
+}
+
+fn activate_requested_skills(
+    plugins: &crate::plugins::authoring::PluginAuthoringSnapshot,
+    req: &ChatDialogRequest,
+) -> Vec<crate::plugins::authoring::ActivatedPluginSkill> {
+    let mut activated = Vec::new();
+    for name in requested_skill_names(req) {
+        if let Ok(skill) = plugins.activate_skill(&name) {
+            if !activated.iter().any(
+                |item: &crate::plugins::authoring::ActivatedPluginSkill| {
+                    item.skill.name == skill.skill.name
+                },
+            ) {
+                activated.push(skill);
+            }
+        }
+    }
+    activated
+}
+
+fn resolve_turn_references(
+    state: &AppState,
+    ctx: &crate::identities::IdentityRuntime,
+    conversation_id: &str,
+    req: &ChatDialogRequest,
+    adapter_comment_reference: Option<crate::store::CommentReference>,
+) -> UserTurnReferences {
+    let comment_reference = adapter_comment_reference.or_else(|| {
+        req.comment_target
+            .as_deref()
+            .and_then(crate::store::CommentReference::from_target_html)
+    });
+    let mentions = if req.mentions.is_empty() {
+        Vec::new()
+    } else if let Ok(attached) = ctx.sources.list_model_context(conversation_id) {
+        let mut resolved = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for source_id in &req.mentions {
+            let clean = source_id.trim();
+            if clean.is_empty() || !seen.insert(clean.to_string()) {
+                continue;
+            }
+            if let Some(source) = attached.sources.iter().find(|s| s.id == clean) {
+                let kind = if source.referenced_document().is_some() {
+                    "library_document"
+                } else if source.referenced_library_folder().is_some() {
+                    "library_folder"
+                } else {
+                    source.kind.as_str()
+                };
+                resolved.push(crate::store::ChatTurnMention {
+                    source_id: source.id.clone(),
+                    kind: kind.to_string(),
+                    label: source.name.clone(),
+                    document_id: source.referenced_document().map(str::to_string),
+                    folder_id: source.referenced_library_folder().map(str::to_string),
+                });
+            }
+        }
+        resolved
+    } else {
+        Vec::new()
+    };
+    let plugins = state.plugins.authoring_snapshot();
+    let skills = activate_requested_skills(&plugins, req)
+        .into_iter()
+        .map(|s| s.skill.name)
+        .collect();
+    UserTurnReferences {
+        comment_reference,
+        mentions,
+        skills,
+    }
+}
+
 impl ChatTurnRecorder {
     fn start(
         store: Arc<dyn ConversationPersistence>,
         document_id: &str,
         user_message: &str,
         replaces_failure: Option<&str>,
+        refs: &UserTurnReferences,
     ) -> Result<Self, StoreError> {
-        let user = [ChatTurn::now("user", user_message)];
+        let mut user_turn = ChatTurn::now("user", user_message);
+        user_turn.comment_reference = refs.comment_reference.clone();
+        user_turn.mentions = refs.mentions.clone();
+        user_turn.skills = refs.skills.clone();
+        let user = [user_turn];
         match replaces_failure {
             Some(failure) => {
                 store.append_chat_replacing(document_id, failure, &user)?;
@@ -2568,6 +2678,7 @@ async fn admit_conversation(
     id: &str,
     req: &ChatDialogRequest,
     fallback_choice: Option<crate::model_selection::ModelChoice>,
+    adapter_comment_reference: Option<crate::store::CommentReference>,
 ) -> Result<
     (
         Vec<ChatTurn>,
@@ -2583,6 +2694,7 @@ async fn admit_conversation(
         .await;
     let ctx = state.identity_runtime();
     let user_message = req.message.clone();
+    let refs = resolve_turn_references(state, &ctx, id, req, adapter_comment_reference);
     // REQ-PAP-273/275: serialize before snapshotting/appending history, so a
     // waiting turn never binds a prefix captured ahead of its predecessor.
     let prepared = choice.as_ref().map(|c| {
@@ -2609,8 +2721,13 @@ async fn admit_conversation(
         {
             eprintln!("[papyrus] provider switch not settled: {error}");
             let message = "Papyrus could not clear the earlier conversation with this model. Try again in a moment.".to_string();
-            let mut recorder =
-                ChatTurnRecorder::start(store, id, &user_message, req.replaces_failure.as_deref())?;
+            let mut recorder = ChatTurnRecorder::start(
+                store,
+                id,
+                &user_message,
+                req.replaces_failure.as_deref(),
+                &refs,
+            )?;
             recorder.fail_retryable(&message, true)?;
             return Err(ApiError::BadRequest(message));
         }
@@ -2633,8 +2750,13 @@ async fn admit_conversation(
     if let Some(failure) = req.replaces_failure.as_deref() {
         crate::authoring::persistence::drop_failed_attempt(&mut history, failure);
     }
-    let mut recorder =
-        ChatTurnRecorder::start(store, id, &user_message, req.replaces_failure.as_deref())?;
+    let mut recorder = ChatTurnRecorder::start(
+        store,
+        id,
+        &user_message,
+        req.replaces_failure.as_deref(),
+        &refs,
+    )?;
     recorder.conversation_lease = conversation_lease;
 
     // REQ-PAP-428 / DET-PAP-436: resolve without substitution; selection
@@ -2759,8 +2881,15 @@ async fn chat_document_stream(
             }));
         }
     }
-    let (history, mut recorder, prepared) =
-        admit_conversation(&state, ctx.store.clone(), &id, &req, fallback_choice).await?;
+    let (history, mut recorder, prepared) = admit_conversation(
+        &state,
+        ctx.store.clone(),
+        &id,
+        &req,
+        fallback_choice,
+        None,
+    )
+    .await?;
     let llm = prepared.client.clone();
     if crate::debug_enabled() {
         eprintln!(
@@ -2819,22 +2948,28 @@ async fn chat_document_stream(
     }
 
     // Stateless turn (DD-013): current document + instruction, no history.
-    // Forced skill (REQ-PAP-042): models without tools can't call use_skill, so
-    // a `/name` invocation prepends the skill's instructions to the message.
+    // Forced skills (REQ-PAP-042 / REQ-PAP-460): models without tools can't call
+    // use_skill, so `/name` invocations prepend the skill instructions.
     let plugins = state.plugins.authoring_snapshot();
-    let forced_skill = req
-        .skill
-        .as_deref()
-        .and_then(|name| plugins.activate_skill(name).ok());
-    let forced_skill_name = forced_skill
-        .as_ref()
-        .map(|activated| activated.skill.name.clone());
-    let effective_message = match forced_skill {
-        Some(activated) => format!(
-            "Apply the '{}' skill's instructions to this request:\n{}\n\nUser request: {}",
-            activated.skill.name, activated.skill.instructions, req.message
-        ),
-        None => req.message.clone(),
+    let forced_skills = activate_requested_skills(&plugins, &req);
+    let forced_skill_names: Vec<String> = forced_skills
+        .iter()
+        .map(|activated| activated.skill.name.clone())
+        .collect();
+    let effective_message = if forced_skills.is_empty() {
+        req.message.clone()
+    } else {
+        let instructions = forced_skills
+            .iter()
+            .map(|activated| {
+                format!(
+                    "Apply the '{}' skill's instructions to this request:\n{}",
+                    activated.skill.name, activated.skill.instructions
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        format!("{instructions}\n\nUser request: {}", req.message)
     };
     let request = authoring::build_request(&doc, &effective_message, req.comment_target.as_deref());
     let initial_phase = if llm.requires_model_load() {
@@ -2877,7 +3012,7 @@ async fn chat_document_stream(
         yield Ok::<String, std::convert::Infallible>(ndjson_line(
             json!({ "type": "phase", "phase": initial_phase, "model": llm.name() }),
         ));
-        if let Some(name) = &forced_skill_name {
+        for name in &forced_skill_names {
             yield Ok::<String, std::convert::Infallible>(ndjson_line(json!({ "type": "skill", "name": name })));
         }
         let mut full = String::new();
@@ -3183,12 +3318,14 @@ pub(crate) async fn chat_adapted_content(
     } else {
         None
     };
+    let adapter_comment_reference = adapter.comment_reference();
     let (history, mut recorder, prepared) = admit_conversation(
         &state,
         adapter.persistence(),
         adapter.id(),
         &req,
         fallback_choice,
+        adapter_comment_reference,
     )
     .await?;
     if !prepared.client.supports_tools() {
@@ -3383,17 +3520,18 @@ async fn chat_with_tools_stream(
             prompt_suffix.push_str(note);
         }
     }
-    // Forced skill (REQ-PAP-042): a `/name` invocation loads the full skill now.
-    let forced_skill = req
-        .skill
-        .as_deref()
-        .and_then(|name| plugins.activate_skill(name).ok());
-    let forced_prompt = forced_skill.as_ref().map(|activated| {
-        format!(
-            "The user invoked the '{}' skill from '{}'. Follow its instructions for this turn:\n{}",
-            activated.skill.name, activated.owner, activated.skill.instructions
-        )
-    });
+    // Forced skills (REQ-PAP-042 / REQ-PAP-460): `/name` invocations load all
+    // requested skills up front so multiple commands in one turn apply cleanly.
+    let forced_skills = activate_requested_skills(&plugins, &req);
+    let forced_prompts: Vec<String> = forced_skills
+        .iter()
+        .map(|activated| {
+            format!(
+                "The user invoked the '{}' skill from '{}'. Follow its instructions for this turn:\n{}",
+                activated.skill.name, activated.owner, activated.skill.instructions
+            )
+        })
+        .collect();
     let user_content = match &req.comment_target {
         // REQ-PAP-162 (issue #1650): the commented element leaves as the same
         // placeholder view build_request and read_element give.
@@ -3491,7 +3629,10 @@ async fn chat_with_tools_stream(
     // parsed off the client's display name. Consent, the capability
     // fingerprint, and the in-process decision all key off it, so it must come
     // from configuration rather than from a string a client chooses.
-    let forced_name = forced_skill.map(|activated| activated.skill.name);
+    let forced_names: Vec<String> = forced_skills
+        .into_iter()
+        .map(|activated| activated.skill.name)
+        .collect();
     let policy = crate::provider_runtime::policy(&provider);
     // DET-PAP-430 / DET-PAP-436: level and route were already validated and
     // applied by `prepare_choice`, so a refused level never waits for a
@@ -3733,7 +3874,7 @@ async fn chat_with_tools_stream(
         )) };
         let scoped_prompt=parallel_scope.as_ref().map(|scope|scope.instructions()).unwrap_or_default();
         let mut messages = vec![ToolMessage::System(system_prompt + &prompt_suffix + "\n" + &scoped_prompt)];
-        if let Some(prompt) = forced_prompt {
+        for prompt in forced_prompts {
             messages.push(ToolMessage::System(prompt));
         }
         if let Some(prompt) = conversation_context.filter(|_| adapter.is_none()).and_then(|context| {
@@ -3776,8 +3917,8 @@ async fn chat_with_tools_stream(
         let step_specs = authoring::delivery_plan::step_specs(&specs);
         let step_source_section = local_opening.then(|| source_prompt.clone());
         let step_saved: std::sync::Arc<std::sync::Mutex<Option<(crate::store::Document, VersionToken)>>> = Default::default();
-        // Announce a forced (/name) skill up front (REQ-PAP-042).
-        if let Some(name) = &forced_name {
+        // Announce forced (/name) skills up front (REQ-PAP-042 / REQ-PAP-460).
+        for name in &forced_names {
             yield Ok::<String, std::convert::Infallible>(ndjson_line(json!({ "type": "skill", "name": name })));
         }
         if crate::debug_enabled() {
@@ -4402,10 +4543,11 @@ async fn chat_with_tools_stream(
         } else {
             "(no changes)".to_string()
         };
-        // Note the invoked skill in the stored turn (REQ-PAP-042).
-        let assistant_text = match &forced_name {
-            Some(n) => format!("{assistant_text} (skill: {n})"),
-            None => assistant_text,
+        // Note the invoked skill(s) in the stored turn (REQ-PAP-042 / REQ-PAP-460).
+        let assistant_text = if forced_names.is_empty() {
+            assistant_text
+        } else {
+            format!("{assistant_text} (skill: {})", forced_names.join(", "))
         };
         // DET-PAP-095: what this answer cost, measured over the whole turn, and
         // the capacity of the request Papyrus actually made.
@@ -4771,6 +4913,8 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             parallel_replacement: None,
             model_choice: None,
             skill: None,
+            skills: Vec::new(),
+            mentions: Vec::new(),
             native_website_browser: None,
             native_document_screenshot: None,
             live_canvas: false,
@@ -4951,7 +5095,7 @@ fn canonical_visible_history(history: &[ChatTurn]) -> Vec<ToolMessage> {
             continue;
         }
         match turn.role.as_str() {
-            "user" => visible.push(ToolMessage::User(turn.text.clone())),
+            "user" => visible.push(ToolMessage::User(turn.model_history_text())),
             "assistant" if turn.notice.is_none() => {
                 visible.push(ToolMessage::Assistant(turn.text.clone()));
             }
@@ -5233,8 +5377,14 @@ mod turn_recovery_tests {
         // The recorder stores the mark only for a temporary failure.
         let store: Arc<dyn ConversationPersistence> = Arc::new(store);
         for (retryable, stored) in [(true, Some(true)), (false, None)] {
-            let mut recorder =
-                ChatTurnRecorder::start(store.clone(), &meta.id, "Again", None).unwrap();
+            let mut recorder = ChatTurnRecorder::start(
+                store.clone(),
+                &meta.id,
+                "Again",
+                None,
+                &UserTurnReferences::default(),
+            )
+            .unwrap();
             recorder
                 .fail_retryable("LLM unavailable: busy", retryable)
                 .unwrap();
@@ -5249,14 +5399,27 @@ mod turn_recovery_tests {
             assert_eq!(json.get("retryable").is_some(), retryable, "{json}");
         }
         // Start with replaces_failure drops the temporary failure just recorded.
-        let mut recorder = ChatTurnRecorder::start(store.clone(), &meta.id, "Again", None).unwrap();
+        let mut recorder = ChatTurnRecorder::start(
+            store.clone(),
+            &meta.id,
+            "Again",
+            None,
+            &UserTurnReferences::default(),
+        )
+        .unwrap();
         recorder
             .fail_retryable("LLM unavailable: busy", true)
             .unwrap();
         let failure = recorder.terminal_timestamp.clone().unwrap();
         let before = store.read_chat(&meta.id).unwrap().len();
-        let _retry =
-            ChatTurnRecorder::start(store.clone(), &meta.id, "Again", Some(&failure)).unwrap();
+        let _retry = ChatTurnRecorder::start(
+            store.clone(),
+            &meta.id,
+            "Again",
+            Some(&failure),
+            &UserTurnReferences::default(),
+        )
+        .unwrap();
         let after = store.read_chat(&meta.id).unwrap();
         assert_eq!(
             after.len(),

@@ -677,9 +677,11 @@
     await api('/documents/' + doc.id, { method: 'DELETE' });
     workspaceState = DocumentWorkspace.reduce(workspaceState, { type: 'close', documentId: doc.id });
     delete documentProfiles[doc.id];
+    delete documentZooms[doc.id];
     persistWorkspace(); renderDocumentTabs();
     if (current && current.id === doc.id) {
       current = null; currentBody = ''; hideReviewPane();
+      if (typeof renderReferenceNavigation === 'function') renderReferenceNavigation();
       if (typeof resetEntryFollow === 'function') resetEntryFollow();
       renderCanvas(false); refreshSelfStyled();
       currentPublication = null; showDocumentVersion();
@@ -933,6 +935,7 @@
 
   var documentPresentationPending = 0;
   async function presentDocument(id, options = {}) {
+    if (typeof flushDocumentZoomPersist === 'function') flushDocumentZoomPersist();
     referenceDocumentNavigation(id);
     // DET-PAP-140: boot restore of the working draft must not hide a review
     // the author already opened. A different document still replaces it.
@@ -963,6 +966,7 @@
       resetConversationProjection();
       activeReceivedReview = null;
       current = doc;
+      if (typeof renderReferenceNavigation === 'function') renderReferenceNavigation();
       if (typeof resetEntryFollow === 'function') resetEntryFollow(doc.id);
       chatlog.replaceChildren();chatSources=[];renderSources();
       reconcileTurnComposer();
@@ -1126,6 +1130,13 @@
           noticeWording(t.notice, t.text),
           false,
           t.timestamp,
+          t.role === 'user'
+            ? {
+                comment_reference: t.comment_reference || null,
+                mentions: Array.isArray(t.mentions) ? t.mentions : [],
+                skills: Array.isArray(t.skills) ? t.skills : [],
+              }
+            : null,
         );
         if (contentOwner && t.role !== 'user' && t.library_items && typeof renderLibraryChatItems === 'function') {
           const itemsEntry = renderLibraryChatItems(t.library_items);

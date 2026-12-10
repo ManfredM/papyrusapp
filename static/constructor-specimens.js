@@ -140,10 +140,20 @@
       { label: 'Caution check', control: Signal.iconButton({ label: 'Download', symbol: 'download', badge: { content: Signal.materialIcon({ symbol: 'check', size: 12 }), color: 'caution' } }) },
       { label: 'Empty overlay', control: Signal.iconButton({ label: 'Share', symbol: 'share', badge: { content: 0, color: 'info' } }) }
     ]); },
-    actionMenu: function () { return Signal.actionMenu({ label: 'Actions for Aurora', items: [
-      { id: 'picker', label: 'Hide from Style picker', symbol: 'toggle_on' },
-      { id: 'default', label: 'Use for new documents', symbol: 'new_releases' },
-      { id: 'delete', label: 'Delete Aurora', symbol: 'delete', variant: 'danger' }
+    actionMenu: function () { return Signal.node('div', { className: 'stack', content: [
+      Signal.actionMenu({ label: 'Actions for Aurora', items: [
+        { id: 'picker', label: 'Hide from Style picker', symbol: 'toggle_on' },
+        { id: 'default', label: 'Use for new documents', symbol: 'new_releases' },
+        { id: 'delete', label: 'Delete Aurora', symbol: 'delete', variant: 'danger' }
+      ] }),
+      Signal.actionMenu({ label: 'Zoom level: 100%', triggerText: '100%', items: [
+        { id: '50', label: '50%', checked: false },
+        { id: '75', label: '75%', checked: false },
+        { id: '100', label: '100% (Actual size)', checked: true },
+        { id: '125', label: '125%', checked: false },
+        { id: '150', label: '150%', checked: false },
+        { id: '200', label: '200%', checked: false }
+      ] })
     ] }); },
     floatingAction: function () { return Signal.floatingAction({ label: 'New document' }); },
     badge: function () { return Signal.node('div', { className: 'stack', content: [Signal.badge({ text: 'Healthy', variant: 'success', tooltip: 'Server is responding.' }), Signal.badge({ text: 'Archive', leading: { symbol: 'folder' } }), Signal.badge({ text: 'Project', leading: { symbol: 'folder', action: { label: 'Open project location', tooltip: 'Reveal project location' } }, action: { label: 'Remove project', tooltip: 'Detach project', symbol: 'close', danger: true } })] }); },
@@ -266,7 +276,15 @@
     },
 
     tooltip: function () { return Signal.tooltip({ text: 'A short supporting explanation.', hidden: false }); },
-    editableLabel: function () { return editableDemo({ value: 'Quarterly report', label: 'Editable label', surface: function (title) { return Signal.node('div', { className: 'editable-label-demo', content: title, attributes: { 'data-editable-label-demo': '' } }); } }); },
+    editableLabel: function () {
+      var primary = editableDemo({ value: 'Quarterly report', label: 'Editable label', surface: function (title) { return Signal.node('div', { className: 'editable-label-demo', content: title, attributes: { 'data-editable-label-demo': '' } }); } });
+      var narrow = editableDemo({ value: 'BCG & BCG X AI, Data & Cloud Ecosystem Overview and Technical Roadmap', label: 'Narrow card editable label', surface: function (title) {
+        var card = Signal.node('div', { className: 'rg-preview-caption', content: title, attributes: { 'data-editable-label-narrow-demo': '' } });
+        card.style.width = '174px';
+        return card;
+      } });
+      return Signal.node('div', { className: 'stack', content: [primary, narrow] });
+    },
     fingerprint: function () { return Signal.fingerprint({ value: 'bcaac09e6fa44fc3126428d72ca238be511afc6f655407065f60e1380224a411' }); },
     snackbar: function () { return Signal.snackbar({ title: 'Connection failed', supporting: 'Transient feedback uses frameless Card content inside its live region.', kind: 'error', actions: Signal.button({ text: 'Retry' }) }); },
     banner: function () { return Signal.banner({ title: 'Shared document', detail: 'Read-only', info: true }); },
@@ -279,9 +297,24 @@
     },
     commentCompose: function () {
       return Signal.commentCompose({
+        rich: true,
         value: 'This opening works well — keep the direct address.',
         cancelLabel: 'Cancel', sendActions: [{id:'style',label:'Only for this style',onSend:function(){}},{id:'working',label:'For all styles',onSend:function(){}}]
       });
+    },
+    commentReference: function () {
+      return Signal.node('div', { className: 'msg user', content: [
+        Signal.commentReference({
+          meta: 'Commented passage',
+          quote: 'The opening hours are now extended on weekends.',
+          onClick: function () {}
+        }),
+        Signal.node('p', { content: [
+          Signal.node('span', { className: 'msg-skill', text: '/review' }),
+          ' Clarify Saturday hours using ',
+          Signal.node('button', { className: 'msg-mention', attributes: { type: 'button' }, text: '@Schedule notes' })
+        ] })
+      ] });
     },
     reviewPane: function () {
       function paneVariant(label, control) {
@@ -786,6 +819,7 @@
         }), false)),
         variant('Workspace return — shared tooltip above Header Bar chrome', populate(Signal.headerBar({labels:labels,title:'Launch brief',brandSrc:'logo/papyrus-mark.svg',designs:{visible:false},designSelect:{visible:false},share:{visible:false},people:{visible:false},peers:{visible:false},providerKeys:{visible:false},plugins:{visible:false},firstOpen:{visible:false},language:{visible:false},mode:{visible:false},chatToggle:{visible:false},viewActions:Signal.iconButton({symbol:'description',label:'Return to document',tooltip:true})}),false)),
         variant('Graph navigation — relevant icon actions in the Header Bar', populate(Signal.headerBar({labels:labels,title:'Launch brief',brandSrc:'logo/papyrus-mark.svg',designs:{visible:false},designSelect:{visible:false},share:{visible:false},people:{visible:false},peers:{visible:false},providerKeys:{visible:false},plugins:{visible:false},firstOpen:{visible:false},language:{visible:false},mode:{visible:false},chatToggle:{visible:false},viewActions:Signal.actionGroup({actions:['hub','remove','add','center_focus_strong','warning'].map(symbol=>Signal.iconButton({symbol,label:symbol}))})}),false)),
+        variant('Document zoom — Reference Graph toggle and zoom controls in viewActions', populate(Signal.headerBar({labels:labels,title:'Launch brief',brandSrc:'logo/papyrus-mark.svg',designs:{visible:false},designSelect:{visible:false},share:{visible:false},people:{visible:false},peers:{visible:false},providerKeys:{visible:false},plugins:{visible:false},firstOpen:{visible:false},language:{visible:false},mode:{visible:false},chatToggle:{visible:false},viewActions:Signal.actionGroup({actions:[Signal.iconButton({symbol:'hub',label:'References'}),Signal.actionGroup({actions:[Signal.iconButton({symbol:'remove',label:'Zoom out'}),Signal.actionMenu({label:'Zoom level: 100%',triggerText:'100%',items:[{id:'50',label:'50%',checked:false},{id:'75',label:'75%',checked:false},{id:'100',label:'100% (Actual size)',checked:true},{id:'125',label:'125%',checked:false},{id:'150',label:'150%',checked:false},{id:'200',label:'200%',checked:false}]}),Signal.iconButton({symbol:'add',label:'Zoom in'}),Signal.iconButton({symbol:'replay',label:'Reset zoom (100%)',disabled:true})]})]})}),false)),
         variant('Consolidated Settings — preferences and integrations behind one control', populate(Signal.headerBar({
           labels: labels, title: 'Quarterly report', peopleName: 'Personal', brandSrc: 'logo/papyrus-mark.svg', twoRow: true,
           settings: { visible: true }, providerKeys: { visible: false }, plugins: { visible: false }, firstOpen: { visible: false }, mode: { visible: false }, language: { visible: false },

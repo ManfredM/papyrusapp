@@ -3460,7 +3460,7 @@
   "store.skill.loadingDefinition": "Carregando definição da habilidade",
   "store.skill.definitionUnavailable": "Não foi possível carregar a definição da habilidade.",
   "store.skill.includedFiles": "{count, plural, one {# arquivo incluído} other {# arquivos incluídos}}",
-"tool.ask_user": "Fazendo perguntas de esclarecimento",
+  "tool.ask_user": "Fazendo perguntas de esclarecimento",
   "chat.questions.regionLabel": "Perguntas de esclarecimento",
   "chat.questions.stepProgress": "Pergunta {current} de {total}",
   "chat.questions.multiHint": "Selecione uma ou mais opções",
@@ -3481,5 +3481,15 @@
   "chat.questions.status.skipped": "Pulada",
   "chat.questions.status.cancelled": "Cancelada",
   "chat.questions.skippedDetail": "Pulada — deixar Papyrus decidir",
-  "chat.questions.submitFailed": "Não foi possível enviar sua resposta."
+  "chat.questions.submitFailed": "Não foi possível enviar sua resposta.",
+  "chat.skillPickerLabel": "Comandos",
+  "chat.commentReferenceLabel": "Trecho comentado: {quote}",
+  "chat.commentReferenceFallback": "Trecho comentado",
+  "zoom.in": "Ampliar",
+  "zoom.out": "Reduzir",
+  "zoom.reset": "Redefinir zoom (100%)",
+  "zoom.presets": "Nível de zoom",
+  "zoom.level": "Nível de zoom: {percent}%",
+  "zoom.presetDefault": "{percent}% (Tamanho real)",
+  "zoom.announced": "Zoom do documento {percent}%"
 }

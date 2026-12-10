@@ -869,9 +869,13 @@ window.PapyrusApp = {
   // so browser normalization can never reach disk.
   let currentBody = '';
   const DocumentWorkspace = window.PapyrusDocumentWorkspace;
+  const DocumentZoom = window.PapyrusDocumentZoom;
   let workspaceState = DocumentWorkspace.empty();
   railStateReady = true;
   let documentProfiles = {};
+  let documentZooms = {};
+  let documentZoomUi = null;
+  let documentZoomPersistTimer = null;
   let newDocumentDefault = DocumentWorkspace.cleanChoice(null);
   // Issue #996: true while the model list reports a catalogue refresh; no lasting
   // model choice (seeding, migration, fallback) is made from such a list.
@@ -929,7 +933,7 @@ window.PapyrusApp = {
     }
     const key = DocumentWorkspace.storageKey(activeFingerprint);
     if (!key) throw new Error(t('settings.defaultSaveFailed'));
-    await preferences.save(key, DocumentWorkspace.serialize(workspaceState, documentProfiles, candidate));
+    await preferences.save(key, DocumentWorkspace.serialize(workspaceState, documentProfiles, candidate, typeof documentZooms === 'undefined' ? undefined : documentZooms));
     newDocumentDefault = candidate;
   }
 
@@ -992,9 +996,39 @@ window.PapyrusApp = {
     persistWorkspace();return true;
   }
   function conversationSkillRequest(message) {
-    const match=message.match(/^\/([A-Za-z0-9_-]+)\s*([\s\S]*)$/);
-    if(match && skills.some(skill=>skill.name===match[1]))return {skill:match[1],text:match[2].trim()||('Create this content using the '+match[1]+' skill.')};
-    return {skill:null,text:message};
+    const mentions = typeof window !== 'undefined' && window.PapyrusMentions;
+    if (mentions && typeof mentions.parseSkillInvocation === 'function') {
+      return mentions.parseSkillInvocation(message, skills);
+    }
+    const raw = String(message == null ? '' : message);
+    const known = new Set((Array.isArray(skills) ? skills : []).map(skill => skill && skill.name).filter(Boolean));
+    if (!known.size) return { skill: null, text: raw };
+    for (const match of raw.matchAll(/(^|\s)\/([A-Za-z0-9_-]+)(?=$|\s)/g)) {
+      const name = match[2];
+      if (!known.has(name)) continue;
+      const slashStart = match.index + match[1].length;
+      const tokenEnd = match.index + match[0].length;
+      const before = raw.slice(0, slashStart);
+      const after = raw.slice(tokenEnd);
+      const beforeTrimmed = before.replace(/[ \t]+$/, '');
+      let joined;
+      if (beforeTrimmed && after) {
+        if (beforeTrimmed.endsWith('\n') && after.startsWith('\n')) {
+          joined = beforeTrimmed + after.slice(1);
+        } else if (beforeTrimmed.endsWith('\n') || after.startsWith('\n')) {
+          joined = beforeTrimmed + after.replace(/^[ \t]+/, '');
+        } else {
+          joined = beforeTrimmed + ' ' + after.replace(/^[ \t]+/, '');
+        }
+      } else {
+        joined = beforeTrimmed + after.replace(/^[ \t]+/, '');
+      }
+      return {
+        skill: name,
+        text: joined.trim() || ('Create this content using the ' + name + ' skill.'),
+      };
+    }
+    return { skill: null, text: raw };
   }
 
   function workspaceChoice(documentId) {
@@ -1028,7 +1062,128 @@ window.PapyrusApp = {
   }
   function persistWorkspace() {
     const key = DocumentWorkspace.storageKey(activeFingerprint);
-    if (key) preferences.set(key, DocumentWorkspace.serialize(workspaceState, documentProfiles, newDocumentDefault));
+    if (key) preferences.set(key, DocumentWorkspace.serialize(workspaceState, documentProfiles, newDocumentDefault, documentZooms));
+  }
+  function currentDocumentZoom(docId = current && current.id) {
+    if (!DocumentZoom) return 1;
+    return DocumentZoom.normalize(docId ? documentZooms[docId] : 1);
+  }
+  function documentZoomInteractionActive() {
+    return Boolean(
+      current
+      && (typeof referenceVisible === 'undefined' || !referenceVisible)
+      && (typeof libraryWorkspaceVisible === 'undefined' || !libraryWorkspaceVisible)
+      && !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen())
+      && !settingsWorkspaceShown()
+      && !peopleWorkspaceShown()
+      && !sharingWorkspaceShown()
+      && !storeWorkspaceShown()
+      && !document.querySelector('dialog[open]')
+    );
+  }
+  function flushDocumentZoomPersist() {
+    if (documentZoomPersistTimer !== null) {
+      clearTimeout(documentZoomPersistTimer);
+      documentZoomPersistTimer = null;
+      persistWorkspace();
+    }
+  }
+  function syncDocumentZoomUi() {
+    if (!documentZoomUi || !DocumentZoom) return;
+    const zoom = currentDocumentZoom();
+    const pct = DocumentZoom.percent(zoom);
+    const label = DocumentZoom.format(zoom);
+    const zoomDisabled = !current;
+    documentZoomUi.outBtn.disabled = zoomDisabled || zoom <= DocumentZoom.MIN;
+    documentZoomUi.outBtn.setAttribute('aria-disabled', String(documentZoomUi.outBtn.disabled));
+    documentZoomUi.inBtn.disabled = zoomDisabled || zoom >= DocumentZoom.MAX;
+    documentZoomUi.inBtn.setAttribute('aria-disabled', String(documentZoomUi.inBtn.disabled));
+    documentZoomUi.resetBtn.disabled = zoomDisabled || pct === 100;
+    documentZoomUi.resetBtn.setAttribute('aria-disabled', String(documentZoomUi.resetBtn.disabled));
+    documentZoomUi.trigger.disabled = zoomDisabled;
+    documentZoomUi.trigger.setAttribute('aria-disabled', String(zoomDisabled));
+    documentZoomUi.trigger.dataset.zoomPercent = String(pct);
+    documentZoomUi.trigger.setAttribute('aria-label', t('zoom.level', { percent: pct }));
+    if (documentZoomUi.trigger.textContent !== label) documentZoomUi.trigger.textContent = label;
+    for (const item of documentZoomUi.items) {
+      const itemPct = Number(item.dataset.zoomPreset);
+      item.setAttribute('aria-checked', String(itemPct === pct));
+    }
+  }
+  function setDocumentZoom(nextZoom, options = {}) {
+    if (!current || !DocumentZoom) return false;
+    const normalized = DocumentZoom.normalize(nextZoom);
+    const prev = currentDocumentZoom(current.id);
+    if (normalized === DocumentZoom.DEFAULT) delete documentZooms[current.id];
+    else documentZooms[current.id] = normalized;
+    if (typeof applyDocumentZoom === 'function') applyDocumentZoom(normalized);
+    syncDocumentZoomUi();
+    if (!options.silent && normalized !== prev) {
+      const liveEl = el('reveal-status');
+      if (liveEl) liveEl.textContent = t('zoom.announced', { percent: DocumentZoom.percent(normalized) });
+    }
+    if (normalized !== prev) {
+      if (options.deferPersist) {
+        clearTimeout(documentZoomPersistTimer);
+        documentZoomPersistTimer = setTimeout(() => {
+          documentZoomPersistTimer = null;
+          persistWorkspace();
+        }, 200);
+      } else {
+        clearTimeout(documentZoomPersistTimer);
+        documentZoomPersistTimer = null;
+        persistWorkspace();
+      }
+    }
+    return normalized !== prev;
+  }
+  function buildDocumentZoomControls() {
+    const zoom = currentDocumentZoom();
+    const pct = DocumentZoom ? DocumentZoom.percent(zoom) : 100;
+    const presets = DocumentZoom ? DocumentZoom.PRESETS : [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    const outBtn = Signal.iconButton({
+      document, symbol: 'remove', label: t('zoom.out'), tooltip: true,
+      attributes: { id: 'zoom-out-btn', 'data-header-keep-enabled': 'true' },
+      onClick: () => setDocumentZoom(DocumentZoom.stepOut(currentDocumentZoom())),
+    });
+    const inBtn = Signal.iconButton({
+      document, symbol: 'add', label: t('zoom.in'), tooltip: true,
+      attributes: { id: 'zoom-in-btn', 'data-header-keep-enabled': 'true' },
+      onClick: () => setDocumentZoom(DocumentZoom.stepIn(currentDocumentZoom())),
+    });
+    const resetBtn = Signal.iconButton({
+      document, symbol: 'replay', label: t('zoom.reset'), tooltip: true,
+      attributes: { id: 'zoom-reset-btn', 'data-header-keep-enabled': 'true' },
+      onClick: () => setDocumentZoom(DocumentZoom ? DocumentZoom.DEFAULT : 1),
+    });
+    const menu = Signal.actionMenu({
+      document,
+      label: t('zoom.level', { percent: pct }),
+      triggerText: `${pct}%`,
+      variant: 'quiet',
+      attributes: { id: 'zoom-menu' },
+      triggerAttributes: { id: 'zoom-level-btn', 'data-header-keep-enabled': 'true', 'data-zoom-percent': String(pct) },
+      items: presets.map((preset) => {
+        const presetPct = Math.round(preset * 100);
+        return {
+          id: `zoom-${presetPct}`,
+          label: presetPct === 100 ? t('zoom.presetDefault', { percent: presetPct }) : `${presetPct}%`,
+          checked: presetPct === pct,
+          attributes: { 'data-zoom-preset': String(presetPct) },
+          onClick: () => setDocumentZoom(preset),
+        };
+      }),
+    });
+    const trigger = menu.querySelector('#zoom-level-btn');
+    const items = [...menu.querySelectorAll('[data-zoom-preset]')];
+    const group = Signal.actionGroup({
+      document,
+      attributes: { id: 'zoom-controls', role: 'group', 'aria-label': t('zoom.presets') },
+      actions: [outBtn, menu, inBtn, resetBtn],
+    });
+    documentZoomUi = { group, outBtn, menu, trigger, inBtn, resetBtn, items };
+    syncDocumentZoomUi();
+    return group;
   }
   function renderDocumentTabs() {
     for (const entry of workspaceState.entries) hydrateWorkspaceVersion(entry.documentId);
@@ -1081,7 +1236,7 @@ window.PapyrusApp = {
       ? legacyAuthoringChoice()
       : DocumentWorkspace.cleanChoice(legacyModelSelection);
     const restored = DocumentWorkspace.deserialize(key && preferences.get(key), documents, legacy);
-    workspaceState = restored.state; documentProfiles = restored.profiles; newDocumentDefault = restored.newDocumentDefault;
+    workspaceState = restored.state; documentProfiles = restored.profiles; documentZooms = restored.zooms || {}; newDocumentDefault = restored.newDocumentDefault;
     // Issue #1313: decided from what is stored on every start, so a page that closed
     // while the model list loaded still seeds on the next one.
     workspaceNeedsInitialProfileSeed = restored.needsInitialSeed;
@@ -1104,6 +1259,7 @@ window.PapyrusApp = {
   }
   async function closeDocumentTab(documentId) {
     if (documentId === current?.id && typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return false;
+    flushDocumentZoomPersist();
     // DET-PAP-278: enforce ownership even when invoked outside the visible UI.
     if (documentTurn(documentId)) { status(t('workspace.busyClose'), true); return false; }
     const wasActive = workspaceState.activeDocumentId === documentId;
@@ -1122,13 +1278,13 @@ window.PapyrusApp = {
       // The closed document's unsent draft does not return with the Library.
       if (typeof libraryConversationSaved !== 'undefined') libraryConversationSaved = null;
       current = null; currentBody = ''; currentPublication = null;
-      renderCanvas(false); refreshSelfStyled(); showDocumentVersion(); setDocEnabled(false);
+      renderReferenceNavigation(); renderCanvas(false); refreshSelfStyled(); showDocumentVersion(); setDocEnabled(false);
     } else if (wasActive && !next.activeDocumentId) {
       resetConversationProjection();
       current = null; currentBody = ''; currentPublication = null;
       chatSources = []; renderSources(); sourceDialogFeedback = null;
       currentModel = newDocumentDefault ? newDocumentDefault.model : null; renderChat(); syncDialogModelPicker(); renderModelReadiness(); refreshModelSubmissionAvailability(); reconcileTurnComposer();
-      hideReviewPane(); renderCanvas(false); refreshSelfStyled(); showDocumentVersion();
+      hideReviewPane(); renderReferenceNavigation(); renderCanvas(false); refreshSelfStyled(); showDocumentVersion();
       updateHeader({ title: '' }); chatlog.innerHTML = ''; chatinput.value = ''; updateChatComposer({ draft: '' }); setDocEnabled(false); void showLibraryWorkspace().catch(error => status(error.message, true)); // REQ-PAP-359 (issue #1191)
     }
     persistWorkspace(); renderDocumentTabs(); await refreshList(); return true;
@@ -1540,7 +1696,9 @@ window.PapyrusApp = {
     referenceToggle = Signal.iconButton({document, symbol:'hub',label:t(referenceVisible?'references.document':'references.show'),
       title:t(referenceVisible?'references.document':'references.show'),variant:referenceVisible?'primary':'secondary',attributes:{'aria-pressed':String(referenceVisible)},
       onClick:()=>referenceVisible?hideReferenceWorkspace():showReferenceWorkspace()});
-    referenceHeaderActions = current ? Signal.actionGroup({document,actions:[referenceToggle,...(referenceVisible&&referenceController?[referenceController.toolbar]:[])]}) : null;
+    const zoomControls = current && !referenceVisible ? buildDocumentZoomControls() : null;
+    if (!zoomControls) documentZoomUi = null;
+    referenceHeaderActions = current ? Signal.actionGroup({document,actions:[referenceToggle,...(referenceVisible&&referenceController?[referenceController.toolbar]:[]),...(zoomControls?[zoomControls]:[])]}) : null;
     renderHeader();
   }
   function hideReferenceWorkspace() {
@@ -6091,8 +6249,6 @@ window.PapyrusApp = {
     "var PANEL='display:flex;align-items:center;gap:var(--space-hairline);box-sizing:border-box;margin:0;inset:auto;padding:var(--space-hairline);border:0;border-radius:var(--radius-control);background:var(--overlay-surface);box-shadow:none;color:var(--control-context-content-primary);-webkit-backdrop-filter:var(--overlay-blur);backdrop-filter:var(--overlay-blur);font-family:var(--font-ui);font-size:var(--type-control);line-height:var(--line-solid);text-align:start;letter-spacing:normal;text-transform:none;font-style:normal;';" +
     "var BUTTON='display:inline-flex;align-items:center;justify-content:center;gap:var(--space-hairline);box-sizing:border-box;min-height:var(--control-icon-size);margin:0;padding:0 var(--space-related);border:var(--stroke-structural) solid transparent;border-radius:var(--radius-control);background:transparent;color:var(--control-context-content-secondary);font:inherit;font-weight:var(--weight-regular);white-space:nowrap;text-transform:none;letter-spacing:normal;cursor:pointer;';" +
     "var ICON='display:block;flex:none;width:var(--icon-control-size);height:var(--icon-control-size);fill:currentColor;';" +
-    "var FIELD='display:block;box-sizing:border-box;width:100%;min-height:var(--control-field-min-block);margin:0;padding:var(--space-hairline) var(--space-control);border:var(--stroke-structural) solid transparent;border-radius:var(--radius-control);background:var(--surface-text-field);color:var(--content-primary);font:inherit;resize:none;box-shadow:none;outline-style:none;';" +
-    "var ACTIONS='display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-hairline);margin:0;padding:0;';" +
     "function toolbarButton(text,symbol,act,title){var b=Signal.button({text:text,variant:'toolbar',leadingSymbol:symbol,attributes:Object.assign({'data-act':act},title?{'data-action-tooltip':title}:{})});b.style.cssText=BUTTON;b.querySelector('svg').style.cssText=ICON;" +
     "b.addEventListener('mouseenter',function(){b.style.background='var(--control-context-surface-recessed)';});b.addEventListener('mouseleave',function(){b.style.background='transparent';});" +
     "b.addEventListener('focus',function(){var visible=true;try{visible=b.matches(':focus-visible');}catch(_){}if(visible){b.style.outline='var(--stroke-emphasis) solid var(--focus)';b.style.outlineOffset='var(--focus-offset)';}});b.addEventListener('blur',function(){b.style.removeProperty('outline');b.style.removeProperty('outline-offset');});return b;}" +
@@ -6101,12 +6257,7 @@ window.PapyrusApp = {
     "pill.hidden=false;pill.style.cssText=PANEL+'position:fixed;z-index:2147483646;width:max-content;display:none';tokens(pill);" +
     "document.body.appendChild(pill);" +
     "function tokenLength(el,name){return parseFloat(getComputedStyle(el).getPropertyValue(name))||0;}" +
-    "var commentField=Signal.field({tagName:'textarea',variant:'integrated',placeholder:'__COMMENT_BOX_PLACEHOLDER_TEXT__',label:'__COMMENT_BOX_PLACEHOLDER_TEXT__',rows:3});commentField.style.cssText=FIELD;" +
-    "var commentActions=Signal.actionGroup({actions:[toolbarButton('__COMMENT_CANCEL_TEXT__','close','cancel'),toolbarButton('__COMMENT_SEND_TEXT__','check','send')]});commentActions.style.cssText=ACTIONS;" +
-    "var box=Signal.floatingPanel({presentation:'compose',role:'dialog',attributes:{'aria-label':'__COMMENT_PILL_TEXT__','data-papyrus-comment-ui':'box'},content:[commentField,commentActions]});" +
-    "box.hidden=false;box.style.cssText=PANEL+'flex-direction:column;align-items:stretch;width:var(--measure-compose-panel);position:fixed;z-index:2147483647;display:none';tokens(box);" +
-    "document.body.appendChild(box);" +
-    "var hover=null,hoverStyle=null,chosen=null,chosenStyle=null,chosenHtml='',lastRaw=null;" +
+    "var hover=null,hoverStyle=null,chosen=null,chosenStyle=null,chosenHtml='',commentBoxOpen=false,lastRaw=null;" +
     // The affordance is the HIGHLIGHT: hovering a block outlines exactly what a
     // comment would attach to. The pill floats just ABOVE the block's top-right
     // corner (in the gap between blocks) so it never sits on top of the text.
@@ -6128,8 +6279,8 @@ window.PapyrusApp = {
     "function refresh(raw,widen){" +
     "if(!commentsEnabled||!raw||!window.PapyrusCommentScope)return;" +
     "if(raw.closest&&raw.closest('[data-papyrus-inline-editor],[data-papyrus-inline-active]')){unhighlight();return;}" +
-    "if(document.body.hasAttribute('data-papyrus-streaming')||box.style.display!=='none')return;" +
-    "if(raw===pill||pill.contains(raw)||box.contains(raw))return;" +
+    "if(document.body.hasAttribute('data-papyrus-streaming')||commentBoxOpen)return;" +
+    "if(raw===pill||pill.contains(raw))return;" +
     "var n=PapyrusCommentScope.pickCommentTarget(raw,document.body,function(el){return getComputedStyle(el).display;},widen);" +
     // Blank space (a gap between blocks) resolves to null — KEEP the current
     // selection rather than clearing it, so the pointer can travel to the pill
@@ -6170,22 +6321,27 @@ window.PapyrusApp = {
     // to the element's own labels, then a bracketed tag name, so anchoring a
     // comment to any element always yields a valid, meaningful snippet.
     "function targetContext(n){var t=(n.innerText||n.textContent||'').trim();if(!t&&n.getAttribute){t=(n.getAttribute('alt')||n.getAttribute('aria-label')||n.getAttribute('title')||'').trim();}if(!t)t='['+((n.tagName||'element').toLowerCase())+']';return byteClip(t,4096);}" +
-    "function positionCommentBox(){if(!chosen||box.style.display==='none')return;var r=chosen.getBoundingClientRect(),b=box.getBoundingClientRect(),gap=tokenLength(box,'--space-related');box.style.left=Math.max(gap,Math.min(innerWidth-b.width-gap,r.right-b.width))+'px';box.style.top=Math.max(gap,Math.min(innerHeight-b.height-gap,r.top))+'px';}function growCommentBox(){var ta=box.querySelector('textarea');ta.style.height='auto';ta.style.height=Math.max(56,Math.min(ta.scrollHeight,innerHeight*0.5))+'px';positionCommentBox();}box.setAttribute('role','dialog');box.setAttribute('aria-label','__COMMENT_PILL__');box.style.boxSizing='border-box';box.style.maxWidth='calc(100vw - 16px)';box.style.maxHeight='calc(100vh - 16px)';box.style.overflowY='auto';box.querySelector('textarea').setAttribute('aria-label','__COMMENT_BOX_PLACEHOLDER__');function commentDraft(){if(externalSelection&&chosen&&chosen.__commentSelection)return {text:box.querySelector('textarea').value,target:chosenHtml,evidence:chosen.__commentSelection.evidence};var n=chosen,path=[];while(n&&n!==document.body&&path.length<65){path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes,n));n=n.parentNode;}var quote=Array.from(chosen?(chosen.textContent||''):'').slice(0,8000).join(''),r=chosen?chosen.getBoundingClientRect():{x:0,y:0,width:0,height:0};return {text:box.querySelector('textarea').value,target:chosenHtml,evidence:{anchorId:chosen&&chosen.id||'',anchorPath:path,startOffset:0,endOffset:Array.from(quote).length,quotedText:quote,bounds:{x:r.x,y:r.y,width:r.width,height:r.height}}};}function emitCommentDraft(){var opts=window.PapyrusCommentOptions;if(opts&&opts.onDraft)opts.onDraft(commentDraft());}box.addEventListener('input',function(){growCommentBox();emitCommentDraft();});box.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefault();box.querySelector('[data-act=cancel]').click();}});window.addEventListener('scroll',positionCommentBox);window.addEventListener('resize',positionCommentBox);if(typeof ResizeObserver==='function')new ResizeObserver(positionCommentBox).observe(box);" +
-    "function openBox(){" +
-    "if(!commentsEnabled||!composerEnabled||!hover||box.style.display!=='none')return;chosen=hover;chosenStyle=hoverStyle;" +
+    "function rectBox(n){var r=n.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};}" +
+    "function currentEvidence(){if(externalSelection&&chosen&&chosen.__commentSelection)return chosen.__commentSelection.evidence;var n=chosen,path=[];while(n&&n!==document.body&&path.length<65){path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes,n));n=n.parentNode;}var quote=Array.from(chosen?(chosen.textContent||''):'').slice(0,8000).join(''),r=chosen?chosen.getBoundingClientRect():{x:0,y:0,width:0,height:0};return {anchorId:chosen&&chosen.id||'',anchorPath:path,startOffset:0,endOffset:Array.from(quote).length,quotedText:quote,bounds:{x:r.x,y:r.y,width:r.width,height:r.height}};}" +
+    "function postRect(){if(!commentBoxOpen||!chosen)return;var rect=(externalSelection&&chosen.__commentSelection&&chosen.__commentSelection.evidence&&chosen.__commentSelection.evidence.bounds)?{left:chosen.__commentSelection.evidence.bounds.x,top:chosen.__commentSelection.evidence.bounds.y,right:chosen.__commentSelection.evidence.bounds.x+chosen.__commentSelection.evidence.bounds.width,bottom:chosen.__commentSelection.evidence.bounds.y+chosen.__commentSelection.evidence.bounds.height,width:chosen.__commentSelection.evidence.bounds.width,height:chosen.__commentSelection.evidence.bounds.height}:rectBox(chosen);if(window.PapyrusCommentOptions&&typeof window.PapyrusCommentOptions.onRect==='function')window.PapyrusCommentOptions.onRect(rect);else parent.postMessage({type:'papyrus-comment-rect',rect:rect},'*');}" +
+    "function closeCommentBox(){cancelOpenBoxFor();if(chosen)restoreStyle(chosen,chosenStyle);chosen=null;chosenStyle=null;chosenHtml='';commentBoxOpen=false;hover=null;hoverStyle=null;boxFor=null;if(externalSelection)dispatchEvent(new CustomEvent('papyrus-selection-lock',{detail:null}));}" +
+    "window.addEventListener('papyrus-comment-close-internal',closeCommentBox);window.addEventListener('scroll',postRect,{passive:true});window.addEventListener('resize',postRect);" +
+    "function openBox(initialText){" +
+    "if((!commentsEnabled&&!boxFor)||!composerEnabled||!hover||commentBoxOpen)return;chosen=hover;chosenStyle=hoverStyle;" +
     "if(reviewMode){reviewStyled.forEach(function(item){if(item.node===chosen)chosenStyle=item.style;});clearReviewDecorations();}" +
     // Strip the hover highlight BEFORE snapshotting outerHTML so the target sent
     // to the model is the clean element, not one carrying our outline styles.
     "restoreStyle(chosen,chosenStyle);chosenHtml=externalSelection&&chosen.__commentSelection?chosen.__commentSelection.target:chosen.outerHTML;" +
     "chosen.style.outline='__FRAME_STROKE__ solid __ACCENT__';chosen.style.outlineOffset='__FRAME_OFFSET__';chosen.style.borderRadius='__FRAME_RADIUS__';" +
-    "var r=chosen.getBoundingClientRect();" +
-    "box.style.top=Math.min(window.innerHeight-160,Math.max(4,r.top))+'px';" +
-    "box.style.display='flex';var bw=box.getBoundingClientRect().width;box.style.left=Math.max(4,Math.min(window.innerWidth-bw-4,r.right-bw))+'px';" +
-    "box.style.display='flex';pill.style.display='none';" +
-    "if(externalSelection)dispatchEvent(new CustomEvent('papyrus-selection-lock',{detail:chosen.__commentSelection.evidence.anchorPath}));growCommentBox();box.querySelector('textarea').focus();emitCommentDraft();" +
+    "commentBoxOpen=true;pill.style.display='none';" +
+    "if(externalSelection)dispatchEvent(new CustomEvent('papyrus-selection-lock',{detail:chosen.__commentSelection.evidence.anchorPath}));" +
+    "var rect=(externalSelection&&chosen.__commentSelection&&chosen.__commentSelection.evidence&&chosen.__commentSelection.evidence.bounds)?{left:chosen.__commentSelection.evidence.bounds.x,top:chosen.__commentSelection.evidence.bounds.y,right:chosen.__commentSelection.evidence.bounds.x+chosen.__commentSelection.evidence.bounds.width,bottom:chosen.__commentSelection.evidence.bounds.y+chosen.__commentSelection.evidence.bounds.height,width:chosen.__commentSelection.evidence.bounds.width,height:chosen.__commentSelection.evidence.bounds.height}:rectBox(chosen);" +
+    "var anchor=(!externalSelection&&chosen.getAttribute)?(chosen.getAttribute('data-papyrus-anchor')||''):'';" +
+    "var openPayload={type:'papyrus-comment-open',target:chosenHtml,anchor:anchor,tag:(!externalSelection&&chosen.tagName)?String(chosen.tagName).toLowerCase():'',quote:normText(chosen),target_text:reviewMode?normText(chosen):'',context:reviewMode?targetContext(chosen):'',rect:rect,reviewMode:!!reviewMode,box_for:boxFor||null,initial_text:typeof initialText==='string'?initialText:'',externalSelection:!!externalSelection,evidence:currentEvidence()};" +
+    "if(window.PapyrusCommentOptions&&typeof window.PapyrusCommentOptions.onOpen==='function')window.PapyrusCommentOptions.onOpen(openPayload);else parent.postMessage(openPayload,'*');" +
     "}" +
-    "btn.onclick=openBox;" +
-    "if(externalSelection){var selectionProxy=document.createElement('div');selectionProxy.setAttribute('data-comment-selection-proxy','');selectionProxy.style.cssText='position:fixed;pointer-events:none;z-index:2147483645;display:none';document.body.appendChild(selectionProxy);window.PapyrusCommentSelection={offer:function(record){if(!commentsEnabled||!record||!record.evidence)return;var rect=record.evidence.bounds;if(!rect)return;if(chosen&&JSON.stringify(chosen.__commentSelection.evidence.anchorPath)!==JSON.stringify(record.evidence.anchorPath))return;if(!chosen)unhighlight();var n=selectionProxy;n.style.display='block';n.style.left=rect.x+'px';n.style.top=rect.y+'px';n.style.width=rect.width+'px';n.style.height=rect.height+'px';if(chosen){chosen.__commentSelection.evidence.bounds=rect;positionCommentBox();return;}n.__commentSelection=record;place(n);},open:openBox};}" +
+    "btn.onclick=function(){openBox();};" +
+    "if(externalSelection){var selectionProxy=document.createElement('div');selectionProxy.setAttribute('data-comment-selection-proxy','');selectionProxy.style.cssText='position:fixed;pointer-events:none;z-index:2147483645;display:none';document.body.appendChild(selectionProxy);window.PapyrusCommentSelection={offer:function(record){if(!commentsEnabled||!record||!record.evidence)return;var rect=record.evidence.bounds;if(!rect)return;if(chosen&&JSON.stringify(chosen.__commentSelection.evidence.anchorPath)!==JSON.stringify(record.evidence.anchorPath))return;if(!chosen)unhighlight();var n=selectionProxy;n.style.display='block';n.style.left=rect.x+'px';n.style.top=rect.y+'px';n.style.width=rect.width+'px';n.style.height=rect.height+'px';if(chosen){chosen.__commentSelection.evidence.bounds=rect;postRect();return;}n.__commentSelection=record;place(n);},open:openBox};}" +
     // A nested browsing context owns the pointer once it enters the map/video,
     // so events from inside it cannot reach this document's hover listener.
     // Give every embed an editor-only bordered shell that selects the embed with
@@ -6198,23 +6354,24 @@ window.PapyrusApp = {
     "shell.style.cssText='display:inline-block;position:relative;max-width:100%;box-sizing:border-box;padding:3px;border:2px solid __LINE__;border-radius:4px;line-height:0;vertical-align:top';" +
     "var width=n.getAttribute('width');if(width&&/%$/.test(width))shell.style.width=width;" +
     "n.parentNode.insertBefore(shell,n);shell.appendChild(n);" +
-    "shell.addEventListener('mouseover',function(){if(commentsEnabled&&composerEnabled&&!document.body.hasAttribute('data-papyrus-streaming')&&box.style.display==='none')place(n);});" +
+    "shell.addEventListener('mouseover',function(){if(commentsEnabled&&composerEnabled&&!document.body.hasAttribute('data-papyrus-streaming')&&!commentBoxOpen)place(n);});" +
     "});}" +
     "installEmbedShells();" +
     // Enter opens the box for the current selection (frame-focused path). Ignore
     // it inside a form field and while the box is already open (so typing works).
     "document.addEventListener('keydown',function(e){" +
-    "if(!commentsEnabled||!composerEnabled||e.defaultPrevented||e.key!=='Enter'||!hover||box.style.display!=='none')return;" +
+    "if(!commentsEnabled||!composerEnabled||e.defaultPrevented||e.key!=='Enter'||!hover||commentBoxOpen)return;" +
     "var tg=e.target;if(tg&&(tg.tagName==='INPUT'||tg.tagName==='TEXTAREA'||tg.tagName==='SELECT'||tg.tagName==='BUTTON'||tg.isContentEditable))return;" +
     "e.preventDefault();openBox();});" +
     // The editor page forwards Enter here when focus is in the chrome, not the
     // frame — accepted only from our own parent window.
     "function hex(bytes){return [].map.call(new Uint8Array(bytes),function(b){return b.toString(16).padStart(2,'0');}).join('');}" +
-    "var reviewDecorations=[],reviewStyled=[],reviewOverlayGeneration=0;" +
+    "var reviewDecorations=[],reviewStyled=[],reviewOverlayGeneration=0,reviewAnchorNodes={},openBoxForTimer=null,openBoxForGen=0;" +
+    "function cancelOpenBoxFor(){openBoxForGen++;if(openBoxForTimer){clearTimeout(openBoxForTimer);openBoxForTimer=null;}}" +
     "function clearReviewDecorations(){reviewDecorations.forEach(function(item){item.pin.remove();});reviewDecorations=[];reviewStyled.forEach(function(item){restoreStyle(item.node,item.style);});reviewStyled=[];}" +
-    "function setComposerEnabled(enabled){composerEnabled=!!enabled;if(!composerEnabled){unhighlight();if(box.style.display==='none'){if(chosen)restoreStyle(chosen,chosenStyle);chosen=null;chosenStyle=null;chosenHtml='';}}}" +
-    "function openBoxFor(commentId,text,attempt){if(boxFor===commentId&&box.style.display!=='none')return;var item=reviewDecorations.find(function(entry){return entry.commentId===commentId;});if(!item||!item.node){if((attempt||0)<10)setTimeout(function(){openBoxFor(commentId,text,(attempt||0)+1);},120);return;}hover=item.node;hoverStyle=item.node.getAttribute('style');var wasComposer=composerEnabled;composerEnabled=true;openBox();composerEnabled=wasComposer;boxFor=commentId;var area=box.querySelector('textarea');if(area&&typeof text==='string'){area.value=text;area.focus();area.select();}}" +
-    "function setCommentsEnabled(enabled){commentsEnabled=!!enabled;if(commentsEnabled)return;unhighlight();clearReviewDecorations();if(chosen)restoreStyle(chosen,chosenStyle);if(window.PapyrusCommentOptions&&window.PapyrusCommentOptions.preserveDraft&&box.style.display!=='none')return;chosen=null;chosenStyle=null;chosenHtml='';box.style.display='none';box.querySelector('textarea').value='';lastRaw=null;}" +
+    "function setComposerEnabled(enabled){composerEnabled=!!enabled;if(!composerEnabled){unhighlight();if(!commentBoxOpen){if(chosen)restoreStyle(chosen,chosenStyle);chosen=null;chosenStyle=null;chosenHtml='';}}}" +
+    "function openBoxFor(commentId,text,attempt){if(boxFor===commentId&&commentBoxOpen)return;if(!attempt){cancelOpenBoxFor();if(commentBoxOpen)closeCommentBox();}else if(commentBoxOpen)return;var item=reviewDecorations.find(function(entry){return entry.commentId===commentId;});var node=(item&&item.node)||reviewAnchorNodes[commentId]||null;if(!node||!node.isConnected){if((attempt||0)<10){var gen=openBoxForGen;openBoxForTimer=setTimeout(function(){if(gen!==openBoxForGen)return;openBoxForTimer=null;openBoxFor(commentId,text,(attempt||0)+1);},120);}return;}hover=node;hoverStyle=node.getAttribute('style');boxFor=commentId;var wasComposer=composerEnabled;composerEnabled=true;openBox(text);composerEnabled=wasComposer;}" +
+    "function setCommentsEnabled(enabled){commentsEnabled=!!enabled;if(commentsEnabled)return;unhighlight();clearReviewDecorations();cancelOpenBoxFor();if(window.PapyrusCommentOptions&&window.PapyrusCommentOptions.preserveDraft&&commentBoxOpen)return;closeCommentBox();lastRaw=null;}" +
     "function positionReviewPins(){reviewDecorations.forEach(function(item){var r=item.node.getBoundingClientRect();item.pin.style.top=Math.max(2,r.top+window.scrollY+6)+'px';item.pin.style.left=Math.max(2,r.right+window.scrollX-30)+'px';});}" +
     // DET-PAP-139: resolution is a lookup of the durable anchor and nothing
     // else, so no DOM mutation can detach a comment from its passage. The
@@ -6229,7 +6386,7 @@ window.PapyrusApp = {
     "var node=nodes[0],state='anchored',targetHtml=node.outerHTML;" +
     "if(window.crypto&&crypto.subtle){try{var digest=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(normText(node))));state=(digest===c.target.content_digest)?'unchanged':'revised';}catch(_){}}" +
     "return {comment:c,index:index,node:node,state:state,target_html:targetHtml};}" +
-    "async function renderReviewOverlay(comments){var gen=++reviewOverlayGeneration;clearReviewDecorations();var results=await Promise.all((comments||[]).map(inspectReview));if(gen!==reviewOverlayGeneration)return;clearReviewDecorations();results.forEach(function(result){var c=result.comment,state=result.state;if(result.node){var number=c.number||result.index+1;reviewStyled.push({node:result.node,style:result.node.getAttribute('style')});result.node.style.outline='2px solid __INFO__';result.node.style.outlineOffset='3px';result.node.style.backgroundColor='__INFO_SOFT__';var pin=document.createElement('span');pin.textContent=String(number);pin.setAttribute('role','note');pin.setAttribute('aria-label','__COMMENT_NUMBER_LABEL__'.replace('__N__',number));pin.style.cssText='position:absolute;z-index:2147483645;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:__INFO__;color:__INFO_INK__;border:2px solid __INFO_INK__;font:700 12px -apple-system,sans-serif;line-height:1;box-sizing:border-box;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.22);transition:transform .18s ease,box-shadow .18s ease';document.body.appendChild(pin);reviewDecorations.push({pin:pin,node:result.node,commentId:c.comment_id});}parent.postMessage({type:'papyrus-review-resolution',comment_id:c.comment_id,state:state,target_html:result.target_html},'*');});positionReviewPins();}" +
+    "async function renderReviewOverlay(comments){var gen=++reviewOverlayGeneration;clearReviewDecorations();var results=await Promise.all((comments||[]).map(inspectReview));if(gen!==reviewOverlayGeneration)return;clearReviewDecorations();reviewAnchorNodes={};results.forEach(function(result){var c=result.comment,state=result.state;if(result.node){reviewAnchorNodes[String(c.comment_id)]=result.node;var number=c.number||result.index+1;reviewStyled.push({node:result.node,style:result.node.getAttribute('style')});result.node.style.outline='2px solid __INFO__';result.node.style.outlineOffset='3px';result.node.style.backgroundColor='__INFO_SOFT__';var pin=document.createElement('span');pin.textContent=String(number);pin.setAttribute('role','note');pin.setAttribute('aria-label','__COMMENT_NUMBER_LABEL__'.replace('__N__',number));pin.style.cssText='position:absolute;z-index:2147483645;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:__INFO__;color:__INFO_INK__;border:2px solid __INFO_INK__;font:700 12px -apple-system,sans-serif;line-height:1;box-sizing:border-box;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.22);transition:transform .18s ease,box-shadow .18s ease';document.body.appendChild(pin);reviewDecorations.push({pin:pin,node:result.node,commentId:c.comment_id});}parent.postMessage({type:'papyrus-review-resolution',comment_id:c.comment_id,state:state,target_html:result.target_html},'*');});positionReviewPins();}" +
     "function focusReview(commentId){var item=reviewDecorations.find(function(entry){return entry.commentId===commentId;});if(!item)return;item.node.scrollIntoView({behavior:'smooth',block:'center'});item.pin.style.transform='scale(1.35)';item.pin.style.boxShadow='0 0 0 5px __INFO_SOFT__,0 2px 8px rgba(0,0,0,.3)';setTimeout(function(){item.pin.style.transform='';item.pin.style.boxShadow='0 1px 4px rgba(0,0,0,.22)';},900);}" +
     // DET-PAP-061: committed-edit reveal. Targets are document-order element
     // indices (data-pid is stripped before the body reaches this frame, so ids
@@ -6241,7 +6398,7 @@ window.PapyrusApp = {
     "function positionRevealPins(){revealPins.forEach(function(p){var r=p.__node.getBoundingClientRect();p.style.top=(r.top+window.scrollY)+'px';p.style.left=Math.max(2,r.left+window.scrollX-12)+'px';p.style.height=Math.max(14,r.height)+'px';});}" +
     // Chrome this helper injected is not document content and can never be a
     // reveal target; a stale index must degrade to nothing, not throw.
-    "function revealable(n){return !!n&&n!==pill&&n!==box&&!pill.contains(n)&&!box.contains(n)&&n.tagName!=='SCRIPT'&&revealPins.indexOf(n)<0;}" +
+    "function revealable(n){return !!n&&n!==pill&&!pill.contains(n)&&n.tagName!=='SCRIPT'&&revealPins.indexOf(n)<0;}" +
     "function revealChanges(data){" +
     "var gen=data.generation||0;" +
     // A later generation has already painted: this message is stale.
@@ -6288,21 +6445,8 @@ window.PapyrusApp = {
     "parent.postMessage({type:'papyrus-reveal-done',generation:data.generation,revealed:n},'*');}" +
     "parent.postMessage({type:'papyrus-box-request'},'*');" +
     "function renderHelperOccupancy(jobs){document.querySelectorAll('[data-helper-occupancy]').forEach(function(n){n.remove();});(jobs||[]).forEach(function(job){(job.anchors||[]).forEach(function(a){var host=document.querySelector('[data-papyrus-anchor=\"'+String(a).replace(/\"/g,'')+'\"]');if(!host)return;var note=document.createElement('span');note.setAttribute('data-helper-occupancy','');note.setAttribute('role','note');note.textContent=job.name||'Helper';note.style.cssText='display:inline-block;margin-left:0.4em;padding:0.05em 0.4em;border-radius:999px;font:600 11px -apple-system,sans-serif;background:var(--signal-info-soft,#dbeafe);color:var(--signal-info-ink,#1e3a8a);vertical-align:middle;pointer-events:none;';host.appendChild(note);});});}" +
-    "window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data)return;if(e.data.type==='papyrus-reveal-changes'){revealWhenLaidOut(e.data,10);return;}if(e.data.type==='papyrus-comments-enabled'){setCommentsEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-composer-enabled'){setComposerEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-helper-occupancy'){renderHelperOccupancy(e.data.jobs||[]);return;}if(!commentsEnabled)return;if(e.data.type==='papyrus-open-comment'){if(e.data.comment_id)openBoxFor(String(e.data.comment_id),e.data.text);else openBox();}if(e.data.type==='papyrus-review-overlay')renderReviewOverlay(e.data.comments||[]);if(e.data.type==='papyrus-review-focus')focusReview(e.data.comment_id);});" +
-    "box.addEventListener('click',function(e){" +
-    "var actor=e.target&&e.target.closest?e.target.closest('[data-act]'):null,act=actor&&actor.getAttribute('data-act');" +
-    "if(!act)return;" +
-    "var ta=box.querySelector('textarea');" +
-    "if(act==='send'){var t=ta.value.trim();if(t&&chosenHtml&&!reviewMode&&window.PapyrusCommentOptions&&window.PapyrusCommentOptions.submit){window.PapyrusCommentOptions.submit(commentDraft());return;}" +
-    "if(boxFor){parent.postMessage({type:'papyrus-comment',target:chosenHtml||'',text:t,box_for:boxFor},'*');}" +
-    "else if(t&&chosenHtml){" +
-    "if(reviewMode){parent.postMessage({type:'papyrus-review-comment',anchor:(chosen.getAttribute&&chosen.getAttribute('data-papyrus-anchor'))||'',target_text:normText(chosen),context:targetContext(chosen),text:t},'*');}" +
-    "else{parent.postMessage({type:'papyrus-comment',target:chosenHtml,text:t},'*');}}" +
-    "}" +
-    "if(act==='cancel'){parent.postMessage({type:'papyrus-comment-cancel'},'*');}" +
-    "if(chosen)restoreStyle(chosen,chosenStyle);" +
-    "chosen=null;chosenStyle=null;chosenHtml='';ta.value='';box.style.display='none';hover=null;hoverStyle=null;boxFor=null;if(externalSelection)dispatchEvent(new CustomEvent('papyrus-selection-lock',{detail:null}));" +
-    "});" +
+    "function focusAnchor(anchor){if(!anchor)return;var targetNode=null;try{targetNode=document.querySelector('[data-papyrus-anchor=\"'+CSS.escape(String(anchor))+'\"]');}catch(_){}if(!targetNode)return;targetNode.scrollIntoView({behavior:'smooth',block:'center'});var prior=targetNode.getAttribute('style');targetNode.style.outline='__FRAME_STROKE__ solid __ACCENT__';targetNode.style.outlineOffset='__FRAME_OFFSET__';targetNode.style.borderRadius='__FRAME_RADIUS__';setTimeout(function(){restoreStyle(targetNode,prior);},1200);}" +
+    "window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data)return;if(e.data.type==='papyrus-comment-close'){closeCommentBox();return;}if(e.data.type==='papyrus-comment-focus'){focusAnchor(e.data.anchor);return;}if(e.data.type==='papyrus-reveal-changes'){revealWhenLaidOut(e.data,10);return;}if(e.data.type==='papyrus-comments-enabled'){setCommentsEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-composer-enabled'){setComposerEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-helper-occupancy'){renderHelperOccupancy(e.data.jobs||[]);return;}if(!commentsEnabled)return;if(e.data.type==='papyrus-open-comment'){if(e.data.comment_id)openBoxFor(String(e.data.comment_id),e.data.text);else openBox();}if(e.data.type==='papyrus-review-overlay')renderReviewOverlay(e.data.comments||[]);if(e.data.type==='papyrus-review-focus')focusReview(e.data.comment_id);});" +
     "document.addEventListener('click',function(e){" +
     "var a=e.target&&e.target.closest?e.target.closest('a[href],a[*|href]'):null;" +
     "if(!a)return;" +
@@ -6393,11 +6537,11 @@ window.PapyrusApp = {
 
   // REQ-PAP-387 / DET-PAP-383 (issue #1486, DD-185): the design tokens the
   // comment chrome references, with the app's current values (palette, mode).
-  const COMMENT_CHROME_TOKENS = Object.freeze(['--space-hairline', '--space-related', '--space-control', '--radius-control',
+  const COMMENT_CHROME_TOKENS = Object.freeze(['--space-hairline', '--space-related', '--radius-control',
     '--overlay-surface', '--overlay-blur', '--control-context-content-primary', '--control-context-content-secondary',
-    '--control-context-surface-recessed', '--content-primary', '--surface-text-field', '--font-ui', '--type-control',
-    '--line-solid', '--weight-regular', '--control-icon-size', '--icon-control-size', '--control-field-min-block',
-    '--stroke-structural', '--stroke-emphasis', '--focus', '--focus-offset', '--measure-compose-panel']);
+    '--control-context-surface-recessed', '--font-ui', '--type-control',
+    '--line-solid', '--weight-regular', '--control-icon-size', '--icon-control-size',
+    '--stroke-structural', '--stroke-emphasis', '--focus', '--focus-offset']);
   function commentTokens(view = window) {
     const style = view.getComputedStyle(view.document.body);
     return Object.fromEntries(COMMENT_CHROME_TOKENS.map(name => [name, style.getPropertyValue(name).trim()]));
@@ -6428,14 +6572,7 @@ window.PapyrusApp = {
       .replaceAll('__FRAME_OFFSET__', frameToken('--inline-frame-offset'))
       .replaceAll('__FRAME_RADIUS__', frameToken('--inline-frame-radius'))
       .replaceAll('__COMMENT_PILL_TEXT__', frameText('review.commentPill'))
-      .replaceAll('__COMMENT_BOX_PLACEHOLDER_TEXT__', frameText('review.commentBoxPlaceholder'))
-      .replaceAll('__COMMENT_CANCEL_TEXT__', frameText('action.cancel'))
-      .replaceAll('__COMMENT_SEND_TEXT__', frameText(reviewMode ? 'action.save' : 'chat.send'))
       .replaceAll('__COMMENT_PILL_TITLE__', frameText('review.commentPillTitle'))
-      .replaceAll('__COMMENT_PILL__', frameHtml('review.commentPill'))
-      .replaceAll('__COMMENT_BOX_PLACEHOLDER__', frameHtml('review.commentBoxPlaceholder'))
-      .replaceAll('__COMMENT_CANCEL__', frameHtml('action.cancel'))
-      .replaceAll('__COMMENT_SEND__', frameHtml(reviewMode ? 'action.save' : 'chat.send'))
       .replaceAll('__COMMENT_NUMBER_LABEL__', frameText('review.commentNumber', { number: '__N__' }))
       .replaceAll('__REFUSED_LINK__', frameText('canvas.refusedLink'))
       .replaceAll('__REFUSED_FORM__', frameText('canvas.refusedForm'));
@@ -6691,6 +6828,49 @@ window.PapyrusApp = {
 
   function themedCanvasViewHelper(documentId) {
     return CANVAS_VIEW_HELPER.replace('__DOCUMENT_ID__', () => JSON.stringify(String(documentId || '')));
+  }
+
+  // REQ-PAP-461 / DET-PAP-485 (issue #2204): forward zoom shortcuts, Ctrl/Cmd+wheel,
+  // and pinch gestures from #canvas (both editable and received documents).
+  const ZOOM_INPUT_HELPER =
+    "(function(){" +
+    "var touchPinch=null,gestureActive=false;" +
+    "function dist(t){var dx=t[0].clientX-t[1].clientX,dy=t[0].clientY-t[1].clientY;return Math.hypot(dx,dy);}" +
+    "document.addEventListener('keydown',function(e){" +
+    "if(e.defaultPrevented||e.altKey||!(e.metaKey||e.ctrlKey))return;" +
+    "var k=String(e.key||''),c=String(e.code||''),act=null;" +
+    "if(k==='+'||k==='='||c==='Equal'||c==='NumpadAdd')act='in';" +
+    "else if(k==='-'||k==='_'||c==='Minus'||c==='NumpadSubtract')act='out';" +
+    "else if(k==='0'||c==='Digit0'||c==='Numpad0')act='reset';" +
+    "if(act){e.preventDefault();parent.postMessage({type:'papyrus-canvas-zoom',action:act},'*');}" +
+    "});" +
+    "window.addEventListener('wheel',function(e){" +
+    "if(e.defaultPrevented||!(e.ctrlKey||e.metaKey))return;" +
+    "e.preventDefault();parent.postMessage({type:'papyrus-canvas-zoom',action:'wheel',deltaY:e.deltaY},'*');" +
+    "},{passive:false});" +
+    "window.addEventListener('gesturestart',function(e){e.preventDefault();gestureActive=true;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-start'},'*');},{passive:false});" +
+    "window.addEventListener('gesturechange',function(e){if(!gestureActive)return;e.preventDefault();parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch',scale:e.scale},'*');},{passive:false});" +
+    "window.addEventListener('gestureend',function(e){if(!gestureActive)return;e.preventDefault();gestureActive=false;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-end'},'*');},{passive:false});" +
+    "window.addEventListener('touchstart',function(e){if(e.touches&&e.touches.length===2){var d=dist(e.touches);if(d>0){touchPinch={start:d};parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-start'},'*');}}else if(touchPinch){touchPinch=null;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-end'},'*');}},{passive:true});" +
+    "window.addEventListener('touchmove',function(e){if(!touchPinch||!e.touches||e.touches.length!==2)return;var d=dist(e.touches);if(d>0){e.preventDefault();parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch',scale:d/touchPinch.start},'*');}},{passive:false});" +
+    "window.addEventListener('touchend',function(e){if(touchPinch&&(!e.touches||e.touches.length<2)){touchPinch=null;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-end'},'*');}},{passive:true});" +
+    "window.addEventListener('touchcancel',function(){if(touchPinch){touchPinch=null;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-end'},'*');}},{passive:true});" +
+    "})();";
+
+  function applyDocumentZoom(zoom = (current && typeof currentDocumentZoom === 'function' ? currentDocumentZoom() : 1)) {
+    const stage = el('canvas-stage');
+    if (!stage) return;
+    const normalized = typeof PapyrusDocumentZoom !== 'undefined' ? PapyrusDocumentZoom.normalize(zoom) : 1;
+    const pct = Math.round(normalized * 100);
+    stage.dataset.zoom = String(normalized);
+    stage.dataset.zoomPercent = String(pct);
+    if (pct === 100) {
+      delete stage.dataset.zoomed;
+      stage.style.removeProperty('--document-zoom');
+    } else {
+      stage.dataset.zoomed = 'true';
+      stage.style.setProperty('--document-zoom', String(normalized));
+    }
   }
 
   // DET-PAP-072 (issue #1962) / DET-PAP-478 (issue #2115): rendered-document
@@ -7626,6 +7806,8 @@ window.PapyrusApp = {
   }
 
   function renderCanvas(streamingFlag) {
+    applyDocumentZoom();
+    if (typeof syncDocumentZoomUi === 'function') syncDocumentZoomUi();
     if (typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
     const designCss = document.getElementById('design-style').textContent;
     // REQ-PAP-388: the design's linked web fonts, as held data: addresses.
@@ -7651,6 +7833,7 @@ window.PapyrusApp = {
     ]);
     const prep = prepareStageSwap(renderKey, !streamingFlag && !inlineDirty);
     if (!prep.skip) {
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
       const inline = prepareInlineEditor(streamingFlag);
       const onLoaded = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
       const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
@@ -7688,6 +7871,7 @@ window.PapyrusApp = {
           '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
           '<scr' + 'ipt>' + stateHelper + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
+          '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + themedInspectHelper(inspectGeneration, bodyLineOffset) + '</scr' + 'ipt>' +
           '</head><body data-papyrus-body' + (streamingFlag ? ' data-papyrus-streaming' : '') + '>' +
           bodyHtml +
@@ -7798,6 +7982,8 @@ window.PapyrusApp = {
   }
 
   function renderReceivedCanvas(sourceHtml, overlayComments = []) {
+    applyDocumentZoom();
+    if (typeof syncDocumentZoomUi === 'function') syncDocumentZoomUi();
     // Someone else's bytes by definition, whatever the app's mode flags say
     // (DD-126): no context outside the sandbox.
     const received = sourceHtml;
@@ -7828,7 +8014,8 @@ window.PapyrusApp = {
     const canvasCspMeta = canvasContainmentCspMeta();
     let headStart = canvasCspMeta +
       helperStyles +
-      '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>';
+      '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
+      '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>';
     if (view && view.state) {
       headStart += '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
         '<scr' + 'ipt>' + themedStateHelper(view.state) + '</scr' + 'ipt>';
@@ -7851,6 +8038,7 @@ window.PapyrusApp = {
     ]);
     const prep = prepareStageSwap(renderKey, true);
     if (!prep.skip) {
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
       const onLoaded = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
       const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
       if (stageEntry) stagingCanvasState = stageEntry;
@@ -7933,7 +8121,11 @@ window.PapyrusApp = {
     const enabled = updateCommentControl();
     const target = canvasEl.contentWindow;
     if (!target) return;
-    target.postMessage({ type: 'papyrus-comments-enabled', enabled: enabled && !readerViewActive() }, '*');
+    const effectiveComments = enabled && !readerViewActive();
+    if (!effectiveComments && typeof closeDocumentCommentOverlay === 'function') {
+      void closeDocumentCommentOverlay({ detach: true });
+    }
+    target.postMessage({ type: 'papyrus-comments-enabled', enabled: effectiveComments }, '*');
     // DET-PAP-140 (issue #510): reading received comments shows frames and
     // numbers only — the hover composer stays away; Address opens the box.
     target.postMessage({ type: 'papyrus-composer-enabled', enabled: !activeReceivedReview }, '*');
@@ -7973,6 +8165,9 @@ window.PapyrusApp = {
     const enabled = updateReaderViewControl();
     const target = canvasEl.contentWindow;
     if (!target) return;
+    if (enabled && typeof closeDocumentCommentOverlay === 'function') {
+      void closeDocumentCommentOverlay({ detach: true });
+    }
     target.postMessage({ type: 'papyrus-reader-view', enabled, labels: readerViewLabels(), inheritedLocks: currentInheritedLockAnchors() }, '*');
     target.postMessage({ type: 'papyrus-comments-enabled', enabled: !enabled && commentsEnabledFor(current && current.id) }, '*');
     postInlineEnabled(!selectedTurnActive());
@@ -8050,6 +8245,15 @@ window.PapyrusApp = {
   };
 
   // Comments arrive from the frame; accept them only from OUR canvas window
+  let activeDocumentCommentOverlay = null;
+  async function closeDocumentCommentOverlay({ detach = false, notifyFrame = true } = {}) {
+    const overlay = activeDocumentCommentOverlay;
+    if (!overlay) return;
+    activeDocumentCommentOverlay = null;
+    await overlay.close({ detach });
+    if (notifyFrame) canvasEl?.contentWindow?.postMessage({ type: 'papyrus-comment-close' }, '*');
+  }
+
   // (or from the hidden staging frame exclusively for its scroll-restore swap).
   window.addEventListener('message', e => {
     if (typeof stagingCanvasState !== 'undefined' && stagingCanvasState && e.source && e.source === stagingCanvasState.frame.contentWindow) {
@@ -8116,6 +8320,12 @@ window.PapyrusApp = {
     if (d.type === 'papyrus-history-shortcut') {
       const direction = PapyrusHistoryControls.shortcut({ ...d, streaming: selectedTurnActive() }, historyUsesMeta, currentHistory);
       if (direction) void applyDocumentHistory(direction);
+      return;
+    }
+    if (d.type === 'papyrus-canvas-zoom') {
+      if (typeof documentZoomInteractionActive === 'function' && documentZoomInteractionActive()) {
+        handleZoomBridgeMessage(d);
+      }
       return;
     }
     if (d.type === 'papyrus-inspect-result') {
@@ -8299,8 +8509,122 @@ window.PapyrusApp = {
       return;
     }
     if (d.type === 'papyrus-comment-cancel') {
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
       if (pendingAddressFor && pendingAddressFor.restoreChat) setDrawers(false, true);
       pendingAddressFor = null;
+      return;
+    }
+    if (d.type === 'papyrus-comment-rect') {
+      if (activeDocumentCommentOverlay && d.rect) activeDocumentCommentOverlay.updatePosition(d.rect);
+      return;
+    }
+    if (d.type === 'papyrus-comment-open') {
+      const isAddress = Boolean(d.box_for && pendingAddressFor && activeReceivedReview);
+      const isPrivateReview = Boolean(d.reviewMode && !isAddress);
+      if (!current || (!isAddress && !commentsEnabledFor(current.id)) || (!d.reviewMode && readerViewActive())) {
+        canvasEl.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+        return;
+      }
+      if (isPrivateReview && (!current.immutable || activeReceivedReview)) {
+        canvasEl.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+        return;
+      }
+      if (!isPrivateReview && !isAddress && isReceivedDocument()) {
+        canvasEl.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+        return;
+      }
+      if (activeDocumentCommentOverlay) void closeDocumentCommentOverlay({ detach: true, notifyFrame: false });
+      const openDocId = current.id;
+      const commentRef = d.quote
+        ? { quote: String(d.quote).slice(0, 240), anchor: d.anchor || null, tag: d.tag || null }
+        : null;
+      activeDocumentCommentOverlay = createFloatingCommentOverlay({
+        rich: !isPrivateReview,
+        actionVariant: 'toolbar',
+        fieldVariant: 'integrated',
+        rows: 3,
+        ariaLabel: t('review.commentPill'),
+        label: t('review.commentBoxPlaceholder'),
+        placeholder: t('review.commentBoxPlaceholder'),
+        cancelLabel: t('action.cancel'),
+        sendLabel: t(isPrivateReview ? 'action.save' : 'chat.send'),
+        skillPickerLabel: t('chat.skillPickerLabel'),
+        referencePickerLabel: t('reference.pickerLabel'),
+        value: typeof d.initial_text === 'string' ? d.initial_text : '',
+        rect: d.rect,
+        getAnchorRect: r => {
+          const box = canvasEl.getBoundingClientRect();
+          return {
+            left: box.left + (r?.left || 0),
+            top: box.top + (r?.top || 0),
+            right: box.left + (r?.right || 0),
+            bottom: box.top + (r?.bottom || 0),
+          };
+        },
+        allowReferences: () => !isPrivateReview
+          && conversationComposerCapabilities().context
+          && (activeConversationBinding().editable || isAddress),
+        onCancel: () => {
+          activeDocumentCommentOverlay = null;
+          canvasEl.contentWindow?.postMessage({ type: 'papyrus-comment-close' }, '*');
+          if (pendingAddressFor && pendingAddressFor.restoreChat) setDrawers(false, true);
+          pendingAddressFor = null;
+          if (activeReceivedReview && currentReviewOverlays.length) postReviewOverlays();
+        },
+        onSubmit: async payload => {
+          activeDocumentCommentOverlay = null;
+          canvasEl.contentWindow?.postMessage({ type: 'papyrus-comment-close' }, '*');
+          if (!current || current.id !== openDocId || (!isAddress && !commentsEnabledFor(current.id))) return false;
+          if (isAddress && pendingAddressFor && activeReceivedReview) {
+            const { detail, comment, restoreChat } = pendingAddressFor;
+            pendingAddressFor = null;
+            if (restoreChat) setDrawers(false, true);
+            if (sameReceivedReview(detail)) {
+              const message = payload.message.trim() || receivedInstruction(comment).message;
+              void submitReceivedAddress(activeReceivedReview, comment, message, {
+                ...payload,
+                commentReference: commentRef,
+              });
+            }
+            return true;
+          }
+          if (isPrivateReview) {
+            if (!current.immutable || activeReceivedReview || reviewSaveInFlight) return false;
+            const anchor = String(d.anchor || '');
+            if (!/^[0-9a-f]{16}$/.test(anchor)) { setReviewStatus(t('review.cannotAnchor'), 'error'); return false; }
+            const targetText = String(d.target_text || '');
+            const contextText = String(d.context || '');
+            const text = payload.message.trim();
+            const prior = pendingReviewTarget;
+            const retry = prior && prior.anchor === anchor && prior.target_text === targetText
+              && prior.context === contextText && prior.text === text;
+            pendingReviewTarget = {
+              anchor, target_text: targetText, context: contextText, text,
+              requestId: retry ? prior.requestId : crypto.randomUUID(),
+            };
+            editingReviewId = null;
+            void saveReviewCompose(text);
+            return true;
+          }
+          if (isReceivedDocument() || readerViewActive()) return false;
+          if (payload.message.trim() && d.target) {
+            void sendChat(
+              payload.message,
+              d.target,
+              payload.skill,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              { skills: payload.skills, mentions: payload.mentions, commentReference: commentRef },
+            );
+          }
+          return true;
+        },
+      });
       return;
     }
     if (d.type !== 'papyrus-comment') return;
@@ -8336,6 +8660,61 @@ window.PapyrusApp = {
     target.matches('input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), dialog')
     || !!target.closest('input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), dialog')
   );
+  let pinchBaseZoom = 1;
+  let parentGestureActive = false;
+  function handleZoomBridgeMessage(d) {
+    if (typeof PapyrusDocumentZoom === 'undefined' || typeof setDocumentZoom !== 'function' || typeof currentDocumentZoom !== 'function') return;
+    const action = d && d.action;
+    if (action === 'in') {
+      setDocumentZoom(PapyrusDocumentZoom.stepIn(currentDocumentZoom()));
+    } else if (action === 'out') {
+      setDocumentZoom(PapyrusDocumentZoom.stepOut(currentDocumentZoom()));
+    } else if (action === 'reset') {
+      setDocumentZoom(PapyrusDocumentZoom.DEFAULT);
+    } else if (action === 'wheel') {
+      setDocumentZoom(PapyrusDocumentZoom.scaleByWheel(currentDocumentZoom(), Number(d.deltaY)), { deferPersist: true, silent: true });
+    } else if (action === 'pinch-start') {
+      pinchBaseZoom = currentDocumentZoom();
+    } else if (action === 'pinch') {
+      setDocumentZoom(PapyrusDocumentZoom.scaleByFactor(pinchBaseZoom, Number(d.scale)), { deferPersist: true, silent: true });
+    } else if (action === 'pinch-end') {
+      if (typeof flushDocumentZoomPersist === 'function') flushDocumentZoomPersist();
+    }
+  }
+  window.addEventListener('keydown', e => {
+    if (typeof PapyrusDocumentZoom === 'undefined') return;
+    if (typeof documentZoomInteractionActive !== 'function' || !documentZoomInteractionActive()) return;
+    const action = PapyrusDocumentZoom.shortcutAction(e);
+    if (!action) return;
+    e.preventDefault();
+    handleZoomBridgeMessage({ action });
+  });
+  const documentViewportEl = document.querySelector('.document-viewport');
+  if (documentViewportEl) {
+    documentViewportEl.addEventListener('wheel', e => {
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey)) return;
+      if (typeof documentZoomInteractionActive !== 'function' || !documentZoomInteractionActive()) return;
+      e.preventDefault();
+      handleZoomBridgeMessage({ action: 'wheel', deltaY: e.deltaY });
+    }, { passive: false });
+    documentViewportEl.addEventListener('gesturestart', e => {
+      if (typeof documentZoomInteractionActive !== 'function' || !documentZoomInteractionActive()) return;
+      e.preventDefault();
+      parentGestureActive = true;
+      handleZoomBridgeMessage({ action: 'pinch-start' });
+    }, { passive: false });
+    documentViewportEl.addEventListener('gesturechange', e => {
+      if (!parentGestureActive) return;
+      e.preventDefault();
+      handleZoomBridgeMessage({ action: 'pinch', scale: e.scale });
+    }, { passive: false });
+    documentViewportEl.addEventListener('gestureend', e => {
+      if (!parentGestureActive) return;
+      e.preventDefault();
+      parentGestureActive = false;
+      handleZoomBridgeMessage({ action: 'pinch-end' });
+    }, { passive: false });
+  }
   window.addEventListener('keydown', e => {
     const direction = PapyrusHistoryControls.shortcut({
       key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey,
@@ -8730,7 +9109,7 @@ window.PapyrusApp = {
       && activeReceivedReview.review.envelope.payload.envelope_id === detail.review.envelope.payload.envelope_id;
   }
 
-  async function submitReceivedAddress(detail, comment, value) {
+  async function submitReceivedAddress(detail, comment, value, richPayload = null) {
     const prepared = receivedInstruction(comment);
     const message = String(value || '').trim();
     if (!message) return;
@@ -8749,10 +9128,19 @@ window.PapyrusApp = {
     const outcome = await sendChat(
       message,
       prepared.target,
-      null,
+      richPayload?.skill || null,
       message,
       null,
-      { envelope_id: detail.review.envelope.payload.envelope_id, comment_id: comment.comment_id }
+      { envelope_id: detail.review.envelope.payload.envelope_id, comment_id: comment.comment_id },
+      null,
+      null,
+      null,
+      null,
+      richPayload ? {
+        skills: richPayload.skills,
+        mentions: richPayload.mentions,
+        commentReference: richPayload.commentReference || null,
+      } : null,
     );
     addressBusy = false;
     if (outcome && outcome.conflict) {
@@ -9817,9 +10205,11 @@ window.PapyrusApp = {
     await api('/documents/' + doc.id, { method: 'DELETE' });
     workspaceState = DocumentWorkspace.reduce(workspaceState, { type: 'close', documentId: doc.id });
     delete documentProfiles[doc.id];
+    delete documentZooms[doc.id];
     persistWorkspace(); renderDocumentTabs();
     if (current && current.id === doc.id) {
       current = null; currentBody = ''; hideReviewPane();
+      if (typeof renderReferenceNavigation === 'function') renderReferenceNavigation();
       if (typeof resetEntryFollow === 'function') resetEntryFollow();
       renderCanvas(false); refreshSelfStyled();
       currentPublication = null; showDocumentVersion();
@@ -10073,6 +10463,7 @@ window.PapyrusApp = {
 
   var documentPresentationPending = 0;
   async function presentDocument(id, options = {}) {
+    if (typeof flushDocumentZoomPersist === 'function') flushDocumentZoomPersist();
     referenceDocumentNavigation(id);
     // DET-PAP-140: boot restore of the working draft must not hide a review
     // the author already opened. A different document still replaces it.
@@ -10103,6 +10494,7 @@ window.PapyrusApp = {
       resetConversationProjection();
       activeReceivedReview = null;
       current = doc;
+      if (typeof renderReferenceNavigation === 'function') renderReferenceNavigation();
       if (typeof resetEntryFollow === 'function') resetEntryFollow(doc.id);
       chatlog.replaceChildren();chatSources=[];renderSources();
       reconcileTurnComposer();
@@ -10266,6 +10658,13 @@ window.PapyrusApp = {
           noticeWording(t.notice, t.text),
           false,
           t.timestamp,
+          t.role === 'user'
+            ? {
+                comment_reference: t.comment_reference || null,
+                mentions: Array.isArray(t.mentions) ? t.mentions : [],
+                skills: Array.isArray(t.skills) ? t.skills : [],
+              }
+            : null,
         );
         if (contentOwner && t.role !== 'user' && t.library_items && typeof renderLibraryChatItems === 'function') {
           const itemsEntry = renderLibraryChatItems(t.library_items);
@@ -11021,7 +11420,7 @@ window.PapyrusApp = {
         await api(this.apiBase+'/navigation/'+encodeURIComponent(event.request_id),{method:'POST',body:JSON.stringify({binding_generation:event.binding_generation,allowed,reason})});
       }};
   }
-  async function sendLibraryChat(message,skill=null){
+  async function sendLibraryChat(message,skill=null,richOptions=null){
     if(!libraryWorkspaceVisible||!libraryConversationView)return false;
     // REQ-PAP-366: document turns keep running while the Library is open; its own conversation waits.
     if(documentTurns.size){status(t('currentWork.libraryChatBusy'),true);return false;}
@@ -11052,7 +11451,7 @@ window.PapyrusApp = {
       await persistLibraryDraft();
     };
     try{
-      const outcome=await sendChat(message,null,skill,null,null,null,adapter);
+      const outcome=await sendChat(message,null,skill,null,null,null,adapter,null,null,null,richOptions);
       if(!draftFinalized)await adapter.settleDraft(outcome);
       const destination=adapter.destination();
       if(result?.completed&&currentSubmission()&&destination?.kind==='document'&&destination.identity_ref===activeFingerprint){
@@ -12754,7 +13153,7 @@ window.PapyrusApp = {
     }
     if(owner.ownsView())reconcileTurnComposer();
   }
-  async function sendDesignChat(message,styleId,previewOrigin,skill=null) {
+  async function sendDesignChat(message,styleId,previewOrigin,skill=null,richOptions=null) {
     if(!designWorkspaceView||designMutationBusy())return;
     if(styleId&&!styleIsAvailable(styleId))return;
     const ordinary=!styleId&&!previewOrigin;
@@ -12762,7 +13161,7 @@ window.PapyrusApp = {
     const ordinaryDraft=ordinary && designViewRecoveryOwner?.ownsView()?{text:chatinput.value,state:designDraftState,serial:designDraftState?.serial}:null;
     if(ordinary && !ordinaryDraft){rememberDesignDraft('');setWorkspaceComposerDraft('',t('designWorkspace.prompt'));}
     const adapter=designConversationAdapter(styleId||null,previewOrigin,ordinaryDraft);
-    const result=await sendChat(message,null,skill,null,null,null,adapter);
+    const result=await sendChat(message,null,skill,null,null,null,adapter,null,null,null,richOptions);
     if(ordinary&&adapter.ownsView())await persistDesignDrafts();
     if(!result?.completed||!adapter.ownsView())return false;
     return result;
@@ -12791,7 +13190,8 @@ window.PapyrusApp = {
     const current=styleComment;if(!current)return;
     const allowed=styleIsAvailable(current.id);
     const busy=designMutationBusy() || current.sending;
-    window.PapyrusSignal.button.configure(current.send,{disabled:!allowed || busy || !current.field.value.trim()});
+    const textValue=String(current.field?.value ?? current.field?.textContent ?? '').trim();
+    window.PapyrusSignal.button.configure(current.send,{disabled:!allowed || busy || !textValue});
     current.notice.textContent=allowed ? '' : t('designWorkspace.commentNotEligible');
     current.notice.hidden=allowed;
     current.position();
@@ -12803,20 +13203,46 @@ window.PapyrusApp = {
     const style=styleById(designWorkspaceView,id);
     const value=designDraftState?.comments.find(d=>d.key==='style:'+id)?.text || '';
     const notice=Signal.node('p',{attributes:{role:'status'},text:''});notice.hidden=true;
-    const compose=Signal.commentCompose({label:t('designWorkspace.commentField'),value,autoGrow:true,cancelLabel:t('action.cancel'),
-      onCancel:closeStyleComment,onDraftChange:text=>{rememberStyleComment(id,text);updateOpenStyleComment();},
-      sendActions:[{id:'style',label:t('designWorkspace.sendComment'),onSend:async({text})=>{
+    let richCtrl = null;
+    const cancelComment = () => {
+      if (styleComment) styleComment.cancelled = true;
+      closeStyleComment();
+    };
+    const compose=Signal.commentCompose({rich:true,label:t('designWorkspace.commentField'),placeholder:t('designWorkspace.commentField'),value,cancelLabel:t('action.cancel'),
+      skillPickerLabel:t('chat.skillPickerLabel'),referencePickerLabel:t('reference.pickerLabel'),
+      onCancel:cancelComment,onDraftChange:text=>{rememberStyleComment(id,text);updateOpenStyleComment();},
+      sendActions:[{id:'style',label:t('designWorkspace.sendComment'),onSend:async()=>{
         const current=styleComment;
-        if(!current || current.id!==id || current.sending || !styleIsAvailable(id))return;
-        current.sending=true;updateOpenStyleComment();rememberStyleComment(id,text);
-        const accepted=await sendDesignChat(text,id);
+        const payload = richCtrl ? richCtrl.getPayload() : { message: String(current?.field?.value || ''), skill: null, skills: [], mentions: [] };
+        if(!current || current.id!==id || current.sending || !styleIsAvailable(id) || !payload.message.trim())return;
+        current.sending=true;updateOpenStyleComment();rememberStyleComment(id,payload.message);
+        const commentReference = {
+          quote: style.label,
+          style_id: id,
+          style_label: style.label,
+          destination: 'style',
+        };
+        const accepted=await sendDesignChat(payload.message,id,null,payload.skill,{
+          skills: payload.skills,
+          mentions: payload.mentions,
+          commentReference,
+        });
         current.sending=false;
-        if(accepted){if(designDraftState?.comments.find(d=>d.key==='style:'+id)?.text===text)rememberStyleComment(id,'');if(styleComment===current)closeStyleComment();void persistDesignDrafts();}
-        else updateOpenStyleComment();
+        if(accepted){
+          current.submitted=true;
+          if(designDraftState?.comments.find(d=>d.key==='style:'+id)?.text===payload.message)rememberStyleComment(id,'');
+          if(styleComment===current)closeStyleComment();
+          void persistDesignDrafts();
+        } else {
+          updateOpenStyleComment();
+        }
       }}]});
     const panel=Signal.card({titleNode:Signal.node('h3',{className:'design-style-comment__title',content:[Signal.materialIcon({symbol:'comment',size:18}),Signal.node('span',{text:t('designWorkspace.commentField')})]}),content:[compose,notice],attributes:{popover:'auto',role:'dialog','aria-label':t('designWorkspace.commentStyle',{name:style.label})}});
     panel.classList.add('design-style-comment');document.body.append(panel);
-    const field=compose.querySelector('textarea');const send=compose.querySelectorAll('button')[1];
+    const field=compose.querySelector('.comment-compose__input');
+    const skillPicker=compose.querySelector('[data-comment-skill-picker]');
+    const referencePicker=compose.querySelector('[data-comment-reference-picker]');
+    const send=compose.querySelector('[data-act="send"]');
     let last=anchor.getBoundingClientRect();
     const position=()=>{
       const trigger=styleCommentAnchor(id);if(trigger)last=trigger.getBoundingClientRect();
@@ -12828,10 +13254,28 @@ window.PapyrusApp = {
       panel.style.left=Math.max(8,Math.min(last.right-box.width,window.innerWidth-box.width-8))+'px';
       panel.style.top=Math.max(8,Math.min(last.top,window.innerHeight-box.height-8))+'px';
     };
-    const current={id,panel,field,send,notice,position,sending:false};styleComment=current;
+    const current={id,panel,field,send,notice,position,sending:false,submitted:false,cancelled:false};styleComment=current;
+    if (typeof createRichComposerController === 'function') {
+      richCtrl = createRichComposerController({
+        input: field,
+        skillPicker,
+        referencePicker,
+        submitOnEnter: false,
+        trackSessionSources: true,
+        allowReferences: () => conversationComposerCapabilities().context && designWorkspaceOpen(),
+        onInput: payload => { rememberStyleComment(id, payload.message); updateOpenStyleComment(); },
+        onCancel: cancelComment,
+        onSubmit: () => send.click(),
+      });
+    }
     const observer=new ResizeObserver(position);observer.observe(panel);
     const cleanup=()=>{
       observer.disconnect();window.removeEventListener('scroll',position,true);window.removeEventListener('resize',position);
+      if (richCtrl) {
+        if (!current.submitted) void richCtrl.cancelSession();
+        else richCtrl.commitSession();
+        richCtrl.destroy();
+      }
       panel.remove();if(styleComment===current){styleComment=null;(styleCommentAnchor(id) || (typeof chatinput!=='undefined' && chatinput))?.focus({preventScroll:true});}
     };
     panel.addEventListener('toggle',event=>{if(event.newState==='closed')cleanup();});
@@ -12864,6 +13308,7 @@ window.PapyrusApp = {
   const previewFrames = new Set();
   let scrollProgress = 0;
   let expandedPreview = null;
+  let expandedPreviewOverlay = null;
   let expandedComment = { open: false, text: '', styleId: null };
   let sampleMarkup = '<header><small>THE PAPYRUS FIELD JOURNAL</small><h1>Ideas worth<br>giving shape to.</h1><p>The same content. A distinct visual language.</p></header><section class="sample-card"><small>FIELD NOTE · 04</small><h2>A little room to grow</h2><p>A reusable card brings a title, a short explanation and supporting information together.</p><footer>Montreux · September 2026</footer></section><aside><strong>A useful distinction</strong><p>A clear hierarchy lets the idea lead.</p></aside><section class="sample-card"><small>LOOKING AHEAD</small><h2>From observation to action</h2><p>A representative example includes short notes and longer passages, so spacing and typography can be compared together.</p><p>Start with the questions that matter. Gather the supporting details, give them room to breathe, and finish with a clear next step.</p></section><section class="sample-card"><small>SUMMARY</small><h2>The next chapter</h2><p>What we learned: clear hierarchy, consistent spacing and thoughtful contrast help every reader find their way.</p><footer>End of the shared example</footer></section>';
   const styleCssByKey = new Map();
@@ -13032,6 +13477,11 @@ window.PapyrusApp = {
     const frame = expandedPreview.panel.querySelector('iframe');
     if (!frame || !frame.contentWindow) return;
     const enabled = commentsAreEnabled() && styleIsAvailable(expandedPreview.styleId) && Boolean(frame.previewRegistration && frame.previewReady) && !streaming && !designWorkspaceView.activeTurnId;
+    if (!enabled && expandedPreviewOverlay) {
+      void expandedPreviewOverlay.close({ detach: true });
+      expandedPreviewOverlay = null;
+      frame.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+    }
     frame.contentWindow.postMessage({type:'papyrus-comments-enabled',enabled}, '*');
     frame.contentWindow.postMessage({type:'papyrus-composer-enabled',enabled}, '*');
     frame.contentWindow.postMessage({type:'style-comment-mode',enabled,
@@ -13043,8 +13493,133 @@ window.PapyrusApp = {
     const frame = expandedPreview.panel.querySelector('iframe');
     if (!frame || event.source !== frame.contentWindow) return;
     const data = event.data || {};
-    if (data.type === 'papyrus-comment-cancel') { expandedComment.open = false; return; }
-    if (!frame.previewNonce || data.nonce !== frame.previewNonce || !['style-comment-draft','style-comment-submit'].includes(data.type)
+    if (data.type === 'papyrus-comment-cancel') {
+      expandedComment.open = false;
+      if (expandedPreviewOverlay) {
+        await expandedPreviewOverlay.close({ detach: true });
+        expandedPreviewOverlay = null;
+      }
+      return;
+    }
+    if (!frame.previewNonce || data.nonce !== frame.previewNonce) return;
+    if (data.type === 'style-comment-rect') {
+      if (expandedPreviewOverlay && data.rect) expandedPreviewOverlay.updatePosition(data.rect);
+      return;
+    }
+    if (data.type === 'style-comment-open') {
+      if (typeof data.target !== 'string' || data.target.length > 65536) return;
+      if (!commentsAreEnabled() || !styleIsAvailable(expandedPreview.styleId)
+        || !frame.previewRegistration || !frame.previewReady || streaming || designWorkspaceView.activeTurnId) {
+        frame.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+        return;
+      }
+      if (expandedPreviewOverlay) {
+        await expandedPreviewOverlay.close({ detach: true });
+        expandedPreviewOverlay = null;
+      }
+      const registration = frame.previewRegistration;
+      const styleId = expandedPreview.styleId;
+      const style = styleById(designWorkspaceView, styleId);
+      const notice = window.PapyrusSignal.node('p', { attributes: { role: 'status' }, text: '' });
+      notice.hidden = true;
+      expandedPreviewOverlay = createFloatingCommentOverlay({
+        rich: true,
+        actionVariant: 'toolbar',
+        ariaLabel: t('review.commentPill'),
+        label: t('review.commentBoxPlaceholder'),
+        placeholder: t('review.commentBoxPlaceholder'),
+        cancelLabel: t('action.cancel'),
+        skillPickerLabel: t('chat.skillPickerLabel'),
+        referencePickerLabel: t('reference.pickerLabel'),
+        extraContent: [notice],
+        rect: data.rect,
+        getAnchorRect: r => {
+          const box = frame.getBoundingClientRect();
+          return {
+            left: box.left + (r?.left || 0),
+            top: box.top + (r?.top || 0),
+            right: box.left + (r?.right || 0),
+            bottom: box.top + (r?.bottom || 0),
+          };
+        },
+        isDisabled: () => !commentsAreEnabled() || !styleIsAvailable(styleId) || streaming || Boolean(designWorkspaceView?.activeTurnId),
+        allowReferences: () => conversationComposerCapabilities().context && designWorkspaceOpen(),
+        sendActions: [
+          {
+            id: 'style',
+            label: data.labels?.style || t('designWorkspace.onlyForThisStyle'),
+            symbol: 'check',
+            attributes: { 'data-destination': 'style' },
+          },
+          {
+            id: 'all',
+            label: data.labels?.all || t('designWorkspace.forAllStyles'),
+            symbol: 'check',
+            attributes: { 'data-destination': 'all' },
+          },
+        ],
+        onDraftChange: text => {
+          expandedComment = { open: true, text, target: data.target, styleId };
+        },
+        onCancel: () => {
+          expandedComment = { open: false, text: '', styleId: null };
+          expandedPreviewOverlay = null;
+          if (expandedPreview?.panel.querySelector('iframe') === frame && frame.contentWindow) {
+            frame.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+          }
+        },
+        onSubmit: async (payload, actionId) => {
+          const destination = ['style', 'all'].includes(actionId) ? actionId : 'style';
+          if (!commentsAreEnabled() || !styleIsAvailable(styleId)
+            || !frame.previewRegistration || !frame.previewReady || streaming || designWorkspaceView?.activeTurnId) {
+            return false;
+          }
+          notice.textContent = '';
+          notice.hidden = true;
+          try {
+            const selected = await api('/design-workspaces/' + designWorkspaceView.id + '/preview-selections', {
+              method: 'POST',
+              body: JSON.stringify({
+                requestId: crypto.randomUUID(),
+                evidence: { ...data.evidence, previewId: registration.previewId, frameGeneration: registration.frameGeneration },
+              }),
+            });
+            if (!selected.ok) throw new Error(selected.error?.message || t('designWorkspace.commentEditingUnavailable'));
+            if (expandedPreview?.panel.querySelector('iframe') !== frame) return true;
+            const quote = data.quote || data.evidence?.quotedText || style?.label || '';
+            const commentReference = {
+              quote: String(quote).slice(0, 240),
+              style_id: styleId,
+              style_label: style?.label || null,
+              destination,
+            };
+            const ok = await sendDesignChat(
+              payload.message,
+              null,
+              { kind: 'preview-comment', selectionToken: selected.data.selectionToken, destination },
+              payload.skill,
+              { skills: payload.skills, mentions: payload.mentions, commentReference },
+            );
+            if (!ok) {
+              notice.textContent = t('designWorkspace.commentEditingUnavailable');
+              notice.hidden = false;
+              return false;
+            }
+            expandedComment = { open: false, text: '', styleId: null };
+            expandedPreviewOverlay = null;
+            frame.contentWindow?.postMessage({ type: 'papyrus-comment-close' }, '*');
+            return true;
+          } catch (error) {
+            notice.textContent = error.message || t('designWorkspace.commentEditingUnavailable');
+            notice.hidden = false;
+            status(error.message, true);
+            return false;
+          }
+        },
+      });
+      return;
+    }
+    if (!['style-comment-draft','style-comment-submit'].includes(data.type)
       || typeof data.text !== 'string' || typeof data.target !== 'string'
       || data.text.length > 65536 || data.target.length > 65536) return;
     if (data.type === 'style-comment-draft') {
@@ -13164,6 +13739,10 @@ window.PapyrusApp = {
   }
 
   function closeExpandedPreview(options = {}) {
+    if (expandedPreviewOverlay) {
+      void expandedPreviewOverlay.close({ detach: Boolean(options.dismissComment) });
+      expandedPreviewOverlay = null;
+    }
     if (!expandedPreview) return;
     const { panel, anchor, pendingView, styleId } = expandedPreview;
     expandedPreview = null;
@@ -16094,6 +16673,1238 @@ window.PapyrusApp = {
   }
 
   chatHooks.openAmbient = openAmbientWorkspace;
+  // ---- Shared rich composer controller (REQ-PAP-042, REQ-PAP-153, REQ-PAP-460)
+  // One controller for `/` multi-skill pills, `@` source references, keyboard
+  // picker navigation, and cross-composer source lifecycle sync across
+  // `#chatinput` and parent-hosted inline comment overlays.
+
+  const richComposerControllers = new Set();
+  const RICH_BLOCK_SET = new Set(['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr']);
+
+  function richIsPill(node) {
+    if (!Mentions) return false;
+    return Mentions.isMention(node) || (typeof Mentions.isSkillCommand === 'function' && Mentions.isSkillCommand(node));
+  }
+
+  function richPlainValue(root) {
+    if (!root || !Mentions) return '';
+    return typeof Mentions.composerPlainText === 'function'
+      ? Mentions.composerPlainText(root)
+      : Mentions.composerText(root);
+  }
+
+  function richPointForOffset(root, offset) {
+    let remaining = Math.max(0, offset);
+    let emitted = 0;
+    let lastWasNewline = false;
+    let prevEmptyBlock = false;
+    let point = null;
+    const walk = (parent) => {
+      const kids = Array.from((parent && parent.childNodes) || []);
+      const parentTag = String((parent && parent.tagName) || '').toLowerCase();
+      for (let idx = 0; idx < kids.length; idx++) {
+        if (point) return;
+        const child = kids[idx];
+        if (richIsPill(child)) {
+          const length = (child.textContent || '').length;
+          if (remaining <= length) {
+            point = remaining === 0 ? { mode: 'before', node: child } : { mode: 'after', node: child };
+            return;
+          }
+          remaining -= length;
+          emitted += length;
+          lastWasNewline = length > 0 && (child.textContent || '').endsWith('\n');
+          prevEmptyBlock = false;
+        } else if (child.nodeType === 3) {
+          const val = String(child.nodeValue || '').replace(/\r\n?|\u2028|\u2029/g, '\n');
+          const length = val.length;
+          if (remaining <= length) {
+            point = { mode: 'text', node: child, offset: remaining };
+            return;
+          }
+          remaining -= length;
+          emitted += length;
+          if (length > 0) {
+            lastWasNewline = val.endsWith('\n');
+            prevEmptyBlock = false;
+          }
+        } else if (child.nodeType === 1) {
+          const tag = String(child.tagName || '').toLowerCase();
+          if (tag === 'br') {
+            const isTrailingSentinel = idx === kids.length - 1
+              && RICH_BLOCK_SET.has(parentTag)
+              && emitted > 0;
+            if (!isTrailingSentinel) {
+              if (remaining <= 1) { point = { mode: 'after', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+          } else if (tag === 'hr') {
+            if (emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            prevEmptyBlock = false;
+          } else if (RICH_BLOCK_SET.has(tag)) {
+            if (emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            const childKids = child.childNodes || [];
+            if (childKids.length === 1 && childKids[0].nodeType === 1 && String(childKids[0].tagName || '').toLowerCase() === 'br') {
+              if (remaining === 0) { point = { mode: 'inside-start', node: child }; return; }
+              prevEmptyBlock = true;
+            } else {
+              prevEmptyBlock = false;
+              walk(child);
+            }
+          } else {
+            if ((tag === 'ul' || tag === 'ol' || tag === 'table') && emitted > 0 && (!lastWasNewline || prevEmptyBlock)) {
+              if (remaining === 0) { point = { mode: 'before', node: child }; return; }
+              remaining -= 1;
+              emitted += 1;
+              lastWasNewline = true;
+            }
+            prevEmptyBlock = false;
+            walk(child);
+          }
+        }
+      }
+    };
+    walk(root);
+    return point;
+  }
+
+  function richSetRangePoint(root, range, point, isStart) {
+    const set = isStart ? 'setStart' : 'setEnd';
+    const setBefore = isStart ? 'setStartBefore' : 'setEndBefore';
+    const setAfter = isStart ? 'setStartAfter' : 'setEndAfter';
+    if (!point) {
+      range.selectNodeContents(root);
+      range.collapse(false);
+      return false;
+    }
+    if (point.mode === 'text') range[set](point.node, point.offset);
+    else if (point.mode === 'before') range[setBefore](point.node);
+    else if (point.mode === 'after') range[setAfter](point.node);
+    else if (point.mode === 'inside-start') range[set](point.node, 0);
+    return true;
+  }
+
+  function richAllReferencedSources(excludeController = null) {
+    const ids = new Set();
+    if (!Mentions) return ids;
+    for (const ctrl of richComposerControllers) {
+      if (ctrl === excludeController || !ctrl.input || ctrl.input.isConnected === false) continue;
+      for (const id of Mentions.mentionedSources(ctrl.input)) {
+        if (id) ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  function richRemoveMentionEverywhere(sourceId) {
+    for (const ctrl of richComposerControllers) {
+      if (typeof ctrl.removeMention === 'function') ctrl.removeMention(sourceId);
+    }
+  }
+
+  function buildSkillPillElement(doc, name) {
+    const pill = doc.createElement('span');
+    pill.className = Mentions.SKILL_CLASS;
+    pill.setAttribute('contenteditable', 'false');
+    pill.setAttribute(Mentions.SKILL_ATTR, name);
+    pill.textContent = '/' + name;
+    return pill;
+  }
+
+  function buildMentionPillElement(doc, sourceId, title) {
+    const pill = doc.createElement('span');
+    pill.className = Mentions.MENTION_CLASS;
+    pill.setAttribute('contenteditable', 'false');
+    pill.setAttribute(Mentions.SOURCE_ATTR, sourceId);
+    pill.textContent = '@' + title;
+    return pill;
+  }
+
+  function installRichFieldAdapter(input, externalSync) {
+    const doc = input.ownerDocument || document;
+    const caret = () => {
+      const selection = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+      if (!selection || !selection.rangeCount || !input.contains(selection.anchorNode)) {
+        return richPlainValue(input).length;
+      }
+      try {
+        const upto = selection.getRangeAt(0).cloneRange();
+        upto.selectNodeContents(input);
+        upto.setEnd(selection.getRangeAt(0).endContainer, selection.getRangeAt(0).endOffset);
+        return richPlainValue(upto.cloneContents()).length;
+      } catch (_) {
+        return richPlainValue(input).length;
+      }
+    };
+    const setCaret = (offset) => {
+      const selection = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+      if (!selection) {
+        if (typeof input.setSelectionRange === 'function' && input.setSelectionRange !== adapterSetSelectionRange) {
+          input.setSelectionRange(offset);
+        }
+        return;
+      }
+      const range = doc.createRange();
+      const point = richPointForOffset(input, offset);
+      if (point) {
+        richSetRangePoint(input, range, point, true);
+        range.collapse(true);
+      } else {
+        range.selectNodeContents(input);
+        range.collapse(false);
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+    };
+    const adapterSetSelectionRange = start => setCaret(start);
+    const rangeForOffsets = (start, end) => {
+      if (typeof doc.createRange !== 'function') return null;
+      const startPoint = richPointForOffset(input, start);
+      const endPoint = richPointForOffset(input, end);
+      if (!startPoint) return null;
+      const range = doc.createRange();
+      richSetRangePoint(input, range, startPoint, true);
+      if (endPoint) {
+        richSetRangePoint(input, range, endPoint, false);
+      } else {
+        const tail = doc.createRange();
+        tail.selectNodeContents(input);
+        tail.collapse(false);
+        range.setEnd(tail.endContainer, tail.endOffset);
+      }
+      return range;
+    };
+    const setValue = (text) => {
+      externalSync(() => {
+        input.replaceChildren();
+        if (text) input.appendChild(doc.createTextNode(text));
+      });
+    };
+    if (!Object.prototype.hasOwnProperty.call(input, 'value')) {
+      Object.defineProperty(input, 'value', {
+        get: () => Mentions.composerText(input),
+        set: setValue,
+        configurable: true,
+      });
+      Object.defineProperty(input, 'selectionStart', { get: caret, configurable: true });
+      Object.defineProperty(input, 'selectionEnd', { get: caret, configurable: true });
+      Object.defineProperty(input, 'placeholder', {
+        get: () => input.getAttribute('placeholder') || '',
+        set: value => input.setAttribute('placeholder', value == null ? '' : String(value)),
+        configurable: true,
+      });
+      Object.defineProperty(input, 'disabled', {
+        get: () => input.getAttribute('aria-disabled') === 'true',
+        set: value => {
+          input.setAttribute('aria-disabled', value ? 'true' : 'false');
+          input.setAttribute('contenteditable', value ? 'false' : 'true');
+          if (value) input.removeAttribute('tabindex');
+          else input.setAttribute('tabindex', '0');
+        },
+        configurable: true,
+      });
+      input.setSelectionRange = adapterSetSelectionRange;
+      input.setRangeText = (text, start, end) => {
+        const range = rangeForOffsets(start, end);
+        if (range) {
+          range.deleteContents();
+          if (text) range.insertNode(doc.createTextNode(text));
+          setCaret(start + text.length);
+          return;
+        }
+        const currentText = richPlainValue(input);
+        setValue(currentText.slice(0, start) + text + currentText.slice(end));
+        setCaret(start + text.length);
+      };
+    }
+    return { caret, setCaret, rangeForOffsets, setValue };
+  }
+
+  function createRichComposerController(opts) {
+    const input = opts?.input;
+    const skillPicker = opts?.skillPicker;
+    const referencePicker = opts?.referencePicker;
+    const submitOnEnter = Boolean(opts?.submitOnEnter);
+    const trackSessionSources = Boolean(opts?.trackSessionSources);
+    const allowReferences = typeof opts?.allowReferences === 'function'
+      ? opts.allowReferences
+      : () => (typeof conversationComposerCapabilities === 'function' && conversationComposerCapabilities().context)
+        && (typeof activeConversationBinding === 'function' && activeConversationBinding().editable);
+    const isMainComposer = Boolean(opts?.isMainComposer);
+    if (!input) throw new Error('createRichComposerController requires input');
+
+    const doc = input.ownerDocument || document;
+    const optionPrefix = opts?.idPrefix || ('rich-' + Math.random().toString(36).slice(2, 8));
+    let syncDepth = 0;
+    let observer = null;
+    const withoutSync = (action) => {
+      if (isMainComposer && typeof withoutMentionSync === 'function') {
+        withoutMentionSync(action);
+        return;
+      }
+      syncDepth += 1;
+      try {
+        action();
+      } finally {
+        syncDepth -= 1;
+        if (syncDepth === 0 && observer) observer.takeRecords();
+      }
+    };
+
+    const adapter = installRichFieldAdapter(input, withoutSync);
+    const sessionAttachedIds = new Set();
+
+    let skillGeneration = 0;
+    let activeSkillToken = null;
+    let referenceEpoch = 0;
+    let referenceQuery = null;
+    let referenceRows = [];
+    let referenceFolders = [];
+    let referenceHasMore = false;
+    let referenceNextOffset = 0;
+    let referenceLoad = null;
+    let referenceLoadGeneration = 0;
+    let referenceMoving = false;
+    let destroyed = false;
+
+    const controller = {
+      input,
+      withoutSync,
+      removeMention(sourceId) {
+        withoutSync(() => {
+          input.querySelectorAll('.' + Mentions.MENTION_CLASS).forEach(pill => {
+            if (pill.getAttribute(Mentions.SOURCE_ATTR) === sourceId) pill.remove();
+          });
+        });
+      },
+      mentionedIds() {
+        return Mentions.mentionedSources(input);
+      },
+      invokedSkills() {
+        return typeof Mentions.invokedSkills === 'function' ? Mentions.invokedSkills(input) : [];
+      },
+      getPayload() {
+        const message = Mentions.composerText(input);
+        const pillSkills = controller.invokedSkills();
+        const mentions = Mentions.mentionedSources(input).filter(Boolean);
+        let fallbackSkill = null;
+        if (!pillSkills.length && typeof conversationSkillRequest === 'function') {
+          fallbackSkill = conversationSkillRequest(message)?.skill || null;
+        }
+        const skillsList = pillSkills.length ? pillSkills : (fallbackSkill ? [fallbackSkill] : []);
+        return {
+          message,
+          skill: skillsList[0] || null,
+          skills: skillsList,
+          mentions,
+        };
+      },
+      hasContent() {
+        return Boolean(Mentions.composerText(input).trim());
+      },
+      focus() {
+        input.focus();
+      },
+      clear() {
+        withoutSync(() => {
+          input.replaceChildren();
+        });
+        hideSkillPicker();
+        hideReferencePicker();
+      },
+      hidePickers() {
+        const closedSkill = skillPicker && !skillPicker.hidden;
+        const closedRef = referencePicker && !referencePicker.hidden;
+        hideSkillPicker();
+        hideReferencePicker();
+        return Boolean(closedSkill || closedRef);
+      },
+      commitSession() {
+        sessionAttachedIds.clear();
+        richComposerControllers.delete(controller);
+        if (observer) observer.disconnect();
+      },
+      async cancelSession() {
+        controller.clear();
+        richComposerControllers.delete(controller);
+        if (observer) observer.disconnect();
+        const toDetach = [...sessionAttachedIds].filter(id => !richAllReferencedSources(controller).has(id));
+        sessionAttachedIds.clear();
+        for (const id of toDetach) {
+          if (typeof chatSources !== 'undefined' && chatSources.some(source => source.id === id) && typeof removeSource === 'function') {
+            await removeSource(id).catch(() => {});
+          }
+        }
+      },
+      destroy() {
+        destroyed = true;
+        richComposerControllers.delete(controller);
+        if (observer) observer.disconnect();
+        input.removeEventListener('input', onInput);
+        input.removeEventListener('keydown', onKeyDown);
+        input.removeEventListener('blur', onBlur);
+        input.removeEventListener('paste', onPaste);
+        if (referencePicker) {
+          referencePicker.removeEventListener('scroll', onRefScroll);
+          referencePicker.removeEventListener('wheel', onRefWheel);
+        }
+      },
+      refreshSkills: () => updateSkillPicker(),
+      hideSkillPicker: () => hideSkillPicker(),
+      hideReferencePicker: () => hideReferencePicker(),
+      chooseSkill: (name) => chooseSkill(name),
+      chooseReference: (id, title) => chooseReference(id, title),
+      updateReferencePicker: () => updateReferencePicker(),
+      recognizePastedMentions: (pasted, start) => recognizePastedMentions(pasted, start),
+    };
+
+    if (!isMainComposer && typeof MutationObserver === 'function') {
+      observer = new MutationObserver(records => {
+        if (syncDepth > 0 || destroyed) return;
+        const here = new Set(Mentions.mentionedSources(input));
+        const gone = new Set();
+        for (const record of records) {
+          for (const node of record.removedNodes) {
+            if (Mentions.isMention(node)) gone.add(node.getAttribute(Mentions.SOURCE_ATTR));
+            else if (node.nodeType === 1) {
+              for (const id of Mentions.mentionedSources(node)) gone.add(id);
+            }
+          }
+        }
+        const elsewhere = richAllReferencedSources(controller);
+        for (const id of gone) {
+          if (!here.has(id) && !elsewhere.has(id) && typeof chatSources !== 'undefined'
+            && chatSources.some(source => source.id === id) && typeof removeSource === 'function') {
+            sessionAttachedIds.delete(id);
+            removeSource(id).catch(err => typeof setSourceMessage === 'function' && setSourceMessage(err.message));
+          }
+        }
+      });
+      observer.observe(input, { childList: true, subtree: true });
+    }
+
+    richComposerControllers.add(controller);
+
+    function skillToken() {
+      return Mentions.slashToken(richPlainValue(input), input.selectionStart);
+    }
+
+    function hideSkillPicker() {
+      skillGeneration += 1;
+      activeSkillToken = null;
+      if (!skillPicker) return;
+      skillPicker.hidden = true;
+      skillPicker.innerHTML = '';
+    }
+
+    function appendPreservingPills(text, keptPills) {
+      let rest = text;
+      while (rest) {
+        const next = keptPills
+          .filter(entry => entry.pill.parentNode !== input && entry.label)
+          .map(entry => ({ entry, at: rest.indexOf(entry.label) }))
+          .filter(match => match.at >= 0)
+          .sort((left, right) => left.at - right.at)[0];
+        if (!next) break;
+        if (next.at > 0) input.appendChild(doc.createTextNode(rest.slice(0, next.at)));
+        input.appendChild(next.entry.pill);
+        rest = rest.slice(next.at + next.entry.label.length);
+      }
+      if (rest) input.appendChild(doc.createTextNode(rest));
+    }
+
+    function insertPill(token, pill) {
+      const text = richPlainValue(input);
+      const caret = input.selectionStart;
+      const end = token.end == null ? caret : token.end;
+      const after = text.slice(end);
+      const gap = /^\s/.test(after) ? '' : ' ';
+      const afterPill = token.start + pill.textContent.length + gap.length;
+      const range = adapter.rangeForOffsets(token.start, end);
+      if (range) {
+        withoutSync(() => {
+          range.deleteContents();
+          if (gap) range.insertNode(doc.createTextNode(gap));
+          range.insertNode(pill);
+        });
+        adapter.setCaret(caret > end ? caret + (afterPill - end) : afterPill);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        return;
+      }
+      const before = text.slice(0, token.start);
+      const keptPills = [...input.querySelectorAll('.' + Mentions.MENTION_CLASS + ', .' + Mentions.SKILL_CLASS)]
+        .map(node => ({ pill: node, label: node.textContent }));
+      withoutSync(() => {
+        input.replaceChildren();
+        appendPreservingPills(before, keptPills);
+        input.appendChild(pill);
+        if (gap) input.appendChild(doc.createTextNode(gap));
+        appendPreservingPills(after, keptPills);
+      });
+      adapter.setCaret(caret > end ? caret + (afterPill - end) : afterPill);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    }
+
+    function chooseSkill(name) {
+      if (!name) return;
+      const plain = richPlainValue(input);
+      let token = skillToken();
+      if (!token && activeSkillToken && plain.slice(activeSkillToken.start, activeSkillToken.end) === '/' + activeSkillToken.query) {
+        token = activeSkillToken;
+      }
+      if (token) {
+        hideSkillPicker();
+        insertPill(token, buildSkillPillElement(doc, name));
+        return;
+      }
+      hideSkillPicker();
+      withoutSync(() => {
+        input.replaceChildren(buildSkillPillElement(doc, name), doc.createTextNode(' '));
+      });
+      adapter.setCaret(name.length + 2);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    }
+
+    function moveSkillActive(dir) {
+      if (!skillPicker) return;
+      const items = [...skillPicker.querySelectorAll('.sk')];
+      if (!items.length) return;
+      let i = items.findIndex(x => x.classList.contains('active'));
+      items.forEach(x => x.classList.remove('active'));
+      i = (i < 0 ? (dir > 0 ? 0 : items.length - 1) : (i + dir + items.length) % items.length);
+      items[i].classList.add('active');
+      if (typeof items[i].scrollIntoView === 'function') items[i].scrollIntoView({ block: 'nearest' });
+    }
+
+    function updateSkillPicker() {
+      if (!skillPicker) return;
+      skillGeneration += 1;
+      const token = skillToken();
+      const installedSkills = typeof skills !== 'undefined' && Array.isArray(skills) ? skills : [];
+      if (!token || !installedSkills.length) { hideSkillPicker(); return; }
+      const matches = typeof Mentions.offerSkillRows === 'function'
+        ? Mentions.offerSkillRows(token.query, installedSkills)
+        : installedSkills.filter(s => s.name.toLowerCase().startsWith(token.query.toLowerCase()));
+      if (!matches.length) { hideSkillPicker(); return; }
+      activeSkillToken = token;
+      skillPicker.innerHTML = '';
+      for (const s of matches) {
+        const b = Signal.button({
+          baseClass: false,
+          className: 'sk',
+          content: [Signal.node('b', { text: '/' + s.name }), Signal.node('small', { text: s.description })],
+        });
+        b.dataset.name = s.name;
+        b.onmousedown = ev => { ev.preventDefault(); chooseSkill(s.name); };
+        skillPicker.appendChild(b);
+      }
+      skillPicker.firstChild.classList.add('active');
+      skillPicker.hidden = false;
+    }
+
+    function resetReferencePages() {
+      referenceLoadGeneration += 1;
+      referenceQuery = null;
+      referenceRows = [];
+      referenceFolders = [];
+      referenceHasMore = false;
+      referenceNextOffset = 0;
+      referenceLoad = null;
+    }
+
+    function hideReferencePicker() {
+      referenceEpoch += 1;
+      if (!referencePicker) return;
+      referencePicker.hidden = true;
+      referencePicker.replaceChildren();
+      resetReferencePages();
+      input.removeAttribute('aria-activedescendant');
+    }
+
+    function referenceToken() {
+      return Mentions.mentionToken(richPlainValue(input), input.selectionStart);
+    }
+
+    function referenceTitle(entry) {
+      return entry.title || t('docactions.untitled');
+    }
+
+    function referenceMatches() {
+      const token = referenceToken();
+      if (!token) return [];
+      const query = token.query.toLowerCase();
+      const owner = typeof activeConversationBinding === 'function' ? activeConversationBinding() : { kind: 'empty', id: null };
+      const openId = owner.kind === 'document' ? owner.id : null;
+      return referenceRows
+        .filter(entry => !entry.archived && entry.id !== openId)
+        .map(entry => ({ doc: entry, at: referenceTitle(entry).toLowerCase().indexOf(query) }))
+        .filter(item => !query || item.at >= 0)
+        .sort((left, right) => (left.at === 0 ? 0 : 1) - (right.at === 0 ? 0 : 1));
+    }
+
+    function referenceOfferRows() {
+      const token = referenceToken();
+      if (!token) return [];
+      const sourcesList = typeof chatSources !== 'undefined' ? chatSources : [];
+      return Mentions.offerRows(
+        token.query,
+        sourcesList,
+        referenceMatches().map(entry => entry.doc),
+        referenceFolders,
+        { complete: !referenceHasMore, titleOf: referenceTitle },
+      );
+    }
+
+    function offerRowCopy(row) {
+      if (row.kind === 'choose') return [t('sources.chooseFolderOrFile'), t('sources.chooseFolderOrFileDetail')];
+      if (row.kind === 'source') {
+        return [row.source.name, row.source.kind === 'disk_file' ? t('sources.diskFileMeta') : t('sources.folderMeta')];
+      }
+      if (row.kind === 'folder') return [row.folder.name, t('sources.libraryFolderDescription')];
+      return [referenceTitle(row.doc), t('sources.referenceDescription')];
+    }
+
+    function paintReferenceOptions(rows, append) {
+      if (!referencePicker) return;
+      const start = append ? referencePicker.querySelectorAll('.sk').length : 0;
+      const active = append ? -1 : Mentions.initialHighlight(rows);
+      if (!append) referencePicker.replaceChildren();
+      rows.slice(start).forEach((row, offset) => {
+        const index = start + offset;
+        const [title, detail] = offerRowCopy(row);
+        const option = Signal.button({
+          baseClass: false,
+          className: ['sk', index === active ? 'active' : ''].filter(Boolean),
+          content: [
+            Signal.node('b', { text: title }),
+            Signal.node('small', { text: detail }),
+          ],
+          attributes: {
+            id: optionPrefix + '-ref-option-' + index,
+            role: 'option',
+            'aria-selected': index === active ? 'true' : 'false',
+          },
+        });
+        if (row.kind === 'choose') option.dataset.choose = 'true';
+        else if (row.kind === 'source') option.dataset.source = row.source.id;
+        else if (row.kind === 'folder') option.dataset.libraryFolder = row.folder.id;
+        else option.dataset.document = row.doc.id;
+        option.onmousedown = event => { event.preventDefault(); chooseOfferRow(option); };
+        referencePicker.appendChild(option);
+      });
+    }
+
+    function activateReference(index) {
+      if (!referencePicker) return;
+      const items = [...referencePicker.querySelectorAll('.sk')];
+      const item = items[index];
+      if (!item) return;
+      items.forEach(row => { row.classList.remove('active'); row.setAttribute('aria-selected', 'false'); });
+      item.classList.add('active');
+      item.setAttribute('aria-selected', 'true');
+      if (typeof item.scrollIntoView === 'function') item.scrollIntoView({ block: 'nearest' });
+      input.setAttribute('aria-activedescendant', item.id);
+    }
+
+    async function loadReferencePage(requested, epoch) {
+      if (referenceQuery !== requested) {
+        referenceLoadGeneration += 1;
+        referenceQuery = requested;
+        referenceRows = [];
+        referenceFolders = [];
+        referenceHasMore = true;
+        referenceNextOffset = 0;
+        referenceLoad = null;
+      }
+      if (referenceLoad) return referenceLoad;
+      if (!referenceHasMore && referenceRows.length) return;
+      const offset = referenceNextOffset;
+      const generation = referenceLoadGeneration;
+      referenceLoad = api('/library/mentions?limit=9&offset=' + offset + '&q=' + encodeURIComponent(requested))
+        .then(offer => {
+          if (epoch !== referenceEpoch || referenceQuery !== requested || generation !== referenceLoadGeneration) return;
+          const docs = (offer && offer.documents) || [];
+          referenceRows.push(...docs);
+          if (offset === 0) referenceFolders = (offer && offer.folders) || [];
+          referenceHasMore = !!(offer && offer.has_more);
+          referenceNextOffset = offer && Number.isFinite(offer.next_offset) ? offer.next_offset : offset + docs.length;
+        })
+        .catch(() => {
+          if (epoch === referenceEpoch && referenceQuery === requested && generation === referenceLoadGeneration) referenceHasMore = false;
+        })
+        .finally(() => {
+          if (generation === referenceLoadGeneration) referenceLoad = null;
+        });
+      return referenceLoad;
+    }
+
+    async function renderReferencePicker(epoch) {
+      if (!referencePicker || !referenceToken() || !allowReferences()) { hideReferencePicker(); return; }
+      const requested = referenceToken().query;
+      if (referenceQuery === requested && referenceRows.length) return;
+      await loadReferencePage(requested, epoch);
+      if (epoch !== referenceEpoch || destroyed) return;
+      const token = referenceToken();
+      if (!token) { hideReferencePicker(); return; }
+      if (token.query !== requested) return;
+      const rows = referenceOfferRows();
+      if (!rows.length) { hideReferencePicker(); return; }
+      paintReferenceOptions(rows, false);
+      referencePicker.hidden = false;
+      input.setAttribute('aria-activedescendant', optionPrefix + '-ref-option-' + Mentions.initialHighlight(rows));
+    }
+
+    async function updateReferencePicker() {
+      const epoch = ++referenceEpoch;
+      try {
+        await renderReferencePicker(epoch);
+      } catch (err) {
+        console.error('[papyrus] reference picker failed', err);
+        if (epoch === referenceEpoch) hideReferencePicker();
+      }
+    }
+
+    function insertMention(token, sourceId, title) {
+      if (!sourceId) return;
+      insertPill(token, buildMentionPillElement(doc, sourceId, title));
+    }
+
+    function trackNewlyAttached(beforeIds, newSources) {
+      if (!trackSessionSources || !newSources) return;
+      for (const source of newSources) {
+        if (source?.id && !beforeIds.has(source.id)) sessionAttachedIds.add(source.id);
+      }
+    }
+
+    async function moveReferenceActive(dir) {
+      if (referenceMoving || !referencePicker) return;
+      referenceMoving = true;
+      try {
+        const items = [...referencePicker.querySelectorAll('.sk')];
+        if (!items.length) return;
+        let index = items.findIndex(item => item.classList.contains('active'));
+        if (index < 0) index = 0;
+        const next = index + dir;
+        if (next >= items.length) {
+          if (dir > 0 && referenceHasMore) {
+            const epoch = referenceEpoch;
+            const requested = referenceQuery;
+            const before = items.length;
+            await loadReferencePage(requested, epoch);
+            if (epoch !== referenceEpoch || destroyed) return;
+            paintReferenceOptions(referenceOfferRows(), true);
+            if (referencePicker.querySelectorAll('.sk').length > before) activateReference(before);
+          }
+          return;
+        }
+        if (next < 0) return;
+        activateReference(next);
+      } finally {
+        referenceMoving = false;
+      }
+    }
+
+    const onRefScroll = () => {
+      if (!referencePicker || referencePicker.hidden || !referenceHasMore || referenceLoad) return;
+      const remaining = referencePicker.scrollHeight - referencePicker.scrollTop - referencePicker.clientHeight;
+      if (remaining > 24) return;
+      const epoch = referenceEpoch;
+      const requested = referenceQuery;
+      loadReferencePage(requested, epoch).then(() => {
+        if (epoch !== referenceEpoch || destroyed) return;
+        paintReferenceOptions(referenceOfferRows(), true);
+      });
+    };
+
+    const onRefWheel = event => {
+      if (!referencePicker || referencePicker.hidden || event.deltaY <= 0 || !referenceHasMore) return;
+      const atEnd = referencePicker.scrollTop + referencePicker.clientHeight >= referencePicker.scrollHeight - 4;
+      if (!atEnd) return;
+      event.preventDefault();
+      const epoch = referenceEpoch;
+      const requested = referenceQuery;
+      loadReferencePage(requested, epoch).then(() => {
+        if (epoch !== referenceEpoch || destroyed) return;
+        paintReferenceOptions(referenceOfferRows(), true);
+      });
+    };
+
+    if (referencePicker) {
+      referencePicker.addEventListener('scroll', onRefScroll);
+      referencePicker.addEventListener('wheel', onRefWheel, { passive: false });
+    }
+
+    function chooseOfferRow(option) {
+      if (option.dataset.choose) return chooseNewSources();
+      const title = option.querySelector('b').textContent;
+      if (option.dataset.source) return chooseAttachedSource(option.dataset.source, title);
+      if (option.dataset.libraryFolder) return chooseLibraryFolder(option.dataset.libraryFolder, title);
+      return chooseReference(option.dataset.document, title);
+    }
+
+    function chooseAttachedSource(sourceId, name) {
+      const chosenFor = referenceToken();
+      hideReferencePicker();
+      const at = Mentions.locateMentionToken(richPlainValue(input), chosenFor);
+      if (at && typeof chatSources !== 'undefined' && chatSources.some(source => source.id === sourceId)) {
+        insertMention(at, sourceId, name);
+      }
+      input.focus();
+    }
+
+    async function chooseLibraryFolder(folderId, name) {
+      const chosenFor = referenceToken();
+      hideReferencePicker();
+      if (!allowReferences()) return;
+      const owner = activeConversationBinding();
+      const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
+      try {
+        const state = await api(owner.apiBase + '/sources/library-folders', {
+          method: 'POST',
+          body: JSON.stringify({ folder: folderId }),
+        });
+        if (!owner.ownsView() || !allowReferences()) return;
+        chatSources = state.sources || [];
+        renderSources();
+        const attached = chatSources.find(source => source.kind === 'library_folder'
+          && source.path === 'folder://library/' + folderId);
+        if (attached) trackNewlyAttached(beforeIds, [attached]);
+        const at = Mentions.locateMentionToken(richPlainValue(input), chosenFor);
+        if (at && attached) {
+          insertMention(at, attached.id, attached.name);
+          setSourceMessage(t('sources.referenceAttached', { title: attached.name }));
+        } else {
+          setSourceMessage(t('sources.referenceAttachedUnnamed', { title: name }));
+        }
+      } catch (err) {
+        if (owner.ownsView() && allowReferences()) setSourceMessage(err.message);
+      }
+      input.focus();
+    }
+
+    async function chooseNewSources() {
+      const chosenFor = referenceToken();
+      hideReferencePicker();
+      if (!allowReferences()) return;
+      const owner = sourceRequestOwner();
+      const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
+      try {
+        const result = await approveChosenSources(owner);
+        if (!result || !result.allowed || !sourceRequestIsCurrent(owner)) return;
+        const attached = result.items
+          .map(item => chatSources.find(source => source.path === item.path
+            && (item.kind === 'file' ? source.kind === 'disk_file' : source.kind === 'folder' || !source.kind)))
+          .filter(Boolean);
+        trackNewlyAttached(beforeIds, attached);
+        let at = Mentions.locateMentionToken(richPlainValue(input), chosenFor);
+        if (!at) {
+          setSourceMessage(t('sources.sourcesAttachedUnnamed'));
+          return;
+        }
+        for (const source of attached) {
+          insertMention(at, source.id, source.name);
+          const caret = input.selectionStart;
+          at = { start: caret, end: caret };
+        }
+        setSourceMessage(result.copy.allowed);
+      } catch (err) {
+        if (!sourceRequestIsCurrent(owner) || isChooserCancellation(err)) return;
+        setSourceMessage(err.message, 'error');
+      } finally {
+        input.focus();
+      }
+    }
+
+    async function chooseReference(documentId, title) {
+      const chosenFor = referenceToken();
+      hideReferencePicker();
+      if (!allowReferences()) return;
+      const owner = activeConversationBinding();
+      const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
+      try {
+        const state = await api(owner.apiBase + '/sources/references', {
+          method: 'POST',
+          body: JSON.stringify({ document: documentId }),
+        });
+        if (!owner.ownsView() || !allowReferences()) return;
+        chatSources = state.sources || [];
+        renderSources();
+        const attached = chatSources.find(source => source.path === 'document://library/' + documentId);
+        if (attached) trackNewlyAttached(beforeIds, [attached]);
+        const at = Mentions.locateMentionToken(richPlainValue(input), chosenFor);
+        if (at) {
+          insertMention(at, attached && attached.id, title);
+          setSourceMessage(t('sources.referenceAttached', { title }));
+        } else {
+          setSourceMessage(t('sources.referenceAttachedUnnamed', { title }));
+        }
+      } catch (err) {
+        if (owner.ownsView() && allowReferences()) setSourceMessage(err.message);
+      }
+      input.focus();
+    }
+
+    async function attachResolvedMention(documentId, title, token, expected) {
+      if (!allowReferences()) return;
+      const owner = activeConversationBinding();
+      const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
+      try {
+        const state = await api(owner.apiBase + '/sources/references', {
+          method: 'POST',
+          body: JSON.stringify({ document: documentId }),
+        });
+        if (!owner.ownsView() || !allowReferences()) return;
+        if (richPlainValue(input).slice(token.start, token.end) !== expected) return;
+        chatSources = state.sources || [];
+        renderSources();
+        const attached = chatSources.find(source => source.path === 'document://library/' + documentId);
+        if (attached) trackNewlyAttached(beforeIds, [attached]);
+        insertMention(token, attached && attached.id, title);
+        setSourceMessage(t('sources.referenceAttached', { title }));
+      } catch (err) {
+        if (owner.ownsView() && allowReferences()) setSourceMessage(err.message);
+      }
+    }
+
+    async function recognizePastedMentions(pasted, jsStart) {
+      if (!pasted || !pasted.includes('@') || !allowReferences()) return;
+      let resolved;
+      try {
+        resolved = await api('/library/mentions/resolve', {
+          method: 'POST',
+          body: JSON.stringify({ text: pasted }),
+        });
+      } catch (_) {
+        return;
+      }
+      const mentions = (resolved && resolved.mentions) || [];
+      if (!mentions.length) return;
+      hideReferencePicker();
+      const chars = [...pasted];
+      const ordered = [...mentions].sort((left, right) => right.start - left.start);
+      for (const mention of ordered) {
+        const relStart = chars.slice(0, mention.start).join('').length;
+        const relEnd = chars.slice(0, mention.end).join('').length;
+        const start = jsStart + relStart;
+        const end = jsStart + relEnd;
+        const expected = chars.slice(mention.start, mention.end).join('');
+        if (richPlainValue(input).slice(start, end) !== expected) continue;
+        await attachResolvedMention(mention.document_id, mention.title, { start, end }, expected);
+      }
+    }
+
+    const onInput = () => {
+      updateSkillPicker();
+      void updateReferencePicker();
+      if (typeof opts?.onInput === 'function') opts.onInput(controller.getPayload());
+    };
+
+    const onBlur = () => {
+      const sg = skillGeneration;
+      const rg = referenceEpoch;
+      setTimeout(() => {
+        if (sg === skillGeneration) hideSkillPicker();
+        if (rg === referenceEpoch) hideReferencePicker();
+      }, 120);
+    };
+
+    const onKeyDown = ev => {
+      const refOpen = referencePicker && !referencePicker.hidden;
+      const skOpen = skillPicker && !skillPicker.hidden;
+      if (ev.key === 'Escape') {
+        if (refOpen || skOpen) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          hideSkillPicker();
+          hideReferencePicker();
+          return;
+        }
+        if (typeof opts?.onCancel === 'function') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          opts.onCancel();
+        }
+        return;
+      }
+      if (refOpen) {
+        if (ev.key === 'ArrowDown') { ev.preventDefault(); void moveReferenceActive(1); return; }
+        if (ev.key === 'ArrowUp') { ev.preventDefault(); void moveReferenceActive(-1); return; }
+        if (ev.key === 'Enter' || ev.key === 'Tab') {
+          const item = referencePicker.querySelector('.sk.active');
+          if (item) { ev.preventDefault(); chooseOfferRow(item); return; }
+          if (ev.key === 'Tab') { hideReferencePicker(); return; }
+        }
+      }
+      if (skOpen) {
+        if (ev.key === 'ArrowDown') { ev.preventDefault(); moveSkillActive(1); return; }
+        if (ev.key === 'ArrowUp') { ev.preventDefault(); moveSkillActive(-1); return; }
+        if (ev.key === 'Enter' || ev.key === 'Tab') {
+          const item = skillPicker.querySelector('.sk.active');
+          if (item) { ev.preventDefault(); chooseSkill(item.dataset.name); return; }
+        }
+      }
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+        if (typeof opts?.onSubmit === 'function') {
+          ev.preventDefault();
+          opts.onSubmit(controller.getPayload());
+        }
+        return;
+      }
+      if (submitOnEnter && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        if (typeof opts?.onSubmit === 'function') {
+          ev.preventDefault();
+          opts.onSubmit(controller.getPayload());
+        }
+      }
+    };
+
+    const onPaste = ev => {
+      if (isMainComposer) return; // authoring.js already owns rich/image paste handling on #chatinput
+      const text = ev.clipboardData?.getData('text/plain');
+      if (!text) return;
+      const start = input.selectionStart;
+      setTimeout(() => { void recognizePastedMentions(text, start); }, 0);
+    };
+
+    input.addEventListener('input', onInput);
+    input.addEventListener('keydown', onKeyDown);
+    input.addEventListener('blur', onBlur);
+    input.addEventListener('paste', onPaste);
+
+    return controller;
+  }
+
+  function createFloatingCommentOverlay(options) {
+    const doc = options?.document || document;
+    const rich = Boolean(options?.rich);
+    let currentRect = options?.rect || { left: 16, top: 16, right: 200, bottom: 48, width: 184, height: 32 };
+    let closed = false;
+    let controller = null;
+    let sending = false;
+
+    const compose = Signal.commentCompose({
+      document: doc,
+      rich,
+      actionVariant: options?.actionVariant,
+      fieldVariant: options?.fieldVariant,
+      rows: options?.rows,
+      autoGrow: options?.autoGrow,
+      label: options?.label,
+      placeholder: options?.placeholder,
+      value: options?.value || '',
+      disabled: Boolean(options?.disabled),
+      cancelLabel: options?.cancelLabel,
+      ...(options?.sendActions
+        ? { sendActions: options.sendActions }
+        : {
+            sendLabel: options?.sendLabel,
+            onSend: () => { void submit(null); },
+          }),
+      skillPickerLabel: options?.skillPickerLabel,
+      referencePickerLabel: options?.referencePickerLabel,
+      onCancel: () => { void cancel(); },
+      onDraftChange: text => {
+        if (typeof options?.onDraftChange === 'function') options.onDraftChange(text);
+        syncActions();
+      },
+    });
+
+    const panel = Signal.floatingPanel({
+      document: doc,
+      presentation: 'compose',
+      role: 'dialog',
+      className: ['comment-overlay', ...(Array.isArray(options?.className) ? options.className : options?.className ? [options.className] : [])],
+      attributes: {
+        'aria-label': options?.ariaLabel || '',
+        'data-papyrus-comment-ui': 'box',
+      },
+      content: [compose, ...(options?.extraContent || [])],
+    });
+    doc.body.appendChild(panel);
+
+    const inputEl = compose.querySelector(rich ? '.comment-compose__input' : 'textarea');
+    const actionButtons = [...compose.querySelectorAll('[data-act]')];
+    const sendButtons = actionButtons.filter(btn => btn.getAttribute('data-act') !== 'cancel');
+
+    function currentPayload() {
+      if (controller) return controller.getPayload();
+      const text = inputEl ? String(inputEl.value || '') : '';
+      return { message: text, skill: null, skills: [], mentions: [] };
+    }
+
+    function syncActions() {
+      const payload = currentPayload();
+      const hasText = Boolean(payload.message && payload.message.trim());
+      const disabled = Boolean(options?.isDisabled?.()) || sending || !hasText;
+      for (const btn of sendButtons) {
+        if (Signal.button && typeof Signal.button.configure === 'function') {
+          Signal.button.configure(btn, { disabled });
+        } else {
+          btn.disabled = disabled;
+        }
+      }
+      updatePosition();
+    }
+
+    function updatePosition(nextRect) {
+      if (closed) return;
+      if (nextRect) currentRect = nextRect;
+      const anchor = typeof options?.getAnchorRect === 'function' ? options.getAnchorRect(currentRect) : currentRect;
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const pw = panel.offsetWidth || 360;
+      const ph = panel.offsetHeight || 160;
+      const gap = 8;
+      panel.style.position = 'fixed';
+      panel.style.left = Math.max(gap, Math.min(vw - pw - gap, (anchor.right ?? anchor.left ?? gap) - pw)) + 'px';
+      panel.style.top = Math.max(gap, Math.min(vh - ph - gap, anchor.top ?? gap)) + 'px';
+    }
+
+    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => updatePosition()) : null;
+    if (resizeObserver) resizeObserver.observe(panel);
+    const onViewport = () => updatePosition();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('scroll', onViewport, true);
+      window.addEventListener('resize', onViewport);
+    }
+
+    async function close({ detach = false, focusTarget = null } = {}) {
+      if (closed) return;
+      closed = true;
+      if (resizeObserver) resizeObserver.disconnect();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('scroll', onViewport, true);
+        window.removeEventListener('resize', onViewport);
+      }
+      if (controller) {
+        if (detach) await controller.cancelSession();
+        else controller.commitSession();
+        controller.destroy();
+      }
+      panel.remove();
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        try { focusTarget.focus({ preventScroll: true }); } catch (_) { focusTarget.focus(); }
+      }
+    }
+
+    async function cancel() {
+      if (closed) return;
+      await close({ detach: true });
+      if (typeof options?.onCancel === 'function') options.onCancel();
+    }
+
+    async function submit(actionId) {
+      if (closed || sending || options?.isDisabled?.()) return;
+      const payload = currentPayload();
+      if (!payload.message || !payload.message.trim()) return;
+      if (typeof options?.onSubmit === 'function') {
+        sending = true;
+        syncActions();
+        try {
+          const keepOpen = await options.onSubmit(payload, actionId);
+          if (keepOpen === false) return;
+        } finally {
+          sending = false;
+          if (!closed) syncActions();
+        }
+      }
+      await close({ detach: false });
+    }
+
+    if (rich && inputEl) {
+      const skillPicker = compose.querySelector('[data-comment-skill-picker]');
+      const referencePicker = compose.querySelector('[data-comment-reference-picker]');
+      controller = createRichComposerController({
+        input: inputEl,
+        skillPicker,
+        referencePicker,
+        submitOnEnter: false,
+        trackSessionSources: true,
+        allowReferences: options?.allowReferences,
+        onInput: payload => {
+          if (typeof options?.onDraftChange === 'function') options.onDraftChange(payload.message);
+          syncActions();
+        },
+        onCancel: () => { void cancel(); },
+        onSubmit: () => {
+          const preferred = sendButtons.length ? (sendButtons[0].getAttribute('data-destination') || null) : null;
+          void submit(preferred);
+        },
+      });
+    } else if (inputEl) {
+      inputEl.addEventListener('keydown', ev => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void cancel();
+          return;
+        }
+        if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+          ev.preventDefault();
+          void submit(null);
+        }
+      });
+    }
+
+    if (options?.sendActions) {
+      sendButtons.forEach(btn => {
+        const dest = btn.getAttribute('data-destination') || btn.dataset?.destination || null;
+        btn.addEventListener('click', ev => {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          void submit(dest);
+        }, true);
+      });
+    }
+
+    updatePosition();
+    syncActions();
+    if (inputEl && typeof inputEl.focus === 'function') {
+      try { inputEl.focus({ preventScroll: true }); } catch (_) { inputEl.focus(); }
+    }
+
+    return {
+      panel,
+      compose,
+      input: inputEl,
+      controller,
+      updatePosition,
+      syncActions,
+      setValue(text) {
+        if (controller) {
+          controller.withoutSync(() => {
+            inputEl.replaceChildren();
+            if (text) inputEl.appendChild(doc.createTextNode(text));
+          });
+        } else if (inputEl) {
+          inputEl.value = String(text || '');
+        }
+        syncActions();
+      },
+      focus() {
+        if (inputEl && typeof inputEl.focus === 'function') inputEl.focus();
+      },
+      close,
+      cancel,
+      isClosed: () => closed,
+    };
+  }
+
   const DOC_OPEN = '<papyrus-document>', DOC_CLOSE = '</papyrus-document>';
   const CHAT_PLACEHOLDER = t('chat.inputPlaceholder');
   const chatlog = el('chatlog'), chatinput = el('chatinput'), chatform = el('chatform');
@@ -16143,6 +17954,8 @@ window.PapyrusApp = {
     for (const child of root.childNodes || []) {
       if (Mentions.isMention(child)) {
         out.push({ type: 'mention', sourceId: child.getAttribute('data-source-id'), text: child.textContent });
+      } else if (typeof Mentions.isSkillCommand === 'function' && Mentions.isSkillCommand(child)) {
+        out.push({ type: 'skill', skillName: child.getAttribute(Mentions.SKILL_ATTR), text: child.textContent });
       } else if (child.nodeType === 3) {
         out.push({ type: 'text', text: child.nodeValue });
       } else if (child.nodeType === 1) {
@@ -16170,6 +17983,13 @@ window.PapyrusApp = {
         chip.contentEditable = 'false';
         chip.setAttribute('data-source-id', item.sourceId);
         chip.textContent = item.text || '';
+        parent.appendChild(chip);
+      } else if (item.type === 'skill' && item.skillName) {
+        const chip = document.createElement('span');
+        chip.className = Mentions.SKILL_CLASS || 'skill-command';
+        chip.contentEditable = 'false';
+        chip.setAttribute(Mentions.SKILL_ATTR || 'data-skill-name', item.skillName);
+        chip.textContent = item.text || ('/' + item.skillName);
         parent.appendChild(chip);
       } else if (item.type === 'text') {
         parent.appendChild(document.createTextNode(item.text || ''));
@@ -16199,6 +18019,7 @@ window.PapyrusApp = {
     const walk = node => {
       for (const child of node.childNodes) {
         if (Mentions.isMention(child)) parts.push({ sourceId: child.getAttribute('data-source-id'), text: child.textContent });
+        else if (typeof Mentions.isSkillCommand === 'function' && Mentions.isSkillCommand(child)) parts.push({ skillName: child.getAttribute(Mentions.SKILL_ATTR), text: child.textContent });
         else if (child.nodeType === 3) parts.push({ text: child.nodeValue });
         else if (child.nodeType === 1) {
           if (child.tagName === 'BR') parts.push({ text: '\n' });
@@ -16236,11 +18057,16 @@ window.PapyrusApp = {
           restoreComposerTree(chatinput, state.draft.richNodes);
         } else {
           for (const part of state.draft?.parts || []) {
-            if (!part.sourceId) chatinput.appendChild(document.createTextNode(part.text));
-            else {
+            if (part.sourceId) {
               const chip = document.createElement('span'); chip.className = 'mention';
               chip.contentEditable = 'false'; chip.setAttribute('data-source-id', part.sourceId);
               chip.textContent = part.text; chatinput.appendChild(chip);
+            } else if (part.skillName) {
+              const chip = document.createElement('span'); chip.className = Mentions.SKILL_CLASS || 'skill-command';
+              chip.contentEditable = 'false'; chip.setAttribute(Mentions.SKILL_ATTR || 'data-skill-name', part.skillName);
+              chip.textContent = part.text || ('/' + part.skillName); chatinput.appendChild(chip);
+            } else {
+              chatinput.appendChild(document.createTextNode(part.text));
             }
           }
         }
@@ -16289,7 +18115,7 @@ window.PapyrusApp = {
       for (let idx = 0; idx < kids.length; idx++) {
         if (point) return;
         const child = kids[idx];
-        if (Mentions.isMention(child)) {
+        if (Mentions.isMention(child) || (typeof Mentions.isSkillCommand === 'function' && Mentions.isSkillCommand(child))) {
           const length = (child.textContent || '').length;
           if (remaining <= length) {
             point = remaining === 0 ? { mode: 'before', node: child } : { mode: 'after', node: child };
@@ -16490,8 +18316,9 @@ window.PapyrusApp = {
         }
       }
     }
+    const elsewhere = typeof richAllReferencedSources === 'function' ? richAllReferencedSources() : new Set();
     for (const id of gone) {
-      if (!present.has(id) && chatSources.some(source => source.id === id)) {
+      if (!present.has(id) && !elsewhere.has(id) && chatSources.some(source => source.id === id)) {
         removeSource(id).catch(err => setSourceMessage(err.message));
       }
     }
@@ -16500,6 +18327,10 @@ window.PapyrusApp = {
 
   /** The other half: a source removed from the list takes its pill with it. */
   function removeMentionOf(sourceId) {
+    if (typeof richRemoveMentionEverywhere === 'function') {
+      richRemoveMentionEverywhere(sourceId);
+      return;
+    }
     withoutMentionSync(() => {
       chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS).forEach(pill => {
         if (pill.getAttribute(Mentions.SOURCE_ATTR) === sourceId) pill.remove();
@@ -17150,13 +18981,94 @@ window.PapyrusApp = {
       lastMsgHour = hour;
     }
   }
+  function commentReferenceFocus(anchor) {
+    if (!anchor) return false;
+    const frame = typeof canvasEl !== 'undefined' && canvasEl;
+    if (frame && frame.contentWindow && activeConversationBinding().kind === 'document') {
+      frame.contentWindow.postMessage({ type: 'papyrus-comment-focus', anchor }, '*');
+      return true;
+    }
+    return false;
+  }
+
+  function renderUserMessageNodes(text, refs) {
+    const nodes = [];
+    const ref = refs && refs.comment_reference;
+    if (ref && (ref.quote || ref.style_label || ref.destination)) {
+      const metaParts = [];
+      if (ref.style_label) metaParts.push(ref.style_label);
+      if (ref.destination === 'all') metaParts.push(t('designWorkspace.forAllStyles'));
+      else if (ref.destination === 'preview') metaParts.push(t('designWorkspace.onlyForThisStyle'));
+      const canFocus = Boolean(ref.anchor && activeConversationBinding().kind === 'document' && typeof canvasEl !== 'undefined' && canvasEl?.contentWindow);
+      nodes.push(Signal.commentReference({
+        document,
+        quote: ref.quote || ref.style_label || '',
+        meta: metaParts.join(' · '),
+        label: ref.quote ? t('chat.commentReferenceLabel', { quote: ref.quote }) : t('chat.commentReferenceFallback'),
+        onClick: canFocus ? () => { commentReferenceFocus(ref.anchor); } : undefined,
+        attributes: ref.anchor ? { 'data-comment-anchor': ref.anchor } : undefined,
+      }));
+    }
+    const mentions = Array.isArray(refs?.mentions) ? refs.mentions : [];
+    const turnSkills = Array.isArray(refs?.skills) ? refs.skills : [];
+    if (!mentions.length && !turnSkills.length) {
+      nodes.push(PapyrusMarkdown.renderMarkdown(document, text));
+      return nodes;
+    }
+    const body = document.createElement('div');
+    body.className = 'msg-user-body';
+    const segments = Mentions.splitInlineTokens(text, mentions, turnSkills);
+    for (const seg of segments) {
+      if (seg.type === 'mention') {
+        const m = seg.mention;
+        const canOpenDoc = m && m.kind === 'library_document' && m.document_id && typeof openDoc === 'function';
+        const pill = canOpenDoc
+          ? Signal.button({
+              document,
+              baseClass: false,
+              className: 'msg-mention',
+              text: seg.label,
+              attributes: {
+                ...(m.source_id ? { 'data-source-id': m.source_id } : {}),
+                'data-document-id': m.document_id,
+              },
+              onClick: () => { void openDoc(m.document_id); },
+            })
+          : Signal.node('span', {
+              document,
+              className: 'msg-mention',
+              text: seg.label,
+              attributes: m && m.source_id ? { 'data-source-id': m.source_id } : undefined,
+            });
+        body.appendChild(pill);
+      } else if (seg.type === 'skill') {
+        const pill = document.createElement('span');
+        pill.className = 'msg-skill';
+        pill.setAttribute('data-skill-name', seg.name);
+        pill.textContent = seg.label;
+        body.appendChild(pill);
+      } else if (seg.text) {
+        const parts = seg.text.split('\n');
+        parts.forEach((part, idx) => {
+          if (idx > 0) body.appendChild(document.createElement('br'));
+          if (part) body.appendChild(document.createTextNode(part));
+        });
+      }
+    }
+    nodes.push(body);
+    return nodes;
+  }
+
   // Assistant and user messages are Markdown/HTML (rendered by the injection-safe
   // renderer in markdown.js — see its header for the security rationale).
-  function setMsgText(div, role, text) {
+  function setMsgText(div, role, text, refs = null) {
     div.dataset.rawText = text;
-    if (role === 'assistant' || role === 'user') {
+    if (role === 'user') {
       div.classList.add('md');
-      const options = role === 'assistant' && typeof libraryMarkdownOptions === 'function'
+      div.replaceChildren(...renderUserMessageNodes(text, refs));
+    } else if (role === 'assistant') {
+      div.classList.add('md');
+      const options = typeof libraryMarkdownOptions === 'function'
         ? libraryMarkdownOptions(div, text) : undefined;
       div.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text, options));
     } else {
@@ -17164,11 +19076,11 @@ window.PapyrusApp = {
     }
   }
 
-  function chatMsg(role, text, pending, ts) {
+  function chatMsg(role, text, pending, ts, refs = null) {
     if (!pending) timeMarkers(ts);
     const div = document.createElement('div');
     div.className = 'msg ' + role + (pending ? ' pending' : '');
-    setMsgText(div, role, text);
+    setMsgText(div, role, text, refs);
     chatlog.appendChild(div);
     chatFollow.stick();
     return div;
@@ -18223,7 +20135,7 @@ window.PapyrusApp = {
   function renderConversationTurn(state, overlay, contentOwned = false) {
     let reply;
     if (overlay) {
-      chatMsg('user', overlay.message, false, overlay.timestamp);
+      chatMsg('user', overlay.message, false, overlay.timestamp, overlay.references || null);
       const terminal = overlay.terminal;
       if (overlay.plan && !contentOwned) {
         const entry = PapyrusDeliveryPlan.render(PapyrusDeliveryPlan.project(overlay.plan, { live: !terminal, t }), { document, Signal, t });
@@ -18256,7 +20168,52 @@ window.PapyrusApp = {
       }
     }
   }
-  async function sendChat(message, commentTarget, skill, originalRequest, openaiSelectionOverride, reviewAction, contentOwner = null, turnOptions = null, onAdmitted = null, recovery = null) {
+  async function sendChat(message, commentTarget, skill, originalRequest, openaiSelectionOverride, reviewAction, contentOwner = null, turnOptions = null, onAdmitted = null, recovery = null, richOptions = null) {
+    function buildOptimisticTurnReferences(commentTargetArg, skillArg, richArg) {
+      const rich = richArg || {};
+      const skillsList = Array.isArray(rich.skills) && rich.skills.length
+        ? rich.skills.slice()
+        : (skillArg ? [skillArg] : []);
+      const mentionIds = Array.isArray(rich.mentions) ? rich.mentions : [];
+      const activeSources = typeof chatSources !== 'undefined' ? chatSources : [];
+      const mentionsList = [];
+      const seen = new Set();
+      for (const id of mentionIds) {
+        if (!id || seen.has(id)) continue;
+        const source = activeSources.find(s => s.id === id);
+        if (!source) continue;
+        seen.add(id);
+        const docPrefix = 'document://library/';
+        const folderPrefix = 'folder://library/';
+        const isDoc = typeof source.path === 'string' && source.path.startsWith(docPrefix);
+        const isFolder = typeof source.path === 'string' && source.path.startsWith(folderPrefix);
+        mentionsList.push({
+          source_id: source.id,
+          kind: isDoc ? 'library_document' : isFolder ? 'library_folder' : (source.kind || 'folder'),
+          label: source.name || '',
+          document_id: isDoc ? source.path.slice(docPrefix.length) : undefined,
+          folder_id: isFolder ? source.path.slice(folderPrefix.length) : undefined,
+        });
+      }
+      let commentReference = rich.commentReference || null;
+      if (!commentReference && commentTargetArg && typeof DOMParser === 'function') {
+        try {
+          const parsed = new DOMParser().parseFromString(commentTargetArg, 'text/html');
+          const elRoot = parsed.body && parsed.body.firstElementChild;
+          const text = ((elRoot ? elRoot.textContent : parsed.body?.textContent) || '').split(/\s+/).filter(Boolean).join(' ');
+          const fallback = elRoot ? (elRoot.getAttribute('alt') || elRoot.getAttribute('aria-label') || elRoot.getAttribute('title') || '').trim() : '';
+          const tag = elRoot ? String(elRoot.tagName || '').toLowerCase() : null;
+          const quote = (text || fallback || (tag ? '[' + tag + ']' : '')).slice(0, 240);
+          const anchor = elRoot ? elRoot.getAttribute('data-papyrus-anchor') : null;
+          if (quote) commentReference = { quote, anchor: anchor || null, tag };
+        } catch (_) {}
+      }
+      return {
+        comment_reference: commentReference,
+        mentions: mentionsList,
+        skills: skillsList,
+      };
+    }
     if (typeof documentPresentationPending !== 'undefined' && documentPresentationPending) return;
     // REQ-PAP-362 / DET-PAP-355: a confirmed scope keeps its captured token
     // through continuation; admission never refreshes an expired approval.
@@ -18456,10 +20413,16 @@ window.PapyrusApp = {
           });
         }
       }
-      chatMsg('user', message);
+      const turnRich = typeof richOptions !== 'undefined' ? richOptions : null;
+      const turnReferences = typeof buildOptimisticTurnReferences === 'function'
+        ? buildOptimisticTurnReferences(commentTarget, skill, turnRich)
+        : { comment_reference: null, mentions: [], skills: skill ? [skill] : [] };
+      chatMsg('user', message, false, null, turnReferences);
       pending = chatMsg('assistant', t('chat.preparing'), true);
       turnSession.liveTurn = { controller, pending, silentModelChange: false, contentOwner };
       if (ownsTurnView()) liveTurn = turnSession.liveTurn;
+      const sendSkills = turnReferences.skills;
+      const sendMentions = Array.isArray(turnRich?.mentions) ? turnRich.mentions.filter(Boolean) : [];
       console.log('[papyrus] POST /api/documents/' + turnOwner.documentId + '/chat', { message, commentTarget });
       const res = await fetch('/api' + turnApiBase + '/chat', {
         method: 'POST',
@@ -18480,7 +20443,9 @@ window.PapyrusApp = {
           message,
           comment_target: commentTarget || null,
           model_choice: turnOwner.choice,
-          skill: skill || null,
+          skill: skill || sendSkills[0] || null,
+          ...(sendSkills.length ? { skills: sendSkills } : {}),
+          ...(sendMentions.length ? { mentions: sendMentions } : {}),
           review_action: reviewAction || null,
           native_website_browser: nativeWebsiteBrowserHost(),
           ...(typeof nativeDocumentScreenshotHost === 'function' && nativeDocumentScreenshotHost()
@@ -19169,9 +21134,22 @@ window.PapyrusApp = {
     if (typeof documentPresentationPending !== 'undefined' && documentPresentationPending) return;
     if (typeof designWorkspaceEntering === 'function' && designWorkspaceEntering()) return;
     if (dictationLive) abortDictation(); // the message is what the author sees
-    message = String(message == null ? chatinput.value : message).trim();
-    if (typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) { if (message) {const request=conversationSkillRequest(message);hideSkillPicker();await sendDesignChat(request.text,null,null,request.skill);} return; }
-    if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible){if(message){const request=conversationSkillRequest(message);hideSkillPicker();await sendLibraryChat(request.text,request.skill);}return;}
+    const controllerPayload = typeof mainRichComposer !== 'undefined' && mainRichComposer && message == null
+      ? mainRichComposer.getPayload()
+      : null;
+    message = String(controllerPayload ? controllerPayload.message : (message == null ? chatinput.value : message)).trim();
+    const mentionsList = controllerPayload
+      ? controllerPayload.mentions
+      : (typeof Mentions !== 'undefined' && Mentions ? Mentions.mentionedSources(chatinput).filter(Boolean) : []);
+    const pillSkills = controllerPayload
+      ? controllerPayload.skills
+      : (typeof Mentions !== 'undefined' && Mentions && typeof Mentions.invokedSkills === 'function' ? Mentions.invokedSkills(chatinput) : []);
+    const fallbackSkill = !pillSkills.length && message ? conversationSkillRequest(message).skill : null;
+    const activeSkills = pillSkills.length ? pillSkills : (fallbackSkill ? [fallbackSkill] : []);
+    const primarySkill = activeSkills[0] || null;
+    const richOptions = { skills: activeSkills, mentions: mentionsList };
+    if (typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) { if (message) {hideSkillPicker();await sendDesignChat(message,null,null,primarySkill,richOptions);} return; }
+    if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible){if(message){hideSkillPicker();await sendLibraryChat(message,primarySkill,richOptions);}return;}
     console.log('[papyrus] chatform submit', { message, streaming, current: current && current.id });
     if (!message || !current || selectedTurnActive() || helpersWorking) {
       console.warn('[papyrus] submit ignored', { emptyMessage: !message, streaming, helpersWorking });
@@ -19194,11 +21172,9 @@ window.PapyrusApp = {
       if (!superseded && submittedView.ownsView() && chatinput.innerHTML === submittedHtml) chatinput.value = '';
     };
     hideSkillPicker();
-    // Slash invocation (REQ-PAP-042): a leading /<skill-name> forces that skill;
-    // an unknown /token is left as ordinary text.
-    const {skill,text}=conversationSkillRequest(message);
+    if (typeof hideReferencePicker === 'function') hideReferencePicker();
     try {
-      await sendChat(text, null, skill, null, null, null, null, null, clearSubmittedDraft);
+      await sendChat(message, null, primarySkill, null, null, null, null, null, clearSubmittedDraft, null, richOptions);
     } finally {
       chatinput.removeEventListener('input', markSuperseded);
     }
@@ -19581,37 +21557,13 @@ window.PapyrusApp = {
   };
   let composerAutoFormatting = false;
   chatinput.addEventListener('keydown', e => {
+    if (e.defaultPrevented) return;
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       hideReferencePicker();
       hideSkillPicker();
       chatform.requestSubmit();
       return;
-    }
-    // While the @ picker is open, arrows/Enter/Tab drive it, not the form
-    // (REQ-PAP-153): the whole affordance must be reachable without a pointer.
-    if (!referencePicker.hidden) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); moveReferenceActive(1); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); moveReferenceActive(-1); return; }
-      if (e.key === 'Escape') { e.preventDefault(); hideReferencePicker(); return; }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const item = referencePicker.querySelector('.sk.active') || referencePicker.querySelector('.sk');
-        if (item) {
-          e.preventDefault();
-          chooseOfferRow(item);
-          return;
-        }
-      }
-    }
-    // While the slash picker is open, arrows/Enter/Tab drive it, not the form.
-    if (!skillPicker.hidden) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); moveSkillActive(1); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); moveSkillActive(-1); return; }
-      if (e.key === 'Escape') { e.preventDefault(); hideSkillPicker(); return; }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const item = skillPicker.querySelector('.sk.active') || skillPicker.querySelector('.sk');
-        if (item) { e.preventDefault(); chooseSkill(item.dataset.name); return; }
-      }
     }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       const key = String(e.key || '').toLowerCase();
@@ -19670,27 +21622,11 @@ window.PapyrusApp = {
     if (!hasStructuredBlock && Mentions.needsEmptyNormalization(
       chatinput.value,
       chatinput.textContent,
-      chatinput.querySelector('.' + Mentions.MENTION_CLASS),
+      chatinput.querySelector('.' + Mentions.MENTION_CLASS) || chatinput.querySelector('.' + (Mentions.SKILL_CLASS || 'skill-command')),
       chatinput.firstChild,
     )) {
       withoutMentionSync(() => chatinput.replaceChildren());
     }
-  });
-  chatinput.addEventListener('input', updateSkillPicker);
-  chatinput.addEventListener('input', () => { updateReferencePicker(); });
-  // The delay exists so a click that lands on a picker option is not killed
-  // before the choice registers. The timer captures the epoch: a reopen or any
-  // other close in the meantime makes it a no-op, because a blur's stale timer
-  // firing into a picker the author has since refocused and reopened was
-  // hiding the offer mid-typing — right before an Enter, which then sent the
-  // half-typed sentence instead of choosing (DET-PAP-135, issue #292).
-  chatinput.addEventListener('blur', () => {
-    const generation = skillGeneration;
-    setTimeout(() => { if (generation === skillGeneration) hideSkillPicker(); }, 120);
-  });
-  chatinput.addEventListener('blur', () => {
-    const epoch = referenceEpoch;
-    setTimeout(() => { if (epoch === referenceEpoch) hideReferencePicker(); }, 120);
   });
 // REQ-PAP-357 / UT-PAP-655: Summary PostIts belong to Library/search cards;
 // document rendering retains its own authoring and Comment lifecycle.
@@ -21070,575 +23006,38 @@ window.PapyrusApp = {
   chatHooks.startDictation = startDictation;
   chatHooks.stopDictation = stopDictation;
 
-  // ---- Skills (REQ-PAP-042): a /-triggered picker over the chat input.
+  // ---- Skills (REQ-PAP-042) & Referenced documents (REQ-PAP-153, REQ-PAP-460)
+  // Shared controller in static/features/rich-composer.js powers `#chatinput`
+  // and parent-hosted inline comment composers identically.
   let skills = [];
   const skillPicker = el('skillpicker');
-  async function loadSkills() {
-    skills = (await api('/plugin-authoring/skills').catch(() => [])) || [];
-  }
-  window.addEventListener('papyrus:plugin-authoring-changed', () => {
-    loadSkills().then(updateSkillPicker);
-  });
-  // DET-PAP-023: every open, re-render, and close of the list advances this
-  // generation, so the delayed blur close below can tell whether it is still
-  // talking about the list it was armed for (issue #296).
-  let skillGeneration = 0;
-  function hideSkillPicker() { skillGeneration += 1; skillPicker.hidden = true; skillPicker.innerHTML = ''; }
-  function chooseSkill(name) {
-    chatinput.value = '/' + name + ' ';
-    hideSkillPicker();
-    chatinput.focus();
-  }
-  function moveSkillActive(dir) {
-    const items = [...skillPicker.querySelectorAll('.sk')];
-    if (!items.length) return;
-    let i = items.findIndex(x => x.classList.contains('active'));
-    items.forEach(x => x.classList.remove('active'));
-    i = (i < 0 ? (dir > 0 ? 0 : items.length - 1) : (i + dir + items.length) % items.length);
-    items[i].classList.add('active');
-    items[i].scrollIntoView({ block: 'nearest' });
-  }
-  function updateSkillPicker() {
-    skillGeneration += 1;
-    // Only while typing a bare "/prefix" at the very start (no space yet).
-    const m = chatinput.value.match(/^\/([A-Za-z0-9_-]*)$/);
-    if (!m || !skills.length) { hideSkillPicker(); return; }
-    const prefix = m[1].toLowerCase();
-    const matches = skills.filter(s => s.name.toLowerCase().startsWith(prefix));
-    if (!matches.length) { hideSkillPicker(); return; }
-    skillPicker.innerHTML = '';
-    for (const s of matches) {
-      const b = Signal.button({
-        baseClass: false,
-        className: 'sk',
-        content: [Signal.node('b', { text: '/' + s.name }), Signal.node('small', { text: s.description })],
-      });
-      b.dataset.name = s.name;
-      b.onmousedown = ev => { ev.preventDefault(); chooseSkill(s.name); };
-      skillPicker.appendChild(b);
-    }
-    skillPicker.firstChild.classList.add('active');
-    skillPicker.hidden = false;
-  }
-
-  // ---- Referenced documents (REQ-PAP-153, DET-PAP-135): an @-triggered picker
-  // over the chat input, offering the active identity's own documents.
-  //
-  // Choosing one attaches it as a source *and* leaves its title in the sentence
-  // the author is writing (DD-099), so a message can say which of several
-  // attached documents it means. The composer is where the author already is,
-  // so the whole affordance is operable from the keyboard — a picker that
-  // needed a pointer would be a worse route than the copying it replaces.
   const referencePicker = el('referencepicker');
-  // DET-PAP-135 latest-input-wins: the updater runs once per input event and
-  // awaits that filter's bounded offer, so several invocations are routinely
-  // in flight. Every invocation and every close advances this epoch; a
-  // completion that no longer holds it renders nothing and hides nothing.
-  // Without the epoch, a keystroke burst's late completions re-opened the list
-  // with progressively narrower stale filters after a choice had closed it,
-  // and a close landing just before Enter turned that Enter into a send of a
-  // half-typed sentence (issue #292).
-  let referenceEpoch = 0;
-  let referenceQuery = null;
-  let referenceRows = [];
-  // Issue #1434: the library folders matching the filter, from its first page.
-  let referenceFolders = [];
-  let referenceHasMore = false;
-  let referenceNextOffset = 0;
-  let referenceLoad = null;
-  let referenceLoadGeneration = 0;
-  let referenceMoving = false;
-
-  function resetReferencePages() {
-    referenceLoadGeneration += 1;
-    referenceQuery = null;
-    referenceRows = [];
-    referenceFolders = [];
-    referenceHasMore = false;
-    referenceNextOffset = 0;
-    referenceLoad = null;
+  async function loadSkills() {
+    const loaded = await api('/plugin-authoring/skills').catch(() => []);
+    skills = Array.isArray(loaded) ? loaded : [];
   }
-
-  function hideReferencePicker() {
-    referenceEpoch += 1;
-    referencePicker.hidden = true;
-    referencePicker.replaceChildren();
-    resetReferencePages();
-    chatinput.removeAttribute('aria-activedescendant');
-  }
-
-  /// The `@token` the caret currently sits in, if any. Not every `@` opens the
-  /// picker: it must begin the message or follow whitespace, so an author can
-  /// still type an email address.
-  function referenceToken() {
-    return Mentions.mentionToken(composerPlainValue(), chatinput.selectionStart);
-  }
-
   function referencesAllowed() {
     return conversationComposerCapabilities().context && activeConversationBinding().editable;
   }
-
-  function referenceTitle(doc) {
-    return doc.title || t('docactions.untitled');
-  }
-
-  async function updateReferencePicker() {
-    const epoch = ++referenceEpoch;
-    try {
-      await renderReferencePicker(epoch);
-    } catch (err) {
-      // The failure path holds the epoch too (DET-PAP-135): a stale rejection
-      // closing the offer is the same bug as a stale render opening it — it was
-      // exactly the close that landed just before an author's Enter and turned
-      // the choice into a send. A live failure still closes, so an error can
-      // never wedge the offer open.
-      console.error('[papyrus] reference picker failed', err);
-      if (epoch === referenceEpoch) hideReferencePicker();
-    }
-  }
-
-  function referenceMatches() {
-    const token = referenceToken();
-    if (!token) return [];
-    const query = token.query.toLowerCase();
-    const owner = activeConversationBinding();
-    const openId = owner.kind === 'document' ? owner.id : null;
-    return referenceRows
-      // DD-100: a document the author put away is not offered, and referencing
-      // never brings one back. The open document is excluded because this chat
-      // already reads it.
-      .filter(doc => !doc.archived && doc.id !== openId)
-      .map(doc => ({ doc, at: referenceTitle(doc).toLowerCase().indexOf(query) }))
-      .filter(entry => !query || entry.at >= 0)
-      // Titles that start with what was typed first, then the rest — each group
-      // keeping the server's most-recently-modified order.
-      .sort((left, right) => (left.at === 0 ? 0 : 1) - (right.at === 0 ? 0 : 1));
-  }
-
-  /// Issue #1424: the whole offer — the action row, this chat's folders and
-  /// files, then the documents — as one ordered list of rows. Issue #1434:
-  /// the library's matching folders are mixed into the document rows.
-  function referenceOfferRows() {
-    const token = referenceToken();
-    if (!token) return [];
-    return Mentions.offerRows(token.query, chatSources, referenceMatches().map(entry => entry.doc),
-      referenceFolders, { complete: !referenceHasMore, titleOf: referenceTitle });
-  }
-
-  function offerRowCopy(row) {
-    if (row.kind === 'choose') return [t('sources.chooseFolderOrFile'), t('sources.chooseFolderOrFileDetail')];
-    if (row.kind === 'source') {
-      return [row.source.name, row.source.kind === 'disk_file' ? t('sources.diskFileMeta') : t('sources.folderMeta')];
-    }
-    if (row.kind === 'folder') return [row.folder.name, t('sources.libraryFolderDescription')];
-    return [referenceTitle(row.doc), t('sources.referenceDescription')];
-  }
-
-  function paintReferenceOptions(rows, append) {
-    const start = append ? referencePicker.querySelectorAll('.sk').length : 0;
-    const active = append ? -1 : Mentions.initialHighlight(rows);
-    if (!append) referencePicker.replaceChildren();
-    rows.slice(start).forEach((row, offset) => {
-      const index = start + offset;
-      const [title, detail] = offerRowCopy(row);
-      const option = Signal.button({
-        baseClass: false,
-        className: ['sk', index === active ? 'active' : ''].filter(Boolean),
-        content: [
-          Signal.node('b', { text: title }),
-          Signal.node('small', { text: detail }),
-        ],
-        attributes: {
-          id: 'reference-option-' + index,
-          role: 'option',
-          'aria-selected': index === active ? 'true' : 'false',
-        },
-      });
-      if (row.kind === 'choose') option.dataset.choose = 'true';
-      else if (row.kind === 'source') option.dataset.source = row.source.id;
-      else if (row.kind === 'folder') option.dataset.libraryFolder = row.folder.id;
-      else option.dataset.document = row.doc.id;
-      option.onmousedown = event => { event.preventDefault(); chooseOfferRow(option); };
-      referencePicker.appendChild(option);
-    });
-  }
-
-  function activateReference(index) {
-    const items = [...referencePicker.querySelectorAll('.sk')];
-    const item = items[index];
-    if (!item) return;
-    items.forEach(row => { row.classList.remove('active'); row.setAttribute('aria-selected', 'false'); });
-    item.classList.add('active');
-    item.setAttribute('aria-selected', 'true');
-    item.scrollIntoView({ block: 'nearest' });
-    chatinput.setAttribute('aria-activedescendant', item.id);
-  }
-
-  async function loadReferencePage(requested, epoch) {
-    if (referenceQuery !== requested) {
-      referenceLoadGeneration += 1;
-      referenceQuery = requested;
-      referenceRows = [];
-      referenceFolders = [];
-      referenceHasMore = true;
-      referenceNextOffset = 0;
-      referenceLoad = null;
-    }
-    if (referenceLoad) return referenceLoad;
-    if (!referenceHasMore && referenceRows.length) return;
-    const offset = referenceNextOffset;
-    const generation = referenceLoadGeneration;
-    // One bounded page. A different filter must not reuse an earlier page,
-    // and this path must not call GET /documents.
-    referenceLoad = api('/library/mentions?limit=9&offset=' + offset + '&q=' + encodeURIComponent(requested))
-      .then(offer => {
-        if (epoch !== referenceEpoch || referenceQuery !== requested || generation !== referenceLoadGeneration) return;
-        const docs = (offer && offer.documents) || [];
-        referenceRows.push(...docs);
-        if (offset === 0) referenceFolders = (offer && offer.folders) || [];
-        referenceHasMore = !!(offer && offer.has_more);
-        referenceNextOffset = offer && Number.isFinite(offer.next_offset) ? offer.next_offset : offset + docs.length;
-      })
-      .catch(() => {
-        if (epoch === referenceEpoch && referenceQuery === requested && generation === referenceLoadGeneration) referenceHasMore = false;
-      })
-      .finally(() => {
-        if (generation === referenceLoadGeneration) referenceLoad = null;
-      });
-    return referenceLoad;
-  }
-
-  async function renderReferencePicker(epoch) {
-    if (!referenceToken() || !referencesAllowed()) { hideReferencePicker(); return; }
-    const requested = referenceToken().query;
-    // A repeat of the filter keeps the pages already loaded. Only a new
-    // filter, or the first page, starts a request.
-    if (referenceQuery === requested && referenceRows.length) return;
-    await loadReferencePage(requested, epoch);
-    // A newer keystroke or a choice owns the picker now; this completion is
-    // history and must neither render nor hide anything.
-    if (epoch !== referenceEpoch) return;
-    const token = referenceToken();
-    if (!token) { hideReferencePicker(); return; }
-    if (token.query !== requested) return;
-    const rows = referenceOfferRows();
-    if (!rows.length) { hideReferencePicker(); return; }
-    paintReferenceOptions(rows, false);
-    referencePicker.hidden = false;
-    chatinput.setAttribute('aria-activedescendant', 'reference-option-' + Mentions.initialHighlight(rows));
-  }
-
-  /**
-   * Replace the `@token` the author was typing with a pill (DD-102).
-   *
-   * The pill is `contenteditable="false"`, which is what makes the browser
-   * treat it as one object: the caret steps over it, one Backspace removes all
-   * of it, and a selection takes it whole or not at all. It carries the source
-   * id, so the correspondence survives everything a title would not.
-   *
-   * The token carries its own `end`, because the word being replaced is the one
-   * the choice was made *for* and the author may have moved on from it while
-   * the attach was in flight (issue #331). When they have, the caret must stay
-   * where they are writing rather than jumping back to the pill.
-   */
-  function insertMention(token, sourceId, title) {
-    if (!sourceId) return;
-    const text = composerPlainValue();
-    const caret = chatinput.selectionStart;
-    const end = token.end == null ? caret : token.end;
-    const after = text.slice(end);
-    const pill = document.createElement('span');
-    pill.className = Mentions.MENTION_CLASS;
-    pill.setAttribute('contenteditable', 'false');
-    pill.setAttribute(Mentions.SOURCE_ATTR, sourceId);
-    pill.textContent = '@' + title;
-    // One space after the pill, never two: the sentence needs somewhere to
-    // carry on from, but when the mention lands mid-sentence the space is
-    // already there in what follows.
-    const gap = /^\s/.test(after) ? '' : ' ';
-    const afterPill = token.start + pill.textContent.length + gap.length;
-    const range = typeof rangeForPlainOffsets === 'function' ? rangeForPlainOffsets(token.start, end) : null;
-    if (range) {
-      withoutMentionSync(() => {
-        range.deleteContents();
-        if (gap) range.insertNode(document.createTextNode(gap));
-        range.insertNode(pill);
-      });
-      setComposerCaret(caret > end ? caret + (afterPill - end) : afterPill);
-      chatinput.dispatchEvent(new Event('input', { bubbles: true }));
-      chatinput.focus();
-      return;
-    }
-    const before = text.slice(0, token.start);
-    // Fallback rebuild when range mapping is unavailable (e.g. minimal shims).
-    const kept = [...chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS)];
-    withoutMentionSync(() => {
-      chatinput.replaceChildren();
-      appendComposerText(before, kept);
-      chatinput.appendChild(pill);
-      if (gap) chatinput.appendChild(document.createTextNode(gap));
-      appendComposerText(after, kept);
-    });
-    // Writing at the token — the ordinary case — leaves the caret after the
-    // pill so the sentence carries on. Writing further along leaves the author
-    // where they are, shifted by however much the splice changed the length.
-    setComposerCaret(caret > end ? caret + (afterPill - end) : afterPill);
-    chatinput.dispatchEvent(new Event('input', { bubbles: true }));
-    chatinput.focus();
-  }
-
-  /**
-   * Append serialized text, restoring any mention whose exact rendering it
-   * contains — so rewriting the composer never demotes a pill the author
-   * placed earlier into the letters it happens to be made of.
-   */
-  function appendComposerText(text, pills) {
-    let rest = text;
-    while (rest) {
-      const next = pills
-        .map(pill => ({ pill, at: rest.indexOf(pill.textContent) }))
-        .filter(entry => entry.at >= 0)
-        .sort((left, right) => left.at - right.at)[0];
-      if (!next) break;
-      if (next.at > 0) chatinput.appendChild(document.createTextNode(rest.slice(0, next.at)));
-      chatinput.appendChild(next.pill);
-      rest = rest.slice(next.at + next.pill.textContent.length);
-    }
-    if (rest) chatinput.appendChild(document.createTextNode(rest));
-  }
-
-  async function moveReferenceActive(dir) {
-    if (referenceMoving) return;
-    referenceMoving = true;
-    try {
-      const items = [...referencePicker.querySelectorAll('.sk')];
-      if (!items.length) return;
-      let index = items.findIndex(item => item.classList.contains('active'));
-      if (index < 0) index = 0;
-      const next = index + dir;
-      // Down past the last row loads the next page. Neither direction wraps.
-      if (next >= items.length) {
-        if (dir > 0 && referenceHasMore) {
-          const epoch = referenceEpoch;
-          const requested = referenceQuery;
-          const before = items.length;
-          await loadReferencePage(requested, epoch);
-          if (epoch !== referenceEpoch) return;
-          paintReferenceOptions(referenceOfferRows(), true);
-          if (referencePicker.querySelectorAll('.sk').length > before) activateReference(before);
-        }
-        return;
-      }
-      if (next < 0) return;
-      activateReference(next);
-    } finally {
-      referenceMoving = false;
-    }
-  }
-
-  referencePicker.addEventListener('scroll', () => {
-    if (referencePicker.hidden || !referenceHasMore || referenceLoad) return;
-    const remaining = referencePicker.scrollHeight - referencePicker.scrollTop - referencePicker.clientHeight;
-    if (remaining > 24) return;
-    const epoch = referenceEpoch;
-    const requested = referenceQuery;
-    loadReferencePage(requested, epoch).then(() => {
-      if (epoch !== referenceEpoch) return;
-      paintReferenceOptions(referenceOfferRows(), true);
-    });
+  const mainRichComposer = createRichComposerController({
+    input: chatinput,
+    skillPicker,
+    referencePicker,
+    isMainComposer: true,
+    idPrefix: 'main',
+    submitOnEnter: false,
+    trackSessionSources: false,
+    allowReferences: referencesAllowed,
   });
-  referencePicker.addEventListener('wheel', event => {
-    if (referencePicker.hidden || event.deltaY <= 0 || !referenceHasMore) return;
-    const atEnd = referencePicker.scrollTop + referencePicker.clientHeight >= referencePicker.scrollHeight - 4;
-    if (!atEnd) return;
-    event.preventDefault();
-    const epoch = referenceEpoch;
-    const requested = referenceQuery;
-    loadReferencePage(requested, epoch).then(() => {
-      if (epoch !== referenceEpoch) return;
-      paintReferenceOptions(referenceOfferRows(), true);
-    });
-  }, { passive: false });
-
-  async function recognizePastedMentions(pasted, jsStart) {
-    if (!pasted || !pasted.includes('@') || !referencesAllowed()) return;
-    let resolved;
-    try {
-      resolved = await api('/library/mentions/resolve', {
-        method: 'POST',
-        body: JSON.stringify({ text: pasted }),
-      });
-    } catch (_) {
-      return;
-    }
-    const mentions = (resolved && resolved.mentions) || [];
-    if (!mentions.length) return;
-    hideReferencePicker();
-    const chars = [...pasted];
-    const ordered = [...mentions].sort((left, right) => right.start - left.start);
-    for (const mention of ordered) {
-      const relStart = chars.slice(0, mention.start).join('').length;
-      const relEnd = chars.slice(0, mention.end).join('').length;
-      const start = jsStart + relStart;
-      const end = jsStart + relEnd;
-      const expected = chars.slice(mention.start, mention.end).join('');
-      if (composerPlainValue().slice(start, end) !== expected) continue;
-      await attachResolvedMention(mention.document_id, mention.title, { start, end }, expected);
-    }
-  }
-
-  async function attachResolvedMention(documentId, title, token, expected) {
-    if (!referencesAllowed()) return;
-    const owner = activeConversationBinding();
-    try {
-      const state = await api(owner.apiBase + '/sources/references', {
-        method: 'POST',
-        body: JSON.stringify({ document: documentId }),
-      });
-      if (!owner.ownsView() || !conversationComposerCapabilities(owner).context) return;
-      if (composerPlainValue().slice(token.start, token.end) !== expected) return;
-      chatSources = state.sources || [];
-      renderSources();
-      const attached = chatSources.find(source => source.path === 'document://library/' + documentId);
-      insertMention(token, attached && attached.id, title);
-      setSourceMessage(t('sources.referenceAttached', { title }));
-    } catch (err) {
-      if (owner.ownsView() && conversationComposerCapabilities(owner).context) setSourceMessage(err.message);
-    }
-  }
-
-  /// Whichever kind of row was chosen, from the pointer or the keyboard.
-  function chooseOfferRow(option) {
-    if (option.dataset.choose) return chooseNewSources();
-    const title = option.querySelector('b').textContent;
-    if (option.dataset.source) return chooseAttachedSource(option.dataset.source, title);
-    if (option.dataset.libraryFolder) return chooseLibraryFolder(option.dataset.libraryFolder, title);
-    return chooseReference(option.dataset.document, title);
-  }
-
-  /// Issue #1434: attach a folder of the library and name it where `@` was
-  /// typed, exactly as choosing a document does.
-  async function chooseLibraryFolder(folderId, name) {
-    const chosenFor = referenceToken();
-    hideReferencePicker();
-    if (!referencesAllowed()) return;
-    const owner = activeConversationBinding();
-    try {
-      const state = await api(owner.apiBase + '/sources/library-folders', {
-        method: 'POST',
-        body: JSON.stringify({ folder: folderId }),
-      });
-      if (!owner.ownsView() || !conversationComposerCapabilities(owner).context) return;
-      chatSources = state.sources || [];
-      renderSources();
-      const attached = chatSources.find(source => source.kind === 'library_folder'
-        && source.path === 'folder://library/' + folderId);
-      const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
-      if (at && attached) {
-        insertMention(at, attached.id, attached.name);
-        setSourceMessage(t('sources.referenceAttached', { title: attached.name }));
-      } else {
-        setSourceMessage(t('sources.referenceAttachedUnnamed', { title: name }));
-      }
-    } catch (err) {
-      if (owner.ownsView() && conversationComposerCapabilities(owner).context) setSourceMessage(err.message);
-    }
-    chatinput.focus();
-  }
-
-  /// Issue #1424: a folder or file this chat can already read is named in the
-  /// sentence; nothing is attached, because it already is.
-  function chooseAttachedSource(sourceId, name) {
-    const chosenFor = referenceToken();
-    hideReferencePicker();
-    const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
-    if (at && chatSources.some(source => source.id === sourceId)) insertMention(at, sourceId, name);
-    chatinput.focus();
-  }
-
-  /// Issue #1424: choose new folders or files through the same chooser and
-  /// approval as the add control, then name each one where `@` was typed.
-  /// Cancelling leaves the sentence exactly as it was written.
-  async function chooseNewSources() {
-    const chosenFor = referenceToken();
-    hideReferencePicker();
-    if (!referencesAllowed()) return;
-    const owner = sourceRequestOwner();
-    try {
-      const result = await approveChosenSources(owner);
-      if (!result || !result.allowed || !sourceRequestIsCurrent(owner)) return;
-      const attached = result.items
-        .map(item => chatSources.find(source => source.path === item.path
-          && (item.kind === 'file' ? source.kind === 'disk_file' : source.kind === 'folder' || !source.kind)))
-        .filter(Boolean);
-      let at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
-      if (!at) {
-        setSourceMessage(t('sources.sourcesAttachedUnnamed'));
-        return;
-      }
-      for (const source of attached) {
-        insertMention(at, source.id, source.name);
-        const caret = chatinput.selectionStart;
-        at = { start: caret, end: caret };
-      }
-      setSourceMessage(result.copy.allowed);
-    } catch (err) {
-      if (!sourceRequestIsCurrent(owner) || isChooserCancellation(err)) return;
-      setSourceMessage(err.message, 'error');
-    } finally {
-      chatinput.focus();
-    }
-  }
-
-  async function chooseReference(documentId, title) {
-    // The token this choice was made *for*, read before anything else can move
-    // the caret. What comes back after the request is a token, not necessarily
-    // this one — see below (issue #331).
-    const chosenFor = referenceToken();
-    hideReferencePicker();
-    if (!referencesAllowed()) return;
-    const owner=activeConversationBinding();
-    const openId=owner.id;
-    try {
-      const state = await api(owner.apiBase + '/sources/references', {
-        method: 'POST',
-        body: JSON.stringify({ document: documentId }),
-      });
-      if (!owner.ownsView() || !conversationComposerCapabilities(owner).context) return;
-      chatSources = state.sources || [];
-      renderSources();
-      // The capability id of the source just attached — the pill carries this
-      // rather than the title, so a rename or a retype around it cannot break
-      // the correspondence between the sentence and the source list.
-      const attached = chatSources.find(source => source.path === 'document://library/' + documentId);
-      // DD-099: the mention stays in the sentence. Without it the author has no
-      // way to say which of two attached documents they mean, and "compare
-      // them" is the only sentence left to write.
-      //
-      // Find the word this choice was made for, rather than reading whatever
-      // token happens to be under the caret now. Re-reading alone protects
-      // against stale offsets and not at all against the author having typed
-      // on: by then there may be a different `@word` at the caret, and splicing
-      // there renames what they are writing while the document they reached for
-      // sits attached and unnamed (issue #331).
-      const at = Mentions.locateMentionToken(composerPlainValue(), chosenFor);
-      if (at) {
-        insertMention(at, attached && attached.id, title);
-        setSourceMessage(t('sources.referenceAttached', { title }));
-      } else {
-        // The word is gone — edited away, deleted, or pushed along by an edit
-        // before it. Leave the author's text exactly as they wrote it and say
-        // so: an attach that produced no mention must not look identical to one
-        // that produced the right one.
-        setSourceMessage(t('sources.referenceAttachedUnnamed', { title }));
-      }
-    } catch (err) {
-      // A failure must not also cost the author what they were writing, so the
-      // typed text is left exactly as it is.
-      if (owner.ownsView() && conversationComposerCapabilities(owner).context) setSourceMessage(err.message);
-    }
-    chatinput.focus();
-  }
+  function hideSkillPicker() { mainRichComposer.hideSkillPicker(); }
+  function updateSkillPicker() { mainRichComposer.refreshSkills(); }
+  function hideReferencePicker() { mainRichComposer.hideReferencePicker(); }
+  function updateReferencePicker() { return mainRichComposer.updateReferencePicker(); }
+  function recognizePastedMentions(pasted, jsStart) { return mainRichComposer.recognizePastedMentions(pasted, jsStart); }
+  function chooseReference(documentId, title) { return mainRichComposer.chooseReference(documentId, title); }
+  window.addEventListener('papyrus:plugin-authoring-changed', () => {
+    loadSkills().then(updateSkillPicker);
+  });
 
   Signal.adoptStatic({ root: document });
   return init();

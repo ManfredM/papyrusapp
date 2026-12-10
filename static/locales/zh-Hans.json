@@ -3460,7 +3460,7 @@
   "store.skill.loadingDefinition": "正在加载技能定义",
   "store.skill.definitionUnavailable": "无法加载技能定义。",
   "store.skill.includedFiles": "{count, plural, other {包含 # 个文件}}",
-"tool.ask_user": "正在询问澄清问题",
+  "tool.ask_user": "正在询问澄清问题",
   "chat.questions.regionLabel": "澄清问题",
   "chat.questions.stepProgress": "第 {current} 个问题，共 {total} 个",
   "chat.questions.multiHint": "可选择一项或多项",
@@ -3481,5 +3481,15 @@
   "chat.questions.status.skipped": "已跳过",
   "chat.questions.status.cancelled": "已取消",
   "chat.questions.skippedDetail": "已跳过 — 由 Papyrus 决定",
-  "chat.questions.submitFailed": "无法发送你的回答。"
+  "chat.questions.submitFailed": "无法发送你的回答。",
+  "chat.skillPickerLabel": "命令",
+  "chat.commentReferenceLabel": "批注目标：{quote}",
+  "chat.commentReferenceFallback": "批注目标",
+  "zoom.in": "放大",
+  "zoom.out": "缩小",
+  "zoom.reset": "重置缩放 (100%)",
+  "zoom.presets": "缩放级别",
+  "zoom.level": "缩放级别：{percent}%",
+  "zoom.presetDefault": "{percent}%（实际大小）",
+  "zoom.announced": "文档缩放 {percent}%"
 }

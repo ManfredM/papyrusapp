@@ -47,6 +47,8 @@
     for (const child of root.childNodes || []) {
       if (Mentions.isMention(child)) {
         out.push({ type: 'mention', sourceId: child.getAttribute('data-source-id'), text: child.textContent });
+      } else if (typeof Mentions.isSkillCommand === 'function' && Mentions.isSkillCommand(child)) {
+        out.push({ type: 'skill', skillName: child.getAttribute(Mentions.SKILL_ATTR), text: child.textContent });
       } else if (child.nodeType === 3) {
         out.push({ type: 'text', text: child.nodeValue });
       } else if (child.nodeType === 1) {
@@ -74,6 +76,13 @@
         chip.contentEditable = 'false';
         chip.setAttribute('data-source-id', item.sourceId);
         chip.textContent = item.text || '';
+        parent.appendChild(chip);
+      } else if (item.type === 'skill' && item.skillName) {
+        const chip = document.createElement('span');
+        chip.className = Mentions.SKILL_CLASS || 'skill-command';
+        chip.contentEditable = 'false';
+        chip.setAttribute(Mentions.SKILL_ATTR || 'data-skill-name', item.skillName);
+        chip.textContent = item.text || ('/' + item.skillName);
         parent.appendChild(chip);
       } else if (item.type === 'text') {
         parent.appendChild(document.createTextNode(item.text || ''));
@@ -103,6 +112,7 @@
     const walk = node => {
       for (const child of node.childNodes) {
         if (Mentions.isMention(child)) parts.push({ sourceId: child.getAttribute('data-source-id'), text: child.textContent });
+        else if (typeof Mentions.isSkillCommand === 'function' && Mentions.isSkillCommand(child)) parts.push({ skillName: child.getAttribute(Mentions.SKILL_ATTR), text: child.textContent });
         else if (child.nodeType === 3) parts.push({ text: child.nodeValue });
         else if (child.nodeType === 1) {
           if (child.tagName === 'BR') parts.push({ text: '\n' });
@@ -140,11 +150,16 @@
           restoreComposerTree(chatinput, state.draft.richNodes);
         } else {
           for (const part of state.draft?.parts || []) {
-            if (!part.sourceId) chatinput.appendChild(document.createTextNode(part.text));
-            else {
+            if (part.sourceId) {
               const chip = document.createElement('span'); chip.className = 'mention';
               chip.contentEditable = 'false'; chip.setAttribute('data-source-id', part.sourceId);
               chip.textContent = part.text; chatinput.appendChild(chip);
+            } else if (part.skillName) {
+              const chip = document.createElement('span'); chip.className = Mentions.SKILL_CLASS || 'skill-command';
+              chip.contentEditable = 'false'; chip.setAttribute(Mentions.SKILL_ATTR || 'data-skill-name', part.skillName);
+              chip.textContent = part.text || ('/' + part.skillName); chatinput.appendChild(chip);
+            } else {
+              chatinput.appendChild(document.createTextNode(part.text));
             }
           }
         }
@@ -193,7 +208,7 @@
       for (let idx = 0; idx < kids.length; idx++) {
         if (point) return;
         const child = kids[idx];
-        if (Mentions.isMention(child)) {
+        if (Mentions.isMention(child) || (typeof Mentions.isSkillCommand === 'function' && Mentions.isSkillCommand(child))) {
           const length = (child.textContent || '').length;
           if (remaining <= length) {
             point = remaining === 0 ? { mode: 'before', node: child } : { mode: 'after', node: child };
@@ -394,8 +409,9 @@
         }
       }
     }
+    const elsewhere = typeof richAllReferencedSources === 'function' ? richAllReferencedSources() : new Set();
     for (const id of gone) {
-      if (!present.has(id) && chatSources.some(source => source.id === id)) {
+      if (!present.has(id) && !elsewhere.has(id) && chatSources.some(source => source.id === id)) {
         removeSource(id).catch(err => setSourceMessage(err.message));
       }
     }
@@ -404,6 +420,10 @@
 
   /** The other half: a source removed from the list takes its pill with it. */
   function removeMentionOf(sourceId) {
+    if (typeof richRemoveMentionEverywhere === 'function') {
+      richRemoveMentionEverywhere(sourceId);
+      return;
+    }
     withoutMentionSync(() => {
       chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS).forEach(pill => {
         if (pill.getAttribute(Mentions.SOURCE_ATTR) === sourceId) pill.remove();
@@ -1054,13 +1074,94 @@
       lastMsgHour = hour;
     }
   }
+  function commentReferenceFocus(anchor) {
+    if (!anchor) return false;
+    const frame = typeof canvasEl !== 'undefined' && canvasEl;
+    if (frame && frame.contentWindow && activeConversationBinding().kind === 'document') {
+      frame.contentWindow.postMessage({ type: 'papyrus-comment-focus', anchor }, '*');
+      return true;
+    }
+    return false;
+  }
+
+  function renderUserMessageNodes(text, refs) {
+    const nodes = [];
+    const ref = refs && refs.comment_reference;
+    if (ref && (ref.quote || ref.style_label || ref.destination)) {
+      const metaParts = [];
+      if (ref.style_label) metaParts.push(ref.style_label);
+      if (ref.destination === 'all') metaParts.push(t('designWorkspace.forAllStyles'));
+      else if (ref.destination === 'preview') metaParts.push(t('designWorkspace.onlyForThisStyle'));
+      const canFocus = Boolean(ref.anchor && activeConversationBinding().kind === 'document' && typeof canvasEl !== 'undefined' && canvasEl?.contentWindow);
+      nodes.push(Signal.commentReference({
+        document,
+        quote: ref.quote || ref.style_label || '',
+        meta: metaParts.join(' · '),
+        label: ref.quote ? t('chat.commentReferenceLabel', { quote: ref.quote }) : t('chat.commentReferenceFallback'),
+        onClick: canFocus ? () => { commentReferenceFocus(ref.anchor); } : undefined,
+        attributes: ref.anchor ? { 'data-comment-anchor': ref.anchor } : undefined,
+      }));
+    }
+    const mentions = Array.isArray(refs?.mentions) ? refs.mentions : [];
+    const turnSkills = Array.isArray(refs?.skills) ? refs.skills : [];
+    if (!mentions.length && !turnSkills.length) {
+      nodes.push(PapyrusMarkdown.renderMarkdown(document, text));
+      return nodes;
+    }
+    const body = document.createElement('div');
+    body.className = 'msg-user-body';
+    const segments = Mentions.splitInlineTokens(text, mentions, turnSkills);
+    for (const seg of segments) {
+      if (seg.type === 'mention') {
+        const m = seg.mention;
+        const canOpenDoc = m && m.kind === 'library_document' && m.document_id && typeof openDoc === 'function';
+        const pill = canOpenDoc
+          ? Signal.button({
+              document,
+              baseClass: false,
+              className: 'msg-mention',
+              text: seg.label,
+              attributes: {
+                ...(m.source_id ? { 'data-source-id': m.source_id } : {}),
+                'data-document-id': m.document_id,
+              },
+              onClick: () => { void openDoc(m.document_id); },
+            })
+          : Signal.node('span', {
+              document,
+              className: 'msg-mention',
+              text: seg.label,
+              attributes: m && m.source_id ? { 'data-source-id': m.source_id } : undefined,
+            });
+        body.appendChild(pill);
+      } else if (seg.type === 'skill') {
+        const pill = document.createElement('span');
+        pill.className = 'msg-skill';
+        pill.setAttribute('data-skill-name', seg.name);
+        pill.textContent = seg.label;
+        body.appendChild(pill);
+      } else if (seg.text) {
+        const parts = seg.text.split('\n');
+        parts.forEach((part, idx) => {
+          if (idx > 0) body.appendChild(document.createElement('br'));
+          if (part) body.appendChild(document.createTextNode(part));
+        });
+      }
+    }
+    nodes.push(body);
+    return nodes;
+  }
+
   // Assistant and user messages are Markdown/HTML (rendered by the injection-safe
   // renderer in markdown.js — see its header for the security rationale).
-  function setMsgText(div, role, text) {
+  function setMsgText(div, role, text, refs = null) {
     div.dataset.rawText = text;
-    if (role === 'assistant' || role === 'user') {
+    if (role === 'user') {
       div.classList.add('md');
-      const options = role === 'assistant' && typeof libraryMarkdownOptions === 'function'
+      div.replaceChildren(...renderUserMessageNodes(text, refs));
+    } else if (role === 'assistant') {
+      div.classList.add('md');
+      const options = typeof libraryMarkdownOptions === 'function'
         ? libraryMarkdownOptions(div, text) : undefined;
       div.replaceChildren(PapyrusMarkdown.renderMarkdown(document, text, options));
     } else {
@@ -1068,11 +1169,11 @@
     }
   }
 
-  function chatMsg(role, text, pending, ts) {
+  function chatMsg(role, text, pending, ts, refs = null) {
     if (!pending) timeMarkers(ts);
     const div = document.createElement('div');
     div.className = 'msg ' + role + (pending ? ' pending' : '');
-    setMsgText(div, role, text);
+    setMsgText(div, role, text, refs);
     chatlog.appendChild(div);
     chatFollow.stick();
     return div;
@@ -2127,7 +2228,7 @@
   function renderConversationTurn(state, overlay, contentOwned = false) {
     let reply;
     if (overlay) {
-      chatMsg('user', overlay.message, false, overlay.timestamp);
+      chatMsg('user', overlay.message, false, overlay.timestamp, overlay.references || null);
       const terminal = overlay.terminal;
       if (overlay.plan && !contentOwned) {
         const entry = PapyrusDeliveryPlan.render(PapyrusDeliveryPlan.project(overlay.plan, { live: !terminal, t }), { document, Signal, t });
@@ -2160,7 +2261,52 @@
       }
     }
   }
-  async function sendChat(message, commentTarget, skill, originalRequest, openaiSelectionOverride, reviewAction, contentOwner = null, turnOptions = null, onAdmitted = null, recovery = null) {
+  async function sendChat(message, commentTarget, skill, originalRequest, openaiSelectionOverride, reviewAction, contentOwner = null, turnOptions = null, onAdmitted = null, recovery = null, richOptions = null) {
+    function buildOptimisticTurnReferences(commentTargetArg, skillArg, richArg) {
+      const rich = richArg || {};
+      const skillsList = Array.isArray(rich.skills) && rich.skills.length
+        ? rich.skills.slice()
+        : (skillArg ? [skillArg] : []);
+      const mentionIds = Array.isArray(rich.mentions) ? rich.mentions : [];
+      const activeSources = typeof chatSources !== 'undefined' ? chatSources : [];
+      const mentionsList = [];
+      const seen = new Set();
+      for (const id of mentionIds) {
+        if (!id || seen.has(id)) continue;
+        const source = activeSources.find(s => s.id === id);
+        if (!source) continue;
+        seen.add(id);
+        const docPrefix = 'document://library/';
+        const folderPrefix = 'folder://library/';
+        const isDoc = typeof source.path === 'string' && source.path.startsWith(docPrefix);
+        const isFolder = typeof source.path === 'string' && source.path.startsWith(folderPrefix);
+        mentionsList.push({
+          source_id: source.id,
+          kind: isDoc ? 'library_document' : isFolder ? 'library_folder' : (source.kind || 'folder'),
+          label: source.name || '',
+          document_id: isDoc ? source.path.slice(docPrefix.length) : undefined,
+          folder_id: isFolder ? source.path.slice(folderPrefix.length) : undefined,
+        });
+      }
+      let commentReference = rich.commentReference || null;
+      if (!commentReference && commentTargetArg && typeof DOMParser === 'function') {
+        try {
+          const parsed = new DOMParser().parseFromString(commentTargetArg, 'text/html');
+          const elRoot = parsed.body && parsed.body.firstElementChild;
+          const text = ((elRoot ? elRoot.textContent : parsed.body?.textContent) || '').split(/\s+/).filter(Boolean).join(' ');
+          const fallback = elRoot ? (elRoot.getAttribute('alt') || elRoot.getAttribute('aria-label') || elRoot.getAttribute('title') || '').trim() : '';
+          const tag = elRoot ? String(elRoot.tagName || '').toLowerCase() : null;
+          const quote = (text || fallback || (tag ? '[' + tag + ']' : '')).slice(0, 240);
+          const anchor = elRoot ? elRoot.getAttribute('data-papyrus-anchor') : null;
+          if (quote) commentReference = { quote, anchor: anchor || null, tag };
+        } catch (_) {}
+      }
+      return {
+        comment_reference: commentReference,
+        mentions: mentionsList,
+        skills: skillsList,
+      };
+    }
     if (typeof documentPresentationPending !== 'undefined' && documentPresentationPending) return;
     // REQ-PAP-362 / DET-PAP-355: a confirmed scope keeps its captured token
     // through continuation; admission never refreshes an expired approval.
@@ -2360,10 +2506,16 @@
           });
         }
       }
-      chatMsg('user', message);
+      const turnRich = typeof richOptions !== 'undefined' ? richOptions : null;
+      const turnReferences = typeof buildOptimisticTurnReferences === 'function'
+        ? buildOptimisticTurnReferences(commentTarget, skill, turnRich)
+        : { comment_reference: null, mentions: [], skills: skill ? [skill] : [] };
+      chatMsg('user', message, false, null, turnReferences);
       pending = chatMsg('assistant', t('chat.preparing'), true);
       turnSession.liveTurn = { controller, pending, silentModelChange: false, contentOwner };
       if (ownsTurnView()) liveTurn = turnSession.liveTurn;
+      const sendSkills = turnReferences.skills;
+      const sendMentions = Array.isArray(turnRich?.mentions) ? turnRich.mentions.filter(Boolean) : [];
       console.log('[papyrus] POST /api/documents/' + turnOwner.documentId + '/chat', { message, commentTarget });
       const res = await fetch('/api' + turnApiBase + '/chat', {
         method: 'POST',
@@ -2384,7 +2536,9 @@
           message,
           comment_target: commentTarget || null,
           model_choice: turnOwner.choice,
-          skill: skill || null,
+          skill: skill || sendSkills[0] || null,
+          ...(sendSkills.length ? { skills: sendSkills } : {}),
+          ...(sendMentions.length ? { mentions: sendMentions } : {}),
           review_action: reviewAction || null,
           native_website_browser: nativeWebsiteBrowserHost(),
           ...(typeof nativeDocumentScreenshotHost === 'function' && nativeDocumentScreenshotHost()
@@ -3073,9 +3227,22 @@
     if (typeof documentPresentationPending !== 'undefined' && documentPresentationPending) return;
     if (typeof designWorkspaceEntering === 'function' && designWorkspaceEntering()) return;
     if (dictationLive) abortDictation(); // the message is what the author sees
-    message = String(message == null ? chatinput.value : message).trim();
-    if (typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) { if (message) {const request=conversationSkillRequest(message);hideSkillPicker();await sendDesignChat(request.text,null,null,request.skill);} return; }
-    if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible){if(message){const request=conversationSkillRequest(message);hideSkillPicker();await sendLibraryChat(request.text,request.skill);}return;}
+    const controllerPayload = typeof mainRichComposer !== 'undefined' && mainRichComposer && message == null
+      ? mainRichComposer.getPayload()
+      : null;
+    message = String(controllerPayload ? controllerPayload.message : (message == null ? chatinput.value : message)).trim();
+    const mentionsList = controllerPayload
+      ? controllerPayload.mentions
+      : (typeof Mentions !== 'undefined' && Mentions ? Mentions.mentionedSources(chatinput).filter(Boolean) : []);
+    const pillSkills = controllerPayload
+      ? controllerPayload.skills
+      : (typeof Mentions !== 'undefined' && Mentions && typeof Mentions.invokedSkills === 'function' ? Mentions.invokedSkills(chatinput) : []);
+    const fallbackSkill = !pillSkills.length && message ? conversationSkillRequest(message).skill : null;
+    const activeSkills = pillSkills.length ? pillSkills : (fallbackSkill ? [fallbackSkill] : []);
+    const primarySkill = activeSkills[0] || null;
+    const richOptions = { skills: activeSkills, mentions: mentionsList };
+    if (typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) { if (message) {hideSkillPicker();await sendDesignChat(message,null,null,primarySkill,richOptions);} return; }
+    if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible){if(message){hideSkillPicker();await sendLibraryChat(message,primarySkill,richOptions);}return;}
     console.log('[papyrus] chatform submit', { message, streaming, current: current && current.id });
     if (!message || !current || selectedTurnActive() || helpersWorking) {
       console.warn('[papyrus] submit ignored', { emptyMessage: !message, streaming, helpersWorking });
@@ -3098,11 +3265,9 @@
       if (!superseded && submittedView.ownsView() && chatinput.innerHTML === submittedHtml) chatinput.value = '';
     };
     hideSkillPicker();
-    // Slash invocation (REQ-PAP-042): a leading /<skill-name> forces that skill;
-    // an unknown /token is left as ordinary text.
-    const {skill,text}=conversationSkillRequest(message);
+    if (typeof hideReferencePicker === 'function') hideReferencePicker();
     try {
-      await sendChat(text, null, skill, null, null, null, null, null, clearSubmittedDraft);
+      await sendChat(message, null, primarySkill, null, null, null, null, null, clearSubmittedDraft, null, richOptions);
     } finally {
       chatinput.removeEventListener('input', markSuperseded);
     }
@@ -3485,37 +3650,13 @@
   };
   let composerAutoFormatting = false;
   chatinput.addEventListener('keydown', e => {
+    if (e.defaultPrevented) return;
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       hideReferencePicker();
       hideSkillPicker();
       chatform.requestSubmit();
       return;
-    }
-    // While the @ picker is open, arrows/Enter/Tab drive it, not the form
-    // (REQ-PAP-153): the whole affordance must be reachable without a pointer.
-    if (!referencePicker.hidden) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); moveReferenceActive(1); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); moveReferenceActive(-1); return; }
-      if (e.key === 'Escape') { e.preventDefault(); hideReferencePicker(); return; }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const item = referencePicker.querySelector('.sk.active') || referencePicker.querySelector('.sk');
-        if (item) {
-          e.preventDefault();
-          chooseOfferRow(item);
-          return;
-        }
-      }
-    }
-    // While the slash picker is open, arrows/Enter/Tab drive it, not the form.
-    if (!skillPicker.hidden) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); moveSkillActive(1); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); moveSkillActive(-1); return; }
-      if (e.key === 'Escape') { e.preventDefault(); hideSkillPicker(); return; }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        const item = skillPicker.querySelector('.sk.active') || skillPicker.querySelector('.sk');
-        if (item) { e.preventDefault(); chooseSkill(item.dataset.name); return; }
-      }
     }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       const key = String(e.key || '').toLowerCase();
@@ -3574,25 +3715,9 @@
     if (!hasStructuredBlock && Mentions.needsEmptyNormalization(
       chatinput.value,
       chatinput.textContent,
-      chatinput.querySelector('.' + Mentions.MENTION_CLASS),
+      chatinput.querySelector('.' + Mentions.MENTION_CLASS) || chatinput.querySelector('.' + (Mentions.SKILL_CLASS || 'skill-command')),
       chatinput.firstChild,
     )) {
       withoutMentionSync(() => chatinput.replaceChildren());
     }
-  });
-  chatinput.addEventListener('input', updateSkillPicker);
-  chatinput.addEventListener('input', () => { updateReferencePicker(); });
-  // The delay exists so a click that lands on a picker option is not killed
-  // before the choice registers. The timer captures the epoch: a reopen or any
-  // other close in the meantime makes it a no-op, because a blur's stale timer
-  // firing into a picker the author has since refocused and reopened was
-  // hiding the offer mid-typing — right before an Enter, which then sent the
-  // half-typed sentence instead of choosing (DET-PAP-135, issue #292).
-  chatinput.addEventListener('blur', () => {
-    const generation = skillGeneration;
-    setTimeout(() => { if (generation === skillGeneration) hideSkillPicker(); }, 120);
-  });
-  chatinput.addEventListener('blur', () => {
-    const epoch = referenceEpoch;
-    setTimeout(() => { if (epoch === referenceEpoch) hideReferencePicker(); }, 120);
   });

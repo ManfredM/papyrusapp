@@ -2635,6 +2635,192 @@ mod tests {
     }
 
     #[test]
+    fn ut_pap_1209_private_atomic_writers_enroll_in_protected_library() {
+        // CONFORMANCE: REQ-PAP-346 / UT-PAP-1209
+        // COUNTEREXAMPLE: private_fs::write_owner_only_atomic or shield::store::write_atomically
+        // bypasses library_fs via std::fs, so a protected-library read quarantines Papyrus's own
+        // write and a second write/read fails with "changed bytes already have a recovery copy;
+        // verification is required before replacing it" or writes into a read-only library.
+        let _environment = super::super::tests::environment();
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let support = root.path().join("support");
+        let package = root.path().join(PACKAGE_NAME);
+        let profile = cache.join("identities/profiles/p1");
+        let peers_path = profile.join("peers.json");
+        let choices_path = profile.join("privacy-shield/choices.json");
+        let entry_dir = profile.join("entry-times");
+        fs::create_dir_all(choices_path.parent().unwrap()).unwrap();
+        fs::write(&peers_path, br#"{"seed":0}"#).unwrap();
+        fs::write(&choices_path, br#"{"seed":"as_written"}"#).unwrap();
+
+        let library =
+            ProtectedLibrary::prepare_declared(&cache, &support, Some(package.clone()), "custom")
+                .unwrap()
+                .unwrap();
+        let initial_recovery = recovery_files(&support.join("Library Recovery"));
+
+        // Double write + read on p2p (via private_fs::write_owner_only_atomic)
+        // must update the expected state each time instead of colliding in Library Recovery.
+        crate::p2p::write_json_atomic(&peers_path, &serde_json::json!({"a": 1})).unwrap();
+        let read1: serde_json::Value =
+            serde_json::from_slice(&crate::library_fs::read(&peers_path).unwrap()).unwrap();
+        assert_eq!(read1, serde_json::json!({"a": 1}));
+
+        crate::p2p::write_json_atomic(&peers_path, &serde_json::json!({"a": 2})).unwrap();
+        let read2: serde_json::Value =
+            serde_json::from_slice(&crate::library_fs::read(&peers_path).unwrap()).unwrap();
+        assert_eq!(read2, serde_json::json!({"a": 2}));
+
+        // Double write + read on document_state::entered (via private_fs::write_owner_only_atomic).
+        let mut times = crate::document_state::entered::EntryTimes::default();
+        times.record(&["body".to_string()], 100, Some("op-1".to_string()));
+        crate::document_state::entered::save_file(&entry_dir, "doc-1", &times).unwrap();
+        let entered_path = crate::document_state::entered::file_path(&entry_dir, "doc-1");
+        let _ = crate::library_fs::read(&entered_path).unwrap();
+        times.record(&["body".to_string()], 200, Some("op-2".to_string()));
+        crate::document_state::entered::save_file(&entry_dir, "doc-1", &times).unwrap();
+        assert_eq!(
+            crate::document_state::entered::load_file(&entry_dir, "doc-1"),
+            times
+        );
+
+        // Double write + read on ConsentStore (via private_fs::write_owner_only_atomic).
+        let consent = crate::consent::ConsentStore::new(profile.clone()).unwrap();
+        let peer_fp = "a".repeat(64);
+        consent
+            .grant(&peer_fp, crate::consent::ConsentOrigin::Request)
+            .unwrap();
+        consent.set_receive_suspended(&peer_fp, true).unwrap();
+        let consent_views = consent.list_consent().unwrap();
+        assert_eq!(consent_views.len(), 1);
+        assert!(consent_views[0].receive_suspended);
+
+        // Double write + read on shield::store::write_atomically.
+        crate::shield::store::write_atomically(&choices_path, br#"{"d1":"replace_all"}"#).unwrap();
+        assert_eq!(
+            crate::library_fs::read_to_string(&choices_path).unwrap(),
+            r#"{"d1":"replace_all"}"#
+        );
+        crate::shield::store::write_atomically(&choices_path, br#"{"d1":"keep_names"}"#).unwrap();
+        assert_eq!(
+            crate::library_fs::read_to_string(&choices_path).unwrap(),
+            r#"{"d1":"keep_names"}"#
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&peers_path, &choices_path, &entered_path] {
+                assert_eq!(
+                    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+                assert!(crate::private_fs::is_owner_only(path).unwrap());
+            }
+        }
+
+        library.commit().unwrap();
+        assert_eq!(library.status().quarantined_entries, 0);
+        assert_eq!(library.status().repaired_entries, 0);
+        assert!(recovery_reports(&support).is_empty());
+        assert_eq!(
+            recovery_files(&support.join("Library Recovery")),
+            initial_recovery
+        );
+
+        // Post-commit write + read + commit must keep working with zero quarantine.
+        crate::p2p::write_json_atomic(&peers_path, &serde_json::json!({"a": 3})).unwrap();
+        let read3: serde_json::Value =
+            serde_json::from_slice(&crate::library_fs::read(&peers_path).unwrap()).unwrap();
+        assert_eq!(read3, serde_json::json!({"a": 3}));
+        crate::shield::store::write_atomically(&choices_path, br#"{"d1":"as_written"}"#).unwrap();
+        assert_eq!(
+            crate::library_fs::read_to_string(&choices_path).unwrap(),
+            r#"{"d1":"as_written"}"#
+        );
+        library.commit().unwrap();
+        assert_eq!(library.status().quarantined_entries, 0);
+        assert_eq!(library.status().repaired_entries, 0);
+        assert!(recovery_reports(&support).is_empty());
+        assert_eq!(
+            recovery_files(&support.join("Library Recovery")),
+            initial_recovery
+        );
+
+        // Persistence across reopen.
+        drop(library);
+        let library =
+            ProtectedLibrary::prepare_declared(&cache, &support, Some(package.clone()), "custom")
+                .unwrap()
+                .unwrap();
+        let reopened_peers: serde_json::Value =
+            serde_json::from_slice(&crate::library_fs::read(&peers_path).unwrap()).unwrap();
+        assert_eq!(reopened_peers, serde_json::json!({"a": 3}));
+        assert_eq!(
+            crate::library_fs::read_to_string(&choices_path).unwrap(),
+            r#"{"d1":"as_written"}"#
+        );
+        assert_eq!(
+            crate::document_state::entered::load_file(&entry_dir, "doc-1"),
+            times
+        );
+        assert_eq!(library.status().quarantined_entries, 0);
+        assert_eq!(library.status().repaired_entries, 0);
+        assert!(recovery_reports(&support).is_empty());
+        assert_eq!(
+            recovery_files(&support.join("Library Recovery")),
+            initial_recovery
+        );
+
+        // Read-only protected library must refuse atomic private writes before creating temp files.
+        drop(library);
+        fs::write(
+            support.join(".papyrus-library-event-refusal"),
+            "external directory changed; run Verify now",
+        )
+        .unwrap();
+        let library = ProtectedLibrary::prepare_declared(&cache, &support, Some(package), "custom")
+            .unwrap()
+            .unwrap();
+        assert!(library.status().read_only);
+
+        let err = crate::private_fs::write_owner_only_atomic(&peers_path, br#"{"bad":true}"#)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let shield_err =
+            crate::shield::store::write_atomically(&choices_path, br#"{"d1":"replace_all"}"#)
+                .unwrap_err();
+        assert!(
+            shield_err.to_ascii_lowercase().contains("read-only")
+                || shield_err
+                    .to_ascii_lowercase()
+                    .contains("permission denied"),
+            "unexpected shield error: {shield_err}"
+        );
+        let persisted_peers: serde_json::Value =
+            serde_json::from_slice(&crate::library_fs::read(&peers_path).unwrap()).unwrap();
+        assert_eq!(persisted_peers, serde_json::json!({"a": 3}));
+        assert_eq!(
+            crate::library_fs::read_to_string(&choices_path).unwrap(),
+            r#"{"d1":"as_written"}"#
+        );
+        for dir in [&profile, &choices_path.parent().unwrap().to_path_buf()] {
+            let tmps: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.ends_with(".tmp"))
+                })
+                .collect();
+            assert!(tmps.is_empty(), "leftover temp files in {dir:?}: {tmps:?}");
+        }
+    }
+
+    #[test]
     fn it_pap_258_publication_enrolls_only_new_ledger_objects() {
         // CONFORMANCE: REQ-PAP-346 / IT-PAP-258
         // COUNTEREXAMPLE: a new publication hashes/uploads all prior signed

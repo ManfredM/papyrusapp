@@ -23,4 +23,9 @@ pub(crate) trait ConversationContentAdapter: Send + Sync {
     fn presented_library_items(&self) -> Option<crate::store::LibraryPresentation> {
         None
     }
+    /// REQ-PAP-460 / DET-PAP-484 (issue #2202): optional target reference for
+    /// an inline or style comment turn, persisted additively on `ChatTurn`.
+    fn comment_reference(&self) -> Option<crate::store::CommentReference> {
+        None
+    }
 }

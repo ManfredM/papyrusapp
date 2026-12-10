@@ -923,6 +923,9 @@ fn ut_pap_016_chat_history_persistence() {
             plan: None,
             library_items: None,
             questions: Vec::new(),
+            comment_reference: None,
+            mentions: Vec::new(),
+            skills: Vec::new(),
         },
         ChatTurn {
             role: "assistant".into(),
@@ -936,6 +939,9 @@ fn ut_pap_016_chat_history_persistence() {
             plan: None,
             library_items: None,
             questions: Vec::new(),
+            comment_reference: None,
+            mentions: Vec::new(),
+            skills: Vec::new(),
         },
     ];
     store.append_chat(slug, &turns).expect("append");
@@ -2202,4 +2208,82 @@ fn ut_pap_030_desktop_render_standalone_escapes_design_attribute() {
     assert!(rendered.contains(
         r#"data-papyrus-design="plain&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;style x=&#39;""#
     ));
+}
+
+#[test]
+fn ut_pap_1206_chat_turn_comment_reference_mentions_skills_round_trip_and_sanitization() {
+    // CONFORMANCE: REQ-PAP-460 / UT-PAP-1206
+    // COUNTEREXAMPLE: legacy ChatTurn JSON fails to deserialize, raw HTML or
+    // script/style text leaks into CommentReference.quote, unsafe anchors are
+    // accepted, or multi-byte UTF-8 clipping panics.
+    let legacy_json = serde_json::json!({
+        "role": "user",
+        "text": "Earlier prompt",
+        "timestamp": "2026-10-01T12:00:00Z"
+    });
+    let legacy: ChatTurn = serde_json::from_value(legacy_json).expect("legacy turn");
+    assert!(legacy.comment_reference.is_none());
+    assert!(legacy.mentions.is_empty());
+    assert!(legacy.skills.is_empty());
+    assert_eq!(legacy.model_history_text(), "Earlier prompt");
+    let serialized_legacy = serde_json::to_value(&legacy).unwrap();
+    assert!(serialized_legacy.get("comment_reference").is_none());
+    assert!(serialized_legacy.get("mentions").is_none());
+    assert!(serialized_legacy.get("skills").is_none());
+
+    let extracted = crate::store::CommentReference::from_target_html(
+        r#"<p data-papyrus-anchor="sec-intro_1"><script>alert('xss')</script><style>.x{color:red}</style>Hello <strong>world</strong> &amp; friends</p>"#,
+    )
+    .expect("extracted reference");
+    assert_eq!(extracted.anchor.as_deref(), Some("sec-intro_1"));
+    assert_eq!(extracted.tag.as_deref(), Some("p"));
+    assert!(!extracted.quote.contains("alert"));
+    assert!(!extracted.quote.contains("color:red"));
+    assert!(!extracted.quote.contains('<'));
+    assert!(extracted.quote.contains("Hello world"));
+
+    let bad_anchor = crate::store::CommentReference::from_target_html(
+        r#"<img data-papyrus-anchor="bad anchor/.." src="data:image/png;base64,AAA" alt="Chart overview">"#,
+    )
+    .expect("img fallback reference");
+    assert!(bad_anchor.anchor.is_none());
+    assert_eq!(bad_anchor.quote, "Chart overview");
+
+    let tag_fallback =
+        crate::store::CommentReference::from_target_html(r#"<hr data-papyrus-anchor="sec-2">"#)
+            .expect("tag fallback");
+    assert_eq!(tag_fallback.anchor.as_deref(), Some("sec-2"));
+    assert_eq!(tag_fallback.quote, "[hr]");
+
+    let long_utf8 = format!("<p>{}</p>", "ä".repeat(300));
+    let clipped = crate::store::CommentReference::from_target_html(&long_utf8).unwrap();
+    assert_eq!(clipped.quote.chars().count(), 240);
+    assert!(clipped.quote.ends_with('…'));
+
+    let mut rich = ChatTurn::now("user", "/ste Compare \"quoted\" passage");
+    rich.comment_reference = Some(crate::store::CommentReference {
+        quote: "Say \"hello\" & clarify".into(),
+        anchor: Some("sec-1".into()),
+        tag: Some("p".into()),
+        style_id: None,
+        style_label: None,
+        destination: None,
+    });
+    rich.mentions.push(crate::store::ChatTurnMention {
+        source_id: "src-1".into(),
+        kind: "library_document".into(),
+        label: "Spec Doc".into(),
+        document_id: Some("doc-9".into()),
+        folder_id: None,
+    });
+    rich.skills = vec!["ste".into(), "tone".into()];
+
+    let encoded = serde_json::to_string(&rich).unwrap();
+    let decoded: ChatTurn = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, rich);
+    assert_eq!(
+        decoded.model_history_text(),
+        "[Comment on \"Say 'hello' & clarify\"]: /ste Compare \"quoted\" passage"
+    );
+    assert_eq!(decoded.text, "/ste Compare \"quoted\" passage");
 }

@@ -218,6 +218,8 @@ pub fn move_document(
 
 /// Write to a sibling temporary file with owner-only permissions, then rename over the target.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    crate::library_fs::ensure_write(path)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     let parent = path.parent().ok_or("a privacy shield file has no folder")?;
     create_dir_all(parent)
         .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
@@ -232,7 +234,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temporary = temporary_sibling_path(parent);
     let temp_fs = crate::private_fs::windows_fs_path(&temporary);
     let target_fs = crate::private_fs::windows_fs_path(path);
-    let mut options = std::fs::OpenOptions::new();
+    let mut options = crate::library_fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
@@ -254,11 +256,11 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })();
     drop(file);
     if let Err(error) = write_result {
-        let _ = std::fs::remove_file(temp_fs.as_ref());
+        let _ = crate::library_fs::remove_file(temp_fs.as_ref());
         return Err(error);
     }
-    std::fs::rename(temp_fs.as_ref(), target_fs.as_ref()).map_err(|error| {
-        let _ = std::fs::remove_file(temp_fs.as_ref());
+    crate::library_fs::rename(temp_fs.as_ref(), target_fs.as_ref()).map_err(|error| {
+        let _ = crate::library_fs::remove_file(temp_fs.as_ref());
         format!("cannot replace {}: {error}", path.display())
     })
 }

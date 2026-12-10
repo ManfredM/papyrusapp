@@ -34,6 +34,7 @@ pub(crate) const APP_RUNTIME_JS: &str = concat!(
     include_str!("../../static/features/design-workspace.js"),
     include_str!("../../static/features/settings.js"),
     include_str!("../../static/features/ambient-workspace.js"),
+    include_str!("../../static/features/rich-composer.js"),
     include_str!("../../static/features/authoring.js"),
     include_str!("../../static/features/bootstrap.js"),
     "  },\n",
@@ -66,6 +67,7 @@ const LIBRARY_PALETTE_CSS: &str = include_str!("../../static/library-palette.css
 const REFERENCE_LAYOUT_JS: &str = include_str!("../../static/reference-layout.js");
 const REFERENCE_COMPONENTS_JS: &str = include_str!("../../static/reference-components.js");
 const DOCUMENT_WORKSPACE_JS: &str = include_str!("../../static/document-workspace.js");
+const DOCUMENT_ZOOM_JS: &str = include_str!("../../static/document-zoom.js");
 const MODEL_PROVIDERS_JS: &str = include_str!("../../static/model-providers.js");
 const MODEL_CHOICE_JS: &str = include_str!("../../static/model-choice.js");
 const INLINE_NAME_EDIT_JS: &str = include_str!("../../static/inline-name-edit.js");
@@ -395,6 +397,11 @@ javascript_handler!(
 javascript_handler!(
     document_workspace_js,
     DOCUMENT_WORKSPACE_JS,
+    "text/javascript; charset=utf-8"
+);
+javascript_handler!(
+    document_zoom_js,
+    DOCUMENT_ZOOM_JS,
     "text/javascript; charset=utf-8"
 );
 javascript_handler!(
@@ -739,6 +746,7 @@ where
             get(|| async { ([(header::CONTENT_TYPE, "text/css")], LIBRARY_PALETTE_CSS) }),
         )
         .route("/document-workspace.js", get(document_workspace_js))
+        .route("/document-zoom.js", get(document_zoom_js))
         .route("/model-providers.js", get(model_providers_js))
         .route("/model-choice.js", get(model_choice_js))
         .route("/inline-name-edit.js", get(inline_name_edit_js))

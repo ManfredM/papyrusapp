@@ -3460,7 +3460,7 @@
   "store.skill.loadingDefinition": "スキル定義を読み込み中",
   "store.skill.definitionUnavailable": "スキル定義を読み込めませんでした。",
   "store.skill.includedFiles": "{count, plural, other {# 件の同梱ファイル}}",
-"tool.ask_user": "確認の質問をしています",
+  "tool.ask_user": "確認の質問をしています",
   "chat.questions.regionLabel": "確認の質問",
   "chat.questions.stepProgress": "質問 {current} / {total}",
   "chat.questions.multiHint": "1つ以上選択してください",
@@ -3481,5 +3481,15 @@
   "chat.questions.status.skipped": "スキップ",
   "chat.questions.status.cancelled": "キャンセル",
   "chat.questions.skippedDetail": "スキップ — Papyrusにおまかせ",
-  "chat.questions.submitFailed": "回答を送信できませんでした。"
+  "chat.questions.submitFailed": "回答を送信できませんでした。",
+  "chat.skillPickerLabel": "コマンド",
+  "chat.commentReferenceLabel": "コメント対象: {quote}",
+  "chat.commentReferenceFallback": "コメント対象",
+  "zoom.in": "拡大",
+  "zoom.out": "縮小",
+  "zoom.reset": "ズームをリセット (100%)",
+  "zoom.presets": "ズーム倍率",
+  "zoom.level": "ズーム倍率: {percent}%",
+  "zoom.presetDefault": "{percent}% (実際のサイズ)",
+  "zoom.announced": "文書のズーム {percent}%"
 }

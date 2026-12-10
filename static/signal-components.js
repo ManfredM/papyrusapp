@@ -173,6 +173,7 @@
     ["paneSeparator", ".pane-separator", ["DIV"]],
     ["skillPicker", ".skillpickerbar", ["DIV"]],
     ["commentCompose", ".comment-compose", ["FORM"]],
+    ["commentReference", ".msg-comment-ref", ["BUTTON", "DIV"]],
     ["reviewPane", ".reviewpanebar", ["DIV"]],
     ["composer", ".composerbar", ["FORM"]],
     ["chatPane", ".chatpane", ["ASIDE"]],
@@ -527,25 +528,41 @@
     if (!Array.isArray(options.items) || options.items.length === 0) {
       throw new TypeError("action menu items must be a non-empty array");
     }
+    if (options.triggerText != null && (typeof options.triggerText !== "string" || !options.triggerText.trim())) {
+      throw new TypeError("action menu triggerText must be nonempty text");
+    }
     const wrapper = node("span", {
       document,
       className: ["action-menu-wrap", ...classes(options.className)],
       attributes: options.attributes,
     });
-    const trigger = iconButton({
-      document,
-      symbol: options.symbol || "more_vert",
-      variant: options.variant || "quiet",
-      label: options.label,
-      disabled: options.disabled,
-      // Issue #1191: a trigger can carry the canonical Icon-button badge.
-      ...(options.badge ? { badge: options.badge } : {}),
-      attributes: {
-        "aria-haspopup": "menu",
-        "aria-expanded": "false",
-        ...(options.triggerAttributes || {}),
-      },
-    });
+    const triggerAttributes = {
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      ...(options.triggerAttributes || {}),
+    };
+    const trigger = options.triggerText != null
+      ? button({
+          document,
+          variant: options.variant || "quiet",
+          text: options.triggerText,
+          disabled: options.disabled,
+          className: options.triggerClassName,
+          attributes: {
+            "aria-label": options.label,
+            ...triggerAttributes,
+          },
+        })
+      : iconButton({
+          document,
+          symbol: options.symbol || "more_vert",
+          variant: options.variant || "quiet",
+          label: options.label,
+          disabled: options.disabled,
+          // Issue #1191: a trigger can carry the canonical Icon-button badge.
+          ...(options.badge ? { badge: options.badge } : {}),
+          attributes: triggerAttributes,
+        });
     const menu = node("div", {
       document,
       className: "action-menu",
@@ -560,19 +577,21 @@
       if (entry.variant != null && entry.variant !== "danger") {
         throw new TypeError(`unsupported action menu item variant: ${entry.variant}`);
       }
+      const checkable = typeof entry.checked === "boolean";
       const item = node("button", {
         document,
         className: ["action-menu-item", entry.variant === "danger" ? "action-menu-item--danger" : ""].filter(Boolean),
         content: [
-          materialIcon({ document, symbol: entry.symbol || "chevron_right", size: 18 }),
+          materialIcon({ document, symbol: entry.symbol || (checkable ? "check" : "chevron_right"), size: 18 }),
           node("span", { document, content: entry.label }),
           entry.badge ? iconButtonBadge({ document, ...entry.badge }) : null,
         ].filter(Boolean),
         attributes: {
           type: "button",
-          role: "menuitem",
+          role: checkable ? "menuitemradio" : "menuitem",
           tabindex: "-1",
           title: entry.title,
+          ...(checkable ? { "aria-checked": String(entry.checked) } : {}),
           "data-action-menu-item": entry.id,
           ...(entry.attributes || {}),
         },
@@ -2712,17 +2731,84 @@
     const descriptors = options.sendActions;
     if (descriptors && (options.onSend || options.sendLabel)) throw new TypeError("sendActions excludes legacy send options");
     if (descriptors && (!Array.isArray(descriptors) || !descriptors.length || descriptors.some(a => !a.id || !a.label) || new Set(descriptors.map(a => a.id)).size !== descriptors.length)) throw new TypeError("sendActions requires distinct nonempty action IDs and labels");
-    const fieldControl = field({ document, tagName: "textarea", maxLength: 16384, value: options.value, label: options.label });
-    const cancel = button({ document, className: "btn--ghost", text: options.cancelLabel || "Cancel", onClick: options.onCancel });
-    const sends = descriptors ? descriptors.map(action => button({ document, text: action.label, variant: "primary", disabled: Boolean(options.disabled || action.disabled), onClick: () => {
-      if (options.disabled || action.disabled || !fieldControl.value.trim()) return;
-      if (action.onSend) action.onSend({actionId: action.id, text: fieldControl.value});
-    }})) : [button({ document, type: "submit", className: "btn--primary", text: options.sendLabel || "Save" })];
+    const rich = Boolean(options.rich);
+    const toolbarActions = options.actionVariant === "toolbar";
+    const fieldControl = rich
+      ? node("div", {
+          document,
+          className: ["comment-compose__input", "field--integrated"],
+          attributes: {
+            contenteditable: options.disabled ? "false" : "true",
+            role: "textbox",
+            "aria-multiline": "true",
+            ...(options.disabled ? { "aria-disabled": "true" } : { tabindex: "0" }),
+            ...(options.label != null ? { "aria-label": options.label } : {}),
+            ...(options.placeholder != null || options.label != null ? { placeholder: options.placeholder != null ? options.placeholder : options.label } : {}),
+          },
+          content: options.value ? String(options.value) : null,
+        })
+      : field({
+          document,
+          tagName: "textarea",
+          variant: options.fieldVariant,
+          rows: options.rows,
+          maxLength: 16384,
+          value: options.value,
+          label: options.label,
+          placeholder: options.placeholder,
+        });
+    const readValue = () => (typeof fieldControl.value === "string" ? fieldControl.value : (fieldControl.textContent || ""));
+    const cancel = button({
+      document,
+      variant: toolbarActions ? "toolbar" : undefined,
+      className: toolbarActions ? undefined : "btn--ghost",
+      leadingSymbol: toolbarActions ? "close" : undefined,
+      text: options.cancelLabel || "Cancel",
+      attributes: { "data-act": "cancel" },
+      onClick: options.onCancel,
+    });
+    const sends = descriptors ? descriptors.map(action => button({
+      document,
+      text: action.label,
+      variant: toolbarActions ? "toolbar" : "primary",
+      leadingSymbol: action.symbol || (toolbarActions ? "check" : undefined),
+      disabled: Boolean(options.disabled || action.disabled),
+      attributes: { "data-act": action.act || "send", ...(action.attributes || {}) },
+      onClick: () => {
+        const text = readValue();
+        if (options.disabled || action.disabled || !text.trim()) return;
+        if (action.onSend) action.onSend({ actionId: action.id, text });
+      },
+    })) : [button({
+      document,
+      type: "submit",
+      variant: toolbarActions ? "toolbar" : undefined,
+      className: toolbarActions ? undefined : "btn--primary",
+      leadingSymbol: toolbarActions ? "check" : undefined,
+      text: options.sendLabel || "Save",
+      attributes: { "data-act": "send" },
+    })];
     if (options.disabled && !descriptors) { fieldControl.disabled = true; cancel.disabled = true; sends[0].disabled = true; }
-    const form = node("form", { document, className: ["received-comment-compose", "comment-compose"], content: [fieldControl, actionGroup({ document, actions: [cancel, ...sends] })] });
-    form.addEventListener("submit", event => { event.preventDefault(); if (!descriptors && options.onSend) options.onSend(fieldControl.value); });
-    fieldControl.addEventListener("input", () => { if (options.onDraftChange) options.onDraftChange(fieldControl.value); });
-    if (options.autoGrow) {
+    const pickers = [];
+    if (rich) {
+      const skillPicker = node("div", {
+        document,
+        className: "composer-picker",
+        attributes: { "data-comment-skill-picker": "", role: "listbox", "aria-label": options.skillPickerLabel || "Commands" },
+      });
+      skillPicker.hidden = true;
+      const referencePicker = node("div", {
+        document,
+        className: "composer-picker",
+        attributes: { "data-comment-reference-picker": "", role: "listbox", "aria-label": options.referencePickerLabel || "References" },
+      });
+      referencePicker.hidden = true;
+      pickers.push(skillPicker, referencePicker);
+    }
+    const form = node("form", { document, className: ["received-comment-compose", "comment-compose"], content: [fieldControl, ...pickers, actionGroup({ document, actions: [cancel, ...sends] })] });
+    form.addEventListener("submit", event => { event.preventDefault(); if (!descriptors && options.onSend) options.onSend(readValue()); });
+    fieldControl.addEventListener("input", () => { if (options.onDraftChange) options.onDraftChange(readValue()); });
+    if (options.autoGrow && !rich) {
       const grow = () => { fieldControl.style.height = "auto"; fieldControl.style.height = Math.min(Math.max(48, fieldControl.scrollHeight), 240) + "px"; fieldControl.style.overflowY = fieldControl.scrollHeight > 240 ? "auto" : "hidden"; };
       fieldControl.addEventListener("input", grow);
       setTimeout(grow, 0);
@@ -5265,7 +5351,10 @@
       for (const control of root.querySelectorAll("button, select")) {
         // REQ-PAP-366 (issue #1185): the Library holds My current work, so it
         // stays reachable while a document is being worked on.
+        // REQ-PAP-461 (issue #2204): read-only preview controls (document zoom)
+        // stay enabled during an active assistant turn.
         if (control === chatToggle || control === designsButton || control === libraryToggle || control === railMenu
+          || control.getAttribute("data-header-keep-enabled") != null
           || (options.workspaceIdentity && options.workspaceIdentity.contains(control))) continue;
         if (options.viewActions?.contains(control) || retainedTools.some((tool) => tool === control || tool.contains(control))) headerLockStates.set(control, {
           disabled:control.disabled, aria:control.getAttribute("aria-disabled"),
@@ -5390,6 +5479,38 @@
     ] });
   }
 
+  // REQ-PAP-460 / DET-PAP-483 (issue #2202): compact commented-passage reference
+  // block shown at the top of a user message bubble; clickable when anchored.
+  function commentReference(options = {}) {
+    const document = resolveDocument(options);
+    const quote = options.quote == null ? "" : String(options.quote);
+    const meta = options.meta == null ? "" : String(options.meta);
+    if (!quote && !meta) throw new TypeError("commentReference requires quote or meta");
+    const interactive = typeof options.onClick === "function";
+    const body = node("span", {
+      document,
+      className: "msg-comment-ref__body",
+      content: [
+        meta ? node("span", { document, className: "msg-comment-ref__meta", text: meta }) : null,
+        quote ? node("span", { document, className: "msg-comment-ref__quote", text: quote }) : null,
+      ].filter(Boolean),
+    });
+    return node(interactive ? "button" : "div", {
+      document,
+      className: ["msg-comment-ref", ...classes(options.className)],
+      attributes: {
+        ...(interactive ? { type: "button" } : {}),
+        ...(options.label ? { "aria-label": options.label } : {}),
+        ...(options.attributes || {}),
+      },
+      content: [
+        materialIcon({ document, symbol: "comment", size: 16, className: "msg-comment-ref__icon" }),
+        body,
+      ],
+      on: interactive ? { click: options.onClick } : undefined,
+    });
+  }
+
   const publicSignal = {
     node,
     button,
@@ -5421,6 +5542,7 @@
     navigationRail,
     skillPicker,
     commentCompose,
+    commentReference,
     reviewPane,
     composer,
     chatPane,

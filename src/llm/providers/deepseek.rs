@@ -470,6 +470,32 @@ fn parse_tool_response(value: &serde_json::Value) -> Result<ToolChatResponse, Ll
             return Ok(ToolChatResponse::Calls(calls));
         }
     }
+    if let Some(reason) = value["choices"][0]["finish_reason"]
+        .as_str()
+        .filter(|reason| matches!(*reason, "tool_calls" | "function_call"))
+    {
+        let mut fields = Vec::new();
+        if message["reasoning_content"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+        {
+            fields.push("reasoning");
+        }
+        if message["content"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+        {
+            fields.push("content");
+        }
+        let received = if fields.is_empty() {
+            "none".to_string()
+        } else {
+            fields.join(", ")
+        };
+        return Err(LlmError::Protocol(format!(
+            "DeepSeek stopped for {reason} without any tool calls (received: {received})"
+        )));
+    }
     Ok(ToolChatResponse::Message(
         message["content"].as_str().unwrap_or_default().to_owned(),
     ))
@@ -526,12 +552,19 @@ pub(crate) struct ChunkAssembler {
     reasoning: String,
     calls: Vec<(String, String, String)>,
     usage: Option<serde_json::Value>,
+    finish_reason: Option<String>,
 }
 
 impl ChunkAssembler {
     pub(crate) fn apply(&mut self, value: &serde_json::Value) -> Option<String> {
         if let Some(usage) = value.get("usage").filter(|usage| usage.is_object()) {
             self.usage = Some(usage.clone());
+        }
+        if let Some(reason) = value["choices"][0]["finish_reason"]
+            .as_str()
+            .filter(|reason| !reason.is_empty() && *reason != "null")
+        {
+            self.finish_reason = Some(reason.to_string());
         }
         let delta = &value["choices"][0]["delta"];
         if let Some(reasoning) = delta["reasoning_content"].as_str() {
@@ -587,7 +620,11 @@ impl ChunkAssembler {
                 }))
                 .collect::<Vec<_>>());
         }
-        let mut value = json!({ "choices": [{ "message": message }] });
+        let mut choice = json!({ "message": message });
+        if let Some(reason) = self.finish_reason {
+            choice["finish_reason"] = json!(reason);
+        }
+        let mut value = json!({ "choices": [choice] });
         if let Some(usage) = self.usage {
             value["usage"] = usage;
         }
@@ -1637,4 +1674,68 @@ fn ut_pap_245_deepseek_mcp_catalogue_and_call_roundtrip() {
         }
     }
     assert_mcp_test_call(parse_tool_response(&json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_mcp","type":"function","function":{"name":"mcp__fixture__tool_0","arguments":mcp_test_envelope().to_string()}}]}}]})).unwrap());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ut_pap_020_deepseek_tool_calls_finish_without_calls_is_protocol_error() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-020
+    // COUNTEREXAMPLE: DeepSeek stops with finish_reason=tool_calls and empty calls
+    // and silently returns Message("") instead of Protocol.
+    let whole_err = parse_tool_response(&json!({
+        "choices": [{
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "thinking only"
+            }
+        }]
+    }))
+    .unwrap_err();
+    assert!(
+        matches!(whole_err, LlmError::Protocol(ref m) if m.contains("tool_calls") && m.contains("reasoning")),
+        "got {whole_err}"
+    );
+
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        axum::routing::post(|| async {
+            let frames = [
+                json!({"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"pondering"}}]}),
+                json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+            ];
+            let mut sse = String::new();
+            for f in frames {
+                sse.push_str(&format!("data: {f}\n\n"));
+            }
+            sse.push_str("data: [DONE]\n\n");
+            axum::response::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from(sse))
+                .unwrap()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = DeepSeekClient::new(
+        format!("http://{addr}"),
+        "deepseek-flash".into(),
+        "key".into(),
+    );
+    let sink = |_: &str| {};
+    let stream_err = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("go".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .unwrap_err();
+    srv.abort();
+    assert!(
+        matches!(stream_err, LlmError::Protocol(ref m) if m.contains("tool_calls") && m.contains("reasoning")),
+        "got {stream_err}"
+    );
 }

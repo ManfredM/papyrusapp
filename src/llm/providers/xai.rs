@@ -236,6 +236,9 @@ impl XaiClient {
                         }
                     }
                     Some("response.completed") => *completed = Some(payload["response"].clone()),
+                    Some(event_type @ ("response.failed" | "response.incomplete" | "error")) => {
+                        return Err(self.stream_terminal_error(event_type, &payload));
+                    }
                     // reasoning summaries, item lifecycle, argument deltas: the
                     // completed response carries their outcome whole.
                     _ => {}
@@ -318,16 +321,7 @@ impl XaiClient {
             .or_else(|| value["error"].as_str())
             .or_else(|| value["code"].as_str())
             .unwrap_or("request rejected by provider");
-        let reason = if self.api_key.is_empty() {
-            reason.to_owned()
-        } else {
-            reason.replace(&self.api_key, "[redacted]")
-        };
-        let reason: String = reason
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(512)
-            .collect();
+        let reason = self.sanitize_provider_text(reason);
         let message =
             format!("xAI {phase} returned {status}: {reason}; no automatic retry was made");
         if status.is_client_error() && status.as_u16() != 429 {
@@ -336,6 +330,50 @@ impl XaiClient {
             // DET-PAP-403: 429 and server errors may succeed later.
             LlmError::transient_if(status, LlmError::Unavailable(message))
         }
+    }
+
+    fn sanitize_provider_text(&self, text: &str) -> String {
+        let redacted = if self.api_key.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(&self.api_key, "[redacted]")
+        };
+        redacted
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .collect()
+    }
+
+    pub(super) fn stream_terminal_error(
+        &self,
+        event_type: &str,
+        payload: &serde_json::Value,
+    ) -> LlmError {
+        if event_type == "response.incomplete" {
+            let response = &payload["response"];
+            let reason = response["incomplete_details"]["reason"]
+                .as_str()
+                .or_else(|| response["error"]["message"].as_str())
+                .unwrap_or("incomplete response");
+            let reason = self.sanitize_provider_text(reason);
+            return LlmError::Protocol(format!("xAI generation incomplete: {reason}"));
+        }
+        let error_obj = if event_type == "response.failed" {
+            &payload["response"]
+        } else {
+            payload
+        };
+        let code = error_obj["error"]["code"]
+            .as_str()
+            .or_else(|| error_obj["code"].as_str())
+            .unwrap_or_default();
+        let status = if crate::llm::transient_error_kind(code) {
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            reqwest::StatusCode::BAD_REQUEST
+        };
+        self.provider_refusal("generation", status, error_obj)
     }
 
     async fn upload_file(&self, file: &super::FileInput) -> Result<String, LlmError> {
@@ -477,9 +515,15 @@ fn parse_response(value: &serde_json::Value) -> Result<ToolChatResponse, LlmErro
         .ok_or_else(|| LlmError::Protocol("xAI response has no output array".into()))?;
     let mut calls = Vec::new();
     let mut text = String::new();
+    let mut item_types = Vec::new();
     for item in output {
-        match item.get("type").and_then(|v| v.as_str()) {
-            Some("function_call") => {
+        let item_type = item
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        item_types.push(item_type);
+        match item_type {
+            "function_call" => {
                 let name = item
                     .get("name")
                     .and_then(|v| v.as_str())
@@ -502,7 +546,7 @@ fn parse_response(value: &serde_json::Value) -> Result<ToolChatResponse, LlmErro
                     meta: None,
                 });
             }
-            Some("message") => {
+            "message" => {
                 if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
                     for part in parts {
                         if part.get("type").and_then(|v| v.as_str()) == Some("output_text") {
@@ -514,6 +558,32 @@ fn parse_response(value: &serde_json::Value) -> Result<ToolChatResponse, LlmErro
                 }
             }
             _ => {} // reasoning, search, citations, and future server-side metadata
+        }
+    }
+    if let Some(status) = value
+        .get("status")
+        .and_then(|v| v.as_str())
+        .filter(|status| *status != "completed")
+    {
+        let items = if item_types.is_empty() {
+            "none".to_string()
+        } else {
+            item_types.join(", ")
+        };
+        if matches!(status, "failed" | "incomplete" | "cancelled") {
+            let detail = value["error"]["message"]
+                .as_str()
+                .or_else(|| value["incomplete_details"]["reason"].as_str())
+                .map(|reason| format!(" ({reason})"))
+                .unwrap_or_default();
+            return Err(LlmError::Protocol(format!(
+                "xAI response did not complete (status: {status}; items: {items}){detail}"
+            )));
+        }
+        if calls.is_empty() && text.is_empty() {
+            return Err(LlmError::Protocol(format!(
+                "xAI response has no usable output (status: {status}; items: {items})"
+            )));
         }
     }
     if !calls.is_empty() {
@@ -1721,4 +1791,109 @@ fn ut_pap_043_unbound_stateless_replay_keeps_all_native_output() {
     let body = client.request_body(replay, None, true);
     assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     assert_eq!(body["store"], false);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ut_pap_020_xai_rejects_incomplete_failed_and_toolless_non_completed_responses() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-020
+    // COUNTEREXAMPLE: xAI silently turns a non-completed or reasoning-only
+    // requires_action response into Message(""), or ignores response.incomplete.
+    use axum::{routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // 1. parse_response rejects non-completed statuses without usable calls/output,
+    //    and always rejects failed/incomplete/cancelled.
+    let err_ra = parse_response(&json!({
+        "status": "requires_action",
+        "output": [{"type": "reasoning", "id": "r1", "summary": []}]
+    }))
+    .unwrap_err();
+    assert!(
+        matches!(err_ra, LlmError::Protocol(ref m) if m.contains("requires_action") && m.contains("reasoning")),
+        "got {err_ra}"
+    );
+    let err_inc = parse_response(&json!({
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": "partial"}]}]
+    }))
+    .unwrap_err();
+    assert!(
+        matches!(err_inc, LlmError::Protocol(ref m) if m.contains("incomplete") && m.contains("max_output_tokens")),
+        "got {err_inc}"
+    );
+
+    // 2. complete_stream handles response.incomplete and response.failed explicitly.
+    let mode = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/responses",
+        post({
+            let mode = Arc::clone(&mode);
+            move |Json(_): Json<serde_json::Value>| async move {
+                let frame = match mode.fetch_add(1, Ordering::SeqCst) {
+                    0 => json!({
+                        "type": "response.incomplete",
+                        "response": {
+                            "status": "incomplete",
+                            "incomplete_details": {"reason": "max_output_tokens"}
+                        }
+                    }),
+                    _ => json!({
+                        "type": "response.failed",
+                        "response": {
+                            "status": "failed",
+                            "error": {"code": "server_error", "message": "upstream failure"}
+                        }
+                    }),
+                };
+                let sse = format!("data: {frame}\n\ndata: [DONE]\n\n");
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = XaiClient::new(
+        format!("http://{addr}"),
+        "grok-4.6".into(),
+        "key".into(),
+        false,
+    );
+    let sink = |_: &str| {};
+    let err_stream_inc = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("hi".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err_stream_inc.to_string().contains("incomplete")
+            && err_stream_inc.to_string().contains("max_output_tokens"),
+        "expected incomplete reason, got {err_stream_inc}"
+    );
+    let err_stream_fail = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("hi".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .unwrap_err();
+    srv.abort();
+    assert!(
+        err_stream_fail.is_transient(),
+        "server_error should be transient: {err_stream_fail}"
+    );
+    assert!(
+        err_stream_fail.to_string().contains("upstream failure"),
+        "expected failed message, got {err_stream_fail}"
+    );
 }

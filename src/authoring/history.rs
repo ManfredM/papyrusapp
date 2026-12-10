@@ -16,7 +16,7 @@ pub(crate) fn recent(history: &[ChatTurn], requested: Option<u64>) -> String {
     let mut kept: Vec<String> = Vec::new();
     let mut used = 0;
     for turn in history[start..].iter().rev() {
-        let line = format!("{}: {}", turn.role, turn.text);
+        let line = format!("{}: {}", turn.role, turn.model_history_text());
         let separator = usize::from(!kept.is_empty());
         if used + separator + line.len() <= READ_BUDGET {
             used += separator + line.len();
@@ -98,5 +98,41 @@ mod tests {
             "assistant: new 0\nassistant: new 1\nassistant: new 2"
         );
         assert_eq!(recent(&[], Some(3)), "(no earlier dialog entries)");
+    }
+
+    #[test]
+    fn ut_pap_1206_recent_history_projects_comment_reference_without_mutating_text() {
+        // CONFORMANCE: REQ-PAP-460 / UT-PAP-1206
+        // COUNTEREXAMPLE: pull history omits comment reference target context or
+        // mutates the raw stored ChatTurn.text.
+        let mut commented: ChatTurn = serde_json::from_value(serde_json::json!({
+            "role": "user",
+            "text": "/ste Tighten @Brief",
+            "timestamp": "2026-12-09T10:00:00Z",
+            "comment_reference": {
+                "quote": "Opening \"draft\" paragraph",
+                "anchor": "p-1",
+                "tag": "p"
+            }
+        }))
+        .unwrap();
+        let projected = recent(&[commented.clone()], Some(5));
+        assert_eq!(
+            projected,
+            "user: [Comment on \"Opening 'draft' paragraph\"]: /ste Tighten @Brief"
+        );
+        assert_eq!(commented.text, "/ste Tighten @Brief");
+
+        commented.comment_reference = Some(crate::store::CommentReference {
+            quote: "x".repeat(200),
+            anchor: None,
+            tag: Some("p".into()),
+            style_id: None,
+            style_label: None,
+            destination: None,
+        });
+        let long_projected = recent(&[commented], Some(5));
+        assert!(long_projected.starts_with("user: [Comment on \""));
+        assert!(long_projected.contains("…\"]: /ste Tighten @Brief"));
     }
 }

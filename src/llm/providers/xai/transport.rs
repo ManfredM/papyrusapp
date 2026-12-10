@@ -147,17 +147,8 @@ impl XaiClient {
                 Some("response.completed") => {
                     completed = Some(payload["response"].clone());
                 }
-                Some("response.failed") | Some("error") => {
-                    let error = if payload["type"] == "response.failed" {
-                        &payload["response"]
-                    } else {
-                        &payload
-                    };
-                    return Err(self.provider_refusal(
-                        "generation",
-                        reqwest::StatusCode::BAD_REQUEST,
-                        error,
-                    ));
+                Some(event_type @ ("response.failed" | "response.incomplete" | "error")) => {
+                    return Err(self.stream_terminal_error(event_type, &payload));
                 }
                 _ => {} // encrypted/private item events never become display text
             }

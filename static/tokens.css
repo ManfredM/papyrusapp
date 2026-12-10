@@ -473,6 +473,8 @@
   --control-composer-min-block: 3.5rem;
   --control-composer-max-lines: 7;
   --control-composer-max-block: calc(var(--control-composer-max-lines) * 1lh + 2 * var(--space-related) + 2 * var(--stroke-structural));
+  --control-inline-name-max-lines: 8;
+  --control-inline-name-max-block: calc(var(--control-inline-name-max-lines) * 1lh + 2 * var(--space-hairline) + 2 * var(--stroke-structural));
   --control-textarea-min-block: 5rem;
   --control-badge-min-inline: 1.35rem;
   --control-progress-block: 4px;

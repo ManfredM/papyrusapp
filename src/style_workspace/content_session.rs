@@ -363,6 +363,55 @@ impl ConversationContentAdapter for StyleContentSession {
         }
         context.to_string()
     }
+    fn comment_reference(&self) -> Option<crate::store::CommentReference> {
+        if let Some(comment) = &self.comment_context {
+            let destination = comment["destination"].as_str().map(str::to_string);
+            let preview_style_id = comment["selection"]["preview"]["styleId"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| self.restricted_style.clone());
+            let style_label = preview_style_id
+                .as_deref()
+                .and_then(|id| self.original.styles.get(id))
+                .map(|style| style.label.clone());
+            let raw_quote = comment["selection"]["evidence"]["quotedText"]
+                .as_str()
+                .unwrap_or("");
+            let quote = crate::document_store::model::clip_normalized_quote(raw_quote, 240);
+            let quote = if quote.is_empty() {
+                style_label
+                    .clone()
+                    .unwrap_or_else(|| "Style preview".to_string())
+            } else {
+                quote
+            };
+            return Some(crate::store::CommentReference {
+                quote,
+                anchor: None,
+                tag: None,
+                style_id: self.restricted_style.clone().or(preview_style_id),
+                style_label,
+                destination,
+            });
+        }
+        if let Some(style_id) = &self.restricted_style {
+            let style_label = self
+                .original
+                .styles
+                .get(style_id)
+                .map(|style| style.label.clone());
+            let quote = style_label.clone().unwrap_or_else(|| style_id.clone());
+            return Some(crate::store::CommentReference {
+                quote,
+                anchor: None,
+                tag: None,
+                style_id: Some(style_id.clone()),
+                style_label,
+                destination: Some("style".to_string()),
+            });
+        }
+        None
+    }
     fn tools(&self) -> Vec<ToolSpec> {
         let mut tools=vec![ToolSpec{name:"inspect_content".into(),description:"Call with no arguments first to read the compact workspace overview: revision, style IDs/labels, logical element IDs/labels/kinds and shared-example length. Then supply styleId, elementId and field to read one exact definition field, or field exampleHtml alone to read the shared example. Targeted results contain only target metadata and the bounded source; they do not repeat the overview. Offsets and lengths are Unicode scalar values. Field definition returns the complete StyleItem as compact JSON; structured fields use compact JSON for exact patches. End offset returns empty; beyond end refuses.".into(),parameters:json!({"type":"object","properties":{"styleId":{"type":"string"},"elementId":{"type":"string"},"field":{"type":"string","enum":["definition","name","description","html","css","javascript","interactive","slots","variants","dependencies","tokens","exampleHtml"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0,"maximum":32768}},"additionalProperties":false})}];
         if self.writable {

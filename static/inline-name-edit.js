@@ -54,10 +54,12 @@
     };
   }
 
+  const STACKED_INLINE_THRESHOLD = 240;
   let activeEditor = null;
 
   function createInlineNameEdit(options) {
     const doc = options.document || document;
+    const view = doc.defaultView || root;
     const Signal = options.Signal || root.PapyrusSignal;
     if (!Signal) throw new TypeError('PapyrusSignal is required');
     const editorMounted = (node) => {
@@ -86,7 +88,8 @@
     });
     const input = Signal.field({
       document: doc,
-      type: 'text',
+      tagName: 'textarea',
+      rows: 1,
       className: ['inline-name-edit__field', `inline-name-edit__field--${typography}`],
       value: String(options.value ?? ''),
       maxLength: options.maxLength || 255,
@@ -100,7 +103,57 @@
     const error = Signal.node('span', { document: doc, className: 'inline-name-edit__error', attributes: { role: 'alert' } });
     editorRoot.append(input, actions, error);
 
-    let finished = false, busyTimer = null, progress = null;
+    const cssApi = (view && view.CSS) || root.CSS;
+    const getStyle = (view && typeof view.getComputedStyle === 'function')
+      ? view.getComputedStyle.bind(view)
+      : (typeof root.getComputedStyle === 'function' ? root.getComputedStyle.bind(root) : null);
+    const ResizeObserverCtor = (view && view.ResizeObserver) || root.ResizeObserver;
+    const raf = (view && typeof view.requestAnimationFrame === 'function')
+      ? view.requestAnimationFrame.bind(view)
+      : (typeof root.requestAnimationFrame === 'function' ? root.requestAnimationFrame.bind(root) : null);
+
+    const syncLayout = () => {
+      const rect = typeof editorRoot.getBoundingClientRect === 'function' ? editorRoot.getBoundingClientRect() : null;
+      const width = Number(editorRoot.clientWidth || (rect && rect.width) || 0);
+      if (width > 0 && width < STACKED_INLINE_THRESHOLD) {
+        editorRoot.dataset.layout = 'stacked';
+      } else {
+        delete editorRoot.dataset.layout;
+      }
+    };
+    const supportsFieldSizing = () => Boolean(cssApi && typeof cssApi.supports === 'function' && cssApi.supports('field-sizing', 'content'));
+    const syncHeight = () => {
+      if (supportsFieldSizing()) {
+        if (input.style && input.style.height) input.style.height = '';
+        return;
+      }
+      if (!input.style) return;
+      input.style.height = 'auto';
+      const scrollHeight = Number(input.scrollHeight || 0);
+      if (scrollHeight > 0) {
+        let borderBlock = 0;
+        if (getStyle) {
+          try {
+            const computed = getStyle(input);
+            borderBlock = (Number.parseFloat(computed && computed.borderTopWidth) || 0)
+              + (Number.parseFloat(computed && computed.borderBottomWidth) || 0);
+          } catch (_error) {
+            borderBlock = 0;
+          }
+        }
+        input.style.height = `${scrollHeight + borderBlock}px`;
+      }
+    };
+
+    let finished = false, busyTimer = null, progress = null, resizeObserver = null;
+    if (typeof ResizeObserverCtor === 'function') {
+      resizeObserver = new ResizeObserverCtor(() => {
+        if (finished) return;
+        syncLayout();
+        syncHeight();
+      });
+      if (typeof resizeObserver.observe === 'function') resizeObserver.observe(editorRoot);
+    }
     const setBusy = busy => {
       if (busyTimer != null) { clearTimeout(busyTimer); busyTimer = null; }
       if (progress) { progress.remove(); progress = null; }
@@ -123,7 +176,10 @@
     };
     const finish = (reason, payload) => {
       if (finished) return;
-      finished = true; setBusy(false); activeEditor = null; editorRoot.remove();
+      finished = true;
+      if (resizeObserver && typeof resizeObserver.disconnect === 'function') resizeObserver.disconnect();
+      resizeObserver = null;
+      setBusy(false); activeEditor = null; editorRoot.remove();
       if (options.finish) options.finish(reason, payload);
     };
     const submit = async () => {
@@ -149,9 +205,27 @@
       if (!state.cancel()) return;
       finish('cancelled');
     };
+    input.addEventListener('input', () => {
+      const raw = String(input.value ?? '');
+      if (/[\r\n]/.test(raw)) {
+        const start = typeof input.selectionStart === 'number' ? input.selectionStart : raw.length;
+        const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : start;
+        const sanitized = raw.replace(/\r?\n+/g, ' ');
+        const nextStart = raw.slice(0, start).replace(/\r?\n+/g, ' ').length;
+        const nextEnd = raw.slice(0, end).replace(/\r?\n+/g, ' ').length;
+        input.value = sanitized;
+        if (typeof input.setSelectionRange === 'function') {
+          input.setSelectionRange(nextStart, nextEnd);
+        }
+      }
+      syncHeight();
+    });
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter') {
-        event.preventDefault(); event.stopPropagation(); submit();
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.isComposing || event.keyCode === 229) return;
+        submit();
       } else if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); cancelEdit();
       }
@@ -161,7 +235,21 @@
 
     const controller = { root: editorRoot, input, save, cancel, submit, cancelEdit, state };
     activeEditor = controller;
-    queueMicrotask(() => { if (!finished) { input.focus(); input.select(); } });
+    const syncOnMount = () => {
+      if (finished) return;
+      syncLayout();
+      syncHeight();
+      input.focus();
+      input.select();
+    };
+    queueMicrotask(() => {
+      syncOnMount();
+      if (raf) raf(() => {
+        if (finished) return;
+        syncLayout();
+        syncHeight();
+      });
+    });
     return controller;
   }
 

@@ -378,6 +378,35 @@ pub(crate) fn parse_tool_response(value: &serde_json::Value) -> Result<ToolChatR
             return Ok(ToolChatResponse::Calls(parsed));
         }
     }
+    if let Some(reason) = value
+        .get("done_reason")
+        .and_then(|v| v.as_str())
+        .filter(|reason| matches!(*reason, "tool_calls" | "function_call"))
+    {
+        let mut fields = Vec::new();
+        if message
+            .get("thinking")
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| !t.is_empty())
+        {
+            fields.push("thinking");
+        }
+        if message
+            .get("content")
+            .and_then(|c| c.as_str())
+            .is_some_and(|c| !c.is_empty())
+        {
+            fields.push("content");
+        }
+        let received = if fields.is_empty() {
+            "none".to_string()
+        } else {
+            fields.join(", ")
+        };
+        return Err(LlmError::Protocol(format!(
+            "Ollama stopped for {reason} without any tool calls (received: {received})"
+        )));
+    }
     let content = message
         .get("content")
         .and_then(|c| c.as_str())
@@ -567,6 +596,7 @@ impl LlmClient for OllamaClient {
         let mut thinking = String::new();
         let mut calls: Vec<serde_json::Value> = Vec::new();
         let mut last: Option<serde_json::Value> = None;
+        let mut saw_done = false;
         let mut gate = DisplayGate::default();
         let mut bytes = response.bytes_stream();
         let mut buffer = String::new();
@@ -622,6 +652,7 @@ impl LlmClient for OllamaClient {
                     &mut last,
                     &mut gate,
                 )? {
+                    saw_done = true;
                     break 'outer;
                 }
             }
@@ -629,8 +660,8 @@ impl LlmClient for OllamaClient {
         // A response whose final line arrives without a trailing newline is
         // still one chunk — a single-body NDJSON answer is exactly that.
         let trailing = buffer.trim().to_string();
-        if !trailing.is_empty() {
-            digest(
+        if !trailing.is_empty() && !saw_done {
+            saw_done = digest(
                 &trailing,
                 &mut content,
                 &mut thinking,
@@ -643,6 +674,16 @@ impl LlmClient for OllamaClient {
         // the whole-response shape on it so the established parsers decide.
         let mut value =
             last.ok_or_else(|| LlmError::Protocol("Ollama stream ended without any chunk".into()))?;
+        if !saw_done && content.is_empty() && calls.is_empty() {
+            let received = if thinking.is_empty() {
+                "none"
+            } else {
+                "thinking"
+            };
+            return Err(LlmError::transient(LlmError::Protocol(format!(
+                "Ollama stream ended before completion (received: {received})"
+            ))));
+        }
         value["message"] = json!({ "content": content });
         if !thinking.is_empty() {
             value["message"]["thinking"] = json!(thinking);
@@ -1707,4 +1748,58 @@ mod transport_diagnostic_tests {
             assert!(output.stderr.is_empty());
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ut_pap_020_ollama_rejects_unclosed_thinking_stream_and_toolless_done_reason() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-020
+    // COUNTEREXAMPLE: Ollama silently returns Message("") when a stream stops
+    // after thinking without done=true or when done_reason=tool_calls has no calls.
+    let err_reason = parse_tool_response(&json!({
+        "done": true,
+        "done_reason": "tool_calls",
+        "message": {"role": "assistant", "content": "", "thinking": "thinking only"}
+    }))
+    .unwrap_err();
+    assert!(
+        matches!(err_reason, LlmError::Protocol(ref m) if m.contains("tool_calls") && m.contains("thinking")),
+        "got {err_reason}"
+    );
+
+    let app = axum::Router::new().route(
+        "/api/chat",
+        axum::routing::post(|| async {
+            let ndjson = format!(
+                "{}\n",
+                json!({"message": {"thinking": "thinking without done"}, "done": false})
+            );
+            axum::response::Response::builder()
+                .header("content-type", "application/x-ndjson")
+                .body(axum::body::Body::from(ndjson))
+                .unwrap()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = OllamaClient::with_api_key(format!("http://{addr}"), "m".into(), "k".into());
+    let sink = |_: &str| {};
+    let stream_err = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("go".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .unwrap_err();
+    srv.abort();
+    assert!(
+        stream_err.is_transient(),
+        "expected transient stream drop: {stream_err}"
+    );
+    assert!(
+        stream_err.to_string().contains("thinking"),
+        "expected received field in error: {stream_err}"
+    );
 }

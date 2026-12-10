@@ -2095,9 +2095,20 @@ fn message_to_response_with_container(
         .collect::<Result<_, LlmError>>()?;
     match stop {
         "tool_use" if !calls.is_empty() => Ok(ToolChatResponse::Calls(calls)),
-        "tool_use" => Err(LlmError::Protocol(
-            "Anthropic stopped for tool_use without a call".into(),
-        )),
+        "tool_use" => {
+            let blocks = content
+                .iter()
+                .map(|block| block["type"].as_str().unwrap_or("unknown"))
+                .collect::<Vec<_>>();
+            let received = if blocks.is_empty() {
+                "none".to_string()
+            } else {
+                blocks.join(", ")
+            };
+            Err(LlmError::Protocol(format!(
+                "Anthropic stopped for tool_use without a call (blocks: {received})"
+            )))
+        }
         "end_turn" | "stop_sequence" if calls.is_empty() => {
             let mut text = content
                 .iter()

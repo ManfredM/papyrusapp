@@ -3460,7 +3460,7 @@
   "store.skill.loadingDefinition": "Загрузка описания навыка",
   "store.skill.definitionUnavailable": "Не удалось загрузить описание навыка.",
   "store.skill.includedFiles": "{count, plural, one {# прикреплённый файл} few {# прикреплённых файла} many {# прикреплённых файлов} other {# прикреплённого файла}}",
-"tool.ask_user": "Уточняющие вопросы",
+  "tool.ask_user": "Уточняющие вопросы",
   "chat.questions.regionLabel": "Уточняющие вопросы",
   "chat.questions.stepProgress": "Вопрос {current} из {total}",
   "chat.questions.multiHint": "Выберите один или несколько вариантов",
@@ -3481,5 +3481,15 @@
   "chat.questions.status.skipped": "Пропущено",
   "chat.questions.status.cancelled": "Отменено",
   "chat.questions.skippedDetail": "Пропущено — выбор на усмотрение Papyrus",
-  "chat.questions.submitFailed": "Не удалось отправить ответ."
+  "chat.questions.submitFailed": "Не удалось отправить ответ.",
+  "chat.skillPickerLabel": "Команды",
+  "chat.commentReferenceLabel": "Фрагмент комментария: {quote}",
+  "chat.commentReferenceFallback": "Фрагмент комментария",
+  "zoom.in": "Увеличить",
+  "zoom.out": "Уменьшить",
+  "zoom.reset": "Сбросить масштаб (100%)",
+  "zoom.presets": "Масштаб",
+  "zoom.level": "Масштаб: {percent}%",
+  "zoom.presetDefault": "{percent}% (Обычный размер)",
+  "zoom.announced": "Масштаб документа {percent}%"
 }

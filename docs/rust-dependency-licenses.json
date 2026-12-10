@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "88830cc82647967a6ddbdd58a9331eac4762cbf29095ee77a632cf39fb8a699a",
+  "cargo_lock_sha256": "b3dd42d1b95f234b292b8fab1620d90d462e43ead93ced0461c887638adce191",
   "package_count": 920,
   "packages": [
     {
@@ -3822,7 +3822,7 @@
       "license": "MIT OR Apache-2.0",
       "name": "serde",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "license": "MIT OR Apache-2.0",
@@ -3852,13 +3852,13 @@
       "license": "MIT OR Apache-2.0",
       "name": "serde_core",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "license": "MIT OR Apache-2.0",
       "name": "serde_derive",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "license": "MIT OR Apache-2.0",

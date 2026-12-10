@@ -3,7 +3,7 @@
  function host(){
   const config=JSON.parse(document.getElementById('style-host-config').textContent);document.getElementById('style-host-config').remove();
   const child=document.createElement('iframe');child.title='Style specimen';child.setAttribute('sandbox','allow-scripts');child.style.colorScheme='only '+config.appearance;
-  const incoming=new Set(['style-preview-progress','papyrus-comments-enabled','papyrus-composer-enabled','papyrus-open-comment','style-comment-mode','style-comment-result']);
+  const incoming=new Set(['style-preview-progress','papyrus-comments-enabled','papyrus-composer-enabled','papyrus-open-comment','papyrus-comment-close','style-comment-mode','style-comment-result']);
   const outgoing=new Set(['style-preview-scroll','style-preview-dismiss','style-selection','style-selection-open','style-preview-ready']);
   const queued=new Map();let ready=false,loaded=false,readyMessage=null;
   // Resource loading may let the child finish before this wrapper's load.
@@ -12,7 +12,12 @@
   const bounded=data=>{try{return data&&typeof data==='object'&&new TextEncoder().encode(JSON.stringify(data)).byteLength<=65536;}catch{return false;}};
   addEventListener('message',event=>{
    const data=event.data;if(!bounded(data))return;
-   if(event.source===parent&&incoming.has(data.type)){if(ready)child.contentWindow.postMessage(data,'*');else queued.set(data.type,data);return;}
+   if(event.source===parent&&incoming.has(data.type)){
+    if(data.type==='papyrus-comment-close')window.dispatchEvent(new CustomEvent('papyrus-comment-close-internal'));
+    else if(ready)child.contentWindow.postMessage(data,'*');
+    else queued.set(data.type,data);
+    return;
+   }
    if(event.source!==child.contentWindow||!outgoing.has(data.type))return;
    if(data.type==='style-preview-ready'){
     if(data.nonce!==config.nonce)return;readyMessage=data;ready=true;for(const message of queued.values())child.contentWindow.postMessage(message,'*');queued.clear();
@@ -35,18 +40,11 @@
  }
  // Shared trusted wrapper adapter; authored child frames cannot call its submit hook.
  function commentAdapter({nonce,labels}){
-  const send=document.querySelector('[data-act="send"]'),box=send.parentElement.parentElement,actions=send.parentElement;
-  box.dataset.styleComment='';box.style.width='min(430px,calc(100vw - 16px))';actions.style.flexWrap='wrap';
-  send.textContent=labels.style;send.dataset.destination='style';const all=send.cloneNode(true);all.textContent=labels.all;all.dataset.destination='all';actions.append(all);
-  const notice=document.createElement('p');notice.setAttribute('role','status');notice.style.cssText='margin:0;font:13px -apple-system,sans-serif';box.append(notice);
-  let destination='style',enabled=false;
-  box.addEventListener('click',event=>{if(event.target.dataset.destination)destination=event.target.dataset.destination;},true);
   window.PapyrusCommentOptions={preserveDraft:true,
-   onDraft(draft){parent.postMessage({type:'style-comment-draft',nonce,...draft},'*');},
-   submit(draft){if(!enabled)return;notice.textContent='';send.disabled=all.disabled=true;parent.postMessage({type:'style-comment-submit',nonce,destination,...draft},'*');}};
+   onOpen(payload){parent.postMessage({...payload,type:'style-comment-open',nonce,labels},'*');},
+   onRect(rect){parent.postMessage({type:'style-comment-rect',nonce,rect},'*');}};
   addEventListener('message',event=>{if(event.source!==parent)return;const data=event.data||{};
-   if(data.type==='style-comment-mode'){const next=!!data.enabled;if(!next||next!==enabled)notice.textContent=data.reason||'';enabled=next;send.disabled=all.disabled=!enabled;}
-   if(data.type==='style-comment-result'){if(data.ok){box.querySelector('[data-act=cancel]').click();}notice.textContent=data.message||'';send.disabled=all.disabled=!enabled;}
+   if(data.type==='papyrus-comment-close'){window.dispatchEvent(new CustomEvent('papyrus-comment-close-internal'));}
   });
  }
  function commentAdapterSource(options){return '('+commentAdapter.toString()+')('+JSON.stringify(options).replace(/</g,'\\u003c')+');';}

@@ -231,12 +231,34 @@
     if (!owner || !owner.documentId) throw new TypeError("turn owner document is required");
     return { documentId: owner.documentId, surface: owner.documentId === cleanId(activeDocumentId) ? "active" : "tab", activity: failed ? "attention" : terminal ? "completed" : "busy" };
   }
-  function serialize(state, profiles, newDocumentDefault) {
-    return JSON.stringify({ version: VERSION, workspace: {
+  function cleanZooms(raw, validIds) {
+    const mod = root.PapyrusDocumentZoom || (typeof require === "function" ? (() => { try { return require("./document-zoom.js"); } catch (_) { return null; } })() : null);
+    if (mod && typeof mod.cleanMap === "function") return mod.cleanMap(raw, validIds);
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    const hasFilter = validIds && (typeof validIds.has === "function" || Array.isArray(validIds));
+    const allowed = Array.isArray(validIds) ? new Set(validIds) : validIds;
+    for (const [key, value] of Object.entries(raw)) {
+      const id = cleanId(key);
+      if (!id || (hasFilter && !allowed.has(id))) continue;
+      if (value == null || typeof value === "boolean") continue;
+      const numeric = typeof value === "number" ? value : (typeof value === "string" && value.trim() ? Number(value) : NaN);
+      if (!Number.isFinite(numeric) || numeric <= 0) continue;
+      const clamped = Math.min(2.0, Math.max(0.5, numeric));
+      const normalized = Math.round(clamped * 100) / 100;
+      if (normalized !== 1) out[id] = normalized;
+    }
+    return out;
+  }
+  function serialize(state, profiles, newDocumentDefault, zoomLevels) {
+    const zooms = cleanZooms(zoomLevels);
+    const payload = { version: VERSION, workspace: {
       documentIds: state.entries.map(entry => entry.documentId), activeDocumentId: state.activeDocumentId,
       modified: Object.fromEntries(state.entries.filter(entry => entry.modified).map(entry => [entry.documentId, true])),
       activity: Object.fromEntries(state.entries.filter(entry => entry.activity !== "idle").map(entry => [entry.documentId, entry.activity])),
-    }, profiles: Object.fromEntries(Object.entries(profiles || {}).map(([id, choice]) => [id, cleanChoice(choice)])), newDocumentDefault: cleanChoice(newDocumentDefault) });
+    }, profiles: Object.fromEntries(Object.entries(profiles || {}).map(([id, choice]) => [id, cleanChoice(choice)])), newDocumentDefault: cleanChoice(newDocumentDefault) };
+    if (Object.keys(zooms).length > 0) payload.zooms = zooms;
+    return JSON.stringify(payload);
   }
   function deserialize(text, documents, legacyChoice) {
     let parsed = null; try { parsed = JSON.parse(text || "null"); } catch (_) { parsed = null; }
@@ -254,9 +276,10 @@
     const newDocumentDefault = unseeded ? null : (storedDefault || legacyDefault);
     const profiles = {};
     for (const id of catalogue.keys()) { const saved = stored && stored.profiles && stored.profiles[id]; if (saved) profiles[id] = cleanChoice(saved, newDocumentDefault); }
+    const zooms = cleanZooms(stored && stored.zooms, catalogue);
     // DET-PAP-277: reconciliation loss is not an explicit last-view close.
     const needsDocumentRecovery = !stored || (ids.length > 0 && entries.length === 0);
-    return { state, profiles, newDocumentDefault, migrated: !stored, needsInitialSeed, needsDocumentRecovery };
+    return { state, profiles, newDocumentDefault, zooms, migrated: !stored, needsInitialSeed, needsDocumentRecovery };
   }
   root.PapyrusDocumentWorkspace = { hiddenProviders, modelProvider, providerExclusions, cloudModelSelection, cloudModelIncluded, visibleModels, conversationKey, conversationState, rememberThinking, recallThinking, turnPresentation, reduceTurn, historyProjection, VERSION, empty, restore, reduce, storageKey, serialize, deserialize, cleanChoice, seedInitialChoices, navigationDecision, turnOwner, turnKey, eventProjection };
 })(typeof window !== "undefined" ? window : globalThis);

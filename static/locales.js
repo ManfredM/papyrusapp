@@ -3492,7 +3492,17 @@
     "chat.questions.status.skipped": "Skipped",
     "chat.questions.status.cancelled": "Cancelled",
     "chat.questions.skippedDetail": "Skipped — let Papyrus decide",
-    "chat.questions.submitFailed": "Could not send your answer."
+    "chat.questions.submitFailed": "Could not send your answer.",
+    "chat.skillPickerLabel": "Commands",
+    "chat.commentReferenceLabel": "Comment target: {quote}",
+    "chat.commentReferenceFallback": "Comment target",
+    "zoom.in": "Zoom in",
+    "zoom.out": "Zoom out",
+    "zoom.reset": "Reset zoom (100%)",
+    "zoom.presets": "Zoom level",
+    "zoom.level": "Zoom level: {percent}%",
+    "zoom.presetDefault": "{percent}% (Actual size)",
+    "zoom.announced": "Document zoom {percent}%"
   };
 
   const es = {
@@ -6978,7 +6988,17 @@
     "chat.questions.status.skipped": "Omitida",
     "chat.questions.status.cancelled": "Cancelada",
     "chat.questions.skippedDetail": "Omitida — dejar que Papyrus decida",
-    "chat.questions.submitFailed": "No se pudo enviar tu respuesta."
+    "chat.questions.submitFailed": "No se pudo enviar tu respuesta.",
+    "chat.skillPickerLabel": "Comandos",
+    "chat.commentReferenceLabel": "Objetivo del comentario: {quote}",
+    "chat.commentReferenceFallback": "Objetivo del comentario",
+    "zoom.in": "Acercar",
+    "zoom.out": "Alejar",
+    "zoom.reset": "Restablecer zoom (100%)",
+    "zoom.presets": "Nivel de zoom",
+    "zoom.level": "Nivel de zoom: {percent}%",
+    "zoom.presetDefault": "{percent}% (Tamaño real)",
+    "zoom.announced": "Zoom del documento {percent}%"
   };
 
   const fr = {
@@ -10464,7 +10484,17 @@
     "chat.questions.status.skipped": "Ignoré",
     "chat.questions.status.cancelled": "Annulé",
     "chat.questions.skippedDetail": "Ignoré — laisser Papyrus décider",
-    "chat.questions.submitFailed": "Impossible d’envoyer votre réponse."
+    "chat.questions.submitFailed": "Impossible d’envoyer votre réponse.",
+    "chat.skillPickerLabel": "Commandes",
+    "chat.commentReferenceLabel": "Passage commenté : {quote}",
+    "chat.commentReferenceFallback": "Passage commenté",
+    "zoom.in": "Agrandir",
+    "zoom.out": "Réduire",
+    "zoom.reset": "Réinitialiser le zoom (100%)",
+    "zoom.presets": "Niveau de zoom",
+    "zoom.level": "Niveau de zoom : {percent}%",
+    "zoom.presetDefault": "{percent}% (Taille réelle)",
+    "zoom.announced": "Zoom du document {percent}%"
   };
 
   const de = {
@@ -13950,7 +13980,17 @@
     "chat.questions.status.skipped": "Übersprungen",
     "chat.questions.status.cancelled": "Abgebrochen",
     "chat.questions.skippedDetail": "Übersprungen — Papyrus entscheiden lassen",
-    "chat.questions.submitFailed": "Deine Antwort konnte nicht gesendet werden."
+    "chat.questions.submitFailed": "Deine Antwort konnte nicht gesendet werden.",
+    "chat.skillPickerLabel": "Befehle",
+    "chat.commentReferenceLabel": "Kommentar-Ziel: {quote}",
+    "chat.commentReferenceFallback": "Kommentar-Ziel",
+    "zoom.in": "Vergrößern",
+    "zoom.out": "Verkleinern",
+    "zoom.reset": "Zoom zurücksetzen (100%)",
+    "zoom.presets": "Zoomstufe",
+    "zoom.level": "Zoomstufe: {percent}%",
+    "zoom.presetDefault": "{percent}% (Originalgröße)",
+    "zoom.announced": "Dokumentzoom {percent}%"
   };
 
   const ptBR = {
@@ -17436,7 +17476,17 @@
     "chat.questions.status.skipped": "Pulada",
     "chat.questions.status.cancelled": "Cancelada",
     "chat.questions.skippedDetail": "Pulada — deixar Papyrus decidir",
-    "chat.questions.submitFailed": "Não foi possível enviar sua resposta."
+    "chat.questions.submitFailed": "Não foi possível enviar sua resposta.",
+    "chat.skillPickerLabel": "Comandos",
+    "chat.commentReferenceLabel": "Trecho comentado: {quote}",
+    "chat.commentReferenceFallback": "Trecho comentado",
+    "zoom.in": "Ampliar",
+    "zoom.out": "Reduzir",
+    "zoom.reset": "Redefinir zoom (100%)",
+    "zoom.presets": "Nível de zoom",
+    "zoom.level": "Nível de zoom: {percent}%",
+    "zoom.presetDefault": "{percent}% (Tamanho real)",
+    "zoom.announced": "Zoom do documento {percent}%"
   };
 
   const ja = {
@@ -20922,7 +20972,17 @@
     "chat.questions.status.skipped": "スキップ",
     "chat.questions.status.cancelled": "キャンセル",
     "chat.questions.skippedDetail": "スキップ — Papyrusにおまかせ",
-    "chat.questions.submitFailed": "回答を送信できませんでした。"
+    "chat.questions.submitFailed": "回答を送信できませんでした。",
+    "chat.skillPickerLabel": "コマンド",
+    "chat.commentReferenceLabel": "コメント対象: {quote}",
+    "chat.commentReferenceFallback": "コメント対象",
+    "zoom.in": "拡大",
+    "zoom.out": "縮小",
+    "zoom.reset": "ズームをリセット (100%)",
+    "zoom.presets": "ズーム倍率",
+    "zoom.level": "ズーム倍率: {percent}%",
+    "zoom.presetDefault": "{percent}% (実際のサイズ)",
+    "zoom.announced": "文書のズーム {percent}%"
   };
 
   const zhHans = {
@@ -24408,7 +24468,17 @@
     "chat.questions.status.skipped": "已跳过",
     "chat.questions.status.cancelled": "已取消",
     "chat.questions.skippedDetail": "已跳过 — 由 Papyrus 决定",
-    "chat.questions.submitFailed": "无法发送你的回答。"
+    "chat.questions.submitFailed": "无法发送你的回答。",
+    "chat.skillPickerLabel": "命令",
+    "chat.commentReferenceLabel": "批注目标：{quote}",
+    "chat.commentReferenceFallback": "批注目标",
+    "zoom.in": "放大",
+    "zoom.out": "缩小",
+    "zoom.reset": "重置缩放 (100%)",
+    "zoom.presets": "缩放级别",
+    "zoom.level": "缩放级别：{percent}%",
+    "zoom.presetDefault": "{percent}%（实际大小）",
+    "zoom.announced": "文档缩放 {percent}%"
   };
 
   const ko = {
@@ -27894,7 +27964,17 @@
     "chat.questions.status.skipped": "건너뜀",
     "chat.questions.status.cancelled": "취소됨",
     "chat.questions.skippedDetail": "건너뜀 — Papyrus가 결정하도록 둠",
-    "chat.questions.submitFailed": "답변을 보낼 수 없습니다."
+    "chat.questions.submitFailed": "답변을 보낼 수 없습니다.",
+    "chat.skillPickerLabel": "명령",
+    "chat.commentReferenceLabel": "댓글 대상: {quote}",
+    "chat.commentReferenceFallback": "댓글 대상",
+    "zoom.in": "확대",
+    "zoom.out": "축소",
+    "zoom.reset": "확대/축소 초기화 (100%)",
+    "zoom.presets": "확대/축소 수준",
+    "zoom.level": "확대/축소 수준: {percent}%",
+    "zoom.presetDefault": "{percent}% (실제 크기)",
+    "zoom.announced": "문서 확대/축소 {percent}%"
   };
 
   const ru = {
@@ -31380,7 +31460,17 @@
     "chat.questions.status.skipped": "Пропущено",
     "chat.questions.status.cancelled": "Отменено",
     "chat.questions.skippedDetail": "Пропущено — выбор на усмотрение Papyrus",
-    "chat.questions.submitFailed": "Не удалось отправить ответ."
+    "chat.questions.submitFailed": "Не удалось отправить ответ.",
+    "chat.skillPickerLabel": "Команды",
+    "chat.commentReferenceLabel": "Фрагмент комментария: {quote}",
+    "chat.commentReferenceFallback": "Фрагмент комментария",
+    "zoom.in": "Увеличить",
+    "zoom.out": "Уменьшить",
+    "zoom.reset": "Сбросить масштаб (100%)",
+    "zoom.presets": "Масштаб",
+    "zoom.level": "Масштаб: {percent}%",
+    "zoom.presetDefault": "{percent}% (Обычный размер)",
+    "zoom.announced": "Масштаб документа {percent}%"
   };
 
   return {

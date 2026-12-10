@@ -165,7 +165,7 @@
     }
     function choose(id, event) {
       if (destroyed || !nodes.has(id) || id === containerId) return false;
-      if(element.querySelector('.inline-name-edit')){element.querySelector('.inline-name-edit input')?.focus({preventScroll:true});return false;}
+      if(element.querySelector('.inline-name-edit')){element.querySelector('.inline-name-edit__field')?.focus({preventScroll:true});return false;}
       let ancestor=id;while(parents.get(ancestor)&&parents.get(ancestor)!==containerId)ancestor=parents.get(ancestor);if(!siblingRoots&&ancestor!==libraryRoot.scope.id)return false;
       curatedView=null;
       const folder=nodes.get(id);
@@ -178,7 +178,7 @@
     }
     function chooseCurrentWork(event) {
       if (destroyed || !currentWork || query) return false;
-      if(element.querySelector('.inline-name-edit')){element.querySelector('.inline-name-edit input')?.focus({preventScroll:true});return false;}
+      if(element.querySelector('.inline-name-edit')){element.querySelector('.inline-name-edit__field')?.focus({preventScroll:true});return false;}
       curatedView=null;
       focusId=currentWorkId;renderTree();renderContent(null);
       if(event?.detail===0)workNav.querySelector('[data-current-work-select]')?.focus({preventScroll:true});

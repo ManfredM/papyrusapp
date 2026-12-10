@@ -866,9 +866,13 @@
   // so browser normalization can never reach disk.
   let currentBody = '';
   const DocumentWorkspace = window.PapyrusDocumentWorkspace;
+  const DocumentZoom = window.PapyrusDocumentZoom;
   let workspaceState = DocumentWorkspace.empty();
   railStateReady = true;
   let documentProfiles = {};
+  let documentZooms = {};
+  let documentZoomUi = null;
+  let documentZoomPersistTimer = null;
   let newDocumentDefault = DocumentWorkspace.cleanChoice(null);
   // Issue #996: true while the model list reports a catalogue refresh; no lasting
   // model choice (seeding, migration, fallback) is made from such a list.
@@ -926,7 +930,7 @@
     }
     const key = DocumentWorkspace.storageKey(activeFingerprint);
     if (!key) throw new Error(t('settings.defaultSaveFailed'));
-    await preferences.save(key, DocumentWorkspace.serialize(workspaceState, documentProfiles, candidate));
+    await preferences.save(key, DocumentWorkspace.serialize(workspaceState, documentProfiles, candidate, typeof documentZooms === 'undefined' ? undefined : documentZooms));
     newDocumentDefault = candidate;
   }
 
@@ -989,9 +993,39 @@
     persistWorkspace();return true;
   }
   function conversationSkillRequest(message) {
-    const match=message.match(/^\/([A-Za-z0-9_-]+)\s*([\s\S]*)$/);
-    if(match && skills.some(skill=>skill.name===match[1]))return {skill:match[1],text:match[2].trim()||('Create this content using the '+match[1]+' skill.')};
-    return {skill:null,text:message};
+    const mentions = typeof window !== 'undefined' && window.PapyrusMentions;
+    if (mentions && typeof mentions.parseSkillInvocation === 'function') {
+      return mentions.parseSkillInvocation(message, skills);
+    }
+    const raw = String(message == null ? '' : message);
+    const known = new Set((Array.isArray(skills) ? skills : []).map(skill => skill && skill.name).filter(Boolean));
+    if (!known.size) return { skill: null, text: raw };
+    for (const match of raw.matchAll(/(^|\s)\/([A-Za-z0-9_-]+)(?=$|\s)/g)) {
+      const name = match[2];
+      if (!known.has(name)) continue;
+      const slashStart = match.index + match[1].length;
+      const tokenEnd = match.index + match[0].length;
+      const before = raw.slice(0, slashStart);
+      const after = raw.slice(tokenEnd);
+      const beforeTrimmed = before.replace(/[ \t]+$/, '');
+      let joined;
+      if (beforeTrimmed && after) {
+        if (beforeTrimmed.endsWith('\n') && after.startsWith('\n')) {
+          joined = beforeTrimmed + after.slice(1);
+        } else if (beforeTrimmed.endsWith('\n') || after.startsWith('\n')) {
+          joined = beforeTrimmed + after.replace(/^[ \t]+/, '');
+        } else {
+          joined = beforeTrimmed + ' ' + after.replace(/^[ \t]+/, '');
+        }
+      } else {
+        joined = beforeTrimmed + after.replace(/^[ \t]+/, '');
+      }
+      return {
+        skill: name,
+        text: joined.trim() || ('Create this content using the ' + name + ' skill.'),
+      };
+    }
+    return { skill: null, text: raw };
   }
 
   function workspaceChoice(documentId) {
@@ -1025,7 +1059,128 @@
   }
   function persistWorkspace() {
     const key = DocumentWorkspace.storageKey(activeFingerprint);
-    if (key) preferences.set(key, DocumentWorkspace.serialize(workspaceState, documentProfiles, newDocumentDefault));
+    if (key) preferences.set(key, DocumentWorkspace.serialize(workspaceState, documentProfiles, newDocumentDefault, documentZooms));
+  }
+  function currentDocumentZoom(docId = current && current.id) {
+    if (!DocumentZoom) return 1;
+    return DocumentZoom.normalize(docId ? documentZooms[docId] : 1);
+  }
+  function documentZoomInteractionActive() {
+    return Boolean(
+      current
+      && (typeof referenceVisible === 'undefined' || !referenceVisible)
+      && (typeof libraryWorkspaceVisible === 'undefined' || !libraryWorkspaceVisible)
+      && !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen())
+      && !settingsWorkspaceShown()
+      && !peopleWorkspaceShown()
+      && !sharingWorkspaceShown()
+      && !storeWorkspaceShown()
+      && !document.querySelector('dialog[open]')
+    );
+  }
+  function flushDocumentZoomPersist() {
+    if (documentZoomPersistTimer !== null) {
+      clearTimeout(documentZoomPersistTimer);
+      documentZoomPersistTimer = null;
+      persistWorkspace();
+    }
+  }
+  function syncDocumentZoomUi() {
+    if (!documentZoomUi || !DocumentZoom) return;
+    const zoom = currentDocumentZoom();
+    const pct = DocumentZoom.percent(zoom);
+    const label = DocumentZoom.format(zoom);
+    const zoomDisabled = !current;
+    documentZoomUi.outBtn.disabled = zoomDisabled || zoom <= DocumentZoom.MIN;
+    documentZoomUi.outBtn.setAttribute('aria-disabled', String(documentZoomUi.outBtn.disabled));
+    documentZoomUi.inBtn.disabled = zoomDisabled || zoom >= DocumentZoom.MAX;
+    documentZoomUi.inBtn.setAttribute('aria-disabled', String(documentZoomUi.inBtn.disabled));
+    documentZoomUi.resetBtn.disabled = zoomDisabled || pct === 100;
+    documentZoomUi.resetBtn.setAttribute('aria-disabled', String(documentZoomUi.resetBtn.disabled));
+    documentZoomUi.trigger.disabled = zoomDisabled;
+    documentZoomUi.trigger.setAttribute('aria-disabled', String(zoomDisabled));
+    documentZoomUi.trigger.dataset.zoomPercent = String(pct);
+    documentZoomUi.trigger.setAttribute('aria-label', t('zoom.level', { percent: pct }));
+    if (documentZoomUi.trigger.textContent !== label) documentZoomUi.trigger.textContent = label;
+    for (const item of documentZoomUi.items) {
+      const itemPct = Number(item.dataset.zoomPreset);
+      item.setAttribute('aria-checked', String(itemPct === pct));
+    }
+  }
+  function setDocumentZoom(nextZoom, options = {}) {
+    if (!current || !DocumentZoom) return false;
+    const normalized = DocumentZoom.normalize(nextZoom);
+    const prev = currentDocumentZoom(current.id);
+    if (normalized === DocumentZoom.DEFAULT) delete documentZooms[current.id];
+    else documentZooms[current.id] = normalized;
+    if (typeof applyDocumentZoom === 'function') applyDocumentZoom(normalized);
+    syncDocumentZoomUi();
+    if (!options.silent && normalized !== prev) {
+      const liveEl = el('reveal-status');
+      if (liveEl) liveEl.textContent = t('zoom.announced', { percent: DocumentZoom.percent(normalized) });
+    }
+    if (normalized !== prev) {
+      if (options.deferPersist) {
+        clearTimeout(documentZoomPersistTimer);
+        documentZoomPersistTimer = setTimeout(() => {
+          documentZoomPersistTimer = null;
+          persistWorkspace();
+        }, 200);
+      } else {
+        clearTimeout(documentZoomPersistTimer);
+        documentZoomPersistTimer = null;
+        persistWorkspace();
+      }
+    }
+    return normalized !== prev;
+  }
+  function buildDocumentZoomControls() {
+    const zoom = currentDocumentZoom();
+    const pct = DocumentZoom ? DocumentZoom.percent(zoom) : 100;
+    const presets = DocumentZoom ? DocumentZoom.PRESETS : [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    const outBtn = Signal.iconButton({
+      document, symbol: 'remove', label: t('zoom.out'), tooltip: true,
+      attributes: { id: 'zoom-out-btn', 'data-header-keep-enabled': 'true' },
+      onClick: () => setDocumentZoom(DocumentZoom.stepOut(currentDocumentZoom())),
+    });
+    const inBtn = Signal.iconButton({
+      document, symbol: 'add', label: t('zoom.in'), tooltip: true,
+      attributes: { id: 'zoom-in-btn', 'data-header-keep-enabled': 'true' },
+      onClick: () => setDocumentZoom(DocumentZoom.stepIn(currentDocumentZoom())),
+    });
+    const resetBtn = Signal.iconButton({
+      document, symbol: 'replay', label: t('zoom.reset'), tooltip: true,
+      attributes: { id: 'zoom-reset-btn', 'data-header-keep-enabled': 'true' },
+      onClick: () => setDocumentZoom(DocumentZoom ? DocumentZoom.DEFAULT : 1),
+    });
+    const menu = Signal.actionMenu({
+      document,
+      label: t('zoom.level', { percent: pct }),
+      triggerText: `${pct}%`,
+      variant: 'quiet',
+      attributes: { id: 'zoom-menu' },
+      triggerAttributes: { id: 'zoom-level-btn', 'data-header-keep-enabled': 'true', 'data-zoom-percent': String(pct) },
+      items: presets.map((preset) => {
+        const presetPct = Math.round(preset * 100);
+        return {
+          id: `zoom-${presetPct}`,
+          label: presetPct === 100 ? t('zoom.presetDefault', { percent: presetPct }) : `${presetPct}%`,
+          checked: presetPct === pct,
+          attributes: { 'data-zoom-preset': String(presetPct) },
+          onClick: () => setDocumentZoom(preset),
+        };
+      }),
+    });
+    const trigger = menu.querySelector('#zoom-level-btn');
+    const items = [...menu.querySelectorAll('[data-zoom-preset]')];
+    const group = Signal.actionGroup({
+      document,
+      attributes: { id: 'zoom-controls', role: 'group', 'aria-label': t('zoom.presets') },
+      actions: [outBtn, menu, inBtn, resetBtn],
+    });
+    documentZoomUi = { group, outBtn, menu, trigger, inBtn, resetBtn, items };
+    syncDocumentZoomUi();
+    return group;
   }
   function renderDocumentTabs() {
     for (const entry of workspaceState.entries) hydrateWorkspaceVersion(entry.documentId);
@@ -1078,7 +1233,7 @@
       ? legacyAuthoringChoice()
       : DocumentWorkspace.cleanChoice(legacyModelSelection);
     const restored = DocumentWorkspace.deserialize(key && preferences.get(key), documents, legacy);
-    workspaceState = restored.state; documentProfiles = restored.profiles; newDocumentDefault = restored.newDocumentDefault;
+    workspaceState = restored.state; documentProfiles = restored.profiles; documentZooms = restored.zooms || {}; newDocumentDefault = restored.newDocumentDefault;
     // Issue #1313: decided from what is stored on every start, so a page that closed
     // while the model list loaded still seeds on the next one.
     workspaceNeedsInitialProfileSeed = restored.needsInitialSeed;
@@ -1101,6 +1256,7 @@
   }
   async function closeDocumentTab(documentId) {
     if (documentId === current?.id && typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return false;
+    flushDocumentZoomPersist();
     // DET-PAP-278: enforce ownership even when invoked outside the visible UI.
     if (documentTurn(documentId)) { status(t('workspace.busyClose'), true); return false; }
     const wasActive = workspaceState.activeDocumentId === documentId;
@@ -1119,13 +1275,13 @@
       // The closed document's unsent draft does not return with the Library.
       if (typeof libraryConversationSaved !== 'undefined') libraryConversationSaved = null;
       current = null; currentBody = ''; currentPublication = null;
-      renderCanvas(false); refreshSelfStyled(); showDocumentVersion(); setDocEnabled(false);
+      renderReferenceNavigation(); renderCanvas(false); refreshSelfStyled(); showDocumentVersion(); setDocEnabled(false);
     } else if (wasActive && !next.activeDocumentId) {
       resetConversationProjection();
       current = null; currentBody = ''; currentPublication = null;
       chatSources = []; renderSources(); sourceDialogFeedback = null;
       currentModel = newDocumentDefault ? newDocumentDefault.model : null; renderChat(); syncDialogModelPicker(); renderModelReadiness(); refreshModelSubmissionAvailability(); reconcileTurnComposer();
-      hideReviewPane(); renderCanvas(false); refreshSelfStyled(); showDocumentVersion();
+      hideReviewPane(); renderReferenceNavigation(); renderCanvas(false); refreshSelfStyled(); showDocumentVersion();
       updateHeader({ title: '' }); chatlog.innerHTML = ''; chatinput.value = ''; updateChatComposer({ draft: '' }); setDocEnabled(false); void showLibraryWorkspace().catch(error => status(error.message, true)); // REQ-PAP-359 (issue #1191)
     }
     persistWorkspace(); renderDocumentTabs(); await refreshList(); return true;
@@ -1537,7 +1693,9 @@
     referenceToggle = Signal.iconButton({document, symbol:'hub',label:t(referenceVisible?'references.document':'references.show'),
       title:t(referenceVisible?'references.document':'references.show'),variant:referenceVisible?'primary':'secondary',attributes:{'aria-pressed':String(referenceVisible)},
       onClick:()=>referenceVisible?hideReferenceWorkspace():showReferenceWorkspace()});
-    referenceHeaderActions = current ? Signal.actionGroup({document,actions:[referenceToggle,...(referenceVisible&&referenceController?[referenceController.toolbar]:[])]}) : null;
+    const zoomControls = current && !referenceVisible ? buildDocumentZoomControls() : null;
+    if (!zoomControls) documentZoomUi = null;
+    referenceHeaderActions = current ? Signal.actionGroup({document,actions:[referenceToggle,...(referenceVisible&&referenceController?[referenceController.toolbar]:[]),...(zoomControls?[zoomControls]:[])]}) : null;
     renderHeader();
   }
   function hideReferenceWorkspace() {

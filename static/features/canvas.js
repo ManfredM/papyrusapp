@@ -498,8 +498,6 @@
     "var PANEL='display:flex;align-items:center;gap:var(--space-hairline);box-sizing:border-box;margin:0;inset:auto;padding:var(--space-hairline);border:0;border-radius:var(--radius-control);background:var(--overlay-surface);box-shadow:none;color:var(--control-context-content-primary);-webkit-backdrop-filter:var(--overlay-blur);backdrop-filter:var(--overlay-blur);font-family:var(--font-ui);font-size:var(--type-control);line-height:var(--line-solid);text-align:start;letter-spacing:normal;text-transform:none;font-style:normal;';" +
     "var BUTTON='display:inline-flex;align-items:center;justify-content:center;gap:var(--space-hairline);box-sizing:border-box;min-height:var(--control-icon-size);margin:0;padding:0 var(--space-related);border:var(--stroke-structural) solid transparent;border-radius:var(--radius-control);background:transparent;color:var(--control-context-content-secondary);font:inherit;font-weight:var(--weight-regular);white-space:nowrap;text-transform:none;letter-spacing:normal;cursor:pointer;';" +
     "var ICON='display:block;flex:none;width:var(--icon-control-size);height:var(--icon-control-size);fill:currentColor;';" +
-    "var FIELD='display:block;box-sizing:border-box;width:100%;min-height:var(--control-field-min-block);margin:0;padding:var(--space-hairline) var(--space-control);border:var(--stroke-structural) solid transparent;border-radius:var(--radius-control);background:var(--surface-text-field);color:var(--content-primary);font:inherit;resize:none;box-shadow:none;outline-style:none;';" +
-    "var ACTIONS='display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-hairline);margin:0;padding:0;';" +
     "function toolbarButton(text,symbol,act,title){var b=Signal.button({text:text,variant:'toolbar',leadingSymbol:symbol,attributes:Object.assign({'data-act':act},title?{'data-action-tooltip':title}:{})});b.style.cssText=BUTTON;b.querySelector('svg').style.cssText=ICON;" +
     "b.addEventListener('mouseenter',function(){b.style.background='var(--control-context-surface-recessed)';});b.addEventListener('mouseleave',function(){b.style.background='transparent';});" +
     "b.addEventListener('focus',function(){var visible=true;try{visible=b.matches(':focus-visible');}catch(_){}if(visible){b.style.outline='var(--stroke-emphasis) solid var(--focus)';b.style.outlineOffset='var(--focus-offset)';}});b.addEventListener('blur',function(){b.style.removeProperty('outline');b.style.removeProperty('outline-offset');});return b;}" +
@@ -508,12 +506,7 @@
     "pill.hidden=false;pill.style.cssText=PANEL+'position:fixed;z-index:2147483646;width:max-content;display:none';tokens(pill);" +
     "document.body.appendChild(pill);" +
     "function tokenLength(el,name){return parseFloat(getComputedStyle(el).getPropertyValue(name))||0;}" +
-    "var commentField=Signal.field({tagName:'textarea',variant:'integrated',placeholder:'__COMMENT_BOX_PLACEHOLDER_TEXT__',label:'__COMMENT_BOX_PLACEHOLDER_TEXT__',rows:3});commentField.style.cssText=FIELD;" +
-    "var commentActions=Signal.actionGroup({actions:[toolbarButton('__COMMENT_CANCEL_TEXT__','close','cancel'),toolbarButton('__COMMENT_SEND_TEXT__','check','send')]});commentActions.style.cssText=ACTIONS;" +
-    "var box=Signal.floatingPanel({presentation:'compose',role:'dialog',attributes:{'aria-label':'__COMMENT_PILL_TEXT__','data-papyrus-comment-ui':'box'},content:[commentField,commentActions]});" +
-    "box.hidden=false;box.style.cssText=PANEL+'flex-direction:column;align-items:stretch;width:var(--measure-compose-panel);position:fixed;z-index:2147483647;display:none';tokens(box);" +
-    "document.body.appendChild(box);" +
-    "var hover=null,hoverStyle=null,chosen=null,chosenStyle=null,chosenHtml='',lastRaw=null;" +
+    "var hover=null,hoverStyle=null,chosen=null,chosenStyle=null,chosenHtml='',commentBoxOpen=false,lastRaw=null;" +
     // The affordance is the HIGHLIGHT: hovering a block outlines exactly what a
     // comment would attach to. The pill floats just ABOVE the block's top-right
     // corner (in the gap between blocks) so it never sits on top of the text.
@@ -535,8 +528,8 @@
     "function refresh(raw,widen){" +
     "if(!commentsEnabled||!raw||!window.PapyrusCommentScope)return;" +
     "if(raw.closest&&raw.closest('[data-papyrus-inline-editor],[data-papyrus-inline-active]')){unhighlight();return;}" +
-    "if(document.body.hasAttribute('data-papyrus-streaming')||box.style.display!=='none')return;" +
-    "if(raw===pill||pill.contains(raw)||box.contains(raw))return;" +
+    "if(document.body.hasAttribute('data-papyrus-streaming')||commentBoxOpen)return;" +
+    "if(raw===pill||pill.contains(raw))return;" +
     "var n=PapyrusCommentScope.pickCommentTarget(raw,document.body,function(el){return getComputedStyle(el).display;},widen);" +
     // Blank space (a gap between blocks) resolves to null — KEEP the current
     // selection rather than clearing it, so the pointer can travel to the pill
@@ -577,22 +570,27 @@
     // to the element's own labels, then a bracketed tag name, so anchoring a
     // comment to any element always yields a valid, meaningful snippet.
     "function targetContext(n){var t=(n.innerText||n.textContent||'').trim();if(!t&&n.getAttribute){t=(n.getAttribute('alt')||n.getAttribute('aria-label')||n.getAttribute('title')||'').trim();}if(!t)t='['+((n.tagName||'element').toLowerCase())+']';return byteClip(t,4096);}" +
-    "function positionCommentBox(){if(!chosen||box.style.display==='none')return;var r=chosen.getBoundingClientRect(),b=box.getBoundingClientRect(),gap=tokenLength(box,'--space-related');box.style.left=Math.max(gap,Math.min(innerWidth-b.width-gap,r.right-b.width))+'px';box.style.top=Math.max(gap,Math.min(innerHeight-b.height-gap,r.top))+'px';}function growCommentBox(){var ta=box.querySelector('textarea');ta.style.height='auto';ta.style.height=Math.max(56,Math.min(ta.scrollHeight,innerHeight*0.5))+'px';positionCommentBox();}box.setAttribute('role','dialog');box.setAttribute('aria-label','__COMMENT_PILL__');box.style.boxSizing='border-box';box.style.maxWidth='calc(100vw - 16px)';box.style.maxHeight='calc(100vh - 16px)';box.style.overflowY='auto';box.querySelector('textarea').setAttribute('aria-label','__COMMENT_BOX_PLACEHOLDER__');function commentDraft(){if(externalSelection&&chosen&&chosen.__commentSelection)return {text:box.querySelector('textarea').value,target:chosenHtml,evidence:chosen.__commentSelection.evidence};var n=chosen,path=[];while(n&&n!==document.body&&path.length<65){path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes,n));n=n.parentNode;}var quote=Array.from(chosen?(chosen.textContent||''):'').slice(0,8000).join(''),r=chosen?chosen.getBoundingClientRect():{x:0,y:0,width:0,height:0};return {text:box.querySelector('textarea').value,target:chosenHtml,evidence:{anchorId:chosen&&chosen.id||'',anchorPath:path,startOffset:0,endOffset:Array.from(quote).length,quotedText:quote,bounds:{x:r.x,y:r.y,width:r.width,height:r.height}}};}function emitCommentDraft(){var opts=window.PapyrusCommentOptions;if(opts&&opts.onDraft)opts.onDraft(commentDraft());}box.addEventListener('input',function(){growCommentBox();emitCommentDraft();});box.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefault();box.querySelector('[data-act=cancel]').click();}});window.addEventListener('scroll',positionCommentBox);window.addEventListener('resize',positionCommentBox);if(typeof ResizeObserver==='function')new ResizeObserver(positionCommentBox).observe(box);" +
-    "function openBox(){" +
-    "if(!commentsEnabled||!composerEnabled||!hover||box.style.display!=='none')return;chosen=hover;chosenStyle=hoverStyle;" +
+    "function rectBox(n){var r=n.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};}" +
+    "function currentEvidence(){if(externalSelection&&chosen&&chosen.__commentSelection)return chosen.__commentSelection.evidence;var n=chosen,path=[];while(n&&n!==document.body&&path.length<65){path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes,n));n=n.parentNode;}var quote=Array.from(chosen?(chosen.textContent||''):'').slice(0,8000).join(''),r=chosen?chosen.getBoundingClientRect():{x:0,y:0,width:0,height:0};return {anchorId:chosen&&chosen.id||'',anchorPath:path,startOffset:0,endOffset:Array.from(quote).length,quotedText:quote,bounds:{x:r.x,y:r.y,width:r.width,height:r.height}};}" +
+    "function postRect(){if(!commentBoxOpen||!chosen)return;var rect=(externalSelection&&chosen.__commentSelection&&chosen.__commentSelection.evidence&&chosen.__commentSelection.evidence.bounds)?{left:chosen.__commentSelection.evidence.bounds.x,top:chosen.__commentSelection.evidence.bounds.y,right:chosen.__commentSelection.evidence.bounds.x+chosen.__commentSelection.evidence.bounds.width,bottom:chosen.__commentSelection.evidence.bounds.y+chosen.__commentSelection.evidence.bounds.height,width:chosen.__commentSelection.evidence.bounds.width,height:chosen.__commentSelection.evidence.bounds.height}:rectBox(chosen);if(window.PapyrusCommentOptions&&typeof window.PapyrusCommentOptions.onRect==='function')window.PapyrusCommentOptions.onRect(rect);else parent.postMessage({type:'papyrus-comment-rect',rect:rect},'*');}" +
+    "function closeCommentBox(){cancelOpenBoxFor();if(chosen)restoreStyle(chosen,chosenStyle);chosen=null;chosenStyle=null;chosenHtml='';commentBoxOpen=false;hover=null;hoverStyle=null;boxFor=null;if(externalSelection)dispatchEvent(new CustomEvent('papyrus-selection-lock',{detail:null}));}" +
+    "window.addEventListener('papyrus-comment-close-internal',closeCommentBox);window.addEventListener('scroll',postRect,{passive:true});window.addEventListener('resize',postRect);" +
+    "function openBox(initialText){" +
+    "if((!commentsEnabled&&!boxFor)||!composerEnabled||!hover||commentBoxOpen)return;chosen=hover;chosenStyle=hoverStyle;" +
     "if(reviewMode){reviewStyled.forEach(function(item){if(item.node===chosen)chosenStyle=item.style;});clearReviewDecorations();}" +
     // Strip the hover highlight BEFORE snapshotting outerHTML so the target sent
     // to the model is the clean element, not one carrying our outline styles.
     "restoreStyle(chosen,chosenStyle);chosenHtml=externalSelection&&chosen.__commentSelection?chosen.__commentSelection.target:chosen.outerHTML;" +
     "chosen.style.outline='__FRAME_STROKE__ solid __ACCENT__';chosen.style.outlineOffset='__FRAME_OFFSET__';chosen.style.borderRadius='__FRAME_RADIUS__';" +
-    "var r=chosen.getBoundingClientRect();" +
-    "box.style.top=Math.min(window.innerHeight-160,Math.max(4,r.top))+'px';" +
-    "box.style.display='flex';var bw=box.getBoundingClientRect().width;box.style.left=Math.max(4,Math.min(window.innerWidth-bw-4,r.right-bw))+'px';" +
-    "box.style.display='flex';pill.style.display='none';" +
-    "if(externalSelection)dispatchEvent(new CustomEvent('papyrus-selection-lock',{detail:chosen.__commentSelection.evidence.anchorPath}));growCommentBox();box.querySelector('textarea').focus();emitCommentDraft();" +
+    "commentBoxOpen=true;pill.style.display='none';" +
+    "if(externalSelection)dispatchEvent(new CustomEvent('papyrus-selection-lock',{detail:chosen.__commentSelection.evidence.anchorPath}));" +
+    "var rect=(externalSelection&&chosen.__commentSelection&&chosen.__commentSelection.evidence&&chosen.__commentSelection.evidence.bounds)?{left:chosen.__commentSelection.evidence.bounds.x,top:chosen.__commentSelection.evidence.bounds.y,right:chosen.__commentSelection.evidence.bounds.x+chosen.__commentSelection.evidence.bounds.width,bottom:chosen.__commentSelection.evidence.bounds.y+chosen.__commentSelection.evidence.bounds.height,width:chosen.__commentSelection.evidence.bounds.width,height:chosen.__commentSelection.evidence.bounds.height}:rectBox(chosen);" +
+    "var anchor=(!externalSelection&&chosen.getAttribute)?(chosen.getAttribute('data-papyrus-anchor')||''):'';" +
+    "var openPayload={type:'papyrus-comment-open',target:chosenHtml,anchor:anchor,tag:(!externalSelection&&chosen.tagName)?String(chosen.tagName).toLowerCase():'',quote:normText(chosen),target_text:reviewMode?normText(chosen):'',context:reviewMode?targetContext(chosen):'',rect:rect,reviewMode:!!reviewMode,box_for:boxFor||null,initial_text:typeof initialText==='string'?initialText:'',externalSelection:!!externalSelection,evidence:currentEvidence()};" +
+    "if(window.PapyrusCommentOptions&&typeof window.PapyrusCommentOptions.onOpen==='function')window.PapyrusCommentOptions.onOpen(openPayload);else parent.postMessage(openPayload,'*');" +
     "}" +
-    "btn.onclick=openBox;" +
-    "if(externalSelection){var selectionProxy=document.createElement('div');selectionProxy.setAttribute('data-comment-selection-proxy','');selectionProxy.style.cssText='position:fixed;pointer-events:none;z-index:2147483645;display:none';document.body.appendChild(selectionProxy);window.PapyrusCommentSelection={offer:function(record){if(!commentsEnabled||!record||!record.evidence)return;var rect=record.evidence.bounds;if(!rect)return;if(chosen&&JSON.stringify(chosen.__commentSelection.evidence.anchorPath)!==JSON.stringify(record.evidence.anchorPath))return;if(!chosen)unhighlight();var n=selectionProxy;n.style.display='block';n.style.left=rect.x+'px';n.style.top=rect.y+'px';n.style.width=rect.width+'px';n.style.height=rect.height+'px';if(chosen){chosen.__commentSelection.evidence.bounds=rect;positionCommentBox();return;}n.__commentSelection=record;place(n);},open:openBox};}" +
+    "btn.onclick=function(){openBox();};" +
+    "if(externalSelection){var selectionProxy=document.createElement('div');selectionProxy.setAttribute('data-comment-selection-proxy','');selectionProxy.style.cssText='position:fixed;pointer-events:none;z-index:2147483645;display:none';document.body.appendChild(selectionProxy);window.PapyrusCommentSelection={offer:function(record){if(!commentsEnabled||!record||!record.evidence)return;var rect=record.evidence.bounds;if(!rect)return;if(chosen&&JSON.stringify(chosen.__commentSelection.evidence.anchorPath)!==JSON.stringify(record.evidence.anchorPath))return;if(!chosen)unhighlight();var n=selectionProxy;n.style.display='block';n.style.left=rect.x+'px';n.style.top=rect.y+'px';n.style.width=rect.width+'px';n.style.height=rect.height+'px';if(chosen){chosen.__commentSelection.evidence.bounds=rect;postRect();return;}n.__commentSelection=record;place(n);},open:openBox};}" +
     // A nested browsing context owns the pointer once it enters the map/video,
     // so events from inside it cannot reach this document's hover listener.
     // Give every embed an editor-only bordered shell that selects the embed with
@@ -605,23 +603,24 @@
     "shell.style.cssText='display:inline-block;position:relative;max-width:100%;box-sizing:border-box;padding:3px;border:2px solid __LINE__;border-radius:4px;line-height:0;vertical-align:top';" +
     "var width=n.getAttribute('width');if(width&&/%$/.test(width))shell.style.width=width;" +
     "n.parentNode.insertBefore(shell,n);shell.appendChild(n);" +
-    "shell.addEventListener('mouseover',function(){if(commentsEnabled&&composerEnabled&&!document.body.hasAttribute('data-papyrus-streaming')&&box.style.display==='none')place(n);});" +
+    "shell.addEventListener('mouseover',function(){if(commentsEnabled&&composerEnabled&&!document.body.hasAttribute('data-papyrus-streaming')&&!commentBoxOpen)place(n);});" +
     "});}" +
     "installEmbedShells();" +
     // Enter opens the box for the current selection (frame-focused path). Ignore
     // it inside a form field and while the box is already open (so typing works).
     "document.addEventListener('keydown',function(e){" +
-    "if(!commentsEnabled||!composerEnabled||e.defaultPrevented||e.key!=='Enter'||!hover||box.style.display!=='none')return;" +
+    "if(!commentsEnabled||!composerEnabled||e.defaultPrevented||e.key!=='Enter'||!hover||commentBoxOpen)return;" +
     "var tg=e.target;if(tg&&(tg.tagName==='INPUT'||tg.tagName==='TEXTAREA'||tg.tagName==='SELECT'||tg.tagName==='BUTTON'||tg.isContentEditable))return;" +
     "e.preventDefault();openBox();});" +
     // The editor page forwards Enter here when focus is in the chrome, not the
     // frame — accepted only from our own parent window.
     "function hex(bytes){return [].map.call(new Uint8Array(bytes),function(b){return b.toString(16).padStart(2,'0');}).join('');}" +
-    "var reviewDecorations=[],reviewStyled=[],reviewOverlayGeneration=0;" +
+    "var reviewDecorations=[],reviewStyled=[],reviewOverlayGeneration=0,reviewAnchorNodes={},openBoxForTimer=null,openBoxForGen=0;" +
+    "function cancelOpenBoxFor(){openBoxForGen++;if(openBoxForTimer){clearTimeout(openBoxForTimer);openBoxForTimer=null;}}" +
     "function clearReviewDecorations(){reviewDecorations.forEach(function(item){item.pin.remove();});reviewDecorations=[];reviewStyled.forEach(function(item){restoreStyle(item.node,item.style);});reviewStyled=[];}" +
-    "function setComposerEnabled(enabled){composerEnabled=!!enabled;if(!composerEnabled){unhighlight();if(box.style.display==='none'){if(chosen)restoreStyle(chosen,chosenStyle);chosen=null;chosenStyle=null;chosenHtml='';}}}" +
-    "function openBoxFor(commentId,text,attempt){if(boxFor===commentId&&box.style.display!=='none')return;var item=reviewDecorations.find(function(entry){return entry.commentId===commentId;});if(!item||!item.node){if((attempt||0)<10)setTimeout(function(){openBoxFor(commentId,text,(attempt||0)+1);},120);return;}hover=item.node;hoverStyle=item.node.getAttribute('style');var wasComposer=composerEnabled;composerEnabled=true;openBox();composerEnabled=wasComposer;boxFor=commentId;var area=box.querySelector('textarea');if(area&&typeof text==='string'){area.value=text;area.focus();area.select();}}" +
-    "function setCommentsEnabled(enabled){commentsEnabled=!!enabled;if(commentsEnabled)return;unhighlight();clearReviewDecorations();if(chosen)restoreStyle(chosen,chosenStyle);if(window.PapyrusCommentOptions&&window.PapyrusCommentOptions.preserveDraft&&box.style.display!=='none')return;chosen=null;chosenStyle=null;chosenHtml='';box.style.display='none';box.querySelector('textarea').value='';lastRaw=null;}" +
+    "function setComposerEnabled(enabled){composerEnabled=!!enabled;if(!composerEnabled){unhighlight();if(!commentBoxOpen){if(chosen)restoreStyle(chosen,chosenStyle);chosen=null;chosenStyle=null;chosenHtml='';}}}" +
+    "function openBoxFor(commentId,text,attempt){if(boxFor===commentId&&commentBoxOpen)return;if(!attempt){cancelOpenBoxFor();if(commentBoxOpen)closeCommentBox();}else if(commentBoxOpen)return;var item=reviewDecorations.find(function(entry){return entry.commentId===commentId;});var node=(item&&item.node)||reviewAnchorNodes[commentId]||null;if(!node||!node.isConnected){if((attempt||0)<10){var gen=openBoxForGen;openBoxForTimer=setTimeout(function(){if(gen!==openBoxForGen)return;openBoxForTimer=null;openBoxFor(commentId,text,(attempt||0)+1);},120);}return;}hover=node;hoverStyle=node.getAttribute('style');boxFor=commentId;var wasComposer=composerEnabled;composerEnabled=true;openBox(text);composerEnabled=wasComposer;}" +
+    "function setCommentsEnabled(enabled){commentsEnabled=!!enabled;if(commentsEnabled)return;unhighlight();clearReviewDecorations();cancelOpenBoxFor();if(window.PapyrusCommentOptions&&window.PapyrusCommentOptions.preserveDraft&&commentBoxOpen)return;closeCommentBox();lastRaw=null;}" +
     "function positionReviewPins(){reviewDecorations.forEach(function(item){var r=item.node.getBoundingClientRect();item.pin.style.top=Math.max(2,r.top+window.scrollY+6)+'px';item.pin.style.left=Math.max(2,r.right+window.scrollX-30)+'px';});}" +
     // DET-PAP-139: resolution is a lookup of the durable anchor and nothing
     // else, so no DOM mutation can detach a comment from its passage. The
@@ -636,7 +635,7 @@
     "var node=nodes[0],state='anchored',targetHtml=node.outerHTML;" +
     "if(window.crypto&&crypto.subtle){try{var digest=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(normText(node))));state=(digest===c.target.content_digest)?'unchanged':'revised';}catch(_){}}" +
     "return {comment:c,index:index,node:node,state:state,target_html:targetHtml};}" +
-    "async function renderReviewOverlay(comments){var gen=++reviewOverlayGeneration;clearReviewDecorations();var results=await Promise.all((comments||[]).map(inspectReview));if(gen!==reviewOverlayGeneration)return;clearReviewDecorations();results.forEach(function(result){var c=result.comment,state=result.state;if(result.node){var number=c.number||result.index+1;reviewStyled.push({node:result.node,style:result.node.getAttribute('style')});result.node.style.outline='2px solid __INFO__';result.node.style.outlineOffset='3px';result.node.style.backgroundColor='__INFO_SOFT__';var pin=document.createElement('span');pin.textContent=String(number);pin.setAttribute('role','note');pin.setAttribute('aria-label','__COMMENT_NUMBER_LABEL__'.replace('__N__',number));pin.style.cssText='position:absolute;z-index:2147483645;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:__INFO__;color:__INFO_INK__;border:2px solid __INFO_INK__;font:700 12px -apple-system,sans-serif;line-height:1;box-sizing:border-box;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.22);transition:transform .18s ease,box-shadow .18s ease';document.body.appendChild(pin);reviewDecorations.push({pin:pin,node:result.node,commentId:c.comment_id});}parent.postMessage({type:'papyrus-review-resolution',comment_id:c.comment_id,state:state,target_html:result.target_html},'*');});positionReviewPins();}" +
+    "async function renderReviewOverlay(comments){var gen=++reviewOverlayGeneration;clearReviewDecorations();var results=await Promise.all((comments||[]).map(inspectReview));if(gen!==reviewOverlayGeneration)return;clearReviewDecorations();reviewAnchorNodes={};results.forEach(function(result){var c=result.comment,state=result.state;if(result.node){reviewAnchorNodes[String(c.comment_id)]=result.node;var number=c.number||result.index+1;reviewStyled.push({node:result.node,style:result.node.getAttribute('style')});result.node.style.outline='2px solid __INFO__';result.node.style.outlineOffset='3px';result.node.style.backgroundColor='__INFO_SOFT__';var pin=document.createElement('span');pin.textContent=String(number);pin.setAttribute('role','note');pin.setAttribute('aria-label','__COMMENT_NUMBER_LABEL__'.replace('__N__',number));pin.style.cssText='position:absolute;z-index:2147483645;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:__INFO__;color:__INFO_INK__;border:2px solid __INFO_INK__;font:700 12px -apple-system,sans-serif;line-height:1;box-sizing:border-box;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.22);transition:transform .18s ease,box-shadow .18s ease';document.body.appendChild(pin);reviewDecorations.push({pin:pin,node:result.node,commentId:c.comment_id});}parent.postMessage({type:'papyrus-review-resolution',comment_id:c.comment_id,state:state,target_html:result.target_html},'*');});positionReviewPins();}" +
     "function focusReview(commentId){var item=reviewDecorations.find(function(entry){return entry.commentId===commentId;});if(!item)return;item.node.scrollIntoView({behavior:'smooth',block:'center'});item.pin.style.transform='scale(1.35)';item.pin.style.boxShadow='0 0 0 5px __INFO_SOFT__,0 2px 8px rgba(0,0,0,.3)';setTimeout(function(){item.pin.style.transform='';item.pin.style.boxShadow='0 1px 4px rgba(0,0,0,.22)';},900);}" +
     // DET-PAP-061: committed-edit reveal. Targets are document-order element
     // indices (data-pid is stripped before the body reaches this frame, so ids
@@ -648,7 +647,7 @@
     "function positionRevealPins(){revealPins.forEach(function(p){var r=p.__node.getBoundingClientRect();p.style.top=(r.top+window.scrollY)+'px';p.style.left=Math.max(2,r.left+window.scrollX-12)+'px';p.style.height=Math.max(14,r.height)+'px';});}" +
     // Chrome this helper injected is not document content and can never be a
     // reveal target; a stale index must degrade to nothing, not throw.
-    "function revealable(n){return !!n&&n!==pill&&n!==box&&!pill.contains(n)&&!box.contains(n)&&n.tagName!=='SCRIPT'&&revealPins.indexOf(n)<0;}" +
+    "function revealable(n){return !!n&&n!==pill&&!pill.contains(n)&&n.tagName!=='SCRIPT'&&revealPins.indexOf(n)<0;}" +
     "function revealChanges(data){" +
     "var gen=data.generation||0;" +
     // A later generation has already painted: this message is stale.
@@ -695,21 +694,8 @@
     "parent.postMessage({type:'papyrus-reveal-done',generation:data.generation,revealed:n},'*');}" +
     "parent.postMessage({type:'papyrus-box-request'},'*');" +
     "function renderHelperOccupancy(jobs){document.querySelectorAll('[data-helper-occupancy]').forEach(function(n){n.remove();});(jobs||[]).forEach(function(job){(job.anchors||[]).forEach(function(a){var host=document.querySelector('[data-papyrus-anchor=\"'+String(a).replace(/\"/g,'')+'\"]');if(!host)return;var note=document.createElement('span');note.setAttribute('data-helper-occupancy','');note.setAttribute('role','note');note.textContent=job.name||'Helper';note.style.cssText='display:inline-block;margin-left:0.4em;padding:0.05em 0.4em;border-radius:999px;font:600 11px -apple-system,sans-serif;background:var(--signal-info-soft,#dbeafe);color:var(--signal-info-ink,#1e3a8a);vertical-align:middle;pointer-events:none;';host.appendChild(note);});});}" +
-    "window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data)return;if(e.data.type==='papyrus-reveal-changes'){revealWhenLaidOut(e.data,10);return;}if(e.data.type==='papyrus-comments-enabled'){setCommentsEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-composer-enabled'){setComposerEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-helper-occupancy'){renderHelperOccupancy(e.data.jobs||[]);return;}if(!commentsEnabled)return;if(e.data.type==='papyrus-open-comment'){if(e.data.comment_id)openBoxFor(String(e.data.comment_id),e.data.text);else openBox();}if(e.data.type==='papyrus-review-overlay')renderReviewOverlay(e.data.comments||[]);if(e.data.type==='papyrus-review-focus')focusReview(e.data.comment_id);});" +
-    "box.addEventListener('click',function(e){" +
-    "var actor=e.target&&e.target.closest?e.target.closest('[data-act]'):null,act=actor&&actor.getAttribute('data-act');" +
-    "if(!act)return;" +
-    "var ta=box.querySelector('textarea');" +
-    "if(act==='send'){var t=ta.value.trim();if(t&&chosenHtml&&!reviewMode&&window.PapyrusCommentOptions&&window.PapyrusCommentOptions.submit){window.PapyrusCommentOptions.submit(commentDraft());return;}" +
-    "if(boxFor){parent.postMessage({type:'papyrus-comment',target:chosenHtml||'',text:t,box_for:boxFor},'*');}" +
-    "else if(t&&chosenHtml){" +
-    "if(reviewMode){parent.postMessage({type:'papyrus-review-comment',anchor:(chosen.getAttribute&&chosen.getAttribute('data-papyrus-anchor'))||'',target_text:normText(chosen),context:targetContext(chosen),text:t},'*');}" +
-    "else{parent.postMessage({type:'papyrus-comment',target:chosenHtml,text:t},'*');}}" +
-    "}" +
-    "if(act==='cancel'){parent.postMessage({type:'papyrus-comment-cancel'},'*');}" +
-    "if(chosen)restoreStyle(chosen,chosenStyle);" +
-    "chosen=null;chosenStyle=null;chosenHtml='';ta.value='';box.style.display='none';hover=null;hoverStyle=null;boxFor=null;if(externalSelection)dispatchEvent(new CustomEvent('papyrus-selection-lock',{detail:null}));" +
-    "});" +
+    "function focusAnchor(anchor){if(!anchor)return;var targetNode=null;try{targetNode=document.querySelector('[data-papyrus-anchor=\"'+CSS.escape(String(anchor))+'\"]');}catch(_){}if(!targetNode)return;targetNode.scrollIntoView({behavior:'smooth',block:'center'});var prior=targetNode.getAttribute('style');targetNode.style.outline='__FRAME_STROKE__ solid __ACCENT__';targetNode.style.outlineOffset='__FRAME_OFFSET__';targetNode.style.borderRadius='__FRAME_RADIUS__';setTimeout(function(){restoreStyle(targetNode,prior);},1200);}" +
+    "window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data)return;if(e.data.type==='papyrus-comment-close'){closeCommentBox();return;}if(e.data.type==='papyrus-comment-focus'){focusAnchor(e.data.anchor);return;}if(e.data.type==='papyrus-reveal-changes'){revealWhenLaidOut(e.data,10);return;}if(e.data.type==='papyrus-comments-enabled'){setCommentsEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-composer-enabled'){setComposerEnabled(e.data.enabled);return;}if(e.data.type==='papyrus-helper-occupancy'){renderHelperOccupancy(e.data.jobs||[]);return;}if(!commentsEnabled)return;if(e.data.type==='papyrus-open-comment'){if(e.data.comment_id)openBoxFor(String(e.data.comment_id),e.data.text);else openBox();}if(e.data.type==='papyrus-review-overlay')renderReviewOverlay(e.data.comments||[]);if(e.data.type==='papyrus-review-focus')focusReview(e.data.comment_id);});" +
     "document.addEventListener('click',function(e){" +
     "var a=e.target&&e.target.closest?e.target.closest('a[href],a[*|href]'):null;" +
     "if(!a)return;" +
@@ -800,11 +786,11 @@
 
   // REQ-PAP-387 / DET-PAP-383 (issue #1486, DD-185): the design tokens the
   // comment chrome references, with the app's current values (palette, mode).
-  const COMMENT_CHROME_TOKENS = Object.freeze(['--space-hairline', '--space-related', '--space-control', '--radius-control',
+  const COMMENT_CHROME_TOKENS = Object.freeze(['--space-hairline', '--space-related', '--radius-control',
     '--overlay-surface', '--overlay-blur', '--control-context-content-primary', '--control-context-content-secondary',
-    '--control-context-surface-recessed', '--content-primary', '--surface-text-field', '--font-ui', '--type-control',
-    '--line-solid', '--weight-regular', '--control-icon-size', '--icon-control-size', '--control-field-min-block',
-    '--stroke-structural', '--stroke-emphasis', '--focus', '--focus-offset', '--measure-compose-panel']);
+    '--control-context-surface-recessed', '--font-ui', '--type-control',
+    '--line-solid', '--weight-regular', '--control-icon-size', '--icon-control-size',
+    '--stroke-structural', '--stroke-emphasis', '--focus', '--focus-offset']);
   function commentTokens(view = window) {
     const style = view.getComputedStyle(view.document.body);
     return Object.fromEntries(COMMENT_CHROME_TOKENS.map(name => [name, style.getPropertyValue(name).trim()]));
@@ -835,14 +821,7 @@
       .replaceAll('__FRAME_OFFSET__', frameToken('--inline-frame-offset'))
       .replaceAll('__FRAME_RADIUS__', frameToken('--inline-frame-radius'))
       .replaceAll('__COMMENT_PILL_TEXT__', frameText('review.commentPill'))
-      .replaceAll('__COMMENT_BOX_PLACEHOLDER_TEXT__', frameText('review.commentBoxPlaceholder'))
-      .replaceAll('__COMMENT_CANCEL_TEXT__', frameText('action.cancel'))
-      .replaceAll('__COMMENT_SEND_TEXT__', frameText(reviewMode ? 'action.save' : 'chat.send'))
       .replaceAll('__COMMENT_PILL_TITLE__', frameText('review.commentPillTitle'))
-      .replaceAll('__COMMENT_PILL__', frameHtml('review.commentPill'))
-      .replaceAll('__COMMENT_BOX_PLACEHOLDER__', frameHtml('review.commentBoxPlaceholder'))
-      .replaceAll('__COMMENT_CANCEL__', frameHtml('action.cancel'))
-      .replaceAll('__COMMENT_SEND__', frameHtml(reviewMode ? 'action.save' : 'chat.send'))
       .replaceAll('__COMMENT_NUMBER_LABEL__', frameText('review.commentNumber', { number: '__N__' }))
       .replaceAll('__REFUSED_LINK__', frameText('canvas.refusedLink'))
       .replaceAll('__REFUSED_FORM__', frameText('canvas.refusedForm'));
@@ -1098,6 +1077,49 @@
 
   function themedCanvasViewHelper(documentId) {
     return CANVAS_VIEW_HELPER.replace('__DOCUMENT_ID__', () => JSON.stringify(String(documentId || '')));
+  }
+
+  // REQ-PAP-461 / DET-PAP-485 (issue #2204): forward zoom shortcuts, Ctrl/Cmd+wheel,
+  // and pinch gestures from #canvas (both editable and received documents).
+  const ZOOM_INPUT_HELPER =
+    "(function(){" +
+    "var touchPinch=null,gestureActive=false;" +
+    "function dist(t){var dx=t[0].clientX-t[1].clientX,dy=t[0].clientY-t[1].clientY;return Math.hypot(dx,dy);}" +
+    "document.addEventListener('keydown',function(e){" +
+    "if(e.defaultPrevented||e.altKey||!(e.metaKey||e.ctrlKey))return;" +
+    "var k=String(e.key||''),c=String(e.code||''),act=null;" +
+    "if(k==='+'||k==='='||c==='Equal'||c==='NumpadAdd')act='in';" +
+    "else if(k==='-'||k==='_'||c==='Minus'||c==='NumpadSubtract')act='out';" +
+    "else if(k==='0'||c==='Digit0'||c==='Numpad0')act='reset';" +
+    "if(act){e.preventDefault();parent.postMessage({type:'papyrus-canvas-zoom',action:act},'*');}" +
+    "});" +
+    "window.addEventListener('wheel',function(e){" +
+    "if(e.defaultPrevented||!(e.ctrlKey||e.metaKey))return;" +
+    "e.preventDefault();parent.postMessage({type:'papyrus-canvas-zoom',action:'wheel',deltaY:e.deltaY},'*');" +
+    "},{passive:false});" +
+    "window.addEventListener('gesturestart',function(e){e.preventDefault();gestureActive=true;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-start'},'*');},{passive:false});" +
+    "window.addEventListener('gesturechange',function(e){if(!gestureActive)return;e.preventDefault();parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch',scale:e.scale},'*');},{passive:false});" +
+    "window.addEventListener('gestureend',function(e){if(!gestureActive)return;e.preventDefault();gestureActive=false;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-end'},'*');},{passive:false});" +
+    "window.addEventListener('touchstart',function(e){if(e.touches&&e.touches.length===2){var d=dist(e.touches);if(d>0){touchPinch={start:d};parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-start'},'*');}}else if(touchPinch){touchPinch=null;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-end'},'*');}},{passive:true});" +
+    "window.addEventListener('touchmove',function(e){if(!touchPinch||!e.touches||e.touches.length!==2)return;var d=dist(e.touches);if(d>0){e.preventDefault();parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch',scale:d/touchPinch.start},'*');}},{passive:false});" +
+    "window.addEventListener('touchend',function(e){if(touchPinch&&(!e.touches||e.touches.length<2)){touchPinch=null;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-end'},'*');}},{passive:true});" +
+    "window.addEventListener('touchcancel',function(){if(touchPinch){touchPinch=null;parent.postMessage({type:'papyrus-canvas-zoom',action:'pinch-end'},'*');}},{passive:true});" +
+    "})();";
+
+  function applyDocumentZoom(zoom = (current && typeof currentDocumentZoom === 'function' ? currentDocumentZoom() : 1)) {
+    const stage = el('canvas-stage');
+    if (!stage) return;
+    const normalized = typeof PapyrusDocumentZoom !== 'undefined' ? PapyrusDocumentZoom.normalize(zoom) : 1;
+    const pct = Math.round(normalized * 100);
+    stage.dataset.zoom = String(normalized);
+    stage.dataset.zoomPercent = String(pct);
+    if (pct === 100) {
+      delete stage.dataset.zoomed;
+      stage.style.removeProperty('--document-zoom');
+    } else {
+      stage.dataset.zoomed = 'true';
+      stage.style.setProperty('--document-zoom', String(normalized));
+    }
   }
 
   // DET-PAP-072 (issue #1962) / DET-PAP-478 (issue #2115): rendered-document
@@ -2033,6 +2055,8 @@
   }
 
   function renderCanvas(streamingFlag) {
+    applyDocumentZoom();
+    if (typeof syncDocumentZoomUi === 'function') syncDocumentZoomUi();
     if (typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
     const designCss = document.getElementById('design-style').textContent;
     // REQ-PAP-388: the design's linked web fonts, as held data: addresses.
@@ -2058,6 +2082,7 @@
     ]);
     const prep = prepareStageSwap(renderKey, !streamingFlag && !inlineDirty);
     if (!prep.skip) {
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
       const inline = prepareInlineEditor(streamingFlag);
       const onLoaded = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
       const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
@@ -2095,6 +2120,7 @@
           '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
           '<scr' + 'ipt>' + stateHelper + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
+          '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + themedInspectHelper(inspectGeneration, bodyLineOffset) + '</scr' + 'ipt>' +
           '</head><body data-papyrus-body' + (streamingFlag ? ' data-papyrus-streaming' : '') + '>' +
           bodyHtml +
@@ -2205,6 +2231,8 @@
   }
 
   function renderReceivedCanvas(sourceHtml, overlayComments = []) {
+    applyDocumentZoom();
+    if (typeof syncDocumentZoomUi === 'function') syncDocumentZoomUi();
     // Someone else's bytes by definition, whatever the app's mode flags say
     // (DD-126): no context outside the sandbox.
     const received = sourceHtml;
@@ -2235,7 +2263,8 @@
     const canvasCspMeta = canvasContainmentCspMeta();
     let headStart = canvasCspMeta +
       helperStyles +
-      '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>';
+      '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
+      '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>';
     if (view && view.state) {
       headStart += '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
         '<scr' + 'ipt>' + themedStateHelper(view.state) + '</scr' + 'ipt>';
@@ -2258,6 +2287,7 @@
     ]);
     const prep = prepareStageSwap(renderKey, true);
     if (!prep.skip) {
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
       const onLoaded = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
       const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
       if (stageEntry) stagingCanvasState = stageEntry;
@@ -2340,7 +2370,11 @@
     const enabled = updateCommentControl();
     const target = canvasEl.contentWindow;
     if (!target) return;
-    target.postMessage({ type: 'papyrus-comments-enabled', enabled: enabled && !readerViewActive() }, '*');
+    const effectiveComments = enabled && !readerViewActive();
+    if (!effectiveComments && typeof closeDocumentCommentOverlay === 'function') {
+      void closeDocumentCommentOverlay({ detach: true });
+    }
+    target.postMessage({ type: 'papyrus-comments-enabled', enabled: effectiveComments }, '*');
     // DET-PAP-140 (issue #510): reading received comments shows frames and
     // numbers only — the hover composer stays away; Address opens the box.
     target.postMessage({ type: 'papyrus-composer-enabled', enabled: !activeReceivedReview }, '*');
@@ -2380,6 +2414,9 @@
     const enabled = updateReaderViewControl();
     const target = canvasEl.contentWindow;
     if (!target) return;
+    if (enabled && typeof closeDocumentCommentOverlay === 'function') {
+      void closeDocumentCommentOverlay({ detach: true });
+    }
     target.postMessage({ type: 'papyrus-reader-view', enabled, labels: readerViewLabels(), inheritedLocks: currentInheritedLockAnchors() }, '*');
     target.postMessage({ type: 'papyrus-comments-enabled', enabled: !enabled && commentsEnabledFor(current && current.id) }, '*');
     postInlineEnabled(!selectedTurnActive());
@@ -2457,6 +2494,15 @@
   };
 
   // Comments arrive from the frame; accept them only from OUR canvas window
+  let activeDocumentCommentOverlay = null;
+  async function closeDocumentCommentOverlay({ detach = false, notifyFrame = true } = {}) {
+    const overlay = activeDocumentCommentOverlay;
+    if (!overlay) return;
+    activeDocumentCommentOverlay = null;
+    await overlay.close({ detach });
+    if (notifyFrame) canvasEl?.contentWindow?.postMessage({ type: 'papyrus-comment-close' }, '*');
+  }
+
   // (or from the hidden staging frame exclusively for its scroll-restore swap).
   window.addEventListener('message', e => {
     if (typeof stagingCanvasState !== 'undefined' && stagingCanvasState && e.source && e.source === stagingCanvasState.frame.contentWindow) {
@@ -2523,6 +2569,12 @@
     if (d.type === 'papyrus-history-shortcut') {
       const direction = PapyrusHistoryControls.shortcut({ ...d, streaming: selectedTurnActive() }, historyUsesMeta, currentHistory);
       if (direction) void applyDocumentHistory(direction);
+      return;
+    }
+    if (d.type === 'papyrus-canvas-zoom') {
+      if (typeof documentZoomInteractionActive === 'function' && documentZoomInteractionActive()) {
+        handleZoomBridgeMessage(d);
+      }
       return;
     }
     if (d.type === 'papyrus-inspect-result') {
@@ -2706,8 +2758,122 @@
       return;
     }
     if (d.type === 'papyrus-comment-cancel') {
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
       if (pendingAddressFor && pendingAddressFor.restoreChat) setDrawers(false, true);
       pendingAddressFor = null;
+      return;
+    }
+    if (d.type === 'papyrus-comment-rect') {
+      if (activeDocumentCommentOverlay && d.rect) activeDocumentCommentOverlay.updatePosition(d.rect);
+      return;
+    }
+    if (d.type === 'papyrus-comment-open') {
+      const isAddress = Boolean(d.box_for && pendingAddressFor && activeReceivedReview);
+      const isPrivateReview = Boolean(d.reviewMode && !isAddress);
+      if (!current || (!isAddress && !commentsEnabledFor(current.id)) || (!d.reviewMode && readerViewActive())) {
+        canvasEl.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+        return;
+      }
+      if (isPrivateReview && (!current.immutable || activeReceivedReview)) {
+        canvasEl.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+        return;
+      }
+      if (!isPrivateReview && !isAddress && isReceivedDocument()) {
+        canvasEl.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+        return;
+      }
+      if (activeDocumentCommentOverlay) void closeDocumentCommentOverlay({ detach: true, notifyFrame: false });
+      const openDocId = current.id;
+      const commentRef = d.quote
+        ? { quote: String(d.quote).slice(0, 240), anchor: d.anchor || null, tag: d.tag || null }
+        : null;
+      activeDocumentCommentOverlay = createFloatingCommentOverlay({
+        rich: !isPrivateReview,
+        actionVariant: 'toolbar',
+        fieldVariant: 'integrated',
+        rows: 3,
+        ariaLabel: t('review.commentPill'),
+        label: t('review.commentBoxPlaceholder'),
+        placeholder: t('review.commentBoxPlaceholder'),
+        cancelLabel: t('action.cancel'),
+        sendLabel: t(isPrivateReview ? 'action.save' : 'chat.send'),
+        skillPickerLabel: t('chat.skillPickerLabel'),
+        referencePickerLabel: t('reference.pickerLabel'),
+        value: typeof d.initial_text === 'string' ? d.initial_text : '',
+        rect: d.rect,
+        getAnchorRect: r => {
+          const box = canvasEl.getBoundingClientRect();
+          return {
+            left: box.left + (r?.left || 0),
+            top: box.top + (r?.top || 0),
+            right: box.left + (r?.right || 0),
+            bottom: box.top + (r?.bottom || 0),
+          };
+        },
+        allowReferences: () => !isPrivateReview
+          && conversationComposerCapabilities().context
+          && (activeConversationBinding().editable || isAddress),
+        onCancel: () => {
+          activeDocumentCommentOverlay = null;
+          canvasEl.contentWindow?.postMessage({ type: 'papyrus-comment-close' }, '*');
+          if (pendingAddressFor && pendingAddressFor.restoreChat) setDrawers(false, true);
+          pendingAddressFor = null;
+          if (activeReceivedReview && currentReviewOverlays.length) postReviewOverlays();
+        },
+        onSubmit: async payload => {
+          activeDocumentCommentOverlay = null;
+          canvasEl.contentWindow?.postMessage({ type: 'papyrus-comment-close' }, '*');
+          if (!current || current.id !== openDocId || (!isAddress && !commentsEnabledFor(current.id))) return false;
+          if (isAddress && pendingAddressFor && activeReceivedReview) {
+            const { detail, comment, restoreChat } = pendingAddressFor;
+            pendingAddressFor = null;
+            if (restoreChat) setDrawers(false, true);
+            if (sameReceivedReview(detail)) {
+              const message = payload.message.trim() || receivedInstruction(comment).message;
+              void submitReceivedAddress(activeReceivedReview, comment, message, {
+                ...payload,
+                commentReference: commentRef,
+              });
+            }
+            return true;
+          }
+          if (isPrivateReview) {
+            if (!current.immutable || activeReceivedReview || reviewSaveInFlight) return false;
+            const anchor = String(d.anchor || '');
+            if (!/^[0-9a-f]{16}$/.test(anchor)) { setReviewStatus(t('review.cannotAnchor'), 'error'); return false; }
+            const targetText = String(d.target_text || '');
+            const contextText = String(d.context || '');
+            const text = payload.message.trim();
+            const prior = pendingReviewTarget;
+            const retry = prior && prior.anchor === anchor && prior.target_text === targetText
+              && prior.context === contextText && prior.text === text;
+            pendingReviewTarget = {
+              anchor, target_text: targetText, context: contextText, text,
+              requestId: retry ? prior.requestId : crypto.randomUUID(),
+            };
+            editingReviewId = null;
+            void saveReviewCompose(text);
+            return true;
+          }
+          if (isReceivedDocument() || readerViewActive()) return false;
+          if (payload.message.trim() && d.target) {
+            void sendChat(
+              payload.message,
+              d.target,
+              payload.skill,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              { skills: payload.skills, mentions: payload.mentions, commentReference: commentRef },
+            );
+          }
+          return true;
+        },
+      });
       return;
     }
     if (d.type !== 'papyrus-comment') return;
@@ -2743,6 +2909,61 @@
     target.matches('input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), dialog')
     || !!target.closest('input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), dialog')
   );
+  let pinchBaseZoom = 1;
+  let parentGestureActive = false;
+  function handleZoomBridgeMessage(d) {
+    if (typeof PapyrusDocumentZoom === 'undefined' || typeof setDocumentZoom !== 'function' || typeof currentDocumentZoom !== 'function') return;
+    const action = d && d.action;
+    if (action === 'in') {
+      setDocumentZoom(PapyrusDocumentZoom.stepIn(currentDocumentZoom()));
+    } else if (action === 'out') {
+      setDocumentZoom(PapyrusDocumentZoom.stepOut(currentDocumentZoom()));
+    } else if (action === 'reset') {
+      setDocumentZoom(PapyrusDocumentZoom.DEFAULT);
+    } else if (action === 'wheel') {
+      setDocumentZoom(PapyrusDocumentZoom.scaleByWheel(currentDocumentZoom(), Number(d.deltaY)), { deferPersist: true, silent: true });
+    } else if (action === 'pinch-start') {
+      pinchBaseZoom = currentDocumentZoom();
+    } else if (action === 'pinch') {
+      setDocumentZoom(PapyrusDocumentZoom.scaleByFactor(pinchBaseZoom, Number(d.scale)), { deferPersist: true, silent: true });
+    } else if (action === 'pinch-end') {
+      if (typeof flushDocumentZoomPersist === 'function') flushDocumentZoomPersist();
+    }
+  }
+  window.addEventListener('keydown', e => {
+    if (typeof PapyrusDocumentZoom === 'undefined') return;
+    if (typeof documentZoomInteractionActive !== 'function' || !documentZoomInteractionActive()) return;
+    const action = PapyrusDocumentZoom.shortcutAction(e);
+    if (!action) return;
+    e.preventDefault();
+    handleZoomBridgeMessage({ action });
+  });
+  const documentViewportEl = document.querySelector('.document-viewport');
+  if (documentViewportEl) {
+    documentViewportEl.addEventListener('wheel', e => {
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey)) return;
+      if (typeof documentZoomInteractionActive !== 'function' || !documentZoomInteractionActive()) return;
+      e.preventDefault();
+      handleZoomBridgeMessage({ action: 'wheel', deltaY: e.deltaY });
+    }, { passive: false });
+    documentViewportEl.addEventListener('gesturestart', e => {
+      if (typeof documentZoomInteractionActive !== 'function' || !documentZoomInteractionActive()) return;
+      e.preventDefault();
+      parentGestureActive = true;
+      handleZoomBridgeMessage({ action: 'pinch-start' });
+    }, { passive: false });
+    documentViewportEl.addEventListener('gesturechange', e => {
+      if (!parentGestureActive) return;
+      e.preventDefault();
+      handleZoomBridgeMessage({ action: 'pinch', scale: e.scale });
+    }, { passive: false });
+    documentViewportEl.addEventListener('gestureend', e => {
+      if (!parentGestureActive) return;
+      e.preventDefault();
+      parentGestureActive = false;
+      handleZoomBridgeMessage({ action: 'pinch-end' });
+    }, { passive: false });
+  }
   window.addEventListener('keydown', e => {
     const direction = PapyrusHistoryControls.shortcut({
       key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey,
@@ -3137,7 +3358,7 @@
       && activeReceivedReview.review.envelope.payload.envelope_id === detail.review.envelope.payload.envelope_id;
   }
 
-  async function submitReceivedAddress(detail, comment, value) {
+  async function submitReceivedAddress(detail, comment, value, richPayload = null) {
     const prepared = receivedInstruction(comment);
     const message = String(value || '').trim();
     if (!message) return;
@@ -3156,10 +3377,19 @@
     const outcome = await sendChat(
       message,
       prepared.target,
-      null,
+      richPayload?.skill || null,
       message,
       null,
-      { envelope_id: detail.review.envelope.payload.envelope_id, comment_id: comment.comment_id }
+      { envelope_id: detail.review.envelope.payload.envelope_id, comment_id: comment.comment_id },
+      null,
+      null,
+      null,
+      null,
+      richPayload ? {
+        skills: richPayload.skills,
+        mentions: richPayload.mentions,
+        commentReference: richPayload.commentReference || null,
+      } : null,
     );
     addressBusy = false;
     if (outcome && outcome.conflict) {

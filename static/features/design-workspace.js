@@ -128,7 +128,7 @@
     }
     if(owner.ownsView())reconcileTurnComposer();
   }
-  async function sendDesignChat(message,styleId,previewOrigin,skill=null) {
+  async function sendDesignChat(message,styleId,previewOrigin,skill=null,richOptions=null) {
     if(!designWorkspaceView||designMutationBusy())return;
     if(styleId&&!styleIsAvailable(styleId))return;
     const ordinary=!styleId&&!previewOrigin;
@@ -136,7 +136,7 @@
     const ordinaryDraft=ordinary && designViewRecoveryOwner?.ownsView()?{text:chatinput.value,state:designDraftState,serial:designDraftState?.serial}:null;
     if(ordinary && !ordinaryDraft){rememberDesignDraft('');setWorkspaceComposerDraft('',t('designWorkspace.prompt'));}
     const adapter=designConversationAdapter(styleId||null,previewOrigin,ordinaryDraft);
-    const result=await sendChat(message,null,skill,null,null,null,adapter);
+    const result=await sendChat(message,null,skill,null,null,null,adapter,null,null,null,richOptions);
     if(ordinary&&adapter.ownsView())await persistDesignDrafts();
     if(!result?.completed||!adapter.ownsView())return false;
     return result;
@@ -165,7 +165,8 @@
     const current=styleComment;if(!current)return;
     const allowed=styleIsAvailable(current.id);
     const busy=designMutationBusy() || current.sending;
-    window.PapyrusSignal.button.configure(current.send,{disabled:!allowed || busy || !current.field.value.trim()});
+    const textValue=String(current.field?.value ?? current.field?.textContent ?? '').trim();
+    window.PapyrusSignal.button.configure(current.send,{disabled:!allowed || busy || !textValue});
     current.notice.textContent=allowed ? '' : t('designWorkspace.commentNotEligible');
     current.notice.hidden=allowed;
     current.position();
@@ -177,20 +178,46 @@
     const style=styleById(designWorkspaceView,id);
     const value=designDraftState?.comments.find(d=>d.key==='style:'+id)?.text || '';
     const notice=Signal.node('p',{attributes:{role:'status'},text:''});notice.hidden=true;
-    const compose=Signal.commentCompose({label:t('designWorkspace.commentField'),value,autoGrow:true,cancelLabel:t('action.cancel'),
-      onCancel:closeStyleComment,onDraftChange:text=>{rememberStyleComment(id,text);updateOpenStyleComment();},
-      sendActions:[{id:'style',label:t('designWorkspace.sendComment'),onSend:async({text})=>{
+    let richCtrl = null;
+    const cancelComment = () => {
+      if (styleComment) styleComment.cancelled = true;
+      closeStyleComment();
+    };
+    const compose=Signal.commentCompose({rich:true,label:t('designWorkspace.commentField'),placeholder:t('designWorkspace.commentField'),value,cancelLabel:t('action.cancel'),
+      skillPickerLabel:t('chat.skillPickerLabel'),referencePickerLabel:t('reference.pickerLabel'),
+      onCancel:cancelComment,onDraftChange:text=>{rememberStyleComment(id,text);updateOpenStyleComment();},
+      sendActions:[{id:'style',label:t('designWorkspace.sendComment'),onSend:async()=>{
         const current=styleComment;
-        if(!current || current.id!==id || current.sending || !styleIsAvailable(id))return;
-        current.sending=true;updateOpenStyleComment();rememberStyleComment(id,text);
-        const accepted=await sendDesignChat(text,id);
+        const payload = richCtrl ? richCtrl.getPayload() : { message: String(current?.field?.value || ''), skill: null, skills: [], mentions: [] };
+        if(!current || current.id!==id || current.sending || !styleIsAvailable(id) || !payload.message.trim())return;
+        current.sending=true;updateOpenStyleComment();rememberStyleComment(id,payload.message);
+        const commentReference = {
+          quote: style.label,
+          style_id: id,
+          style_label: style.label,
+          destination: 'style',
+        };
+        const accepted=await sendDesignChat(payload.message,id,null,payload.skill,{
+          skills: payload.skills,
+          mentions: payload.mentions,
+          commentReference,
+        });
         current.sending=false;
-        if(accepted){if(designDraftState?.comments.find(d=>d.key==='style:'+id)?.text===text)rememberStyleComment(id,'');if(styleComment===current)closeStyleComment();void persistDesignDrafts();}
-        else updateOpenStyleComment();
+        if(accepted){
+          current.submitted=true;
+          if(designDraftState?.comments.find(d=>d.key==='style:'+id)?.text===payload.message)rememberStyleComment(id,'');
+          if(styleComment===current)closeStyleComment();
+          void persistDesignDrafts();
+        } else {
+          updateOpenStyleComment();
+        }
       }}]});
     const panel=Signal.card({titleNode:Signal.node('h3',{className:'design-style-comment__title',content:[Signal.materialIcon({symbol:'comment',size:18}),Signal.node('span',{text:t('designWorkspace.commentField')})]}),content:[compose,notice],attributes:{popover:'auto',role:'dialog','aria-label':t('designWorkspace.commentStyle',{name:style.label})}});
     panel.classList.add('design-style-comment');document.body.append(panel);
-    const field=compose.querySelector('textarea');const send=compose.querySelectorAll('button')[1];
+    const field=compose.querySelector('.comment-compose__input');
+    const skillPicker=compose.querySelector('[data-comment-skill-picker]');
+    const referencePicker=compose.querySelector('[data-comment-reference-picker]');
+    const send=compose.querySelector('[data-act="send"]');
     let last=anchor.getBoundingClientRect();
     const position=()=>{
       const trigger=styleCommentAnchor(id);if(trigger)last=trigger.getBoundingClientRect();
@@ -202,10 +229,28 @@
       panel.style.left=Math.max(8,Math.min(last.right-box.width,window.innerWidth-box.width-8))+'px';
       panel.style.top=Math.max(8,Math.min(last.top,window.innerHeight-box.height-8))+'px';
     };
-    const current={id,panel,field,send,notice,position,sending:false};styleComment=current;
+    const current={id,panel,field,send,notice,position,sending:false,submitted:false,cancelled:false};styleComment=current;
+    if (typeof createRichComposerController === 'function') {
+      richCtrl = createRichComposerController({
+        input: field,
+        skillPicker,
+        referencePicker,
+        submitOnEnter: false,
+        trackSessionSources: true,
+        allowReferences: () => conversationComposerCapabilities().context && designWorkspaceOpen(),
+        onInput: payload => { rememberStyleComment(id, payload.message); updateOpenStyleComment(); },
+        onCancel: cancelComment,
+        onSubmit: () => send.click(),
+      });
+    }
     const observer=new ResizeObserver(position);observer.observe(panel);
     const cleanup=()=>{
       observer.disconnect();window.removeEventListener('scroll',position,true);window.removeEventListener('resize',position);
+      if (richCtrl) {
+        if (!current.submitted) void richCtrl.cancelSession();
+        else richCtrl.commitSession();
+        richCtrl.destroy();
+      }
       panel.remove();if(styleComment===current){styleComment=null;(styleCommentAnchor(id) || (typeof chatinput!=='undefined' && chatinput))?.focus({preventScroll:true});}
     };
     panel.addEventListener('toggle',event=>{if(event.newState==='closed')cleanup();});
@@ -238,6 +283,7 @@
   const previewFrames = new Set();
   let scrollProgress = 0;
   let expandedPreview = null;
+  let expandedPreviewOverlay = null;
   let expandedComment = { open: false, text: '', styleId: null };
   let sampleMarkup = '<header><small>THE PAPYRUS FIELD JOURNAL</small><h1>Ideas worth<br>giving shape to.</h1><p>The same content. A distinct visual language.</p></header><section class="sample-card"><small>FIELD NOTE · 04</small><h2>A little room to grow</h2><p>A reusable card brings a title, a short explanation and supporting information together.</p><footer>Montreux · September 2026</footer></section><aside><strong>A useful distinction</strong><p>A clear hierarchy lets the idea lead.</p></aside><section class="sample-card"><small>LOOKING AHEAD</small><h2>From observation to action</h2><p>A representative example includes short notes and longer passages, so spacing and typography can be compared together.</p><p>Start with the questions that matter. Gather the supporting details, give them room to breathe, and finish with a clear next step.</p></section><section class="sample-card"><small>SUMMARY</small><h2>The next chapter</h2><p>What we learned: clear hierarchy, consistent spacing and thoughtful contrast help every reader find their way.</p><footer>End of the shared example</footer></section>';
   const styleCssByKey = new Map();
@@ -406,6 +452,11 @@
     const frame = expandedPreview.panel.querySelector('iframe');
     if (!frame || !frame.contentWindow) return;
     const enabled = commentsAreEnabled() && styleIsAvailable(expandedPreview.styleId) && Boolean(frame.previewRegistration && frame.previewReady) && !streaming && !designWorkspaceView.activeTurnId;
+    if (!enabled && expandedPreviewOverlay) {
+      void expandedPreviewOverlay.close({ detach: true });
+      expandedPreviewOverlay = null;
+      frame.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+    }
     frame.contentWindow.postMessage({type:'papyrus-comments-enabled',enabled}, '*');
     frame.contentWindow.postMessage({type:'papyrus-composer-enabled',enabled}, '*');
     frame.contentWindow.postMessage({type:'style-comment-mode',enabled,
@@ -417,8 +468,133 @@
     const frame = expandedPreview.panel.querySelector('iframe');
     if (!frame || event.source !== frame.contentWindow) return;
     const data = event.data || {};
-    if (data.type === 'papyrus-comment-cancel') { expandedComment.open = false; return; }
-    if (!frame.previewNonce || data.nonce !== frame.previewNonce || !['style-comment-draft','style-comment-submit'].includes(data.type)
+    if (data.type === 'papyrus-comment-cancel') {
+      expandedComment.open = false;
+      if (expandedPreviewOverlay) {
+        await expandedPreviewOverlay.close({ detach: true });
+        expandedPreviewOverlay = null;
+      }
+      return;
+    }
+    if (!frame.previewNonce || data.nonce !== frame.previewNonce) return;
+    if (data.type === 'style-comment-rect') {
+      if (expandedPreviewOverlay && data.rect) expandedPreviewOverlay.updatePosition(data.rect);
+      return;
+    }
+    if (data.type === 'style-comment-open') {
+      if (typeof data.target !== 'string' || data.target.length > 65536) return;
+      if (!commentsAreEnabled() || !styleIsAvailable(expandedPreview.styleId)
+        || !frame.previewRegistration || !frame.previewReady || streaming || designWorkspaceView.activeTurnId) {
+        frame.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+        return;
+      }
+      if (expandedPreviewOverlay) {
+        await expandedPreviewOverlay.close({ detach: true });
+        expandedPreviewOverlay = null;
+      }
+      const registration = frame.previewRegistration;
+      const styleId = expandedPreview.styleId;
+      const style = styleById(designWorkspaceView, styleId);
+      const notice = window.PapyrusSignal.node('p', { attributes: { role: 'status' }, text: '' });
+      notice.hidden = true;
+      expandedPreviewOverlay = createFloatingCommentOverlay({
+        rich: true,
+        actionVariant: 'toolbar',
+        ariaLabel: t('review.commentPill'),
+        label: t('review.commentBoxPlaceholder'),
+        placeholder: t('review.commentBoxPlaceholder'),
+        cancelLabel: t('action.cancel'),
+        skillPickerLabel: t('chat.skillPickerLabel'),
+        referencePickerLabel: t('reference.pickerLabel'),
+        extraContent: [notice],
+        rect: data.rect,
+        getAnchorRect: r => {
+          const box = frame.getBoundingClientRect();
+          return {
+            left: box.left + (r?.left || 0),
+            top: box.top + (r?.top || 0),
+            right: box.left + (r?.right || 0),
+            bottom: box.top + (r?.bottom || 0),
+          };
+        },
+        isDisabled: () => !commentsAreEnabled() || !styleIsAvailable(styleId) || streaming || Boolean(designWorkspaceView?.activeTurnId),
+        allowReferences: () => conversationComposerCapabilities().context && designWorkspaceOpen(),
+        sendActions: [
+          {
+            id: 'style',
+            label: data.labels?.style || t('designWorkspace.onlyForThisStyle'),
+            symbol: 'check',
+            attributes: { 'data-destination': 'style' },
+          },
+          {
+            id: 'all',
+            label: data.labels?.all || t('designWorkspace.forAllStyles'),
+            symbol: 'check',
+            attributes: { 'data-destination': 'all' },
+          },
+        ],
+        onDraftChange: text => {
+          expandedComment = { open: true, text, target: data.target, styleId };
+        },
+        onCancel: () => {
+          expandedComment = { open: false, text: '', styleId: null };
+          expandedPreviewOverlay = null;
+          if (expandedPreview?.panel.querySelector('iframe') === frame && frame.contentWindow) {
+            frame.contentWindow.postMessage({ type: 'papyrus-comment-close' }, '*');
+          }
+        },
+        onSubmit: async (payload, actionId) => {
+          const destination = ['style', 'all'].includes(actionId) ? actionId : 'style';
+          if (!commentsAreEnabled() || !styleIsAvailable(styleId)
+            || !frame.previewRegistration || !frame.previewReady || streaming || designWorkspaceView?.activeTurnId) {
+            return false;
+          }
+          notice.textContent = '';
+          notice.hidden = true;
+          try {
+            const selected = await api('/design-workspaces/' + designWorkspaceView.id + '/preview-selections', {
+              method: 'POST',
+              body: JSON.stringify({
+                requestId: crypto.randomUUID(),
+                evidence: { ...data.evidence, previewId: registration.previewId, frameGeneration: registration.frameGeneration },
+              }),
+            });
+            if (!selected.ok) throw new Error(selected.error?.message || t('designWorkspace.commentEditingUnavailable'));
+            if (expandedPreview?.panel.querySelector('iframe') !== frame) return true;
+            const quote = data.quote || data.evidence?.quotedText || style?.label || '';
+            const commentReference = {
+              quote: String(quote).slice(0, 240),
+              style_id: styleId,
+              style_label: style?.label || null,
+              destination,
+            };
+            const ok = await sendDesignChat(
+              payload.message,
+              null,
+              { kind: 'preview-comment', selectionToken: selected.data.selectionToken, destination },
+              payload.skill,
+              { skills: payload.skills, mentions: payload.mentions, commentReference },
+            );
+            if (!ok) {
+              notice.textContent = t('designWorkspace.commentEditingUnavailable');
+              notice.hidden = false;
+              return false;
+            }
+            expandedComment = { open: false, text: '', styleId: null };
+            expandedPreviewOverlay = null;
+            frame.contentWindow?.postMessage({ type: 'papyrus-comment-close' }, '*');
+            return true;
+          } catch (error) {
+            notice.textContent = error.message || t('designWorkspace.commentEditingUnavailable');
+            notice.hidden = false;
+            status(error.message, true);
+            return false;
+          }
+        },
+      });
+      return;
+    }
+    if (!['style-comment-draft','style-comment-submit'].includes(data.type)
       || typeof data.text !== 'string' || typeof data.target !== 'string'
       || data.text.length > 65536 || data.target.length > 65536) return;
     if (data.type === 'style-comment-draft') {
@@ -538,6 +714,10 @@
   }
 
   function closeExpandedPreview(options = {}) {
+    if (expandedPreviewOverlay) {
+      void expandedPreviewOverlay.close({ detach: Boolean(options.dismissComment) });
+      expandedPreviewOverlay = null;
+    }
     if (!expandedPreview) return;
     const { panel, anchor, pendingView, styleId } = expandedPreview;
     expandedPreview = null;

@@ -270,6 +270,18 @@ pub struct ChatTurn {
     /// histories deserialize unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<QuestionExchange>,
+    /// REQ-PAP-460 / DET-PAP-484 (issue #2202): server-derived target reference
+    /// for an inline comment or style comment turn. Additive for legacy histories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment_reference: Option<CommentReference>,
+    /// REQ-PAP-460 / DET-PAP-484 (issue #2202): server-validated `@`-mentions
+    /// attached to this user turn. Additive for legacy histories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<ChatTurnMention>,
+    /// REQ-PAP-460 / DET-PAP-484 (issue #2202): activated `/`-command skill
+    /// names invoked by this user turn. Additive for legacy histories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 impl ChatTurn {
@@ -286,6 +298,25 @@ impl ChatTurn {
             plan: None,
             library_items: None,
             questions: Vec::new(),
+            comment_reference: None,
+            mentions: Vec::new(),
+            skills: Vec::new(),
+        }
+    }
+
+    /// REQ-PAP-460 / DET-PAP-484: project this turn's text for model-facing
+    /// history recall without altering persisted `ChatTurn.text`.
+    pub fn model_history_text(&self) -> String {
+        match &self.comment_reference {
+            Some(reference) if self.role == "user" => {
+                let quote = reference.short_quote(120);
+                if quote.is_empty() {
+                    self.text.clone()
+                } else {
+                    format!("[Comment on \"{quote}\"]: {}", self.text)
+                }
+            }
+            _ => self.text.clone(),
         }
     }
 
@@ -514,4 +545,166 @@ pub struct AnsweredQuestion {
 pub struct QuestionExchange {
     pub questions: Vec<AnsweredQuestion>,
     pub outcome: QuestionExchangeOutcome,
+}
+
+/// REQ-PAP-460 / DET-PAP-484 (issue #2202): server-derived plain-text reference
+/// to the element or style preview/card targeted by an inline comment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentReference {
+    pub quote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+}
+
+/// REQ-PAP-460 / DET-PAP-484 (issue #2202): server-validated source mention
+/// persisted on a user `ChatTurn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatTurnMention {
+    pub source_id: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+}
+
+fn valid_comment_anchor(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub(crate) fn clip_normalized_quote(raw: &str, max_chars: usize) -> String {
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let count = normalized.chars().count();
+    if count <= max_chars {
+        return normalized;
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = normalized.chars().take(keep).collect();
+    format!("{prefix}…")
+}
+
+impl CommentReference {
+    /// Extract a safe, bounded plain-text reference from a `comment_target`
+    /// HTML fragment without retaining raw HTML, scripts, or embedded data URLs.
+    pub fn from_target_html(target_html: &str) -> Option<Self> {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let trimmed = target_html.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        let root_tag: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let anchor: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let fallback_attr: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let text_buf: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+        let skip_depth: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+
+        let root_tag_el = Rc::clone(&root_tag);
+        let anchor_el = Rc::clone(&anchor);
+        let fallback_el = Rc::clone(&fallback_attr);
+        let skip_el = Rc::clone(&skip_depth);
+        let text_el = Rc::clone(&text_buf);
+
+        let _ = lol_html::rewrite_str(
+            trimmed,
+            lol_html::RewriteStrSettings::new()
+                .append_element_content_handler(lol_html::element!(
+                    "*",
+                    move |el: &mut lol_html::html_content::Element| {
+                        let tag = el.tag_name().to_ascii_lowercase();
+                        let mut root = root_tag_el.borrow_mut();
+                        if root.is_none() {
+                            *root = Some(tag.clone());
+                            if let Some(a) = el.get_attribute("data-papyrus-anchor") {
+                                let clean = a.trim();
+                                if valid_comment_anchor(clean) {
+                                    *anchor_el.borrow_mut() = Some(clean.to_string());
+                                }
+                            }
+                        }
+                        if fallback_el.borrow().is_none() {
+                            for attr in ["alt", "aria-label", "title"] {
+                                if let Some(val) = el.get_attribute(attr) {
+                                    let norm = val.split_whitespace().collect::<Vec<_>>().join(" ");
+                                    if !norm.is_empty() {
+                                        *fallback_el.borrow_mut() = Some(norm);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if matches!(tag.as_str(), "script" | "style" | "template" | "noscript") {
+                            *skip_el.borrow_mut() += 1;
+                            let skip_end = Rc::clone(&skip_el);
+                            let _ = el.on_end_tag(Box::new(move |_| {
+                                let mut depth = skip_end.borrow_mut();
+                                *depth = depth.saturating_sub(1);
+                                Ok(())
+                            }));
+                        }
+                        Ok(())
+                    }
+                ))
+                .append_element_content_handler(lol_html::text!("*", move |chunk| {
+                    if *skip_depth.borrow() == 0 {
+                        let s = chunk.as_str();
+                        if !s.is_empty() {
+                            let mut buf = text_el.borrow_mut();
+                            buf.push_str(s);
+                            if chunk.last_in_text_node() {
+                                buf.push(' ');
+                            }
+                        }
+                    }
+                    Ok(())
+                })),
+        );
+
+        let tag = root_tag.borrow().clone();
+        let text = text_buf.borrow().clone();
+        let mut quote = clip_normalized_quote(&text, 240);
+        if quote.is_empty() {
+            if let Some(attr) = fallback_attr.borrow().as_deref() {
+                quote = clip_normalized_quote(attr, 240);
+            }
+        }
+        if quote.is_empty() {
+            quote = tag
+                .as_deref()
+                .map(|t| format!("[{t}]"))
+                .unwrap_or_else(|| "[element]".to_string());
+        }
+        let anchor = anchor.borrow().clone();
+        Some(CommentReference {
+            quote,
+            anchor,
+            tag,
+            style_id: None,
+            style_label: None,
+            destination: None,
+        })
+    }
+
+    pub fn short_quote(&self, max_chars: usize) -> String {
+        let cleaned = self.quote.replace('"', "'");
+        clip_normalized_quote(&cleaned, max_chars)
+    }
 }

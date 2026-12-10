@@ -567,7 +567,34 @@ fn parse_response(
             return Ok(ToolChatResponse::Calls(calls));
         }
     }
-    parse_message_content(choice.message.content)
+    let parsed = parse_message_content(choice.message.content)?;
+    if matches!(
+        choice.finish_reason.as_str(),
+        "tool_calls" | "function_call"
+    ) {
+        let mut fields = Vec::new();
+        if choice
+            .message
+            .reasoning_content
+            .as_deref()
+            .is_some_and(|text| !text.is_empty())
+        {
+            fields.push("reasoning");
+        }
+        if matches!(&parsed, ToolChatResponse::Message(text) if !text.is_empty()) {
+            fields.push("content");
+        }
+        let received = if fields.is_empty() {
+            "none".to_string()
+        } else {
+            fields.join(", ")
+        };
+        return Err(LlmError::Protocol(format!(
+            "native model stopped for {} without any tool calls (received: {received})",
+            choice.finish_reason
+        )));
+    }
+    Ok(parsed)
 }
 
 fn parse_message_content(content: Option<String>) -> Result<ToolChatResponse, LlmError> {
@@ -1899,4 +1926,49 @@ fn ut_pap_245_mistralrs_mcp_catalogue_and_call_roundtrip() {
         }],
     };
     assert_mcp_test_call(parse_response(response).unwrap());
+}
+
+#[cfg(test)]
+#[test]
+fn ut_pap_020_mistralrs_tool_calls_finish_without_calls_is_protocol_error() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-020
+    // COUNTEREXAMPLE: mistral.rs finishes with finish_reason=tool_calls and tool_calls=None
+    // and silently returns Message("") instead of Protocol.
+    let response = mistralrs::ChatCompletionResponse {
+        id: "reply".into(),
+        created: 0,
+        model: "local".into(),
+        system_fingerprint: "local".into(),
+        object: "chat.completion".into(),
+        agentic_tool_calls: None,
+        files: None,
+        session_id: None,
+        usage: mistralrs::Usage {
+            completion_tokens: 1,
+            prompt_tokens: 1,
+            total_tokens: 2,
+            avg_tok_per_sec: 0.0,
+            avg_prompt_tok_per_sec: 0.0,
+            avg_compl_tok_per_sec: 0.0,
+            total_time_sec: 0.0,
+            total_prompt_time_sec: 0.0,
+            total_completion_time_sec: 0.0,
+        },
+        choices: vec![mistralrs::Choice {
+            finish_reason: "tool_calls".into(),
+            index: 0,
+            logprobs: None,
+            message: mistralrs::ResponseMessage {
+                content: None,
+                role: "assistant".into(),
+                reasoning_content: None,
+                tool_calls: None,
+            },
+        }],
+    };
+    let err = parse_response(response).unwrap_err();
+    assert!(
+        matches!(err, LlmError::Protocol(ref m) if m.contains("tool_calls") && m.contains("none")),
+        "got {err}"
+    );
 }

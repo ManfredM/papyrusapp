@@ -1548,3 +1548,42 @@ async fn it_pap_265_provider_failure_recovery_and_large_stream_are_authoritative
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[2].1["previous_response_id"], "large-stream");
 }
+
+#[tokio::test]
+async fn ut_pap_020_xai_session_request_rejects_response_incomplete() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-020
+    // COUNTEREXAMPLE: bound xAI session_request ignores response.incomplete and
+    // falls back to generic "stream ended without completion".
+    let fixture = fixture(vec![json!({
+        "_events": [
+            {"type": "response.created", "response": {"id": "resp-inc"}},
+            {"type": "response.incomplete", "response": {"id": "resp-inc", "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}}
+        ]
+    })])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.json");
+    let owner = XaiClient::new(
+        fixture.url.clone(),
+        "model".into(),
+        "synthetic".into(),
+        false,
+    )
+    .with_chaining(true);
+    let bound = owner.bind_document_context(&path, &[]).unwrap().unwrap();
+    let sink = |_: &str| {};
+    let err = bound
+        .chat_tools_stream(
+            vec![ToolMessage::User("check".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("incomplete") && err.contains("max_output_tokens"),
+        "expected incomplete reason, got: {err}"
+    );
+    owner.release_saved_context(&path).await.unwrap();
+}

@@ -66,12 +66,18 @@ pub fn owner_only_file(path: &Path) -> io::Result<()> {
 
 /// Atomically create and persist a private file with owner-only permissions
 /// from creation (Unix `create_new` + mode `0600` + `O_NOFOLLOW`; Windows
-/// protected owner-only ACL applied before writing bytes) (REQ-PAP-252, issue #2022).
+/// protected owner-only ACL applied before writing bytes) (REQ-PAP-252,
+/// REQ-PAP-346, issues #2022 and #2209).
+///
+/// Checks `library_fs::ensure_write` first and routes directory creation, open,
+/// cleanup, and rename through `crate::library_fs` so writes inside a Protected
+/// Library enroll in the change journal instead of triggering false quarantine.
 pub fn write_owner_only_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
+    crate::library_fs::ensure_write(path)?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
-        std::fs::create_dir_all(windows_fs_path(parent).as_ref())?;
+        crate::library_fs::create_dir_all(windows_fs_path(parent).as_ref())?;
     }
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
@@ -80,7 +86,7 @@ pub fn write_owner_only_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp_fs = windows_fs_path(&temporary);
     let target_fs = windows_fs_path(path);
 
-    let mut options = std::fs::OpenOptions::new();
+    let mut options = crate::library_fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
@@ -97,11 +103,11 @@ pub fn write_owner_only_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })();
     drop(file);
     if let Err(error) = write_outcome {
-        let _ = std::fs::remove_file(temp_fs.as_ref());
+        let _ = crate::library_fs::remove_file(temp_fs.as_ref());
         return Err(error);
     }
-    if let Err(error) = std::fs::rename(temp_fs.as_ref(), target_fs.as_ref()) {
-        let _ = std::fs::remove_file(temp_fs.as_ref());
+    if let Err(error) = crate::library_fs::rename(temp_fs.as_ref(), target_fs.as_ref()) {
+        let _ = crate::library_fs::remove_file(temp_fs.as_ref());
         return Err(error);
     }
     Ok(())

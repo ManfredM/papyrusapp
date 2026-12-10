@@ -3272,3 +3272,20 @@ fn ut_pap_1113_anthropic_loads_run_script_immediately() {
     assert!(named("run_script").get("defer_loading").is_none());
     assert_eq!(named("delete_element")["defer_loading"], true);
 }
+
+#[test]
+fn ut_pap_020_anthropic_tool_use_without_calls_reports_received_blocks() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-020
+    // COUNTEREXAMPLE: Anthropic tool_use with thinking-only blocks omits block types.
+    let err = message_to_response(
+        "tool_use",
+        &[json!({"type": "thinking", "thinking": "considering tools"})],
+    )
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Anthropic stopped for tool_use without a call")
+            && msg.contains("blocks: thinking"),
+        "expected block diagnostics, got: {msg}"
+    );
+}

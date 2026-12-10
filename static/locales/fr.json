@@ -3460,7 +3460,7 @@
   "store.skill.loadingDefinition": "Chargement de la définition de la compétence",
   "store.skill.definitionUnavailable": "Impossible de charger la définition de la compétence.",
   "store.skill.includedFiles": "{count, plural, one {# fichier inclus} other {# fichiers inclus}}",
-"tool.ask_user": "Questions de clarification en cours",
+  "tool.ask_user": "Questions de clarification en cours",
   "chat.questions.regionLabel": "Questions de clarification",
   "chat.questions.stepProgress": "Question {current} sur {total}",
   "chat.questions.multiHint": "Sélectionnez une ou plusieurs options",
@@ -3481,5 +3481,15 @@
   "chat.questions.status.skipped": "Ignoré",
   "chat.questions.status.cancelled": "Annulé",
   "chat.questions.skippedDetail": "Ignoré — laisser Papyrus décider",
-  "chat.questions.submitFailed": "Impossible d’envoyer votre réponse."
+  "chat.questions.submitFailed": "Impossible d’envoyer votre réponse.",
+  "chat.skillPickerLabel": "Commandes",
+  "chat.commentReferenceLabel": "Passage commenté : {quote}",
+  "chat.commentReferenceFallback": "Passage commenté",
+  "zoom.in": "Agrandir",
+  "zoom.out": "Réduire",
+  "zoom.reset": "Réinitialiser le zoom (100%)",
+  "zoom.presets": "Niveau de zoom",
+  "zoom.level": "Niveau de zoom : {percent}%",
+  "zoom.presetDefault": "{percent}% (Taille réelle)",
+  "zoom.announced": "Zoom du document {percent}%"
 }

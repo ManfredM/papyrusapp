@@ -3460,7 +3460,7 @@
   "store.skill.loadingDefinition": "Skill-Definition wird geladen",
   "store.skill.definitionUnavailable": "Die Skill-Definition konnte nicht geladen werden.",
   "store.skill.includedFiles": "{count, plural, one {# enthaltene Datei} other {# enthaltene Dateien}}",
-"tool.ask_user": "Rückfragen werden gestellt",
+  "tool.ask_user": "Rückfragen werden gestellt",
   "chat.questions.regionLabel": "Rückfragen",
   "chat.questions.stepProgress": "Frage {current} von {total}",
   "chat.questions.multiHint": "Eine oder mehrere auswählen",
@@ -3481,5 +3481,15 @@
   "chat.questions.status.skipped": "Übersprungen",
   "chat.questions.status.cancelled": "Abgebrochen",
   "chat.questions.skippedDetail": "Übersprungen — Papyrus entscheiden lassen",
-  "chat.questions.submitFailed": "Deine Antwort konnte nicht gesendet werden."
+  "chat.questions.submitFailed": "Deine Antwort konnte nicht gesendet werden.",
+  "chat.skillPickerLabel": "Befehle",
+  "chat.commentReferenceLabel": "Kommentar-Ziel: {quote}",
+  "chat.commentReferenceFallback": "Kommentar-Ziel",
+  "zoom.in": "Vergrößern",
+  "zoom.out": "Verkleinern",
+  "zoom.reset": "Zoom zurücksetzen (100%)",
+  "zoom.presets": "Zoomstufe",
+  "zoom.level": "Zoomstufe: {percent}%",
+  "zoom.presetDefault": "{percent}% (Originalgröße)",
+  "zoom.announced": "Dokumentzoom {percent}%"
 }

@@ -303,6 +303,16 @@
       "gallery": "commentCompose"
     },
     {
+      "id": "comment-reference",
+      "name": "Comment reference",
+      "kind": "constructor",
+      "owner": "commentReference",
+      "roots": [
+        ".msg-comment-ref"
+      ],
+      "gallery": "commentReference"
+    },
+    {
       "id": "review-pane",
       "name": "Review pane",
       "kind": "constructor",
@@ -1004,6 +1014,11 @@
       {
         "owner": "questionPrompt",
         "selector": ".question-prompt",
+        "count": 0
+      },
+      {
+        "owner": "commentReference",
+        "selector": ".msg-comment-ref",
         "count": 0
       }
     ],

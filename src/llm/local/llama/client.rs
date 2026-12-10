@@ -738,9 +738,11 @@ fn engine_error(detail: &str) -> LlmError {
 #[derive(Default)]
 struct StreamAssembler {
     content: String,
+    has_reasoning: bool,
     calls: Vec<(String, String, String)>,
     usage: Option<Value>,
     timings: Option<Value>,
+    finish_reason: Option<String>,
 }
 
 #[derive(Default)]
@@ -773,6 +775,9 @@ impl StreamAssembler {
             .as_str()
             .filter(|text| !text.is_empty())
             .map(str::to_string);
+        if reasoning.is_some() {
+            self.has_reasoning = true;
+        }
         let mut tools = false;
         if let Some(fragments) = delta["tool_calls"].as_array() {
             tools = !fragments.is_empty();
@@ -804,9 +809,13 @@ impl StreamAssembler {
         if let Some(text) = &content {
             self.content.push_str(text);
         }
-        let finished = value["choices"][0]["finish_reason"]
+        let finish_reason = value["choices"][0]["finish_reason"]
             .as_str()
-            .is_some_and(|reason| !reason.is_empty() && reason != "null");
+            .filter(|reason| !reason.is_empty() && *reason != "null");
+        if let Some(reason) = finish_reason {
+            self.finish_reason = Some(reason.to_string());
+        }
+        let finished = finish_reason.is_some();
         // llama-server: `{"error": {"code", "message", "type"}}`, then it
         // closes the stream (server-context.cpp, terminate on exception).
         let error = value
@@ -847,9 +856,13 @@ impl StreamAssembler {
                 }))
                 .collect::<Vec<_>>());
         }
-        let payload = json!({ "choices": [{ "message": message }] });
+        let mut choice = json!({ "message": message });
+        if let Some(reason) = self.finish_reason {
+            choice["finish_reason"] = json!(reason);
+        }
+        let payload = json!({ "choices": [choice] });
         Ok(ToolChatStep {
-            response: parse_assistant(&payload)?,
+            response: parse_assistant_with_reasoning(&payload, self.has_reasoning)?,
             usage: llama_server::map_step_usage(self.usage.as_ref(), self.timings.as_ref()),
             call_id: super::mint_usage_call_id(),
             telemetry: Vec::new(),
@@ -988,6 +1001,13 @@ async fn consume_sse(
 }
 
 fn parse_assistant(payload: &Value) -> Result<ToolChatResponse, LlmError> {
+    parse_assistant_with_reasoning(payload, false)
+}
+
+fn parse_assistant_with_reasoning(
+    payload: &Value,
+    streamed_reasoning: bool,
+) -> Result<ToolChatResponse, LlmError> {
     let message = payload
         .pointer("/choices/0/message")
         .ok_or_else(|| LlmError::Protocol("llama.cpp response has no assistant message".into()))?;
@@ -1021,6 +1041,36 @@ fn parse_assistant(payload: &Value) -> Result<ToolChatResponse, LlmError> {
             }
             return Ok(ToolChatResponse::Calls(parsed));
         }
+    }
+    if let Some(reason) = payload
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        .filter(|reason| matches!(*reason, "tool_calls" | "function_call"))
+    {
+        let mut fields = Vec::new();
+        if streamed_reasoning
+            || message
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty())
+        {
+            fields.push("reasoning");
+        }
+        if message
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty())
+        {
+            fields.push("content");
+        }
+        let received = if fields.is_empty() {
+            "none".to_string()
+        } else {
+            fields.join(", ")
+        };
+        return Err(LlmError::Protocol(format!(
+            "llama.cpp stopped for {reason} without any tool calls (received: {received})"
+        )));
     }
     let content = message
         .get("content")
@@ -2551,4 +2601,40 @@ fn ut_pap_304_overflow_error_and_live_context_window() {
         r#"{"error":{"code":500,"message":"internal error","type":"server_error"}}"#,
     );
     assert!(generic.is_none());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ut_pap_020_llamacpp_tool_calls_finish_without_calls_is_protocol_error() {
+    // CONFORMANCE: REQ-PAP-021 / UT-PAP-020
+    // COUNTEREXAMPLE: llama.cpp stops with finish_reason=tool_calls and empty calls
+    // and silently returns Message("") instead of Protocol.
+    let whole_err = parse_assistant(&json!({
+        "choices": [{
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "thinking only"
+            }
+        }]
+    }))
+    .unwrap_err();
+    assert!(
+        matches!(whole_err, LlmError::Protocol(ref m) if m.contains("tool_calls") && m.contains("reasoning")),
+        "got {whole_err}"
+    );
+
+    let mut assembler = StreamAssembler::default();
+    let _ = assembler.apply(&json!({
+        "choices": [{"index": 0, "delta": {"reasoning_content": "pondering"}}]
+    }));
+    let _ = assembler.apply(&json!({
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]
+    }));
+    let stream_err = assembler.finish().unwrap_err();
+    assert!(
+        matches!(stream_err, LlmError::Protocol(ref m) if m.contains("tool_calls") && m.contains("reasoning")),
+        "got {stream_err}"
+    );
 }

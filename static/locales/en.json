@@ -3460,7 +3460,7 @@
   "store.skill.loadingDefinition": "Loading skill definition",
   "store.skill.definitionUnavailable": "The skill definition could not be loaded.",
   "store.skill.includedFiles": "{count, plural, one {# included file} other {# included files}}",
-"tool.ask_user": "Asking clarifying questions",
+  "tool.ask_user": "Asking clarifying questions",
   "chat.questions.regionLabel": "Clarifying questions",
   "chat.questions.stepProgress": "Question {current} of {total}",
   "chat.questions.multiHint": "Select one or more",
@@ -3481,5 +3481,15 @@
   "chat.questions.status.skipped": "Skipped",
   "chat.questions.status.cancelled": "Cancelled",
   "chat.questions.skippedDetail": "Skipped — let Papyrus decide",
-  "chat.questions.submitFailed": "Could not send your answer."
+  "chat.questions.submitFailed": "Could not send your answer.",
+  "chat.skillPickerLabel": "Commands",
+  "chat.commentReferenceLabel": "Comment target: {quote}",
+  "chat.commentReferenceFallback": "Comment target",
+  "zoom.in": "Zoom in",
+  "zoom.out": "Zoom out",
+  "zoom.reset": "Reset zoom (100%)",
+  "zoom.presets": "Zoom level",
+  "zoom.level": "Zoom level: {percent}%",
+  "zoom.presetDefault": "{percent}% (Actual size)",
+  "zoom.announced": "Document zoom {percent}%"
 }

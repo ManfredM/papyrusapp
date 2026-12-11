@@ -4,7 +4,7 @@
   var libraryConversationView = null;
   // REQ-PAP-366 / DET-PAP-360: My current work entry state.
   let libraryEnterCurrentWork=false,currentWorkCaptured=null,currentWorkSignature='',libraryFocus=null,libraryEntryTurnDocument=null;
-  let libraryOpening = false, libraryEntryGeneration = 0;
+  let libraryOpening = false, libraryEntryGeneration = 0, pendingLibraryFolderId = null;
   let libraryConversationSaved = null, libraryDraftTimer = null, libraryDraftWrites = Promise.resolve();
   // REQ-PAP-356 / DET-PAP-349: local edits and admitted sends outlive DTO
   // replacement, so a late canceled turn cannot restore over newer intent.
@@ -142,12 +142,13 @@
     if(entry!==libraryEntryGeneration||identity!==activeFingerprint)return;
     if(view.identity_ref!==identity)throw new Error(t('library.failed'));
     // REQ-PAP-366: entering from a document lands on My current work.
-    libraryEnterCurrentWork=workspaceState.entries.length>0;currentWorkCaptured=null;currentWorkSignature='';
+    const requestedFolder=pendingLibraryFolderId;pendingLibraryFolderId=null;
+    libraryEnterCurrentWork=!requestedFolder&&workspaceState.entries.length>0;currentWorkCaptured=null;currentWorkSignature='';
     libraryEntryTurnDocument=current&&documentTurn(current.id)?current.id:null;
     libraryConversationView=view;hideReferenceWorkspace();setDrawers(false,false);
     libraryWorkspaceVisible=true;document.body.classList.add('library-workspace-open');
     const mount=el('library-workspace');mount.hidden=false;
-    librarySpaceQuery=sidebarModel.search.query||librarySpaceQuery;
+    librarySpaceQuery=requestedFolder?'':(sidebarModel.search.query||librarySpaceQuery);
     librarySpaceArchived=readLibraryArchivePreference(identity);
     updateSidebar({showArchived:librarySpaceArchived});
     const search=Signal.field({document,type:'search',label:t('search.label'),placeholder:t('search.placeholder'),value:librarySpaceQuery,
@@ -173,7 +174,43 @@
     // Issue #1729: a creation that outlives a Library visit keeps its indicator.
     if(libraryCreating)librarySpaceProgress(libraryCreatingLabel());
     await startLibraryConversation();
-    await refreshLibraryWorkspace();
+    await refreshLibraryWorkspace({ selectFolderId: requestedFolder });
+  }
+  function libraryFolderAncestors(tree, targetId) {
+    if (!tree || !targetId) return null;
+    const walk = (node, trail) => {
+      if (!node?.scope) return null;
+      if (node.scope.id === targetId) return trail;
+      const nextTrail = node.scope.id === 'identities' ? trail : [...trail, node.scope.id];
+      for (const child of node.children || []) {
+        const found = walk(child, nextTrail);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk(tree, []);
+  }
+  async function openLibraryFolder(folderId) {
+    if (!folderId) return showLibraryWorkspace();
+    if (libraryWorkspaceVisible) {
+      const targetRouteId = activeFingerprint + '/folder/' + folderId;
+      librarySpaceQuery = ''; ++librarySpaceSearch; clearTimeout(librarySpaceSearchTimer);
+      const searchInput = el('library-workspace-search');
+      if (searchInput) searchInput.value = '';
+      librarySpaceMessage('');
+      if (librarySpace?.controller.snapshot().focusId !== targetRouteId) {
+        librarySpace?.controller.selectFolder(targetRouteId);
+      }
+      librarySpace?.querySelector?.('[data-folder-row="' + targetRouteId + '"]')?.scrollIntoView?.({ block: 'nearest' });
+      setDrawers(false, false);
+      return;
+    }
+    pendingLibraryFolderId = folderId;
+    try {
+      await showLibraryWorkspace();
+    } finally {
+      if (pendingLibraryFolderId === folderId) pendingLibraryFolderId = null;
+    }
   }
   // REQ-PAP-356 / DET-PAP-349: a persistence/content adapter for the same composer.
   async function startLibraryConversation(){
@@ -312,7 +349,7 @@
     }
     return result;
   }
-  async function refreshLibraryWorkspace() {
+  async function refreshLibraryWorkspace({ selectFolderId = null } = {}) {
     if(!libraryWorkspaceVisible)return;
     const ticket=++librarySpaceRequest,identity=activeFingerprint,scope=librarySpaceAll?'all':'active',archived=librarySpaceArchived,language=localeStore.get(),acknowledgment=librarySummaryLanguageAcknowledged;
     const alive=()=>libraryWorkspaceVisible&&ticket===librarySpaceRequest&&identity===activeFingerprint&&localeStore.get()===language&&librarySummaryLanguageAcknowledged===acknowledgment;
@@ -327,9 +364,14 @@
       if(!selection)try{selection=JSON.parse(localStorage.getItem('papyrus-library-tree-selection:'+librarySpaceCameraKey())||'null');}catch{}
       const priorCurated=!librarySpaceQuery.trim()?librarySpace?.controller.snapshot().curatedView:null;
       disposeLibrarySpace();libraryProjection=projection;
+      const targetRouteId=selectFolderId?identity+'/folder/'+selectFolderId:null;
+      const targetAncestors=targetRouteId&&projection.routes.has(targetRouteId)?libraryFolderAncestors(projection.tree,targetRouteId):null;
       // REQ-PAP-366: the Library returns to where the author was; with nothing
       // remembered and documents open, it starts on My current work.
-      const initial=libraryEnterCurrentWork&&!selection?.focusId?{...(selection||{}),focusId:'current-work'}:selection||{};libraryEnterCurrentWork=false;
+      const initial=targetAncestors
+        ?{...(selection||{}),focusId:targetRouteId,expandedFolderIds:[...new Set([...(selection?.expandedFolderIds||[identity+'/folder/root']),...targetAncestors])]}
+        :(libraryEnterCurrentWork&&!selection?.focusId?{...(selection||{}),focusId:'current-work'}:selection||{});
+      libraryEnterCurrentWork=false;
       libraryFocus=initial.focusId||null;
       librarySpace=Signal.libraryTreeWorkspace({document,tree:projection.tree,activeRootId:activeFingerprint+'/folder/root',initial,archiveControl:libraryTreeArchiveControl,actionsDisabled:Boolean(libraryCreating),
         currentWork:currentWorkModel(ticket,libraryFocus==='current-work'&&!currentWorkCaptured),
@@ -342,8 +384,12 @@
         onChange:state=>{rememberLibrarySpaceCamera();if(state.focusId==='current-work'&&libraryFocus!=='current-work'){libraryFocus=state.focusId;refreshCurrentWork(true);}libraryFocus=state.focusId;}});
       const query=librarySpaceQuery.trim();if(Array.from(query).length>=2)librarySpace.controller.setMatches([],{query});
       librarySpaceStage.replaceChildren(librarySpace);
+      if(targetAncestors){
+        rememberLibrarySpaceCamera();
+        librarySpace.querySelector?.('[data-folder-row="'+targetRouteId+'"]')?.scrollIntoView?.({block:'nearest'});
+      }
       await searchLibrarySpace();
-      if(priorCurated&&!librarySpaceQuery.trim()){
+      if(!targetAncestors&&priorCurated&&!librarySpaceQuery.trim()){
         const validIds=priorCurated.ids.filter(id=>projection.routes.has(id));
         if(validIds.length)librarySpace.controller.setCuratedView({heading:priorCurated.heading,ids:validIds});
       }

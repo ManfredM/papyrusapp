@@ -43,6 +43,27 @@
       });
     }
 
+    if (model.loading) {
+      const loadingLabel = copy.loadingIdentities || "Loading identities…";
+      return ui.shell({
+        id: "people-dialog",
+        eyebrow: copy.eyebrow || "People",
+        title: copy.title || "People",
+        feedback: model.feedback || null,
+        attributes: { "data-people-loading": "true", "aria-busy": "true" },
+        content: [ui.Signal.dialogBody({
+          document: ui.document,
+          inset: true,
+          content: [ui.Signal.progress({
+            document: ui.document,
+            label: loadingLabel,
+            attributes: { "data-people-loading-progress": "true" },
+          })],
+        })],
+        actions: [],
+      });
+    }
+
     function exchangeRecords(person) {
       const shared = person.sharedDocuments || [];
       const pageSize = 20;

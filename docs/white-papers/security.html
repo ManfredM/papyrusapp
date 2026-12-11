@@ -1,8 +1,8 @@
-<article data-papyrus-bundled-guide="white-paper-security-v1">
+<article data-papyrus-bundled-guide="white-paper-security-v2">
   <header>
     <p><strong>Papyrus white paper</strong></p>
     <h1>Security architecture and threat model</h1>
-    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-12-10">10 December 2026</time>, Papyrus 0.28</p>
     <p>This paper is for IT and security reviewers who need to decide whether Papyrus may run on their organisation's computers. It names what Papyrus protects, whom it protects it from, where its trust boundaries lie and which controls hold at each one. It also explains how releases and updates are signed, what the software bill of materials contains, and how to report a vulnerability.</p>
   </header>
 
@@ -118,9 +118,9 @@
 
   <section>
     <h2>Identities and keys</h2>
-    <p>Each identity owns an Ed25519 key pair. The public key identifies that identity towards peers and verifies what it signs. The private seed is kept in the data directory with permissions that only the owner of the account can read. If an established directory's key is missing, unreadable, corrupt or readable by other users, Papyrus enters a recovery state and does not create or overwrite key material.</p>
+    <p>Each identity owns a 256-bit master seed kept in the data directory with permissions that only the owner of the account can read. From that single seed, Papyrus deterministically derives classical Ed25519, primary post-quantum ML-DSA-65 (FIPS 204) and archival stateless hash-based SLH-DSA-SHA2-128s (FIPS 205) signing key pairs via domain-separated HKDF-SHA256. The Ed25519 public key identifies that identity towards peers and both Ed25519 and post-quantum keys sign published documents, Store requests and peer invitations. If an established directory's key is missing, unreadable, corrupt or readable by other users, Papyrus enters a recovery state and does not create or overwrite key material.</p>
     <p>A person can export an encrypted identity backup. Papyrus encrypts the 32-byte seed with AES-256-GCM under a freshly generated 256-bit recovery code, and never returns or stores the seed in plain text. Restoring rejects a modified backup, a wrong code or a backup for a different identity without changing anything.</p>
-    <p>On macOS, Papyrus stores cloud provider API keys only in the login Keychain. The interface reports only which provider has a key configured, never the key itself. An installed copy of Papyrus does not read provider keys from the process environment. Credentials that plugins declare are likewise kept in the operating system's secure storage.</p>
+    <p>On macOS, Papyrus stores cloud provider API keys only in the login Keychain. The interface reports only which provider has a key configured, never the key itself. An installed copy of Papyrus does not read provider keys from the process environment. Credentials that plugins declare are likewise kept in the operating system's secure storage. Outbound HTTPS connections to cloud providers, the Papyrus Store and model hosts enforce TLS 1.3 with hybrid post-quantum X25519MLKEM768 key exchange preferred and validate server certificates against the operating system's native verifier.</p>
   </section>
 
   <section>
@@ -143,8 +143,8 @@
 
   <section>
     <h2>Peer-to-peer sharing</h2>
-    <p>Documents travel between people directly, over the iroh transport, which provides authenticated, end-to-end encrypted QUIC connections. A connection is admitted only from an identity that holds consent from the receiving person, and that decision is made right after the handshake, before any byte of the payload is read. A refused sender receives the same short refusal whether blocked or merely unknown, and nothing is stored.</p>
-    <p>A received document is limited to 64 MiB and verified before it is stored. If any check fails, neither the document nor the sender is kept. Signing keys show continuity of an identity; they do not establish who a person is in law. The paper on peer-to-peer sharing describes this channel in more detail.</p>
+    <p>Documents travel between people directly, over the iroh transport, which provides authenticated, end-to-end encrypted QUIC connections with TLS 1.3 preferring hybrid post-quantum X25519MLKEM768 key exchange (while endpoint authentication remains Ed25519). A connection is admitted only from an identity that holds consent from the receiving person, and that decision is made right after the handshake, before any byte of the payload is read. Peer invitations use hybrid Ed25519 and ML-DSA-65 signatures. A refused sender receives the same short refusal whether blocked or merely unknown, and nothing is stored.</p>
+    <p>A received document is limited to 64 MiB and verified strictly across both classical and post-quantum signature layers before it is stored. If any check fails, neither the document nor the sender is kept. Signing keys show continuity of an identity; they do not establish who a person is in law. The papers on peer-to-peer sharing and post-quantum cryptography describe this channel in more detail.</p>
   </section>
 
   <section>
@@ -154,37 +154,37 @@
 
   <section>
     <h2>Signed releases and signed updates</h2>
-    <p>On macOS, each release is a read-only disk image for each processor architecture. The application, everything executable inside it and the disk image are signed with an Apple Developer ID certificate, with the hardened runtime and a timestamp. Apple's notarisation service accepts each disk image, its ticket is stapled, and a SHA-256 checksum is published beside it.</p>
+    <p>On macOS, each release is a read-only disk image for each processor architecture. The application, everything executable inside it and the disk image are signed with an Apple Developer ID certificate, with the hardened runtime and a timestamp. Apple's notarisation service accepts each disk image, its ticket is stapled, and a SHA-256 checksum is published beside it. Every release also publishes a canonical SHA-256 checksum manifest paired with a detached triple-hybrid post-quantum signature (.sig.pqc) combining Ed25519, ML-DSA-65 and SLH-DSA-SHA2-128s, verifiable offline against the pinned repository public-key bundle.</p>
     <p>Updates use the Sparkle framework. The app carries an embedded Ed25519 public key and reads an HTTPS update feed for its own architecture. Each entry in the feed names the version, the minimum system version, the architecture, the length and the Ed25519 signature of the archive, and the app installs only an update whose signature matches. People can also check by hand with <strong>Check for Updates…</strong> in the application menu.</p>
     <p>Signing material stays on one controlled signing computer. Release credentials are kept away from untrusted workflows, and no cloud build holds them. Published versions are immutable: a defective release is followed by a new version, never by different bytes under the same version number.</p>
     <figure style="margin:1.5rem 0">
-      <svg role="img" aria-labelledby="security-fig2-title" viewBox="0 0 640 230" width="100%">
-        <title id="security-fig2-title">Release chain: one source commit becomes signed and notarised disk images, checksums, a software bill of materials and signed update feeds, which the installed app verifies</title>
+      <svg role="img" aria-labelledby="security-fig2-title" viewBox="0 0 640 245" width="100%">
+        <title id="security-fig2-title">Release chain: one source commit becomes signed and notarised disk images, checksums with triple-hybrid post-quantum signatures, a software bill of materials and signed update feeds, which the installed app verifies</title>
         <rect x="10" y="20" width="110" height="60" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
         <text x="22" y="45" font-size="12" font-weight="bold" fill="currentColor">Source commit</text>
         <text x="22" y="63" font-size="11" fill="currentColor">locked dependencies</text>
         <rect x="150" y="20" width="140" height="60" rx="8" fill="none" stroke="currentColor" />
         <text x="162" y="45" font-size="12" font-weight="bold" fill="currentColor">Build and sign</text>
         <text x="162" y="63" font-size="11" fill="currentColor">Developer ID, notarised</text>
-        <rect x="320" y="10" width="150" height="40" rx="8" fill="none" stroke="currentColor" />
-        <text x="332" y="35" font-size="11" fill="currentColor">Disk image + SHA-256</text>
-        <rect x="320" y="60" width="150" height="40" rx="8" fill="none" stroke="currentColor" />
-        <text x="332" y="85" font-size="11" fill="currentColor">CycloneDX SBOM + SHA-256</text>
-        <rect x="320" y="110" width="150" height="40" rx="8" fill="none" stroke="currentColor" />
-        <text x="332" y="135" font-size="11" fill="currentColor">Feed, Ed25519-signed</text>
-        <rect x="500" y="60" width="130" height="90" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
-        <text x="512" y="85" font-size="12" font-weight="bold" fill="currentColor">Installed app</text>
-        <text x="512" y="103" font-size="11" fill="currentColor">checks the update</text>
-        <text x="512" y="119" font-size="11" fill="currentColor">signature with its</text>
-        <text x="512" y="135" font-size="11" fill="currentColor">embedded key</text>
+        <rect x="320" y="10" width="160" height="38" rx="8" fill="none" stroke="currentColor" />
+        <text x="330" y="34" font-size="11" fill="currentColor">Disk image + .sig.pqc</text>
+        <rect x="320" y="56" width="160" height="38" rx="8" fill="none" stroke="currentColor" />
+        <text x="330" y="80" font-size="11" fill="currentColor">CycloneDX SBOM + SHA-256</text>
+        <rect x="320" y="102" width="160" height="38" rx="8" fill="none" stroke="currentColor" />
+        <text x="330" y="126" font-size="11" fill="currentColor">Feed, Ed25519-signed</text>
+        <rect x="505" y="56" width="125" height="90" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+        <text x="515" y="80" font-size="12" font-weight="bold" fill="currentColor">Installed app</text>
+        <text x="515" y="98" font-size="11" fill="currentColor">checks the update</text>
+        <text x="515" y="114" font-size="11" fill="currentColor">signature with its</text>
+        <text x="515" y="130" font-size="11" fill="currentColor">embedded key</text>
         <line x1="120" y1="50" x2="150" y2="50" stroke="currentColor" stroke-width="1.5" />
-        <line x1="290" y1="50" x2="320" y2="30" stroke="currentColor" stroke-width="1.5" />
-        <line x1="290" y1="50" x2="320" y2="80" stroke="currentColor" stroke-width="1.5" />
-        <line x1="290" y1="50" x2="320" y2="130" stroke="currentColor" stroke-width="1.5" />
-        <line x1="470" y1="130" x2="500" y2="110" stroke="currentColor" stroke-width="1.5" />
-        <path d="M 395 60 L 395 50" stroke="currentColor" stroke-dasharray="3 3" />
-        <text x="10" y="190" font-size="11" fill="currentColor">The SBOM names the source commit and the digest of every disk image, so a reviewer can tie the</text>
-        <text x="10" y="208" font-size="11" fill="currentColor">bytes they downloaded to the exact source and dependency set they came from.</text>
+        <line x1="290" y1="50" x2="320" y2="29" stroke="currentColor" stroke-width="1.5" />
+        <line x1="290" y1="50" x2="320" y2="75" stroke="currentColor" stroke-width="1.5" />
+        <line x1="290" y1="50" x2="320" y2="121" stroke="currentColor" stroke-width="1.5" />
+        <line x1="480" y1="121" x2="505" y2="105" stroke="currentColor" stroke-width="1.5" />
+        <path d="M 400 56 L 400 48" stroke="currentColor" stroke-dasharray="3 3" />
+        <text x="10" y="184" font-size="11" fill="currentColor">The SBOM names the source commit and the digest of every disk image, and the detached .sig.pqc manifest</text>
+        <text x="10" y="202" font-size="11" fill="currentColor">binds every release digest under Ed25519, ML-DSA-65 and SLH-DSA-SHA2-128s.</text>
       </svg>
       <figcaption>Figure 2. What each release publishes and how the installed app trusts an update.</figcaption>
     </figure>
@@ -210,7 +210,7 @@
       <li>Decide which plugins and tool servers may be installed; they run with the person's own permissions.</li>
       <li>Protect the computer itself: disk encryption, account security, malware protection and backups.</li>
       <li>Keep the identity recovery code apart from the backup it unlocks.</li>
-      <li>Verify downloaded releases against the published checksum and signature where policy requires it.</li>
+      <li>Verify downloaded releases against the published checksum and detached post-quantum signature where policy requires it.</li>
     </ul>
     <p>Passing tests and scans show that specified controls behave as specified in the situations tested. They do not show that Papyrus is free of vulnerabilities.</p>
   </section>

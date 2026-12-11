@@ -1,21 +1,21 @@
-<article data-papyrus-bundled-guide="white-paper-provenance-v1">
+<article data-papyrus-bundled-guide="white-paper-provenance-v2">
   <header>
     <p><strong>Papyrus white paper</strong></p>
     <h1>Versions, provenance and proof</h1>
-    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-12-10">10 December 2026</time>, Papyrus 0.28</p>
     <p>This paper is for security, records-management and procurement reviewers, and for careful users, who need to know what a signed Papyrus document proves. It explains the signed history each identity keeps, how a version is made, what the signature covers, how anyone can check a received file without a network, and where the proof stops.</p>
   </header>
 
   <section>
     <h2>The short answer</h2>
-    <p>Every Papyrus identity owns a signing key that is created on this computer. When a document leaves Papyrus, by peer-to-peer delivery, by email or as a downloaded file, Papyrus first fixes the exact file that will leave, computes its SHA-256 hash, signs a record of it with the identity's Ed25519 key and places that signed record inside the file. The signed file is then written once and never rewritten.</p>
+    <p>Every Papyrus identity owns a 256-bit master seed created on this computer, from which classical and post-quantum signing keys are derived deterministically. When a document leaves Papyrus, by peer-to-peer delivery, by email or as a downloaded file, Papyrus first fixes the exact file that will leave, computes its SHA-256 hash, signs a record of it with both the identity's Ed25519 key and its post-quantum ML-DSA-65 key (or archival SLH-DSA-SHA2-128s key) and places that signed record inside the file. The signed file is then written once and never rewritten.</p>
     <p>A recipient can take that one file, with no account, no server and no copy of the author's history, and establish two facts: the file is byte for byte what the signer signed, and it was signed by a particular key. It does not establish who in real life holds that key. That remains a question people answer between themselves, and Papyrus is built to make that answer easy to keep once it has been given.</p>
   </section>
 
   <section>
     <h2>Identities and their keys</h2>
     <p>An identity is the unit that writes, signs and shares. A person may keep several identities on one computer, for example one for their own work and one for a club, and each has its own library, its own signed history and its own people. Nothing moves between identities by itself; moving or copying work to another identity is an explicit action.</p>
-    <p>Each identity has a persistent Ed25519 key pair created on this computer. The public key, written as 64 hexadecimal characters, is the identity's fingerprint. The same key signs the identity's published documents and, as the peer-to-peer paper explains, serves as its address on the network, so the fingerprint a recipient sees on a document is also the identity they can connect with.</p>
+    <p>Each identity has a persistent 256-bit master seed created on this computer, deterministically deriving classical Ed25519, primary post-quantum ML-DSA-65 (FIPS 204) and archival stateless hash-based SLH-DSA-SHA2-128s (FIPS 205) key pairs via domain-separated HKDF-SHA256, plus an opt-in dual-signed attestation binding the classical and post-quantum public keys. The Ed25519 public key, written as 64 hexadecimal characters, is the identity's fingerprint. The same key pair signs the identity's published documents and, as the peer-to-peer paper explains, serves as its address on the network, so the fingerprint a recipient sees on a document is also the identity they can connect with.</p>
     <p>The private key is kept in a file that only the owning user account may read, inside that identity's own folder on this computer. It is never included in a document, a delivery or an ordinary response of the application. An identity can be backed up: Papyrus encrypts the key with AES-256-GCM under a freshly generated 256-bit recovery code, shows that code once, and binds the backup to the identity's fingerprint so that a restored key is exactly the original one. A backup that has been modified, or that is opened with the wrong code, is refused without changing anything.</p>
     <p>Papyrus deliberately offers no way to replace the key of an existing identity. A replaced key would leave one identity holding documents signed by two different keys, with nothing in the documents able to say so, and every person who knew the old fingerprint would lose the connection. To start afresh, a person creates a new identity and copies across what is worth keeping, which records new provenance instead of quietly changing what an old signature means.</p>
   </section>
@@ -23,7 +23,7 @@
   <section>
     <h2>The ledger: one signed history per identity</h2>
     <p>Each identity keeps an append-only ledger on this computer. Every publication adds one entry, and each entry contains the hash of the entry before it, so the entries form a hash chain in the manner of a blockchain. There is no mining, no consensus network, no shared public ledger and no Papyrus service involved: the chain belongs to one identity and stays on this computer unless an individual signed file is deliberately sent.</p>
-    <p>An entry records its position in the ledger, the document's id, the document's own version number, the SHA-256 hash of the previous entry, the SHA-256 hash of the published file, the author's public key and the time. When peer-to-peer sharing is enabled it also carries a short peer introduction naming the identity's network endpoint. These fields are written in a fixed order and signed with the identity's Ed25519 key. The hash that the next entry chains to is taken over the signed fields together with the signature, so changing any earlier entry breaks every link after it.</p>
+    <p>An entry records its position in the ledger, the document's id, the document's own version number, the SHA-256 hash of the previous entry, the SHA-256 hash of the published file, the author's public key, the time, and for hybrid proofs the schema version, algorithm identifier and post-quantum public key. When peer-to-peer sharing is enabled it also carries a short peer introduction naming the identity's network endpoint. These fields are written in a fixed order and signed with both the identity's Ed25519 key and its derived post-quantum key (defaulting to ML-DSA-65, with archival SLH-DSA-SHA2-128s supported). The hash that the next entry chains to is taken over the signed fields together with both signatures, so changing any earlier entry breaks every link after it.</p>
     <p>Two numbers appear in each entry and they mean different things. The ledger index counts every publication the identity has made, of any document. The document version counts publications of one document only, starting at 0. A document published for the first time is version 0 even when the ledger already holds entries for other documents. The version number is inside the signature, so it cannot be changed without invalidating the entry.</p>
     <figure style="margin:1.5rem 0">
       <svg role="img" aria-labelledby="provenance-fig1-title" viewBox="0 0 640 250" width="100%">
@@ -64,9 +64,9 @@
           <text x="530" y="98">version 0</text>
           <text x="20" y="134">Each arrow: the entry holds the SHA-256 hash of the entry before it.</text>
           <rect x="20" y="150" width="600" height="84" rx="6" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
-          <text x="32" y="172" font-weight="600">Signed with the identity's Ed25519 key, in a fixed order:</text>
+          <text x="32" y="172" font-weight="600">Signed with Ed25519 and ML-DSA-65 (or SLH-DSA), in a fixed order:</text>
           <text x="32" y="192">ledger index · document id · previous-entry hash · content hash (SHA-256 of the file)</text>
-          <text x="32" y="210">author public key · time · document version · peer introduction, when present</text>
+          <text x="32" y="210">author key · time · document version · peer introduction · schema, alg and pq key</text>
           <text x="32" y="226" fill-opacity="0.75">The ledger index orders the chain; the document version is what people see.</text>
         </g>
       </svg>
@@ -129,7 +129,7 @@
 
   <section>
     <h2>How a received file proves itself</h2>
-    <p>Checking a file needs the file and nothing else. Papyrus removes the one proof block, computes the SHA-256 hash of what remains, compares it with the hash recorded in the entry, and checks the entry's Ed25519 signature under the public key the entry names. It consults no ledger and makes no network connection, so the result is the same on a computer that has never seen the document, which is the only situation a recipient is ever in. A person can check a signed file that arrived by email or on a memory stick by dropping it onto the Papyrus window; files that arrive by peer-to-peer delivery are checked automatically before they are stored.</p>
+    <p>Checking a file needs the file and nothing else. Papyrus removes the one proof block, computes the SHA-256 hash of what remains, compares it with the hash recorded in the entry, and strictly verifies both the entry's Ed25519 signature and—for hybrid proofs—its post-quantum ML-DSA-65 or SLH-DSA-SHA2-128s signature under the keys the entry names. Both layers must pass: a missing, wrong-length or invalid classical or post-quantum signature always fails as bad signature rather than tampered, even if the document body was also modified. Older classical-only files remain verifiable offline and report classical strength. Strict parsing rejects proof blocks larger than 64 KiB, unknown fields, raw angle brackets, uppercase hex or non-canonical placement as malformed. It consults no ledger and makes no network connection, so the result is the same on a computer that has never seen the document, which is the only situation a recipient is ever in. A person can check a signed file that arrived by email or on a memory stick by dropping it onto the Papyrus window; files that arrive by peer-to-peer delivery are checked automatically before they are stored.</p>
     <p>The check ends in exactly one of five results:</p>
     <ul>
       <li><strong>verified</strong>: these bytes were signed by this key, and not one has changed since;</li>
@@ -167,7 +167,7 @@
           <text x="280" y="52">SHA-256 the rest;</text>
           <text x="280" y="70">compare hashes</text>
           <text x="410" y="52">Check Ed25519</text>
-          <text x="410" y="70">signature</text>
+          <text x="410" y="70">+ PQ strict</text>
           <text x="540" y="52" font-weight="600">One result</text>
           <text x="540" y="70">of five</text>
           <text x="10" y="116" font-weight="600">Needs nothing else:</text>

@@ -1,0 +1,365 @@
+<article data-papyrus-bundled-guide="white-paper-post-quantum-cryptography-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Post-quantum cryptography and crypto-agility</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-12-10">10 December 2026</time>, Papyrus 0.28</p>
+    <p>This paper is for senior security architects, cryptographers and assurance reviewers assessing Papyrus against quantum-computing threats. It sets out the threat model and standards baseline, documents every symmetric, hybrid key-exchange and hybrid signature construction across transport, Vault, Drops, identities, Store authentication and releases, specifies exact wire formats and failure modes, and names the classical boundaries and migration items that remain.</p>
+  </header>
+
+  <section>
+    <h2>Threat model and standards baseline</h2>
+    <p>A cryptographically relevant quantum computer breaks classical integer-factorisation and discrete-logarithm schemes (RSA, ECDH, ECDSA and Ed25519) via Shor's algorithm, while offering at most a quadratic speed-up against symmetric ciphers and collision-resistant hash functions via Grover's algorithm. For a local-first document system with peer-to-peer transport, zero-knowledge encrypted backups, browser pairing, fill-and-return document drops and long-lived signed artefacts, these two capabilities create asymmetric urgency across primitives.</p>
+    <ul>
+      <li><strong>Harvest-now-decrypt-later (HNDL) confidentiality:</strong> Encrypted network handshakes, ephemeral pairing envelopes, fill-and-return payloads and Vault traffic recorded passively today can be decrypted retroactively years later if key establishment relies solely on classical elliptic curves. Key establishment therefore carries immediate HNDL urgency.</li>
+      <li><strong>Active signature forgery and archival validity:</strong> Short-lived authentication challenges require a quantum computer running live during the protocol window, whereas published HTML document proofs and release checksum manifests remain verifiable for years and must resist retroactive forgery as well.</li>
+    </ul>
+    <p>Papyrus aligns its transition with <strong>NIST IR 8547</strong> (final, 27 October 2026), which deprecates classical public-key algorithms including RSA, P-256, X25519 and Ed25519 after 2030 and disallows them after 2035 while permitting hybrid key establishment past 2035. Operational key encapsulation follows <strong>NIST SP 800-227</strong> and <strong>FIPS 203</strong> (<code>ML-KEM</code>); digital signatures target <strong>FIPS 204</strong> (<code>ML-DSA</code>) paired with stateless hash-based <strong>FIPS 205</strong> (<code>SLH-DSA</code>) for non-lattice diversity; and code-based <strong>HQC</strong> serves as the designated non-lattice backup family for key encapsulation.</p>
+    <p>Papyrus adopts a hybrid-first architecture rather than a pure post-quantum swap. Every asymmetric key exchange combines a vetted classical elliptic-curve primitive (X25519) with a standardised lattice primitive (<code>ML-KEM-768</code>), and every hybrid signature pairs classical <code>Ed25519</code> with <code>ML-DSA-65</code> or <code>SLH-DSA-SHA2-128s</code> under strict conjunctive verification. Confidentiality and authenticity therefore hold as long as either the classical assumption or the post-quantum assumption remains unbroken.</p>
+    <p>Out of scope for application cryptography are a compromised operating system, malware executing under the same user account, malicious browser extensions holding same-origin script authority, co-resident hardware side-channel attackers and external retention once a user explicitly sends plaintext to a chosen cloud AI provider.</p>
+  </section>
+
+  <section>
+    <h2>Cryptographic boundary inventory</h2>
+    <p>Papyrus partitions its cryptographic posture across ten distinct boundaries spanning data at rest, transport tunnels, ephemeral envelopes, identity and document provenance, Store protocol authentication and software distribution. Papyrus is not certified against FIPS or any external cryptographic validation programme; rather, each boundary implements deterministic, open-source primitives with explicit version tags and fail-closed verification.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Boundary or asset</th>
+          <th>Active primitives and envelope schema</th>
+          <th>Execution host</th>
+          <th>Quantum posture</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Vault backups and working-sync records</td>
+          <td>256-bit random Vault key, <code>HKDF-SHA256</code>, keyed <code>HMAC-SHA256</code> names, <code>AES-256-GCM</code> with 12-byte random nonces, <code>PSR3</code> sequence-bound records</td>
+          <td>Desktop Rust, WebCrypto and WebAssembly</td>
+          <td>Quantum-safe (~128-bit post-quantum margin); stored chunks require no re-encryption</td>
+        </tr>
+        <tr>
+          <td>Drop outbound bundles and leased AI keys</td>
+          <td><code>HKDF-SHA256</code> over URL-fragment secret and 8-character unlock code, <code>AES-256-GCM</code></td>
+          <td>Desktop Rust, WebAssembly and EU Durable Objects</td>
+          <td>Quantum-safe symmetric confidentiality and key wrapping</td>
+        </tr>
+        <tr>
+          <td>Local key custody and identity backups</td>
+          <td>OS Keychain / Credential Manager, non-extractable WebCrypto <code>AES-256-GCM</code> wrapping, <code>PBKDF2-SHA256</code> (600,000 iterations), 256-bit master seeds</td>
+          <td>Desktop OS secret stores and browser IndexedDB</td>
+          <td>Quantum-safe at rest; single 256-bit seed derives classical and post-quantum signing keys</td>
+        </tr>
+        <tr>
+          <td>Peer-to-peer and Mobile Companion QUIC tunnels</td>
+          <td>iroh over QUIC/TLS 1.3 with <code>aws-lc-rs</code> and <code>X25519MLKEM768</code> key exchange preferred</td>
+          <td>Desktop Rust and Companion Rust library</td>
+          <td>Hybrid post-quantum key exchange active; endpoint authentication remains <code>Ed25519</code></td>
+        </tr>
+        <tr>
+          <td>Outbound HTTPS clients</td>
+          <td>TLS 1.3 via <code>rustls</code> and <code>aws-lc-rs</code> offering <code>X25519MLKEM768</code> first, OS certificate verifier</td>
+          <td>Desktop Rust HTTP client</td>
+          <td>Hybrid post-quantum key exchange active; WebPKI certificates remain classical</td>
+        </tr>
+        <tr>
+          <td>Zero-knowledge Vault device pairing</td>
+          <td>Hybrid <code>X-Wing</code> (<code>X25519</code> + <code>ML-KEM-768</code>), <code>HKDF-SHA256</code>, <code>AES-256-GCM</code> (<code>v: 2</code>, <code>xwing-hkdf-sha256-aes256gcm-v1</code>)</td>
+          <td>Desktop Rust and SRI-verified WebAssembly</td>
+          <td>Hybrid post-quantum key exchange enforced exclusively; classical <code>v: 1</code> removed</td>
+        </tr>
+        <tr>
+          <td>Fill-and-return Drop sealed returns</td>
+          <td>Hybrid <code>X-Wing</code> (<code>X25519</code> + <code>ML-KEM-768</code>), <code>HKDF-SHA256</code>, <code>AES-256-GCM</code> (<code>v: 2</code>, <code>xwing-aes256gcm-v1</code>)</td>
+          <td>Desktop Rust and SRI-verified WebAssembly</td>
+          <td>Hybrid post-quantum key exchange enforced exclusively; classical <code>v: 1</code> removed</td>
+        </tr>
+        <tr>
+          <td>Node identities and published HTML proofs</td>
+          <td><code>Ed25519</code> + <code>ML-DSA-65</code> (default) or <code>SLH-DSA-SHA2-128s</code> (archival) on ledger <code>schema: 2</code>, plus dual-signed key-binding attestation</td>
+          <td>Desktop Rust and Store WebAssembly verifier</td>
+          <td>Hybrid post-quantum signatures active; legacy <code>schema: 1</code> retained for read verification</td>
+        </tr>
+        <tr>
+          <td>Store auth, Vault recovery, Skills and invitations</td>
+          <td><code>Ed25519</code> + <code>ML-DSA-65</code> on Store connect <code>v2</code>, signed Get <code>v2</code>, 1,984-byte Vault recovery access keys, Skill packages <code>v2</code> and peer invitations <code>version: 3</code></td>
+          <td>Desktop Rust, WebAssembly and Store Worker</td>
+          <td>Hybrid signatures enforced on live protocols; legacy persisted recovery/skill <code>v1</code> earmarked</td>
+        </tr>
+        <tr>
+          <td>Release checksum manifests</td>
+          <td>Detached triple-hybrid <code>Ed25519</code> + <code>ML-DSA-65</code> + <code>SLH-DSA-SHA2-128s</code> signatures (<code>.sig.pqc</code>) over canonical <code>SHA-256</code> manifests</td>
+          <td>Controlled signing host and offline CLI verifier</td>
+          <td>Triple-hybrid post-quantum signatures active alongside platform signing and Sparkle</td>
+        </tr>
+      </tbody>
+    </table>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="post-quantum-cryptography-fig1-title" viewBox="0 0 640 280" width="100%">
+        <title id="post-quantum-cryptography-fig1-title">Three-layer post-quantum architecture across transport, application encapsulation and hybrid digital signatures</title>
+        <g font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+          <rect x="14" y="16" width="612" height="70" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="28" y="38" font-size="12" font-weight="bold">Layer 1 · Transport confidentiality (HNDL defence)</text>
+          <text x="28" y="57">iroh QUIC / TLS 1.3 and outbound HTTPS enforce X25519MLKEM768 (group 0x11ec, 1,216-byte share) via aws-lc-rs</text>
+          <text x="28" y="74" fill-opacity="0.78">Protects P2P, Mobile Companion, Store APIs and cloud AI provider links against passive capture</text>
+
+          <rect x="14" y="102" width="612" height="76" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="28" y="124" font-size="12" font-weight="bold">Layer 2 · Application envelopes and data at rest</text>
+          <text x="28" y="143">X-Wing (X25519 + ML-KEM-768) + HKDF-SHA256 + AES-256-GCM for Vault pairing v2 and Drop returns v2</text>
+          <text x="28" y="160">256-bit Vault keys, keyed HMAC-SHA256 slot names and monotonic PSR3 sequence counters bound in AAD</text>
+
+          <rect x="14" y="194" width="612" height="72" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="28" y="216" font-size="12" font-weight="bold">Layer 3 · Identity, provenance, protocol auth and releases</text>
+          <text x="28" y="235">Ed25519 + ML-DSA-65 (FIPS 204) on documents, Store auth, Vault recovery, invitations and Skills</text>
+          <text x="28" y="252">Non-lattice SLH-DSA-SHA2-128s (FIPS 205) for archival documents and triple-hybrid .sig.pqc releases</text>
+        </g>
+      </svg>
+      <figcaption>Figure 1. Post-quantum controls operate independently at the transport layer, the application-envelope layer and the signature layer, sharing one pure-Rust cryptographic core across native and WebAssembly hosts.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Symmetric primitives and data at rest</h2>
+    <p>Symmetric encryption and cryptographic hashing retain 128-bit or higher security margins against quantum search because Grover's algorithm reduces a 256-bit key space only to an effective 128-bit work factor. Papyrus therefore requires no re-encryption of existing Vault backups or working-sync payloads.</p>
+    <ul>
+      <li><strong>Backup snapshots:</strong> A Vault generates two independent 256-bit random secrets on the originating device: a Vault key and a recovery secret. <code>HKDF-SHA256</code> derives a chunk-naming key, a content root key expanded per up-to-4 MiB piece, and a file-list manifest key bound to the account identifier and snapshot generation. Pieces carry opaque 64-character hexadecimal names produced by <code>HMAC-SHA256</code> and are sealed with <code>AES-256-GCM</code> under fresh random 12-byte nonces.</li>
+      <li><strong>Sequence-hardened working sync (<code>PSR3</code>):</strong> Per-document sync records wrap ciphertext inside the <code>PSR3</code> binary envelope carrying the four-byte magic header, a strictly positive big-endian 64-bit monotonic sequence counter, a 12-byte random nonce and the <code>AES-256-GCM</code> ciphertext and 16-byte authentication tag. The account identifier, opaque 64-hex slot name and sequence counter are bound into additional authenticated data (AAD), while both Desktop and browser clients persist per-record high-water sequence counters to reject replayed, rolled-back or downgraded <code>non-PSR3</code> blobs. Document metadata records also embed the canonical <code>SHA-256</code> digest of the paired HTML body so substituted or spliced records fail closed before reaching the library.</li>
+      <li><strong>Outbound Drop bundles and key custody:</strong> Fill-and-return Drops combine the high-entropy URL-fragment secret (never transmitted to the server and scrubbed immediately from browser history) with a normalised 8-character unlock code through <code>HKDF-SHA256</code> salted by the drop identifier before sealing the outbound document under <code>AES-256-GCM</code>. On desktop computers, Vault secrets and provider keys live in macOS Keychain or Windows Credential Manager; in persistent Papyrus Web sessions, they reside in IndexedDB encrypted by <code>AES-256-GCM</code> under a non-extractable WebCrypto key, while secret buffers in Rust reside in zeroising wrappers wiped on drop.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Transport-layer hybrid post-quantum key exchange</h2>
+    <p>Papyrus uses <code>rustls</code> backed by <code>aws-lc-rs</code> with post-quantum preference enabled across two distinct network paths: direct peer-to-peer and Mobile Companion QUIC/TLS 1.3 tunnels running over iroh, and every outbound HTTPS client used for the Papyrus Store, cloud AI providers, the model catalogue, remote images and plugin sign-in flows.</p>
+    <p>Both paths install the post-quantum <code>aws-lc-rs</code> crypto provider explicitly—on every iroh endpoint builder and as the process-wide default provider before constructing any HTTP client—so Rust feature unification across shared dependencies can never silently downgrade TLS 1.3 negotiation to classical-only <code>X25519</code>. Every outbound TLS 1.3 <code>ClientHello</code> places hybrid <code>X25519MLKEM768</code> (named group <code>0x11ec</code>) first in supported groups and transmits a 1,216-byte hybrid client key share up front, allowing servers and peers that support it to establish a post-quantum session key in one round trip.</p>
+    <p>Two intentional boundaries apply at the transport layer. First, outbound HTTPS clients delegate X.509 server certificate validation to the operating system's native verifier rather than compiling a static root list into the application, so organisational trust stores work unchanged while WebPKI certificates remain classical until certificate authorities deploy post-quantum roots. Second, iroh tunnels authenticate peer endpoints using their classical <code>Ed25519</code> identity keys inside the handshake; hybrid <code>X25519MLKEM768</code> protects session confidentiality against passive HNDL capture, not post-quantum endpoint authentication.</p>
+  </section>
+
+  <section>
+    <h2>Application-layer hybrid encapsulation: X-Wing</h2>
+    <p>Where data crosses an untrusted relay or multi-party channel outside TLS—specifically zero-knowledge Vault device pairing and fill-and-return Drop sealed return envelopes—Papyrus replaces classical elliptic-curve wrapping with a hybrid <code>X-Wing</code> construction combining RFC 7748 <code>X25519</code> and FIPS 203 <code>ML-KEM-768</code> under domain-separated <code>HKDF-SHA256</code> and <code>AES-256-GCM</code>. Classical version 1 fallbacks (P-256 in pairing and X25519-only in Drops) are retired and rejected unconditionally.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Envelope field or key component</th>
+          <th>Exact size</th>
+          <th>Wire layout and validation rule</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Persisted or requester private seed</td>
+          <td>96 bytes</td>
+          <td><code>x25519_scalar[0..32] || ml_kem_768_seed[32..96]</code></td>
+        </tr>
+        <tr>
+          <td>Hybrid requester or sender public key</td>
+          <td>1,216 bytes</td>
+          <td><code>x25519_pk[32] || ml_kem_768_ek[1,184]</code>; rejects zero-output X25519 keys and invalid polynomial coefficients</td>
+        </tr>
+        <tr>
+          <td>Ephemeral hybrid encapsulation</td>
+          <td>1,120 bytes</td>
+          <td><code>epk[32] || kem_ct[1,088]</code>; encoded as canonical unpadded base64url fields</td>
+        </tr>
+        <tr>
+          <td>Concatenated shared secret (IKM)</td>
+          <td>64 bytes</td>
+          <td><code>shared_x25519[32] || shared_mlkem[32]</code> fed into domain-separated <code>HKDF-SHA256</code></td>
+        </tr>
+        <tr>
+          <td>Authenticated ciphertext framing</td>
+          <td>12-byte IV + ciphertext + 16-byte tag</td>
+          <td><code>PairingEnvelope</code> <code>v: 2</code> (<code>xwing-hkdf-sha256-aes256gcm-v1</code>) or <code>SealedReturnEnvelope</code> <code>v: 2</code> (<code>xwing-aes256gcm-v1</code>) with strict unknown-field rejection</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>Following NIST SP 800-227 key-combination guidance, Papyrus never hashes shared secrets in isolation. Both Vault pairing and Drop return key derivation bind the protocol context label, explicit suite string, <code>SHA-256</code> digest of the full 1,216-byte recipient public key and <code>SHA-256</code> digest of the full 1,120-byte encapsulation transcript into <code>HKDF-SHA256</code> <code>info</code>, salted with the session pairing identifier or drop identifier. The full unpadded base64url public keys and protocol identifiers are additionally authenticated as <code>AES-256-GCM</code> AAD, and decapsulation verifies exact approver key equality in constant time before deriving keys.</p>
+    <p>In Vault device pairing, hybrid encryption alone does not prevent an active Store relay from substituting its own <code>X-Wing</code> keypair during an exchange. Papyrus closes that man-in-the-middle gap out of band in two ways: QR pairing URIs embed a 256-bit <code>SHA-256</code> commitment over the full 1,216-byte hybrid requester public key, while manual 8-character short codes execute a two-step <strong>Vaudenay Commitment-SAS</strong> protocol. The approver commits to the pairing identifier, short code, full 1,216-byte requester public key, full 1,120-byte approver encapsulation and a fresh random nonce; only after the requester returns its own nonce and both screens display a matching 6-digit short authentication string does the approver seal and release the Vault key.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="post-quantum-cryptography-fig2-title" viewBox="0 0 640 265" width="100%">
+        <title id="post-quantum-cryptography-fig2-title">X-Wing hybrid encapsulation, domain-separated HKDF-SHA256 combiner and AES-256-GCM envelope sealing</title>
+        <g font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+          <rect x="16" y="20" width="175" height="90" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="103" y="42" text-anchor="middle" font-weight="bold">Recipient public key</text>
+          <text x="103" y="60" text-anchor="middle">1,216 bytes total</text>
+          <text x="103" y="78" text-anchor="middle">X25519 PK (32 B)</text>
+          <text x="103" y="95" text-anchor="middle">ML-KEM-768 EK (1,184 B)</text>
+
+          <rect x="225" y="20" width="185" height="90" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="317" y="42" text-anchor="middle" font-weight="bold">Hybrid encapsulation</text>
+          <text x="317" y="60" text-anchor="middle">1,120 bytes wire transcript</text>
+          <text x="317" y="78" text-anchor="middle">epk (32 B) → ss_x25519 (32 B)</text>
+          <text x="317" y="95" text-anchor="middle">kem_ct (1,088 B) → ss_mlkem (32 B)</text>
+
+          <rect x="444" y="20" width="180" height="90" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="534" y="42" text-anchor="middle" font-weight="bold">Out-of-band check</text>
+          <text x="534" y="60" text-anchor="middle">Vault pairing only:</text>
+          <text x="534" y="78" text-anchor="middle">QR SHA-256(#pk) or</text>
+          <text x="534" y="95" text-anchor="middle">Vaudenay 6-digit SAS</text>
+
+          <rect x="75" y="148" width="235" height="94" rx="8" fill="none" stroke="currentColor" />
+          <text x="192" y="170" text-anchor="middle" font-weight="bold">HKDF-SHA256 combiner</text>
+          <text x="192" y="188" text-anchor="middle">IKM: ss_x25519 || ss_mlkem (64 B)</text>
+          <text x="192" y="206" text-anchor="middle">salt: pair_id or drop_id</text>
+          <text x="192" y="224" text-anchor="middle">info: domain + suite + transcript hashes</text>
+
+          <rect x="350" y="148" width="215" height="94" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="457" y="170" text-anchor="middle" font-weight="bold">AES-256-GCM envelope v: 2</text>
+          <text x="457" y="188" text-anchor="middle">256-bit derived wrapping key</text>
+          <text x="457" y="206" text-anchor="middle">12-byte random IV + 16-byte tag</text>
+          <text x="457" y="224" text-anchor="middle">AAD binds suite, IDs and full keys</text>
+
+          <line x1="191" y1="65" x2="221" y2="65" stroke="currentColor" />
+          <polygon points="221,61 229,65 221,69" fill="currentColor" />
+          <line x1="410" y1="65" x2="440" y2="65" stroke="currentColor" stroke-dasharray="3 3" />
+          <line x1="317" y1="110" x2="230" y2="144" stroke="currentColor" />
+          <polygon points="227,140 225,148 234,147" fill="currentColor" />
+          <line x1="310" y1="195" x2="346" y2="195" stroke="currentColor" />
+          <polygon points="346,191 354,195 346,199" fill="currentColor" />
+        </g>
+      </svg>
+      <figcaption>Figure 2. Hybrid X-Wing key encapsulation validates both classical and lattice inputs, mixes both shared secrets with transcript hashes via HKDF-SHA256, and seals the payload under AES-256-GCM v: 2.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Single-seed identity hierarchy and hybrid signatures</h2>
+    <p>Every Papyrus identity preserves its existing 256-bit master seed on disk and its existing 256-bit <code>AES-256-GCM</code> recovery backup format. Rather than storing multiple unrelated private key files that could fall out of synchrony across backups or restores, Papyrus deterministically derives three independent signing keypairs from that single 32-byte master seed through domain-separated <code>HKDF-SHA256</code> (using the salt <code>papyrus-identity-pq-v1</code>):</p>
+    <ul>
+      <li><strong>Classical identity key:</strong> <code>Ed25519</code> derived directly from the 32-byte seed, yielding the 64-character hexadecimal fingerprint and iroh network address.</li>
+      <li><strong>Primary post-quantum key:</strong> FIPS 204 <code>ML-DSA-65</code> (NIST security category 3) expanded into a 32-byte deterministic seed, producing a 1,952-byte verifying key and 3,309-byte deterministic signatures.</li>
+      <li><strong>Archival non-lattice key:</strong> FIPS 205 <code>SLH-DSA-SHA2-128s</code> (NIST security category 1) expanded into 48 bytes of key material (three 16-byte seeds), producing a compact 32-byte verifying key and 7,856-byte stateless hash-based signatures.</li>
+    </ul>
+    <p>Identities also expose an opt-in dual-signed <code>IdentityKeyAttestation</code> signed by both <code>Ed25519</code> and the post-quantum key under the context <code>papyrus-identity-key-binding-v1</code>, binding the classical fingerprint, the full post-quantum public key, its <code>SHA-256</code> fingerprint and timestamp so external reviewers can verify key linkage offline.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Algorithm</th>
+          <th>Mathematical basis and standard</th>
+          <th>Security category</th>
+          <th>Public key</th>
+          <th>Signature</th>
+          <th>Papyrus roles</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>Ed25519</code></td>
+          <td>Twisted Edwards curve (Curve25519, RFC 8032)</td>
+          <td>Classical (~128-bit)</td>
+          <td>32 bytes</td>
+          <td>64 bytes</td>
+          <td>Classical fingerprint, iroh endpoint ID, classical half of all hybrid signatures</td>
+        </tr>
+        <tr>
+          <td><code>ML-DSA-65</code></td>
+          <td>Module lattice (FIPS 204)</td>
+          <td>NIST Category 3</td>
+          <td>1,952 bytes</td>
+          <td>3,309 bytes</td>
+          <td>Default document proofs, Store auth, Vault recovery, invitations, Skills and releases</td>
+        </tr>
+        <tr>
+          <td><code>SLH-DSA-SHA2-128s</code></td>
+          <td>Stateless hash tree (FIPS 205)</td>
+          <td>NIST Category 1</td>
+          <td>32 bytes</td>
+          <td>7,856 bytes</td>
+          <td>Optional archival document proofs and mandatory third layer on release manifests</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>Newly published ledger entries and HTML proof blocks default to <code>schema: 2</code> with algorithm <code>ed25519+ml-dsa-65</code> (and support archival <code>ed25519+slh-dsa-sha2-128s</code>). The canonical signing payload binds the ledger index, document ID, previous entry hash, <code>SHA-256</code> content hash, classical author key, timestamp, document version, peer introduction when present, <code>schema: 2</code>, <code>alg</code> and <code>pq_author</code>. The post-quantum signature binds the domain context <code>papyrus-ledger-v2</code>, and the next entry's chain hash covers both classical and post-quantum signatures.</p>
+    <p>Verification is strictly conjunctive and fails closed. Both the classical <code>Ed25519</code> signature (checked with strict non-malleable verification) and the post-quantum signature must pass. Missing, wrong-length or invalid classical or post-quantum signatures always return <code>bad_signature</code> and never soften to <code>tampered</code>, even when the HTML body was also altered. Proof blocks exceeding 64 KiB, carrying unknown JSON fields, containing raw angle brackets, using non-lowercase hex or appearing outside the canonical position immediately before the final closing body tag fail closed as <code>malformed</code>. Legacy <code>schema: 1</code> (Ed25519-only) documents continue to verify offline and report classical proof strength.</p>
+    <p>The same hybrid <code>Ed25519 + ML-DSA-65</code> signature model governs Store and peer protocol boundaries. Store device registration (<code>v2</code>) and signed Store document downloads (<code>v2</code>) sign origin-bound challenges with both keys and enforce hybrid verification unconditionally, with classical <code>v1</code> endpoints removed. Peer consent invitations use <code>version: 3</code> dual-signed over the canonical invitation payload with classical <code>version: 2</code> invitations rejected. Vault recovery deterministically derives a combined 1,984-byte access public key (32-byte <code>Ed25519</code> concatenated with 1,952-byte <code>ML-DSA-65</code>) from the 256-bit <code>PV1-</code> recovery secret, checking distinct domain-separated contexts for full library restores and browser recovery unlocks. Official and third-party passive Store Skill packages use <code>papyrus-skill-package-v2</code> to protect skill manifests and file hashes with dual signatures.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="post-quantum-cryptography-fig3-title" viewBox="0 0 640 265" width="100%">
+        <title id="post-quantum-cryptography-fig3-title">Single 256-bit master seed derivation into classical, lattice and hash-based keys, and strict conjunctive verification</title>
+        <g font-family="system-ui, sans-serif" font-size="11" fill="currentColor">
+          <rect x="20" y="96" width="145" height="66" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="92" y="120" text-anchor="middle" font-weight="bold">256-bit master seed</text>
+          <text x="92" y="138" text-anchor="middle">single backup secret</text>
+          <text x="92" y="153" text-anchor="middle" font-size="10">unchanged 32-byte seed</text>
+
+          <rect x="205" y="18" width="195" height="58" rx="8" fill="none" stroke="currentColor" />
+          <text x="302" y="40" text-anchor="middle" font-weight="bold">Ed25519 (classical)</text>
+          <text x="302" y="58" text-anchor="middle">32 B PK · 64 B signature</text>
+
+          <rect x="205" y="100" width="195" height="60" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="302" y="122" text-anchor="middle" font-weight="bold">ML-DSA-65 (FIPS 204)</text>
+          <text x="302" y="140" text-anchor="middle">1,952 B PK · 3,309 B signature</text>
+
+          <rect x="205" y="184" width="195" height="60" rx="8" fill="none" stroke="currentColor" />
+          <text x="302" y="206" text-anchor="middle" font-weight="bold">SLH-DSA-SHA2-128s (FIPS 205)</text>
+          <text x="302" y="224" text-anchor="middle">32 B PK · 7,856 B signature</text>
+
+          <rect x="445" y="76" width="178" height="108" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="534" y="100" text-anchor="middle" font-weight="bold">Strict AND-gate verifier</text>
+          <text x="534" y="120" text-anchor="middle">Ed25519 verify_strict == ok</text>
+          <text x="534" y="138" text-anchor="middle">AND PQ verify_with_context</text>
+          <text x="534" y="158" text-anchor="middle" font-size="10">either fails → BadSignature</text>
+          <text x="534" y="173" text-anchor="middle" font-size="10">(never downgraded to Tampered)</text>
+
+          <line x1="165" y1="114" x2="201" y2="52" stroke="currentColor" />
+          <polygon points="198,49 205,47 203,56" fill="currentColor" />
+          <line x1="165" y1="130" x2="201" y2="130" stroke="currentColor" />
+          <polygon points="201,126 209,130 201,134" fill="currentColor" />
+          <line x1="165" y1="146" x2="201" y2="210" stroke="currentColor" />
+          <polygon points="203,205 205,214 198,212" fill="currentColor" />
+
+          <line x1="400" y1="47" x2="441" y2="108" stroke="currentColor" />
+          <line x1="400" y1="130" x2="441" y2="130" stroke="currentColor" />
+          <line x1="400" y1="214" x2="441" y2="152" stroke="currentColor" stroke-dasharray="3 3" />
+        </g>
+      </svg>
+      <figcaption>Figure 3. Domain-separated HKDF-SHA256 derives classical, lattice and stateless hash-based keys from one 256-bit seed, and verification requires every active signature layer to pass strictly.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Release integrity with triple-hybrid detached signatures</h2>
+    <p>Platform code signing (Apple Developer ID and notarisation) and Sparkle's built-in updater rely on RSA and Ed25519 keys controlled by external toolchains. To provide independent post-quantum assurance over downloadable artefacts today, every macOS release and Windows preview publishes a canonical UTF-8 <code>SHA-256</code> checksum manifest covering its installers, sidecars and CycloneDX software bill of materials alongside a detached triple-hybrid signature file (<code>.sig.pqc</code>).</p>
+    <p>Each detached signature carries three independent deterministic signatures—<code>Ed25519</code>, FIPS 204 <code>ML-DSA-65</code> and FIPS 205 <code>SLH-DSA-SHA2-128s</code>—derived from one 256-bit release-signing seed held in the signing computer's Keychain under a dedicated domain-separated <code>HKDF-SHA256</code> hierarchy. The signed payload binds an explicit domain prefix, release version string, manifest filename and exact manifest bytes, and the signature header includes the <code>SHA-256</code> key identifier of the pinned repository public-key bundle. Offline verification enforces exact version, filename, digest, key identifier and strict verification across all three mathematical families: even a one-bit change to the manifest or any single signature layer fails closed.</p>
+  </section>
+
+  <section>
+    <h2>Single canonical cross-platform implementation</h2>
+    <p>Browser WebCrypto implementations lack uniform post-quantum primitives—notably Safari and WebKit browsers do not expose <code>ML-KEM</code> or <code>ML-DSA</code>—and duplicating lattice or hash-based arithmetic in hand-written JavaScript risks subtle encoding, timing and constant-time defects across desktop, web and server boundaries.</p>
+    <p>Papyrus therefore keeps one pure-Rust implementation for <code>X-Wing</code>, <code>PSR3</code>, <code>ML-DSA-65</code>, <code>SLH-DSA-SHA2-128s</code> and presented-document verification. The exact same crates compile natively into the desktop application and iOS Companion library, compile into a WebAssembly core shipped to Papyrus Web and Drop guests under strict Content Security Policy rules and Subresource Integrity manifests, and compile into a WebAssembly verifier module running inside Cloudflare Workers and Durable Objects at the Papyrus Store. Browsers fail closed whenever the WebAssembly core cannot be loaded rather than downgrading to classical cryptography.</p>
+  </section>
+
+  <section>
+    <h2>Crypto-agility invariants and verification discipline</h2>
+    <p>Post-quantum cryptography remains an active field of cryptanalysis. Papyrus treats algorithm agility as an architectural invariant enforced continuously by automated policy checks and negative-case tests rather than a one-time library upgrade:</p>
+    <ol>
+      <li><strong>Explicit version and suite tagging:</strong> Every encrypted envelope and signed artefact carries an explicit schema version and <code>suite</code> or <code>alg</code> identifier; unknown versions, unknown algorithms and unexpected JSON fields fail closed.</li>
+      <li><strong>No silent classical downgrade:</strong> Live protocol endpoints (TLS <code>X25519MLKEM768</code>, Vault pairing <code>v: 2</code>, Drop return <code>v: 2</code>, Store connect and Get <code>v2</code>, peer invitations <code>version: 3</code>) reject classical fallbacks unconditionally.</li>
+      <li><strong>Domain separation everywhere:</strong> All derived keys, hybrid KEM combiners, Vaudenay commitments, <code>AES-256-GCM</code> AAD strings and FIPS 204/205 signature contexts bind exact protocol role, origin or session identifiers and full transcript hashes.</li>
+      <li><strong>Algorithmic family diversity:</strong> Active deployments pair elliptic curves with module lattices (<code>ML-KEM</code> and <code>ML-DSA</code>) and stateless Merkle hash trees (<code>SLH-DSA</code>), while keeping the envelope suite registry ready for code-based <code>HQC</code> without altering outer framing.</li>
+      <li><strong>Counterexample-driven verification:</strong> Automated suites inspect real loopback TLS <code>ClientHello</code> bytes for group <code>0x11ec</code> and 1,216-byte shares, verify live iroh and Companion handshakes against classical-only counterexamples, test single-bit tamper and classical-downgrade rejection across Rust, WebAssembly and Store handlers, and enforce dependency/policy rules against every commit.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Residual risks and what remains with the organisation</h2>
+    <p>Honest cryptographic engineering names what is not yet post-quantum and what stays outside software control:</p>
+    <ul>
+      <li><strong>Classical external ecosystems:</strong> WebPKI X.509 server certificates, Apple Developer ID code signing, Apple notarisation and Sparkle's built-in Ed25519 update checks still rely on classical signatures until those external platforms complete their own migrations. Detached <code>.sig.pqc</code> manifests cover release downloads independently.</li>
+      <li><strong>Classical peer endpoint identity and internal artefacts:</strong> While iroh QUIC tunnels protect transport confidentiality with hybrid <code>X25519MLKEM768</code>, peer endpoint identities still authenticate with <code>Ed25519</code>, and peer review comment packages and local library manifests remain <code>Ed25519</code>-signed (with peer reviews travelling exclusively inside hybrid post-quantum QUIC tunnels).</li>
+      <li><strong>Three earmarked legacy read paths:</strong> Existing persisted data formats—32-byte <code>v1</code> Vault recovery access keys, legacy <code>schema: 1</code> signed HTML documents and <code>v1</code> passive skill packages—retain read/verify compatibility during data migration while new writes and live protocol handshakes require hybrid cryptography.</li>
+      <li><strong>Metadata and endpoint boundaries:</strong> Public discovery and relay servers can still observe peer public keys, network addresses, timing and encrypted byte counts, and Store operators can observe ciphertext sizes and request timing. Compromise of the local computer's operating system or browser extension origin remains outside cryptographic protection.</li>
+      <li><strong>Organisational responsibilities:</strong> Confirm correspondent key fingerprints out of band, protect <code>PV1-</code> and identity recovery codes offline apart from backups, revoke lost devices promptly in <strong>Connectivity</strong>, verify detached <code>.sig.pqc</code> signatures against the pinned repository public-key bundle when policy requires post-quantum release assurance, and review cloud AI provider terms before sending data outside this computer.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Not yet in Papyrus</h2>
+    <p>Four post-quantum items remain planned follow-up work rather than shipped behaviour:</p>
+    <ul>
+      <li><strong>Post-quantum peer endpoint authentication and WebPKI:</strong> Upgrading iroh endpoint authentication and server certificates beyond classical signatures waits on upstream protocol and operating-system certificate authority support.</li>
+      <li><strong>Retirement of remaining persisted-data legacy paths:</strong> Removing read compatibility for legacy 32-byte Vault recovery keys, <code>schema: 1</code> HTML proofs and <code>v1</code> passive skill packages is planned once live Store accounts and published offerings finish migrating.</li>
+      <li><strong>Code-based <code>HQC</code> hybrid KEM suite:</strong> Adding a non-lattice <code>X25519 + HQC</code> suite alongside <code>X-Wing</code> is planned once NIST finalises the <code>HQC</code> standard and audited Rust implementations mature.</li>
+      <li><strong>Native post-quantum updater verification:</strong> Integrating post-quantum signature verification directly into the in-app updater feed—complementing today's detached <code>.sig.pqc</code> manifest verification—remains future work.</li>
+    </ul>
+  </section>
+</article>

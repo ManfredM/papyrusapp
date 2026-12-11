@@ -1,0 +1,212 @@
+<article data-papyrus-bundled-guide="white-paper-post-quantum-explained-v1">
+  <header>
+    <p><strong>Papyrus white paper</strong></p>
+    <h1>Post-quantum encryption explained in plain language</h1>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-12-10">10 December 2026</time>, Papyrus 0.28</p>
+    <p>This paper is for everyday users, managers and reviewers who want clear facts without heavy mathematics. It explains what quantum computers threaten and why Papyrus is safer today. It also compares a 256-bit key to atoms in the universe and shows where Papyrus uses these locks.</p>
+  </header>
+
+  <section>
+    <h2>Why quantum computers matter today</h2>
+    <p>Everyday encryption hides your documents behind hard mathematics problems. Ordinary computers take billions of years to solve those problems without your secret key. A large future quantum computer works in a different way. It can break many classic public-key puzzles in hours instead of billions of years.</p>
+    <p>You may ask why that matters before large quantum computers exist. Imagine a thief who steals locked suitcases from an airport today and stores them in a warehouse. The thief cannot open the suitcases now. Ten years later, when a new master key tool arrives, the thief unlocks every old suitcase from that warehouse.</p>
+    <p>Security teams call this threat harvest now, decrypt later. An observer can record encrypted internet traffic today and save it on disk. When a large quantum computer arrives years from now, the observer can unlock those saved copies. Papyrus stops that future theft by adding post-quantum locks right now.</p>
+  </section>
+
+  <section>
+    <h2>Why Papyrus is safer now: two different locks on one door</h2>
+    <p>Some teams replace an old lock with one new lock. That swap carries a risk if a mathematician finds a clever shortcut against the new lock next year. Papyrus does not gamble on a single lock. Instead, Papyrus puts two completely different locks on the same door.</p>
+    <ul>
+      <li><strong>Lock 1 (classical lock):</strong> Papyrus keeps the battle-tested classical lock (<code>X25519</code> for shared secrets or <code>Ed25519</code> for signatures). Security engineers have trusted these locks for more than fifteen years.</li>
+      <li><strong>Lock 2 (post-quantum lock):</strong> Papyrus adds a second lock from a newer standard (<code>ML-KEM-768</code> or <code>ML-DSA-65</code>). This lock hides secrets inside a giant grid maze with hundreds of dimensions that quantum computers cannot easily untangle.</li>
+    </ul>
+    <p>To open your data or forge your signature, an attacker must break both locks at the same time. That makes Papyrus strictly safer today than before.</p>
+    <ul>
+      <li><strong>If a new trick weakens the post-quantum lock tomorrow:</strong> The proven classical lock still keeps your data safe.</li>
+      <li><strong>When a quantum computer breaks the classical lock in the future:</strong> The post-quantum lock still keeps your data safe.</li>
+      <li><strong>If neither lock breaks:</strong> Both locks defend your work together.</li>
+    </ul>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="post-quantum-explained-fig1-title" viewBox="0 0 640 230" width="100%">
+        <title id="post-quantum-explained-fig1-title">Two independent locks on one door: an attacker must break both the classical lock and the post-quantum lock</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <rect x="20" y="34" width="130" height="140" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="85" y="92" text-anchor="middle" font-weight="bold">Your message</text>
+          <text x="85" y="112" text-anchor="middle">or signed file</text>
+
+          <rect x="190" y="34" width="180" height="60" rx="8" fill="none" stroke="currentColor" />
+          <text x="280" y="59" text-anchor="middle" font-weight="bold">Lock 1 · Classical</text>
+          <text x="280" y="79" text-anchor="middle">X25519 or Ed25519</text>
+
+          <rect x="190" y="114" width="180" height="60" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="280" y="139" text-anchor="middle" font-weight="bold">Lock 2 · Post-quantum</text>
+          <text x="280" y="159" text-anchor="middle">ML-KEM-768 or ML-DSA-65</text>
+
+          <rect x="415" y="34" width="205" height="140" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="517" y="80" text-anchor="middle" font-weight="bold">Both locks must pass</text>
+          <text x="517" y="104" text-anchor="middle">Break one only → still locked</text>
+          <text x="517" y="126" text-anchor="middle">Break both → only way in</text>
+          <text x="517" y="152" text-anchor="middle">Safer today and tomorrow</text>
+
+          <line x1="150" y1="64" x2="186" y2="64" stroke="currentColor" />
+          <polygon points="186,60 194,64 186,68" fill="currentColor" />
+          <line x1="150" y1="144" x2="186" y2="144" stroke="currentColor" />
+          <polygon points="186,140 194,144 186,148" fill="currentColor" />
+          <line x1="370" y1="64" x2="411" y2="90" stroke="currentColor" />
+          <polygon points="409,85 417,91 408,93" fill="currentColor" />
+          <line x1="370" y1="144" x2="411" y2="118" stroke="currentColor" />
+          <polygon points="408,115 417,117 409,123" fill="currentColor" />
+
+          <text x="320" y="206" text-anchor="middle" fill-opacity="0.8">Papyrus turns off old single-lock modes so nobody can force a weaker door.</text>
+        </g>
+      </svg>
+      <figcaption>Figure 1. Hybrid protection places a proven classical lock and a post-quantum lock in series so an attacker must defeat both.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>How big a 256-bit lock really is</h2>
+    <p>Vault backups and synced documents already use a 256-bit lock called <code>AES-256-GCM</code>. Many people ask whether they must re-encrypt old Vault backups for the quantum age. The answer is no, and scale explains why.</p>
+    <p>A 256-bit key is a row of 256 ones and zeros. The total number of possible keys is about 1 followed by 77 zeros. Physicists estimate that the entire observable universe holds about 1 followed by 80 zeros atoms. Guessing one 256-bit key at random is nearly like picking one marked atom anywhere in the universe.</p>
+    <p>A quantum computer cannot break <code>AES-256-GCM</code> the way it breaks old public-key maths. Its best search method, Grover's algorithm, only cuts the search exponent in half. That turns 256 bits into an effective search over 128 bits, or roughly 340 followed by 36 zeros choices.</p>
+    <p>Even that smaller number is beyond human reach. Imagine counting every grain of sand on every beach and desert on Earth. Scientists put that count near 1 followed by 19 zeros grains of sand. A quantum search against a 256-bit Vault key is that number multiplied by itself.</p>
+    <p>Put another way, picture a whole planet Earth of beaches hidden inside each single grain of sand on Earth. Even if a machine tested one trillion keys every billionth of a second, the search would outlast our universe billions of times. Your stored Vault files and backups stay safe without re-encrypting them.</p>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="post-quantum-explained-fig2-title" viewBox="0 0 640 245" width="100%">
+        <title id="post-quantum-explained-fig2-title">Scale comparison from grains of sand on Earth to quantum search steps, 256-bit keys and atoms in the observable universe</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <text x="20" y="28" font-weight="bold">Why 256-bit Vault locks do not need re-encryption (each step grows by roughly a trillion billion times)</text>
+
+          <rect x="20" y="48" width="160" height="32" rx="5" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="192" y="69">Grains of sand on Earth (~1 with 19 zeros)</text>
+
+          <rect x="20" y="94" width="310" height="32" rx="5" fill="currentColor" fill-opacity="0.12" stroke="currentColor" />
+          <text x="342" y="115">Quantum search on AES-256 (~340 with 36 zeros)</text>
+
+          <rect x="20" y="140" width="540" height="32" rx="5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" />
+          <text x="32" y="161" font-weight="bold">Possible 256-bit Vault keys (~1 with 77 zeros)</text>
+
+          <rect x="20" y="186" width="590" height="32" rx="5" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
+          <text x="32" y="207">Atoms in the observable universe (~1 with 80 zeros)</text>
+        </g>
+      </svg>
+      <figcaption>Figure 2. Even after a quantum speed-up cuts the exponent in half, breaking a 256-bit symmetric Vault key still needs a sand-squared scale of guesses.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Where Papyrus uses post-quantum locks in daily work</h2>
+    <p>Every everyday action in Papyrus now passes through either a quantum-resistant 256-bit lock or a hybrid double lock. The table below maps what you do to how Papyrus protects it.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>What you do</th>
+          <th>How Papyrus protects it now</th>
+          <th>Plain-language reason</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Back up and sync your Vault</td>
+          <td>Papyrus wraps every piece with a 256-bit <code>AES-256-GCM</code> key and numbered <code>PSR3</code> sync envelopes before upload.</td>
+          <td>The Store sees only scrambled blobs and random slot names, and numbered envelopes block old-copy replay attacks.</td>
+        </tr>
+        <tr>
+          <td>Pair a browser or second computer</td>
+          <td>Papyrus uses the <code>X-Wing</code> double lock (<code>X25519</code> plus <code>ML-KEM-768</code>) with a QR key hash or a six-digit <code>Vaudenay</code> check.</td>
+          <td>Only your devices learn the Vault key, and the visual check stops anyone in the middle from swapping locks.</td>
+        </tr>
+        <tr>
+          <td>Share directly with a peer</td>
+          <td>Papyrus connects over <code>iroh</code> with a hybrid <code>X25519MLKEM768</code> tunnel and dual-signed <code>Ed25519</code> plus <code>ML-DSA-65</code> invitations.</td>
+          <td>A network observer who saves your traffic today cannot unlock it with a future quantum computer.</td>
+        </tr>
+        <tr>
+          <td>Send a fill-and-return Drop</td>
+          <td>An unlock code and hidden link secret lock the outgoing file, and <code>X-Wing</code> seals the reply back to you.</td>
+          <td>The relay cannot read either direction, and saved return traffic stays safe against quantum decryption later.</td>
+        </tr>
+        <tr>
+          <td>Sign and verify a published file</td>
+          <td>Papyrus stamps two wax seals on new files: classical <code>Ed25519</code> plus <code>ML-DSA-65</code> (or archival <code>SLH-DSA-SHA2-128s</code>).</td>
+          <td>Both seals must match strictly when anyone checks the file offline; one broken seal makes Papyrus reject it.</td>
+        </tr>
+        <tr>
+          <td>Verify a downloaded app release</td>
+          <td>Papyrus publishes a detached <code>.sig.pqc</code> file with three seals: curves, lattices and hash trees.</td>
+          <td>Three independent maths families prove your installer checksums came from the maintainer.</td>
+        </tr>
+      </tbody>
+    </table>
+    <figure style="margin:1.5rem 0">
+      <svg role="img" aria-labelledby="post-quantum-explained-fig3-title" viewBox="0 0 640 265" width="100%">
+        <title id="post-quantum-explained-fig3-title">Daily paths leaving this computer: Vault sync, browser pairing, peer delivery, Drops and signed releases</title>
+        <g font-family="system-ui, sans-serif" font-size="12" fill="currentColor">
+          <rect x="20" y="74" width="180" height="118" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
+          <text x="110" y="104" text-anchor="middle" font-weight="bold">This computer</text>
+          <text x="110" y="128" text-anchor="middle">One 256-bit master seed</text>
+          <text x="110" y="148" text-anchor="middle">cuts three signing keys</text>
+          <text x="110" y="168" text-anchor="middle">plus 256-bit Vault keys</text>
+
+          <rect x="275" y="16" width="345" height="50" rx="8" fill="none" stroke="currentColor" />
+          <text x="447" y="38" text-anchor="middle" font-weight="bold">Peers &amp; cloud links · X25519MLKEM768</text>
+          <text x="447" y="56" text-anchor="middle">Hybrid tunnel + dual-signed documents and invites</text>
+
+          <rect x="275" y="78" width="345" height="50" rx="8" fill="none" stroke="currentColor" />
+          <text x="447" y="100" text-anchor="middle" font-weight="bold">Vault sync &amp; pairing · AES-256 + X-Wing</text>
+          <text x="447" y="118" text-anchor="middle">Numbered PSR3 records + QR or 6-digit SAS check</text>
+
+          <rect x="275" y="140" width="345" height="50" rx="8" fill="none" stroke="currentColor" />
+          <text x="447" y="162" text-anchor="middle" font-weight="bold">Fill-and-return Drops · Unlock code + X-Wing</text>
+          <text x="447" y="180" text-anchor="middle">Replies return sealed under two locks</text>
+
+          <rect x="275" y="202" width="345" height="50" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" />
+          <text x="447" y="224" text-anchor="middle" font-weight="bold">App releases · Detached .sig.pqc triple seal</text>
+          <text x="447" y="242" text-anchor="middle">Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s</text>
+
+          <line x1="200" y1="104" x2="271" y2="41" stroke="currentColor" />
+          <polygon points="268,38 276,37 273,45" fill="currentColor" />
+          <line x1="200" y1="122" x2="271" y2="103" stroke="currentColor" />
+          <polygon points="269,99 277,102 271,107" fill="currentColor" />
+          <line x1="200" y1="144" x2="271" y2="165" stroke="currentColor" />
+          <polygon points="271,161 277,166 269,169" fill="currentColor" />
+          <line x1="200" y1="164" x2="271" y2="227" stroke="currentColor" />
+          <polygon points="273,223 276,231 268,230" fill="currentColor" />
+        </g>
+      </svg>
+      <figcaption>Figure 3. Every path that sends documents, keys or installers outside this computer uses quantum-resistant locks or hybrid seals.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>One master blueprint and identical locks everywhere</h2>
+    <p>Adding post-quantum keys does not give you new passwords or extra backup files to guard. Think of your 256-bit identity seed as one master house blueprint kept inside your private library folder. From that single blueprint, Papyrus cuts your classical key, your post-quantum <code>ML-DSA-65</code> key and your hash-based <code>SLH-DSA-SHA2-128s</code> key automatically. Your existing identity recovery backup keeps protecting everything as before.</p>
+    <p>Vault recovery works the same way. When you restore a library or unlock a browser, your <code>PV1-</code> recovery code builds both the classical key and the 1,984-byte hybrid key.</p>
+    <p>Some web browsers, such as Safari, do not yet include post-quantum algorithms in their built-in browser toolkit. Papyrus does not drop back to weaker classical locks on those browsers. Instead, Papyrus compiles one Rust encryption engine into WebAssembly so desktop apps, browsers and the Store all run identical checks. If the WebAssembly engine fails to load, the browser stops and refuses rather than sending weak traffic.</p>
+  </section>
+
+  <section>
+    <h2>What encryption cannot do, and what you must do</h2>
+    <p>Strong locks protect messages in transit and files in storage, yet they cannot protect an unlocked computer or careless key habits. Papyrus is not certified against FIPS or any external standard; it implements open, verifiable standards cleanly.</p>
+    <ol>
+      <li>Keep this computer clean from malware and install only browser extensions that you trust.</li>
+      <li>Save your <code>PV1-</code> Vault recovery code and identity backup code away from this computer.</li>
+      <li>Confirm a contact's 64-character fingerprint once through a trusted call or meeting.</li>
+      <li>Revoke lost computers or browsers right away in Settings under <strong>Connectivity</strong>.</li>
+      <li>Remember that relays and the Store still observe connection timing, data sizes and network addresses, never your text.</li>
+      <li>Review a cloud AI provider's privacy terms before you send documents to a cloud model.</li>
+      <li>Verify detached <code>.sig.pqc</code> files against the repository public-key bundle when policy asks for it.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Not yet in Papyrus</h2>
+    <p>Four post-quantum improvements are planned for future releases and are not available today:</p>
+    <ul>
+      <li><strong>Post-quantum peer addresses and website certificates:</strong> Upgrading iroh endpoint IDs and public HTTPS certificates waits on wider internet and operating-system support.</li>
+      <li><strong>Removing older read modes:</strong> Papyrus still reads older backups, signed files and skill packages until live accounts finish updating.</li>
+      <li><strong>Adding an <code>HQC</code> backup lock:</strong> Adding a second, code-based hybrid lock alongside <code>X-Wing</code> waits for final standards and audited Rust libraries.</li>
+      <li><strong>In-app post-quantum update checks:</strong> Checking post-quantum signatures directly inside the built-in app updater remains future work beside today's <code>.sig.pqc</code> download checks.</li>
+    </ul>
+  </section>
+</article>

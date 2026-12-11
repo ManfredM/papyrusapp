@@ -1,8 +1,8 @@
-<article data-papyrus-bundled-guide="white-paper-vault-v2">
+<article data-papyrus-bundled-guide="white-paper-vault-v3">
   <header>
     <p><strong>Papyrus white paper</strong></p>
     <h1>The Papyrus Vault</h1>
-    <p class="papyrus-current-as-of">Current as of <time datetime="2026-12-03">3 December 2026</time>, Papyrus 0.22</p>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-12-10">10 December 2026</time>, Papyrus 0.28</p>
     <p>This paper is for IT, security and data-protection reviewers, and for careful users, evaluating Papyrus Vault security. It explains how Papyrus encrypts backups and live multi-device work before anything leaves this computer or browser, how keys are derived and held on desktop and in Papyrus Web, how device pairing and recovery unlock work, what the Store sees, and how properties are verified.</p>
   </header>
 
@@ -19,7 +19,7 @@
   <section>
     <h2>Turning it on and identity authentication</h2>
     <p>On desktop, the Vault is configured in Settings under <strong>Vault</strong>, starting with <strong>Turn on the Vault</strong>. Access is currently open by invitation: the Store creates a Vault only when an identity's fingerprint appears on its early-access list, within that entry's granted quota. Any other identity is refused and nothing is written.</p>
-    <p>When a computer connects, the Store issues a single-use challenge bound to the identity's fingerprint that expires after five minutes. Papyrus signs the challenge with the identity's Ed25519 key without letting the private signing key leave the computer. Once verified, the Store mints a 32-byte random device token and retains only the token's SHA-256 digest in its directory, along with a human-readable device label.</p>
+    <p>When a computer connects, the Store issues a single-use challenge bound to the identity's fingerprint that expires after five minutes. Papyrus signs the challenge with both the identity's classical Ed25519 key and its derived post-quantum ML-DSA-65 key without letting private key material leave the computer, and the Store strictly verifies both signature layers. Once verified, the Store mints a 32-byte random device token and retains only the token's SHA-256 digest in its directory, along with a human-readable device label.</p>
   </section>
 
   <section>
@@ -28,7 +28,7 @@
     <ul>
       <li><strong>Backup snapshot keys (from the Vault key):</strong> a chunk-naming key, a content root key (expanded per chunk with the chunk name), and a file-list manifest key.</li>
       <li><strong>Working-sync keys (from the Vault key, salted by account identifier):</strong> an encryption key used with AES-256-GCM to seal per-document, folder and provider-key records, and a record-naming key used with HMAC-SHA256 to map every document identifier to an opaque 64-character hex slot.</li>
-      <li><strong>Recovery keys (from the recovery secret):</strong> a wrapping key that seals the Vault key under AES-256-GCM bound to the account identifier, and an Ed25519 access key whose public half is registered at the Store.</li>
+      <li><strong>Recovery keys (from the recovery secret):</strong> a wrapping key that seals the Vault key under AES-256-GCM bound to the account identifier, and a hybrid Ed25519 plus ML-DSA-65 access key whose 1,984-byte combined public half is registered at the Store.</li>
     </ul>
     <p>The Store receives only the wrapped Vault key and the public half of the access key. Neither the raw Vault key nor the recovery secret ever reaches the Store unencrypted or appears in logs.</p>
     <p>The recovery code writes the recovery secret as <code>PV1-</code> followed by Crockford base-32 groups of four characters carrying a two-byte SHA-256 checksum. Papyrus shows the code once with <strong>Copy</strong> and <strong>Save to a file</strong> and never saves it locally or remotely. Case, hyphens and spaces are ignored when entering it, and a mistyped character is caught locally by the checksum before any network call. <strong>Make a new recovery code</strong> rotates both the wrapped Vault key and the Store's access public key atomically so the previous code opens nothing.</p>
@@ -53,7 +53,7 @@
         <rect x="234" y="128" width="190" height="120" rx="8" fill="none" stroke="currentColor" />
         <text x="329" y="148" text-anchor="middle" font-size="11" fill="currentColor">HKDF-SHA256 subkeys</text>
         <text x="329" y="172" text-anchor="middle" font-size="10" fill="currentColor">AES-256-GCM wrapping key</text>
-        <text x="329" y="190" text-anchor="middle" font-size="10" fill="currentColor">Ed25519 access key</text>
+        <text x="329" y="190" text-anchor="middle" font-size="10" fill="currentColor">Ed25519 + ML-DSA-65 access key</text>
         <text x="329" y="212" text-anchor="middle" font-size="9" fill="currentColor">wraps Vault key; proves recovery</text>
         <line x1="121" y1="96" x2="121" y2="124" stroke="currentColor" />
         <polygon points="117,124 121,132 125,124" fill="currentColor" />
@@ -64,7 +64,7 @@
         <rect x="468" y="88" width="162" height="128" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
         <text x="549" y="112" text-anchor="middle" font-size="13" fill="currentColor">Papyrus Store</text>
         <text x="549" y="138" text-anchor="middle" font-size="10" fill="currentColor">wrapped Vault key</text>
-        <text x="549" y="156" text-anchor="middle" font-size="10" fill="currentColor">Ed25519 access public key</text>
+        <text x="549" y="156" text-anchor="middle" font-size="10" fill="currentColor">1,984 B hybrid access PK</text>
         <text x="549" y="174" text-anchor="middle" font-size="10" fill="currentColor">device token SHA-256 digests</text>
         <text x="549" y="196" text-anchor="middle" font-size="10" fill="currentColor">no decryption key</text>
         <line x1="424" y1="184" x2="464" y2="152" stroke="currentColor" />
@@ -90,7 +90,7 @@
     <p>Papyrus walks the library only when nothing changes during the scan, cuts files into pieces up to 4 MiB named by keyed HMAC-SHA256, encrypts each piece with AES-256-GCM under its own derived per-piece key and random 12-byte nonce (bound to the piece name), and encrypts the file list under the manifest key bound to the account identifier and generation. Only missing pieces are uploaded, and the backup commits only once every listed piece is verified present.</p>
 
     <h3>Multi-device per-document working sync</h3>
-    <p>For low-latency sync across desktop and Papyrus Web, each working-sync record is sealed with AES-256-GCM using a fresh 12-byte random nonce and additional authenticated data containing the Store account identifier and exact record key, preventing ciphertext transplantation across records or Vaults.</p>
+    <p>For low-latency sync across desktop and Papyrus Web, each working-sync record is sealed inside a PSR3 envelope with AES-256-GCM using a strictly positive monotonic sequence counter, a fresh 12-byte random nonce and additional authenticated data containing the Store account identifier, exact record key and sequence number. Both desktop and browser clients persist per-record high-water sequence counters to reject replayed, rolled-back or downgraded blobs, and metadata records bind the canonical SHA-256 digest of the paired document HTML body so spliced records fail closed.</p>
     <ul>
       <li><strong>Opaque record naming:</strong> Document metadata, HTML bodies and per-document search text are stored under opaque HMAC-SHA256 slots derived from the Vault key, account identifier and document identifier, so Store SQLite tables and object keys hold 64-character hex slots rather than titles or readable document slugs.</li>
       <li><strong>Metadata first, background search index, lazy bodies:</strong> Browsers fetch folders and encrypted metadata records first, load lightweight encrypted per-document plain-text search records in the background (automatically creating and uploading them for older documents that lack one), and leave full HTML document bodies on the Store until a document is opened, previewed, exported, cloned, graphed, or summarized.</li>
@@ -113,7 +113,7 @@
         <text x="269" y="82" text-anchor="middle" font-size="12" fill="currentColor">AEAD + Keyed Naming</text>
         <text x="269" y="104" text-anchor="middle" font-size="10" fill="currentColor">HMAC-SHA256 opaque names</text>
         <text x="269" y="122" text-anchor="middle" font-size="10" fill="currentColor">AES-256-GCM + random 96-bit nonce</text>
-        <text x="269" y="140" text-anchor="middle" font-size="10" fill="currentColor">AAD bound to account + key</text>
+        <text x="269" y="140" text-anchor="middle" font-size="10" fill="currentColor">PSR3 monotonic seq + AAD</text>
         <text x="269" y="166" text-anchor="middle" font-size="9" fill="currentColor">local search stays off the server</text>
         <line x1="134" y1="85" x2="156" y2="95" stroke="currentColor" />
         <polygon points="154,90 162,96 153,99" fill="currentColor" />
@@ -138,31 +138,31 @@
     <h2>Connecting browsers and other devices</h2>
     <p>Devices are paired in Settings under <strong>Connectivity</strong> without sending the Vault key to the Store in plaintext:</p>
     <ul>
-      <li><strong>Short-code and QR pairing:</strong> The new browser generates an ephemeral ECDH P-256 keypair and opens a five-minute channel identified by a pairing ID, an eight-character code (also rendered as an inline SVG QR code) and a local claim secret. An already authenticated desktop or trusted browser device reads the pairing public key, derives a shared AES-256-GCM channel key using HKDF-SHA256 over the ECDH shared secret, seals the Vault key and optional provider keys, and mints a revocable device token. The Store deletes both ciphertext and token upon the new browser's single claim.</li>
-      <li><strong>One-click desktop browser handoff:</strong> Choosing <strong>Open &amp; connect in browser</strong> on desktop encrypts the pairing bundle under a fresh 256-bit key placed only inside the browser URL hash fragment, which never leaves the client in HTTP requests and is erased from browser history immediately before any network call.</li>
-      <li><strong>Recovery-code browser unlock:</strong> A person can unlock an existing Vault in any browser with the <code>PV1-</code> recovery code alone by signing a fresh single-use restore challenge with the derived Ed25519 access key, unwrapping the Vault key locally, and receiving a new revocable device token.</li>
-      <li><strong>Session guardrails and immediate revocation:</strong> Temporary browser sessions are refused when attempting to approve or revoke other devices. Disconnecting or revoking any device in <strong>Connectivity</strong> marks its digest revoked in the Store directory and immediately ends all active ledger sessions held by that device so subsequent requests fail closed.</li>
+      <li><strong>Short-code and QR pairing with hybrid X-Wing:</strong> The new browser generates a 1,216-byte hybrid X-Wing (X25519 plus FIPS 203 ML-KEM-768) requester public key inside a Subresource Integrity-verified WebAssembly module and opens a five-minute channel identified by a pairing ID, an eight-character code (also rendered as an inline SVG QR code) and a local claim secret. An already authenticated desktop or trusted browser device encapsulates a shared secret to produce a 1,120-byte ciphertext, derives the wrapping key via domain-separated HKDF-SHA256 bound to the pairing ID and full key transcript, seals the Vault key and optional provider keys in a version 2 AES-256-GCM envelope, and mints a revocable browser-scoped device token. QR pairing embeds a 256-bit SHA-256 key commitment, while manual short-code pairing runs a two-step Vaudenay Commitment-SAS exchange requiring a matching six-digit confirmation code before releasing the Vault key. The Store deletes both ciphertext and token upon the new browser's single claim, and classical P-256 fallback is removed.</li>
+      <li><strong>Clean browser launch without secret URL fragments:</strong> Opening Papyrus Web from desktop launches the clean web address with no secret carried inside the URL hash fragment, and the web client strips and refuses any legacy connection fragment on load.</li>
+      <li><strong>Recovery-code browser unlock:</strong> A person can unlock an existing Vault in any browser with the <code>PV1-</code> recovery code alone by signing an origin-bound single-use challenge with the derived hybrid Ed25519 and ML-DSA-65 access key, unwrapping the Vault key locally, and receiving a revocable browser-scoped device token.</li>
+      <li><strong>Session guardrails and immediate revocation:</strong> Browser-scoped tokens are restricted to Vault synchronisation, pairing approval, device listing and self-revocation, and cannot create Vaults, publish Store items, revoke full desktop tokens or delete the Vault; temporary browser sessions are additionally refused when attempting to approve or revoke other devices. Disconnecting or revoking any device in <strong>Connectivity</strong> marks its digest revoked in the Store directory and immediately ends all active ledger sessions held by that device so subsequent requests fail closed.</li>
     </ul>
     <figure style="margin:1.5rem 0">
       <svg role="img" aria-labelledby="vault-fig3-title" viewBox="0 0 640 205" width="100%">
-        <title id="vault-fig3-title">Zero-knowledge ephemeral ECDH device pairing through a single-claim relay channel</title>
+        <title id="vault-fig3-title">Zero-knowledge hybrid X-Wing device pairing through a single-claim relay channel</title>
         <rect x="10" y="34" width="165" height="122" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
-        <text x="92" y="58" text-anchor="middle" font-size="12" fill="currentColor">New browser</text>
-        <text x="92" y="80" text-anchor="middle" font-size="10" fill="currentColor">ECDH P-256 keypair</text>
-        <text x="92" y="98" text-anchor="middle" font-size="10" fill="currentColor">shows code + QR</text>
+        <text x="92" y="58" text-anchor="middle" font-size="12" fill="currentColor">New browser (WASM)</text>
+        <text x="92" y="80" text-anchor="middle" font-size="10" fill="currentColor">X-Wing keypair (1,216 B)</text>
+        <text x="92" y="98" text-anchor="middle" font-size="10" fill="currentColor">QR #pk or 6-digit SAS</text>
         <text x="92" y="116" text-anchor="middle" font-size="10" fill="currentColor">keeps claim secret</text>
         <text x="92" y="138" text-anchor="middle" font-size="9" fill="currentColor">claims once &amp; unwraps</text>
         <rect x="235" y="34" width="170" height="122" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 3" />
         <text x="320" y="58" text-anchor="middle" font-size="12" fill="currentColor">Store pairing channel</text>
-        <text x="320" y="82" text-anchor="middle" font-size="10" fill="currentColor">public ECDH keys only</text>
-        <text x="320" y="100" text-anchor="middle" font-size="10" fill="currentColor">encrypted secret bundle</text>
+        <text x="320" y="82" text-anchor="middle" font-size="10" fill="currentColor">X-Wing public keys &amp; SAS</text>
+        <text x="320" y="100" text-anchor="middle" font-size="10" fill="currentColor">v2 sealed secret bundle</text>
         <text x="320" y="118" text-anchor="middle" font-size="10" fill="currentColor">5-minute expiry</text>
         <text x="320" y="138" text-anchor="middle" font-size="9" fill="currentColor">erased after single claim</text>
         <rect x="465" y="34" width="165" height="122" rx="8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" />
         <text x="547" y="58" text-anchor="middle" font-size="12" fill="currentColor">Trusted device</text>
-        <text x="547" y="80" text-anchor="middle" font-size="10" fill="currentColor">enters code / scans QR</text>
-        <text x="547" y="98" text-anchor="middle" font-size="10" fill="currentColor">ECDH + HKDF derive</text>
-        <text x="547" y="116" text-anchor="middle" font-size="10" fill="currentColor">AES-256-GCM seals</text>
+        <text x="547" y="80" text-anchor="middle" font-size="10" fill="currentColor">verifies QR or SAS</text>
+        <text x="547" y="98" text-anchor="middle" font-size="10" fill="currentColor">X-Wing + HKDF-SHA256</text>
+        <text x="547" y="116" text-anchor="middle" font-size="10" fill="currentColor">AES-256-GCM seals v2</text>
         <text x="547" y="138" text-anchor="middle" font-size="9" fill="currentColor">Vault key &amp; optional API keys</text>
         <line x1="175" y1="80" x2="231" y2="80" stroke="currentColor" />
         <polygon points="231,76 239,80 231,84" fill="currentColor" />
@@ -170,9 +170,9 @@
         <polygon points="179,111 171,115 179,119" fill="currentColor" />
         <line x1="465" y1="95" x2="409" y2="95" stroke="currentColor" />
         <polygon points="409,91 401,95 409,99" fill="currentColor" />
-        <text x="320" y="182" text-anchor="middle" font-size="10" fill="currentColor">Store never learns the ECDH shared secret or wrapped Vault key</text>
+        <text x="320" y="182" text-anchor="middle" font-size="10" fill="currentColor">Store never learns the X-Wing shared secret or wrapped Vault key</text>
       </svg>
-      <figcaption>Device pairing establishes an ephemeral ECDH P-256 channel so only encrypted key material crosses the Store.</figcaption>
+      <figcaption>Device pairing establishes an authenticated hybrid X-Wing channel so only encrypted key material crosses the Store.</figcaption>
     </figure>
   </section>
 
@@ -181,7 +181,7 @@
     <p>For each Vault, the Papyrus Store holds:</p>
     <ul>
       <li>encrypted backup chunks, encrypted backup manifests, and encrypted working-sync records under that Vault's isolated prefix;</li>
-      <li>the wrapped Vault key and the public half of the recovery access key;</li>
+      <li>the wrapped Vault key and the 1,984-byte hybrid Ed25519 and ML-DSA-65 public half of the recovery access key;</li>
       <li>the identity's fingerprint and Ed25519 public key, device-token SHA-256 digests, and device labels assigned on connection;</li>
       <li>operational bookkeeping: opaque HMAC chunk names, opaque 64-hex working-sync slot keys, ciphertext sizes, revision identifiers, timestamps, object counts, and the early-access quota allowance.</li>
     </ul>
@@ -191,12 +191,12 @@
 
   <section>
     <h2>Where the data is stored</h2>
-    <p>The Papyrus Store runs on Cloudflare. Both encrypted objects (R2) and each Vault's per-account ledger (Durable Objects) are pinned to the EU jurisdiction with no public bucket access. All client requests travel over HTTPS, with strict cross-origin rules and rate limits per network address. When Papyrus Web runs, static application bundles are delivered with Content Security Policy restrictions disallowing inline scripts and Subresource Integrity manifests over application modules.</p>
+    <p>The Papyrus Store runs on Cloudflare. Both encrypted objects (R2) and each Vault's per-account ledger (Durable Objects) are pinned to the EU jurisdiction with no public bucket access. All desktop client requests travel over HTTPS with hybrid post-quantum X25519MLKEM768 key exchange preferred, strict cross-origin rules and rate limits per network address. When Papyrus Web runs, static application bundles are delivered with Content Security Policy restrictions disallowing inline scripts and Subresource Integrity manifests over application and WebAssembly modules.</p>
   </section>
 
   <section>
     <h2>Restoring on another computer</h2>
-    <p>On a fresh desktop machine, opening <strong>Vault</strong> in Settings, entering the <code>PV1-</code> recovery code and choosing <strong>Show the backup</strong> proves possession of the derived Ed25519 access key against a single-use server challenge. The Store opens a 30-minute read-only restore session restricted to the wrapped key, newest manifest and chunks. Papyrus unwraps the Vault key locally, previews the backup's date and counts without modifying the current library, and then downloads into a staging copy upon confirmation:</p>
+    <p>On a fresh desktop machine, opening <strong>Vault</strong> in Settings, entering the <code>PV1-</code> recovery code and choosing <strong>Show the backup</strong> proves possession of the derived hybrid Ed25519 and ML-DSA-65 access key against a single-use server challenge. The Store opens a 30-minute read-only restore session restricted to the wrapped key, newest manifest and chunks. Papyrus unwraps the Vault key locally, previews the backup's date and counts without modifying the current library, and then downloads into a staging copy upon confirmation:</p>
     <ul>
       <li>every piece decrypts cleanly and matches its HMAC-SHA256 name bound to the account;</li>
       <li>every restored file matches its manifest byte length and SHA-256 hash;</li>

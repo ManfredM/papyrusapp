@@ -4762,8 +4762,80 @@ async fn chat_with_tools_stream(
     Ok(Box::pin(stream))
 }
 
+struct WeakAppState {
+    identities: std::sync::Weak<crate::identities::IdentityRegistry>,
+    designs: Arc<DesignCatalog>,
+    plugins: Arc<crate::plugins::service::PluginService>,
+    token: Arc<SessionToken>,
+    models: Arc<ModelRegistry>,
+    strict_html: bool,
+    search: Arc<crate::local_search::SearchLimits>,
+    canvas_inspect: Arc<crate::canvas_inspect::CanvasInspectStore>,
+    document_screenshot: Arc<crate::document_screenshot::DocumentScreenshotStore>,
+    loop_continuations: Arc<crate::tool_loop_continuation::LoopContinuationStore>,
+    user_questions: Arc<crate::authoring::questions::UserQuestionStore>,
+    speech: crate::speech::acquire::SharedSpeechState,
+    speech_engine: Arc<crate::llm::speech::SpeechEngine>,
+    dictation_tickets: Arc<crate::security::DictationTickets>,
+    force_first_open_guide: bool,
+    first_open_session_done: Arc<std::sync::atomic::AtomicBool>,
+    helpers: crate::helpers::HelperOrchestrator,
+    protected_library: Option<Arc<crate::protected_library::ProtectedLibraryHandle>>,
+}
+
+impl WeakAppState {
+    fn from_state(state: &AppState) -> Self {
+        Self {
+            identities: Arc::downgrade(&state.identities),
+            designs: state.designs.clone(),
+            plugins: state.plugins.clone(),
+            token: state.token.clone(),
+            models: state.models.clone(),
+            strict_html: state.strict_html,
+            search: state.search.clone(),
+            canvas_inspect: state.canvas_inspect.clone(),
+            document_screenshot: state.document_screenshot.clone(),
+            loop_continuations: state.loop_continuations.clone(),
+            user_questions: state.user_questions.clone(),
+            speech: state.speech.clone(),
+            speech_engine: state.speech_engine.clone(),
+            dictation_tickets: state.dictation_tickets.clone(),
+            force_first_open_guide: state.force_first_open_guide,
+            first_open_session_done: state.first_open_session_done.clone(),
+            helpers: state.helpers.clone(),
+            protected_library: state.protected_library.clone(),
+        }
+    }
+
+    fn upgrade(&self) -> Option<AppState> {
+        let identities = self.identities.upgrade()?;
+        Some(AppState {
+            identities,
+            document_owner: None,
+            conversation_identity: None,
+            designs: self.designs.clone(),
+            plugins: self.plugins.clone(),
+            token: self.token.clone(),
+            models: self.models.clone(),
+            strict_html: self.strict_html,
+            search: self.search.clone(),
+            canvas_inspect: self.canvas_inspect.clone(),
+            document_screenshot: self.document_screenshot.clone(),
+            loop_continuations: self.loop_continuations.clone(),
+            user_questions: self.user_questions.clone(),
+            speech: self.speech.clone(),
+            speech_engine: self.speech_engine.clone(),
+            dictation_tickets: self.dictation_tickets.clone(),
+            force_first_open_guide: self.force_first_open_guide,
+            first_open_session_done: self.first_open_session_done.clone(),
+            helpers: self.helpers.clone(),
+            protected_library: self.protected_library.clone(),
+        })
+    }
+}
+
 struct AppCompanionAuthoringHost {
-    state: AppState,
+    state: WeakAppState,
 }
 
 #[async_trait::async_trait]
@@ -4785,8 +4857,10 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             reason: Some(reason.to_string()),
             detail: Some(detail.to_string()),
         };
-        if let Some(turn_id) = self
-            .state
+        let Some(state) = self.state.upgrade() else {
+            return Ok(refuse("unavailable", "Server is shutting down."));
+        };
+        if let Some(turn_id) = state
             .identities
             .live_conversations
             .lookup_recent_admission(
@@ -4819,8 +4893,7 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             }
             papyrus_companion::Source::Local => {}
         }
-        let owner = match self
-            .state
+        let owner = match state
             .identities
             .companion_document_owner(&request.identity, &request.document_id)
             .await
@@ -4855,9 +4928,8 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             ));
         }
         if owner.runtime.turn_stops.is_live(&request.document_id)
-            || self.state.helpers.has_active(&request.document_id)
-            || self
-                .state
+            || state.helpers.has_active(&request.document_id)
+            || state
                 .identities
                 .live_conversations
                 .is_active(&request.identity, &request.document_id)
@@ -4867,12 +4939,12 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
                 "Another turn is already running for this document.",
             ));
         }
-        let mut bound_state = self.state.clone();
+        let mut bound_state = state.clone();
         bound_state.document_owner = Some(owner.clone());
         bound_state.designs = owner
             .runtime
             .style_workspaces
-            .published_catalogue_snapshot(&self.state.designs)
+            .published_catalogue_snapshot(&state.designs)
             .map_err(|_| papyrus_companion::Error("Cannot load document designs"))?;
 
         // Check REQ-PAP-285 model readiness before admitting or appending history.
@@ -4969,8 +5041,13 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             source: request.source.clone(),
             document_id: request.document_id.clone(),
         };
-        let owner = match self
-            .state
+        let Some(state) = self.state.upgrade() else {
+            return Ok(papyrus_companion::Response::ConversationStopped {
+                document: doc_ref,
+                stopped: false,
+            });
+        };
+        let owner = match state
             .identities
             .companion_document_owner(&request.identity, &request.document_id)
             .await
@@ -4984,7 +5061,7 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             }
         };
         if let Ok(doc) = owner.runtime.store.read(&request.document_id) {
-            self.state
+            state
                 .helpers
                 .stop_active(&request.document_id, &doc.body_html);
         }
@@ -5006,8 +5083,14 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
         identity: &str,
         document_id: &str,
     ) -> (bool, Option<String>, Option<String>) {
-        let Ok(Some(owner)) = self
-            .state
+        let Some(state) = self.state.upgrade() else {
+            return (
+                false,
+                None,
+                Some("Document or identity is unavailable.".to_string()),
+            );
+        };
+        let Ok(Some(owner)) = state
             .identities
             .companion_document_owner(identity, document_id)
             .await
@@ -5018,7 +5101,7 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
                 Some("Document or identity is unavailable.".to_string()),
             );
         };
-        let mut bound_state = self.state.clone();
+        let mut bound_state = state;
         bound_state.document_owner = Some(owner);
         let choice = match document_writing_choice(&bound_state, document_id) {
             Ok(Some(c)) => c,
@@ -5056,7 +5139,7 @@ pub fn register_companion_authoring_host(state: &AppState) {
     state
         .identities
         .set_companion_authoring(Arc::new(AppCompanionAuthoringHost {
-            state: state.clone(),
+            state: WeakAppState::from_state(state),
         }));
 }
 

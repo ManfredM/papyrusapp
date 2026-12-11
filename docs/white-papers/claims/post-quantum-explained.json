@@ -1,0 +1,61 @@
+{
+  "paper": "post-quantum-explained",
+  "claims": [
+    {
+      "quote": "Papyrus stops that future theft by adding post-quantum locks right now.",
+      "requirements": ["REQ-PAP-080", "REQ-PAP-446", "REQ-PAP-452"]
+    },
+    {
+      "quote": "Instead, Papyrus puts two completely different locks on the same door.",
+      "requirements": ["REQ-PAP-080", "REQ-PAP-054", "REQ-PAP-446", "REQ-PAP-452"]
+    },
+    {
+      "quote": "To open your data or forge your signature, an attacker must break both locks at the same time.",
+      "requirements": ["REQ-PAP-080", "REQ-PAP-054", "REQ-PAP-446", "REQ-PAP-452"]
+    },
+    {
+      "quote": "Vault backups and synced documents already use a 256-bit lock called AES-256-GCM.",
+      "requirements": ["REQ-PAP-372", "REQ-PAP-446"]
+    },
+    {
+      "quote": "Papyrus wraps every piece with a 256-bit AES-256-GCM key and numbered PSR3 sync envelopes before upload.",
+      "requirements": ["REQ-PAP-372", "REQ-PAP-446"]
+    },
+    {
+      "quote": "Papyrus uses the X-Wing double lock (X25519 plus ML-KEM-768) with a QR key hash or a six-digit Vaudenay check.",
+      "requirements": ["REQ-PAP-446", "REQ-PAP-080"]
+    },
+    {
+      "quote": "Papyrus connects over iroh with a hybrid X25519MLKEM768 tunnel and dual-signed Ed25519 plus ML-DSA-65 invitations.",
+      "requirements": ["REQ-PAP-080", "REQ-PAP-011", "REQ-PAP-145"]
+    },
+    {
+      "quote": "An unlock code and hidden link secret lock the outgoing file, and X-Wing seals the reply back to you.",
+      "requirements": ["REQ-PAP-452"]
+    },
+    {
+      "quote": "Papyrus stamps two wax seals on new files: classical Ed25519 plus ML-DSA-65 (or archival SLH-DSA-SHA2-128s).",
+      "requirements": ["REQ-PAP-054"]
+    },
+    {
+      "quote": "Both seals must match strictly when anyone checks the file offline; one broken seal makes Papyrus reject it.",
+      "requirements": ["REQ-PAP-054"]
+    },
+    {
+      "quote": "Papyrus publishes a detached .sig.pqc file with three seals: curves, lattices and hash trees.",
+      "requirements": ["REQ-PAP-080"]
+    },
+    {
+      "quote": "From that single blueprint, Papyrus cuts your classical key, your post-quantum ML-DSA-65 key and your hash-based SLH-DSA-SHA2-128s key automatically.",
+      "requirements": ["REQ-PAP-054", "REQ-PAP-080"]
+    },
+    {
+      "quote": "Instead, Papyrus compiles one Rust encryption engine into WebAssembly so desktop apps, browsers and the Store all run identical checks.",
+      "requirements": ["REQ-PAP-080", "REQ-PAP-446", "REQ-PAP-452"]
+    },
+    {
+      "quote": "If the WebAssembly engine fails to load, the browser stops and refuses rather than sending weak traffic.",
+      "requirements": ["REQ-PAP-080", "REQ-PAP-446", "REQ-PAP-452"]
+    }
+  ]
+}

@@ -19,11 +19,19 @@ pub fn router(state: AppState) -> Router {
 
 /// Bound-port router (issue #2008): pins Host, Origin, and shell CSP to `bound_port`.
 pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
-    let provider_host = state.provider_host();
+    let hook_models = state.models.clone();
+    let hook_identities = std::sync::Arc::downgrade(&state.identities);
     state
         .identities
         .set_document_changed_hook(Arc::new(move |ctx, id, body| {
-            crate::provider_runtime::document_changed(provider_host.clone(), ctx, id, body);
+            let Some(identities) = hook_identities.upgrade() else {
+                return;
+            };
+            let provider_host = crate::provider_runtime::ProviderHost {
+                models: hook_models.clone(),
+                identities,
+            };
+            crate::provider_runtime::document_changed(provider_host, ctx, id, body);
         }));
     register_companion_authoring_host(&state);
     let api = Router::new()

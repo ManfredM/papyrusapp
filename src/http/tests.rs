@@ -1851,3 +1851,113 @@ mod stale_write_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod runtime_teardown_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn ut_pap_1229_router_thumbnails_and_insights_release_without_leaks() {
+        // CONFORMANCE: REQ-PAP-135 / UT-PAP-1229
+        // COUNTEREXAMPLE: router_with_port retains IdentityRegistry cycles,
+        // LibraryThumbnails holds Arc<Self> across idle sleep, or an unpolled
+        // schedule_document_insight task leaks its handle in DOCUMENT_INSIGHT_TASKS.
+        let dir = tempfile::tempdir().unwrap();
+        let identities = Arc::new(
+            crate::identities::IdentityRegistry::start(
+                dir.path(),
+                crate::identities::Transport::Disabled,
+            )
+            .await
+            .unwrap(),
+        );
+        let ctx = identities.current();
+        let models = Arc::new(crate::model_registry::ModelRegistry::fixed(Vec::new()));
+        let weak_identities = Arc::downgrade(&identities);
+        let state = AppState {
+            identities,
+            document_owner: None,
+            conversation_identity: None,
+            designs: Arc::new(
+                crate::designs::DesignCatalog::load(std::path::Path::new("designs")).unwrap(),
+            ),
+            plugins: Arc::new(crate::plugins::service::PluginService::open(dir.path())),
+            token: Arc::new(crate::security::SessionToken::generate()),
+            models: models.clone(),
+            strict_html: false,
+            search: Arc::new(crate::local_search::SearchLimits::shipped()),
+            canvas_inspect: Arc::new(crate::canvas_inspect::CanvasInspectStore::new()),
+            document_screenshot: Arc::new(
+                crate::document_screenshot::DocumentScreenshotStore::new(),
+            ),
+            loop_continuations: Arc::new(
+                crate::tool_loop_continuation::LoopContinuationStore::new(),
+            ),
+            user_questions: Arc::new(crate::authoring::questions::UserQuestionStore::new()),
+            speech: crate::speech::acquire::shared_state(),
+            speech_engine: Arc::new(crate::llm::speech::SpeechEngine::native()),
+            dictation_tickets: Arc::new(crate::security::DictationTickets::new()),
+            force_first_open_guide: false,
+            first_open_session_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            helpers: crate::helpers::HelperOrchestrator::new(),
+            protected_library: None,
+        };
+        let router = crate::api::router_with_port(state, None);
+        drop(router);
+        // `library_preparation::routes` spawns a one-shot resume task holding
+        // `Arc<IdentityRegistry>`; yield until it completes so only cycles remain.
+        let router_deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while weak_identities.upgrade().is_some() && std::time::Instant::now() < router_deadline {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            weak_identities.upgrade().is_none(),
+            "dropping router_with_port must release IdentityRegistry without Arc reference cycles"
+        );
+
+        let thumb_profile = dir.path().join("thumb-profile");
+        let thumb_derived = thumb_profile.join("derived");
+        std::fs::create_dir_all(&thumb_profile).unwrap();
+        let store = Arc::new(
+            crate::store::DocumentStore::new(thumb_profile.clone(), "id-2280".into()).unwrap(),
+        );
+        let service = crate::library_thumbnails::LibraryThumbnails::open(
+            thumb_profile,
+            thumb_derived,
+            "id-2280".into(),
+            store,
+        );
+        service.start().await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while Arc::strong_count(&service) > 1 && std::time::Instant::now() < deadline {
+            tokio::task::yield_now().await;
+        }
+        let weak_service = Arc::downgrade(&service);
+        drop(service);
+        assert!(
+            weak_service.upgrade().is_none(),
+            "idle LibraryThumbnails must drop immediately without waiting on its 2s sleep"
+        );
+
+        let insight_path =
+            crate::llm::openai::insights::document_insight_path(&ctx, "doc-2280");
+        let isolated = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let guard = isolated.enter();
+        crate::llm::openai::insights::schedule_document_insight(
+            models,
+            ctx,
+            "doc-2280".into(),
+            true,
+        );
+        drop(guard);
+        std::thread::spawn(move || drop(isolated)).join().unwrap();
+        assert!(
+            !crate::llm::openai::insights::has_document_insight_task(&insight_path),
+            "dropping an unpolled runtime must remove the task handle from DOCUMENT_INSIGHT_TASKS"
+        );
+    }
+}

@@ -125,6 +125,7 @@
   #design-workspace-heading { flex: none; padding: var(--space-content); background: var(--surface-panel); }
   #design-workspace-heading[hidden] { display: none; }
   #design-workspace[hidden] { display: none !important; }
+  body.design-workspace-open .document-viewport { display: none; }
   body.design-workspace-open .spotlight { display: none !important; }
   .design-workspace__board { position: relative; flex: 1 1 auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: var(--space-content); padding: var(--space-content); min-block-size: 0; overflow: auto; }
   .design-workspace__item { flex: none; inline-size: var(--workspace-working-card-inline); }
@@ -393,6 +394,7 @@
       <!-- REQ-PAP-388 / DET-PAP-385: asks before a document's web fonts load. -->
       <div id="web-font-consent" class="document-viewport__banner" hidden></div>
       <div id="drop-status-banner" class="document-viewport__banner" hidden></div>
+      <div id="design-apply-progress" class="document-viewport__banner" hidden></div>
       <div id="canvas-stage" class="document-viewport__stage">
         <iframe id="canvas" class="document-viewport__canvas" sandbox="allow-scripts allow-downloads allow-pointer-lock"></iframe>
       </div>

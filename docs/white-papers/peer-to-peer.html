@@ -1,8 +1,8 @@
-<article data-papyrus-bundled-guide="white-paper-peer-to-peer-v1">
+<article data-papyrus-bundled-guide="white-paper-peer-to-peer-v2">
   <header>
     <p><strong>Papyrus white paper</strong></p>
     <h1>Peer-to-peer sharing without a cloud</h1>
-    <p class="papyrus-current-as-of">Current as of <time datetime="2026-11-17">17 November 2026</time>, Papyrus 0.19</p>
+    <p class="papyrus-current-as-of">Current as of <time datetime="2026-12-10">10 December 2026</time>, Papyrus 0.28</p>
     <p>This paper is for security, network and data-protection reviewers, and for careful users, who want to know how Papyrus sends documents and review comments from one computer to another without a document cloud. It explains identities and keys, invitations, who may send to whom, the encrypted connection and what third parties on the path can see, delivery, review comments and what recipients may fill in.</p>
   </header>
 
@@ -19,7 +19,7 @@
 
   <section>
     <h2>Identities and addresses</h2>
-    <p>Each Papyrus identity owns an Ed25519 key pair created on this computer; its public key, shown as a 64-character fingerprint, is how the identity is recognised. Papyrus uses the open-source iroh networking library, and the same key serves as the identity's iroh endpoint. The endpoint's public key is therefore identical to the key that signs the identity's documents, and a recipient who checks a signature knows exactly which network identity made it.</p>
+    <p>Each Papyrus identity owns a 256-bit master seed created on this computer that derives its Ed25519 key pair alongside post-quantum ML-DSA-65 and archival SLH-DSA-SHA2-128s keys; the Ed25519 public key, shown as a 64-character fingerprint, is how the identity is recognised. Papyrus uses the open-source iroh networking library, and the same Ed25519 key serves as the identity's iroh endpoint. The endpoint's public key is therefore identical to the key that signs the identity's documents, and a recipient who checks a signature knows exactly which network identity made it.</p>
     <p>A person may keep several identities on one computer. Each has its own people, its own inbox and its own permissions, and a document received by one identity is stored only in that identity's library. The identity in use always receives while Papyrus runs. Another identity receives in the background only if its <strong>Keep receiving when not active</strong> setting is on; it is off for every new identity, and an identity with it off is unreachable, exactly as if Papyrus were closed.</p>
     <p>The names shown for people, such as "Ana" or "Jonas", are labels kept on this computer. They are never proof that a key belongs to a particular person or organisation, and changing one tells nobody else.</p>
   </section>
@@ -89,7 +89,7 @@
 
   <section>
     <h2>Invitations</h2>
-    <p>The usual way to connect is an invitation. In <strong>People</strong>, one person chooses <strong>Invite someone</strong> and then <strong>Create invitation</strong>. The invitation is a short piece of text signed by the inviting identity. It carries a random invitation id, the inviter's fingerprint and network endpoint, the time it was issued, an absolute expiry, and the name the inviter uses for themselves. The inviter chooses how long it lasts: 1, 7 or 30 days.</p>
+    <p>The usual way to connect is an invitation. In <strong>People</strong>, one person chooses <strong>Invite someone</strong> and then <strong>Create invitation</strong>. The invitation is a short piece of text dual-signed by the inviting identity with both its Ed25519 and ML-DSA-65 keys (legacy classical-only invitations are rejected). It carries a random invitation id, the inviter's fingerprint and network endpoint, the time it was issued, an absolute expiry, and the name the inviter uses for themselves. The inviter chooses how long it lasts: 1, 7 or 30 days.</p>
     <p>Papyrus does not send the invitation. It composes a message, and the inviter passes it on through a channel the two already trust, with <strong>Write the email</strong>, which opens their own mail program, or <strong>Copy the message</strong>. An invitation is never placed inside a published document, because a document is made to be forwarded and an invitation inside it would grant permission to everyone holding a copy.</p>
     <p>The other person chooses <strong>Accept invite</strong>, pastes the text and chooses <strong>Accept</strong>. Their Papyrus presents the invitation to the inviter's Papyrus, which admits it only if the signature is its own, the invitation has not been used, has not expired and has not been withdrawn, and the person accepting is not blocked. On success it marks the invitation used and records consent for that identity. Accepting also grants consent in the other direction on the accepting side, so one exchange connects both ways, and both see the other as <strong>Connected</strong>.</p>
     <p>An invitation works once. A second use, by anyone, is refused, and concurrent attempts resolve so that at most one succeeds. It stops working at its expiry without anyone doing anything, and until it is used the inviter can withdraw it with <strong>Take back invitation</strong>. The suggested name in an invitation is only a suggestion: it fills an editable field and is never shown as verified.</p>
@@ -109,7 +109,7 @@
 
   <section>
     <h2>The encrypted connection, relays and discovery</h2>
-    <p>Papyrus connects two identities with iroh, which carries traffic over QUIC with TLS 1.3 encryption. Both ends prove their keys during the handshake, so each side knows exactly which identity it is talking to, and the connection is end-to-end encrypted between the two computers. Papyrus runs three narrow protocols over such connections, one for signed documents, one for review comments and one for invitations and connection requests, each with a strict size limit.</p>
+    <p>Papyrus connects two identities with iroh, which carries traffic over QUIC with TLS 1.3 encryption. Each handshake prefers hybrid post-quantum X25519MLKEM768 key exchange via aws-lc-rs, protecting session confidentiality against harvest-now-decrypt-later collection even across relays while endpoint authentication remains Ed25519. Both ends prove their keys during the handshake, so each side knows exactly which identity it is talking to, and the connection is end-to-end encrypted between the two computers. Papyrus runs three narrow protocols over such connections, one for signed documents, one for review comments and one for invitations and connection requests, each with a strict size limit.</p>
     <p>Most computers sit behind a router that does not accept incoming connections, so two of them need help to find each other. Papyrus uses the public discovery and relay service of n0, the company that develops iroh; Papyrus operates neither. Discovery works like this: while an identity can receive, its Papyrus publishes a small record, signed by the identity's key, that says which relay server it can be reached through. The default record names only that relay, not the computer's own network address. When one Papyrus wants to reach another, it looks up that record, makes first contact through the relay, and then tries to establish a direct connection between the two computers. When a direct path cannot be made, traffic continues through the relay.</p>
     <p>A relay only forwards encrypted packets. It cannot read a document, a comment or an invitation, whether the connection is direct or relayed. What the discovery and relay services can observe is connection metadata: the public keys of the identities involved, which, as above, are also the keys that sign their documents; the network addresses that connect to the relay; when connections happen; and how much encrypted data flows. A reviewer should treat that metadata as visible to n0 when Papyrus shares documents.</p>
     <figure style="margin:1.5rem 0">
@@ -137,7 +137,7 @@
           <text x="482" y="194" font-weight="600">Recipient's Papyrus</text>
           <text x="482" y="212">behind a router</text>
           <text x="482" y="230" fill-opacity="0.75">key = network address</text>
-          <text x="214" y="207" font-weight="600">direct QUIC, TLS 1.3</text>
+          <text x="214" y="207" font-weight="600">direct QUIC, TLS 1.3 (X25519MLKEM768)</text>
           <text x="214" y="234">end-to-end encrypted</text>
           <text x="170" y="120" fill-opacity="0.85">publish and look up</text>
           <text x="330" y="140" fill-opacity="0.85">first contact; fallback</text>
@@ -203,7 +203,7 @@
 
   <section>
     <h2>When a document arrives</h2>
-    <p>The receiving Papyrus first applies the consent check above. For an admitted connection it accepts at most 64 MiB, checks the signature of the file as described in the provenance paper, and requires the network endpoint named inside the signed file to belong to the same key that signed it. A connected person may also pass on another author's signed document unchanged; it is still checked in full and still attributed to the key that signed it, and a document whose signer is blocked is refused. Any failed check returns a refusal and stores nothing.</p>
+    <p>The receiving Papyrus first applies the consent check above. For an admitted connection it accepts at most 64 MiB, checks the signature of the file strictly across both classical and post-quantum layers as described in the provenance paper, and requires the network endpoint named inside the signed file to belong to the same key that signed it. A connected person may also pass on another author's signed document unchanged; it is still checked in full and still attributed to the key that signed it, and a document whose signer is blocked is refused. Any failed check returns a refusal and stores nothing.</p>
     <p>A verified document waits under <strong>Sharing</strong>, in <strong>Inbox</strong>, with its name, sender, version, size and signer. It does not enter the library until the person decides. <strong>Open</strong> first asks which folder it goes into, with <strong>Save in folder</strong>, and then imports it; <strong>Reject</strong> removes it from the Inbox and adds nothing. Several versions of the same document from the same signer appear as one row showing the latest, and every earlier version stays available.</p>
     <p>Received documents are untrusted input. Papyrus never serves a received file as a page of its own application; it shows a received document only inside a sandboxed view that is isolated from Papyrus itself. Once opened, a received document is immutable: it cannot be typed into, renamed or changed by the assistant. To work on its content, the person chooses <strong>Create editable clone</strong>.</p>
   </section>

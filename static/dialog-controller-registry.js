@@ -67,12 +67,12 @@
     }
     if (missing.length) throw new TypeError(`Application Dialog ${dialog.id || "(unnamed)"} is missing callbacks: ${missing.join(", ")}`);
   }
-  function bind(dialog, options) {
-    validateActions(dialog, options);
-    dialog.__papyrusDialogActions = { ...(options.actions || {}) };
-    dialog.__papyrusDialogModel = options.model || {};
-    dialog.__papyrusDialogDismiss = typeof options.dismiss === "function" ? options.dismiss : null;
-    for (const control of dialog.querySelectorAll("[data-dialog-action]")) {
+  function bind(mounted, options) {
+    validateActions(mounted, options);
+    mounted.__papyrusDialogActions = { ...(options.actions || {}) };
+    mounted.__papyrusDialogModel = options.model || {};
+    mounted.__papyrusDialogDismiss = typeof options.dismiss === "function" ? options.dismiss : null;
+    for (const control of mounted.querySelectorAll("[data-dialog-action]")) {
       if (control.classList?.contains("editable-label")) continue;
       if (control.dataset?.dialogEvent === "model-picker") continue;
       // Issue #1092: a field whose value is only meaningful once complete
@@ -85,6 +85,7 @@
         // actions, so an ordinary name click still reaches its selectable row.
         const nearestAction = event.target?.closest?.("[data-dialog-action]");
         if (nearestAction && nearestAction !== control && !nearestAction.classList?.contains("editable-label")) return undefined;
+        const dialog = control.closest?.("dialog") || mounted;
         const handler = dialog.__papyrusDialogActions?.[control.dataset.dialogAction];
         if (typeof handler !== "function") throw new TypeError(`Missing Dialog callback: ${control.dataset.dialogAction}`);
         try {
@@ -95,13 +96,13 @@
               && !control.disabled && control.ownerDocument?.activeElement !== control) {
             control.focus?.({ preventScroll: true });
           }
-          const result = handler(actionContext(control.closest?.("dialog") || dialog, options, control, event));
+          const result = handler(actionContext(dialog, options, control, event));
           if (result && typeof result.then === "function") {
-            return result.catch((error) => reportFailure(control.closest?.("dialog") || dialog, options, error));
+            return result.catch((error) => reportFailure(dialog, options, error));
           }
           return result;
         } catch (error) {
-          return reportFailure(control.closest?.("dialog") || dialog, options, error);
+          return reportFailure(dialog, options, error);
         }
       });
     }
@@ -129,25 +130,27 @@
       owner.close?.();
       return undefined;
     }
-    dialog.querySelector?.(".dialog-close")?.addEventListener("click", function closeDialogFromTitlebar(event) {
-      return cancelOrClose(this.closest?.("dialog") || dialog, event);
+    mounted.querySelector?.(".dialog-close")?.addEventListener("click", function closeDialogFromTitlebar(event) {
+      return cancelOrClose(this.closest?.("dialog") || mounted, event);
     });
-    dialog.addEventListener?.("keydown", function cancelDialogFromKeyboard(event) {
+    mounted.addEventListener?.("keydown", function cancelDialogFromKeyboard(event) {
       if (event.key !== "Escape" || event.defaultPrevented) return undefined;
       event.preventDefault?.();
       event.stopPropagation?.();
-      return cancelOrClose(event.currentTarget || dialog, event);
+      return cancelOrClose(event.currentTarget || mounted, event);
     });
-    dialog.onclose = function dispatchDialogClose(event) {
-      const handler = dialog.__papyrusDialogActions?.close;
-      if (typeof handler === "function") return handler({ event, dialog, model: dialog.__papyrusDialogModel || {} });
+    mounted.onclose = function dispatchDialogClose(event) {
+      const owner = event?.currentTarget || this || mounted;
+      const handler = owner.__papyrusDialogActions?.close;
+      if (typeof handler === "function") return handler({ event, dialog: owner, model: owner.__papyrusDialogModel || {} });
       return undefined;
     };
-    dialog.oncancel = function dispatchDialogCancel(event) {
+    mounted.oncancel = function dispatchDialogCancel(event) {
       event.preventDefault?.();
-      return cancelOrClose(dialog, event);
+      const owner = event?.currentTarget || this || mounted;
+      return cancelOrClose(owner, event);
     };
-    return dialog;
+    return mounted;
   }
   function configure(dialog, actions) {
     if (!dialog) throw new TypeError("Dialog controller configuration requires a mounted Dialog");

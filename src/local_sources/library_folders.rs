@@ -106,6 +106,33 @@ impl LocalSourceStore {
         }
     }
 
+    /// Live presentation of a library-folder source for graph and UI surfaces:
+    /// `(live_name, ancestor_path, exists)`.
+    pub(crate) fn library_folder_projection(
+        &self,
+        source: &ChatSource,
+    ) -> (String, Option<String>, bool) {
+        let Some(folder_id) = source.referenced_library_folder() else {
+            return (source.name.clone(), None, false);
+        };
+        let Ok(folder) = self.library_folder_record(folder_id) else {
+            return (source.name.clone(), None, false);
+        };
+        let ancestors = self
+            .folder_index()
+            .ok()
+            .and_then(|index| index.ancestors_including(folder.parent_id.as_deref()).ok())
+            .unwrap_or_default();
+        let path = (!ancestors.is_empty()).then(|| {
+            ancestors
+                .into_iter()
+                .map(|ancestor| ancestor.name)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        });
+        (folder.name, path, true)
+    }
+
     /// Every document the folder source reaches now: the folder and each
     /// folder below it, documents in index order within a folder and folders in
     /// name order. Archived documents, documents whose metadata no longer

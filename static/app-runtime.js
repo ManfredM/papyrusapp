@@ -1768,6 +1768,11 @@ window.PapyrusApp = {
     // REQ-PAP-338 / DET-PAP-333: display names never replace persistent keys.
     const labels = new Map(designs.map(style => [style.name, style.label]));
     return { ...data, nodes: data.nodes.map(node => {
+      if (node.kind === 'library_folder') {
+        if (node.available === false) return { ...node, detail: '' };
+        const ancestors = typeof node.detail === 'string' ? node.detail.trim() : '';
+        return { ...node, detail: ancestors ? t('folders.root') + ' / ' + ancestors : t('sources.libraryFolderDescription') };
+      }
       if (node.kind !== 'document' || node.available === false) return node;
       const label = labels.get(node.design);
       return { ...node, detail: typeof label === 'string' && label.trim()
@@ -1802,7 +1807,7 @@ window.PapyrusApp = {
         open:(kind,title)=>t('references.open',{kind,title}),incoming:title=>t('references.incoming',{title}),expanded:title=>t('references.expanded',{title}),
         connectionCount:count=>t('references.connections',{count}),
         missingVersion:t('references.missingVersion'),missingTarget:t('references.missingTarget'),ambiguousTarget:t('references.ambiguousTarget'),lastUsed:version=>t('references.lastUsed',{version}),allShown:t('references.allShown'),unknown:t('references.unknown'),
-        folderOpen:title=>t('references.folderOpen',{title}),directoryUnavailable:t('references.directoryUnavailable'),replaceDirectory:t('references.replaceDirectory'),zoomIn:t('references.zoomIn'),zoomOut:t('references.zoomOut'),fit:t('references.fit'),reset:t('references.reset')};
+        folderOpen:title=>t('references.folderOpen',{title}),directoryUnavailable:t('references.directoryUnavailable'),libraryFolderUnavailable:t('sources.libraryFolderUnavailable'),replaceDirectory:t('references.replaceDirectory'),zoomIn:t('references.zoomIn'),zoomOut:t('references.zoomOut'),fit:t('references.fit'),reset:t('references.reset')};
       if (referenceController) referenceController.configure({...data,roots:[rootId],versionBadge:referenceVersionBadge});
       else {
         const graph = Signal.referenceGraph({document,...data,roots:[rootId],labels,versionBadge:referenceVersionBadge,scoped:true,
@@ -1824,10 +1829,37 @@ window.PapyrusApp = {
   async function openReferenceNode(node, edges) {
     const identity = activeFingerprint;
     // REQ-PAP-338 / DET-PAP-333: missing folders report through their red Card pill.
-    if (!node.available) { await refreshReferenceWorkspace(); if(node.kind!=='directory') referenceController.feedback.replaceChildren(Signal.snackbar({document,kind:'error',text:t('references.unavailable')})); return; }
+    if (!node.available) { await refreshReferenceWorkspace(); if(node.kind!=='directory'&&node.kind!=='library_folder') referenceController.feedback.replaceChildren(Signal.snackbar({document,kind:'error',text:t('references.unavailable')})); return; }
     if (node.kind === 'document') {
       await openDoc(node.id);
       renderReferenceNavigation();
+      return;
+    }
+    if (node.kind === 'library_folder') {
+      const folderId = typeof node.folder_id === 'string' ? node.folder_id : '';
+      if (!folderId) {
+        await refreshReferenceWorkspace();
+        if (identity === activeFingerprint && referenceVisible) {
+          referenceController.feedback.replaceChildren(Signal.snackbar({document,kind:'error',text:t('references.unavailable')}));
+        }
+        return;
+      }
+      try {
+        const folders = await api('/library/folders');
+        if (identity !== activeFingerprint || !referenceVisible) return;
+        const exists = Array.isArray(folders) && folders.some(folder => folder.id === folderId);
+        if (!exists) {
+          await refreshReferenceWorkspace();
+          return;
+        }
+        await openLibraryFolder(folderId);
+      } catch (error) {
+        if (identity === activeFingerprint && referenceVisible) {
+          await refreshReferenceWorkspace();
+          const missingLibraryFolder = referenceController?.projection.nodes.some(item => item.id === node.id && item.available === false);
+          if (!missingLibraryFolder) referenceController.feedback.replaceChildren(Signal.snackbar({document,kind:'error',text:error.message}));
+        }
+      }
       return;
     }
     const edge = edges.find(edge=>edge.target===node.id);
@@ -2081,6 +2113,8 @@ window.PapyrusApp = {
   // REQ-PAP-395 / DET-PAP-395 (issue #1481): People is a workspace. `var`, so
   // the shell's rail can read it before this fragment has run.
   var peopleVisible = false;
+  var peopleLoading = false;
+  let peopleOpenGeneration = 0;
   const peopleHost = el('people-workspace');
   let peopleView = 'list';
   let chatDrawerBeforePeople = false;
@@ -2118,7 +2152,7 @@ window.PapyrusApp = {
 
   function identityMessage(message = '', kind = 'info') {
     peopleFeedback = message ? { text: message, kind } : null;
-    if (peopleVisible) renderPeopleDialog();
+    if (peopleVisible && !peopleLoading) renderPeopleDialog();
     else if (identitySettingsDialog?.open) renderIdentitySettings();
   }
 
@@ -2151,6 +2185,8 @@ window.PapyrusApp = {
     renderHeader();
   }
   function leavePeople() {
+    peopleOpenGeneration += 1;
+    peopleLoading = false;
     if (!peopleVisible) return;
     if (identitySettingsDialog?.open) identitySettingsDialog.close();
     if (identityNewDialog?.open) identityNewDialog.close();
@@ -2167,18 +2203,29 @@ window.PapyrusApp = {
       await headerHooks.leaveSettings?.();
       if (settingsVisible) return;
     }
+    const openGeneration = ++peopleOpenGeneration;
+    peopleLoading = true;
+    renderPeopleDialog();
+    if (!peopleVisible) showPeopleWorkspace(true);
     try {
-      await refreshIdentities();
-      await refreshPeers();
-      if (selectedIdentityFingerprint && !isActiveIdentityFingerprint(selectedIdentityFingerprint)
+      const results = await Promise.allSettled([refreshIdentities(), refreshPeers()]);
+      if (openGeneration !== peopleOpenGeneration || !peopleVisible) return;
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) {
+        peopleFeedback = { text: failure.reason?.message || String(failure.reason), kind: 'error' };
+      } else if (selectedIdentityFingerprint && !isActiveIdentityFingerprint(selectedIdentityFingerprint)
         && identityProfiles.some(profile => profile.fingerprint === selectedIdentityFingerprint)) {
         await loadIdentityPeople(selectedIdentityFingerprint, { force: true });
       }
     } catch (error) {
+      if (openGeneration !== peopleOpenGeneration) return;
       peopleFeedback = { text: error.message, kind: 'error' };
+    } finally {
+      if (openGeneration === peopleOpenGeneration) {
+        peopleLoading = false;
+        if (peopleVisible) renderPeopleDialog();
+      }
     }
-    renderPeopleDialog();
-    if (!peopleVisible) showPeopleWorkspace(true);
   }
   headerHooks.people = () => openPeopleDialog();
   headerHooks.leavePeople = () => leavePeople();
@@ -2847,18 +2894,20 @@ window.PapyrusApp = {
   // REQ-PAP-395 / DET-PAP-395: People renders into its workspace host; it is
   // shown and hidden by showPeopleWorkspace, never opened as a modal.
   function renderPeopleDialog() {
-    const identities = [...identityProfiles, ...retiredIdentityProfiles].map(identityModel);
+    const identities = peopleLoading ? [] : [...identityProfiles, ...retiredIdentityProfiles].map(identityModel);
     const shown = identities.find(identity => identity.fingerprint === selectedIdentityFingerprint);
     const dialog = window.PapyrusDialogControllers.transition(peopleDialog, {
       Signal,
       document,
       id: 'people-dialog',
       state: peopleHowConnecting ? 'How connecting works'
+        : peopleLoading ? 'Loading identities'
         : shown?.retired ? 'Retired identity'
         : shown?.active ? 'Active identity' : 'Inactive identity',
       mode: 'application',
       model: {
         presentation: 'workspace',
+        loading: peopleLoading,
         identities,
         howConnecting: peopleHowConnecting,
         selectedFingerprint: selectedIdentityFingerprint,
@@ -2998,7 +3047,7 @@ window.PapyrusApp = {
       updateHeader({ peopleName: identityDisplayName(active) });
       updateSharingIdentity(identityDisplayName(active), active.fingerprint);
     }
-    if (peopleVisible) renderPeopleDialog();
+    if (peopleVisible && !peopleLoading) renderPeopleDialog();
     else if (identitySettingsDialog?.open) renderIdentitySettings();
     return identityProfiles;
   }
@@ -3897,7 +3946,7 @@ window.PapyrusApp = {
   // the same as no message at all.
   function peopleStatus(message = '', kind = 'info') {
     peopleFeedback = message ? { text: message, kind } : null;
-    if (peopleVisible) renderPeopleDialog();
+    if (peopleVisible && !peopleLoading) renderPeopleDialog();
   }
   function shortIdentity(value) { return value ? value.slice(0, 12) + '…' + value.slice(-8) : t('peer.unknownIdentity'); }
   /// One snackbar painter for the dialogs added by REQ-PAP-149/150, matching
@@ -4487,7 +4536,7 @@ window.PapyrusApp = {
     const signature = JSON.stringify(peopleProjection.people.map(person => [
       person.identity, person.name, person.relationship, person.receive, person.send,
     ]));
-    if (peopleVisible) {
+    if (peopleVisible && !peopleLoading) {
       const active = document.activeElement;
       const interacting = Boolean(active && peopleDialog.contains(active)
         && (active.matches('input, textarea, select, button') || active.isContentEditable));
@@ -5933,7 +5982,7 @@ window.PapyrusApp = {
     // While the shown document's turn runs the header lock owns every disabled
     // state — a mid-turn refresh may repaint hidden/shown but must not
     // re-enable anything (DET-PAP-092 4); another document's turn does not (#1420).
-    const effective = enabled && !selectedTurnActive();
+    const effective = enabled && !selectedTurnActive() && !(typeof designApplying !== 'undefined' && designApplying);
     const authored = !!current && !current.immutable && !current.waiting_drop && !activeReceivedReview;
     const deliverable = !!current && !activeReceivedReview;
     const deliveryEnabled = deliverable && !selectedTurnActive() && !current.waiting_drop && (effective || current.immutable);
@@ -5963,6 +6012,7 @@ window.PapyrusApp = {
   }
   function designWorkspaceNavigationReady() {
     return !streaming
+      && !(typeof designApplying !== 'undefined' && designApplying)
       && (typeof workspaceStartupReady === 'undefined' || workspaceStartupReady)
       && !(typeof documentPresentationPending !== 'undefined' && documentPresentationPending)
       && !(typeof designWorkspaceEntering === 'function' && designWorkspaceEntering());
@@ -10640,6 +10690,9 @@ window.PapyrusApp = {
 
   var documentPresentationPending = 0;
   async function presentDocument(id, options = {}) {
+    if (typeof designApplyTarget !== 'undefined' && designApplyTarget && designApplyTarget !== id && typeof hideDesignApplyProgress === 'function') {
+      hideDesignApplyProgress();
+    }
     if (typeof flushDocumentZoomPersist === 'function') flushDocumentZoomPersist();
     referenceDocumentNavigation(id);
     // DET-PAP-140: boot restore of the working draft must not hide a review
@@ -11142,24 +11195,66 @@ window.PapyrusApp = {
 
   // DET-PAP-268: header composition replaces #design, so bind through the
   // header lifecycle after shell.js has refreshed designEl on every render.
+  let designApplying = false;
+  let designApplyGeneration = 0;
+  let designApplyTarget = null;
+  function showDesignApplyProgress(designName) {
+    const host = el('design-apply-progress');
+    if (!host) return;
+    const label = t('docactions.designApplying', { design: designName });
+    host.replaceChildren(Signal.progress({
+      document,
+      label,
+      attributes: { 'data-design-apply-progress': 'true' },
+    }));
+    host.hidden = false;
+  }
+  function hideDesignApplyProgress() {
+    const host = el('design-apply-progress');
+    if (!host) return;
+    host.hidden = true;
+    host.replaceChildren();
+  }
   addHeaderEnhancer(() => {
     if (!designEl) return;
     designEl.onchange = async () => {
     const chosen = designEl.value;
     if (window.PapyrusDesignWorkspace && window.PapyrusDesignWorkspace.isOpen()) return;
-    if (!current) return;
+    if (!current || designApplying) return;
     const target = current.id;
+    const chosenLabel = designLabel(chosen);
     const applyDesign = async () => {
-      if (typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return;
-      const meta = await api('/documents/' + target + '/design', {
-        method: 'POST',
-        ifMatch: true,
-        body: JSON.stringify({ design: chosen }),
-      });
-      current = { ...current, ...meta };
-      markDocumentModified();
-      await openDoc(current.id);
-      status(t('docactions.designApplied', { design: meta.design }));
+      const gen = ++designApplyGeneration;
+      designApplying = true;
+      designApplyTarget = target;
+      showDesignApplyProgress(chosenLabel);
+      updateHeader({ designSelect: { value: chosen, enabled: false } });
+      setDocEnabled(false);
+      try {
+        if (typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return;
+        const meta = await api('/documents/' + target + '/design', {
+          method: 'POST',
+          ifMatch: true,
+          body: JSON.stringify({ design: chosen }),
+        });
+        if (!current || current.id !== target) return;
+        current = { ...current, ...meta };
+        markDocumentModified();
+        await openDoc(current.id);
+        status(t('docactions.designApplied', { design: meta.design }));
+      } finally {
+        if (gen === designApplyGeneration) {
+          designApplying = false;
+          designApplyTarget = null;
+          hideDesignApplyProgress();
+          if (current && current.id === target) {
+            updateHeader({ designSelect: { value: current.design } });
+            if (!current.immutable && !selectedTurnActive() && !documentPresentationPending) {
+              setDocEnabled(true);
+            }
+          }
+        }
+      }
     };
     try {
       await applyDesign();
@@ -11168,7 +11263,7 @@ window.PapyrusApp = {
       // never followed by the "applied" message.
       if (e instanceof StaleDocumentError) {
         await handleStaleWrite(
-          e, target, t('docactions.designNotApplied', { design: designLabel(chosen) }), applyDesign);
+          e, target, t('docactions.designNotApplied', { design: chosenLabel }), applyDesign);
         return;
       }
       throw e;
@@ -11180,7 +11275,9 @@ window.PapyrusApp = {
 
   // ---- In-app confirmation (DET-PAP-009 3c): promise-based, Escape cancels,
   // Cancel is focused by default (destructive action must be deliberate).
-  function appConfirm(
+  let confirmPending = 0;
+  let confirmTail = Promise.resolve();
+  function openAppConfirm(
     message,
     yesLabel,
     noLabel,
@@ -11189,9 +11286,10 @@ window.PapyrusApp = {
     title = yesLabel
   ) {
     return new Promise(resolve => {
+      let settled = false;
       // REQ-PAP-313: preserve canonical confirmation anatomy when applying copy.
       const previous = el('confirm-overlay');
-      const overlay = window.PapyrusDialogControllers.mount('confirm-overlay', {
+      const mounted = window.PapyrusDialogControllers.mount('confirm-overlay', {
         Signal, document, mode: 'application', deferActions: true,
         model: {
           className: 'dialog--narrow', titleId: 'confirm-title',
@@ -11203,22 +11301,42 @@ window.PapyrusApp = {
         },
         actions: {},
       });
-      window.PapyrusDialogControllers.replace(previous, overlay);
-      // showModal puts the confirmation in the top layer, so it sits above any
-      // modal dialog it is invoked from — e.g. blocking a peer from the P2P
-      // dialog, which is itself a modal <dialog> (REQ-PAP-143).
-      overlay.showModal();
+      const overlay = window.PapyrusDialogControllers.replace(previous, mounted);
       const done = ok => {
+        if (settled) return;
+        settled = true;
         window.PapyrusDialogControllers.configure(overlay, {});
-        overlay.close();
+        if (overlay.open) overlay.close();
         resolve(ok);
       };
       window.PapyrusDialogControllers.configure(overlay, {
         confirm: () => done(true),
         cancel: () => done(false),
+        close: () => done(false),
       });
-      el('confirm-cancel').focus();
+      // showModal puts the confirmation in the top layer, so it sits above any
+      // modal dialog it is invoked from — e.g. blocking a peer from the P2P
+      // dialog, which is itself a modal <dialog> (REQ-PAP-143).
+      if (!overlay.open) overlay.showModal();
+      (overlay.querySelector('#confirm-cancel') || el('confirm-cancel'))?.focus();
     });
+  }
+  function appConfirm(
+    message,
+    yesLabel,
+    noLabel,
+    yesVariant = 'danger-primary',
+    showPermanentStatus = true,
+    title = yesLabel
+  ) {
+    const run = () => openAppConfirm(message, yesLabel, noLabel, yesVariant, showPermanentStatus, title);
+    const result = confirmPending === 0
+      ? run()
+      : confirmTail.then(run, run);
+    confirmPending += 1;
+    const finish = () => { confirmPending = Math.max(0, confirmPending - 1); };
+    confirmTail = result.then(finish, finish);
+    return result;
   }
 
   // ---- Light / dark mode (DD-020): one Signal design, two modes. Toggles
@@ -11341,7 +11459,7 @@ window.PapyrusApp = {
   var libraryConversationView = null;
   // REQ-PAP-366 / DET-PAP-360: My current work entry state.
   let libraryEnterCurrentWork=false,currentWorkCaptured=null,currentWorkSignature='',libraryFocus=null,libraryEntryTurnDocument=null;
-  let libraryOpening = false, libraryEntryGeneration = 0;
+  let libraryOpening = false, libraryEntryGeneration = 0, pendingLibraryFolderId = null;
   let libraryConversationSaved = null, libraryDraftTimer = null, libraryDraftWrites = Promise.resolve();
   // REQ-PAP-356 / DET-PAP-349: local edits and admitted sends outlive DTO
   // replacement, so a late canceled turn cannot restore over newer intent.
@@ -11479,12 +11597,13 @@ window.PapyrusApp = {
     if(entry!==libraryEntryGeneration||identity!==activeFingerprint)return;
     if(view.identity_ref!==identity)throw new Error(t('library.failed'));
     // REQ-PAP-366: entering from a document lands on My current work.
-    libraryEnterCurrentWork=workspaceState.entries.length>0;currentWorkCaptured=null;currentWorkSignature='';
+    const requestedFolder=pendingLibraryFolderId;pendingLibraryFolderId=null;
+    libraryEnterCurrentWork=!requestedFolder&&workspaceState.entries.length>0;currentWorkCaptured=null;currentWorkSignature='';
     libraryEntryTurnDocument=current&&documentTurn(current.id)?current.id:null;
     libraryConversationView=view;hideReferenceWorkspace();setDrawers(false,false);
     libraryWorkspaceVisible=true;document.body.classList.add('library-workspace-open');
     const mount=el('library-workspace');mount.hidden=false;
-    librarySpaceQuery=sidebarModel.search.query||librarySpaceQuery;
+    librarySpaceQuery=requestedFolder?'':(sidebarModel.search.query||librarySpaceQuery);
     librarySpaceArchived=readLibraryArchivePreference(identity);
     updateSidebar({showArchived:librarySpaceArchived});
     const search=Signal.field({document,type:'search',label:t('search.label'),placeholder:t('search.placeholder'),value:librarySpaceQuery,
@@ -11510,7 +11629,43 @@ window.PapyrusApp = {
     // Issue #1729: a creation that outlives a Library visit keeps its indicator.
     if(libraryCreating)librarySpaceProgress(libraryCreatingLabel());
     await startLibraryConversation();
-    await refreshLibraryWorkspace();
+    await refreshLibraryWorkspace({ selectFolderId: requestedFolder });
+  }
+  function libraryFolderAncestors(tree, targetId) {
+    if (!tree || !targetId) return null;
+    const walk = (node, trail) => {
+      if (!node?.scope) return null;
+      if (node.scope.id === targetId) return trail;
+      const nextTrail = node.scope.id === 'identities' ? trail : [...trail, node.scope.id];
+      for (const child of node.children || []) {
+        const found = walk(child, nextTrail);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk(tree, []);
+  }
+  async function openLibraryFolder(folderId) {
+    if (!folderId) return showLibraryWorkspace();
+    if (libraryWorkspaceVisible) {
+      const targetRouteId = activeFingerprint + '/folder/' + folderId;
+      librarySpaceQuery = ''; ++librarySpaceSearch; clearTimeout(librarySpaceSearchTimer);
+      const searchInput = el('library-workspace-search');
+      if (searchInput) searchInput.value = '';
+      librarySpaceMessage('');
+      if (librarySpace?.controller.snapshot().focusId !== targetRouteId) {
+        librarySpace?.controller.selectFolder(targetRouteId);
+      }
+      librarySpace?.querySelector?.('[data-folder-row="' + targetRouteId + '"]')?.scrollIntoView?.({ block: 'nearest' });
+      setDrawers(false, false);
+      return;
+    }
+    pendingLibraryFolderId = folderId;
+    try {
+      await showLibraryWorkspace();
+    } finally {
+      if (pendingLibraryFolderId === folderId) pendingLibraryFolderId = null;
+    }
   }
   // REQ-PAP-356 / DET-PAP-349: a persistence/content adapter for the same composer.
   async function startLibraryConversation(){
@@ -11649,7 +11804,7 @@ window.PapyrusApp = {
     }
     return result;
   }
-  async function refreshLibraryWorkspace() {
+  async function refreshLibraryWorkspace({ selectFolderId = null } = {}) {
     if(!libraryWorkspaceVisible)return;
     const ticket=++librarySpaceRequest,identity=activeFingerprint,scope=librarySpaceAll?'all':'active',archived=librarySpaceArchived,language=localeStore.get(),acknowledgment=librarySummaryLanguageAcknowledged;
     const alive=()=>libraryWorkspaceVisible&&ticket===librarySpaceRequest&&identity===activeFingerprint&&localeStore.get()===language&&librarySummaryLanguageAcknowledged===acknowledgment;
@@ -11664,9 +11819,14 @@ window.PapyrusApp = {
       if(!selection)try{selection=JSON.parse(localStorage.getItem('papyrus-library-tree-selection:'+librarySpaceCameraKey())||'null');}catch{}
       const priorCurated=!librarySpaceQuery.trim()?librarySpace?.controller.snapshot().curatedView:null;
       disposeLibrarySpace();libraryProjection=projection;
+      const targetRouteId=selectFolderId?identity+'/folder/'+selectFolderId:null;
+      const targetAncestors=targetRouteId&&projection.routes.has(targetRouteId)?libraryFolderAncestors(projection.tree,targetRouteId):null;
       // REQ-PAP-366: the Library returns to where the author was; with nothing
       // remembered and documents open, it starts on My current work.
-      const initial=libraryEnterCurrentWork&&!selection?.focusId?{...(selection||{}),focusId:'current-work'}:selection||{};libraryEnterCurrentWork=false;
+      const initial=targetAncestors
+        ?{...(selection||{}),focusId:targetRouteId,expandedFolderIds:[...new Set([...(selection?.expandedFolderIds||[identity+'/folder/root']),...targetAncestors])]}
+        :(libraryEnterCurrentWork&&!selection?.focusId?{...(selection||{}),focusId:'current-work'}:selection||{});
+      libraryEnterCurrentWork=false;
       libraryFocus=initial.focusId||null;
       librarySpace=Signal.libraryTreeWorkspace({document,tree:projection.tree,activeRootId:activeFingerprint+'/folder/root',initial,archiveControl:libraryTreeArchiveControl,actionsDisabled:Boolean(libraryCreating),
         currentWork:currentWorkModel(ticket,libraryFocus==='current-work'&&!currentWorkCaptured),
@@ -11679,8 +11839,12 @@ window.PapyrusApp = {
         onChange:state=>{rememberLibrarySpaceCamera();if(state.focusId==='current-work'&&libraryFocus!=='current-work'){libraryFocus=state.focusId;refreshCurrentWork(true);}libraryFocus=state.focusId;}});
       const query=librarySpaceQuery.trim();if(Array.from(query).length>=2)librarySpace.controller.setMatches([],{query});
       librarySpaceStage.replaceChildren(librarySpace);
+      if(targetAncestors){
+        rememberLibrarySpaceCamera();
+        librarySpace.querySelector?.('[data-folder-row="'+targetRouteId+'"]')?.scrollIntoView?.({block:'nearest'});
+      }
       await searchLibrarySpace();
-      if(priorCurated&&!librarySpaceQuery.trim()){
+      if(!targetAncestors&&priorCurated&&!librarySpaceQuery.trim()){
         const validIds=priorCurated.ids.filter(id=>projection.routes.has(id));
         if(validIds.length)librarySpace.controller.setCuratedView({heading:priorCurated.heading,ids:validIds});
       }

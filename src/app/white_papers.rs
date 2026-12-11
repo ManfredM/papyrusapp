@@ -1,6 +1,6 @@
 //! The bundled white paper set: table and folder seeding.
 //!
-//! REQ-PAP-403 / DET-PAP-405 (issue #1614, issue #2092): eleven ordinary documents, seeded
+//! REQ-PAP-403 / DET-PAP-405 (issue #1614, issue #2092, issue #2269): thirteen ordinary documents, seeded
 //! once each into one top-level Library folder, upgraded in place, never
 //! recreated. Seeding follows the tutorials (DET-PAP-401) with its own
 //! markers, records and folder, and no group folders (DD-195).
@@ -47,7 +47,7 @@ macro_rules! white_paper {
 
 /// In the reading order of REQ-PAP-403. The stored document is the source
 /// unchanged: diagrams are inline SVG and there are no pictures to embed.
-pub(crate) static WHITE_PAPERS: [WhitePaper; 11] = [
+pub(crate) static WHITE_PAPERS: [WhitePaper; 13] = [
     white_paper!(
         "local-first",
         "Local-first by design",
@@ -61,7 +61,8 @@ pub(crate) static WHITE_PAPERS: [WhitePaper; 11] = [
     white_paper!(
         "provenance",
         "Versions, provenance and proof",
-        include_str!("../../docs/white-papers/provenance.html")
+        include_str!("../../docs/white-papers/provenance.html"),
+        2
     ),
     white_paper!(
         "privacy",
@@ -71,7 +72,18 @@ pub(crate) static WHITE_PAPERS: [WhitePaper; 11] = [
     white_paper!(
         "security",
         "Security architecture and threat model",
-        include_str!("../../docs/white-papers/security.html")
+        include_str!("../../docs/white-papers/security.html"),
+        2
+    ),
+    white_paper!(
+        "post-quantum-cryptography",
+        "Post-quantum cryptography and crypto-agility",
+        include_str!("../../docs/white-papers/post-quantum-cryptography.html")
+    ),
+    white_paper!(
+        "post-quantum-explained",
+        "Post-quantum encryption explained in plain language",
+        include_str!("../../docs/white-papers/post-quantum-explained.html")
     ),
     white_paper!(
         "ai-you-control",
@@ -86,13 +98,14 @@ pub(crate) static WHITE_PAPERS: [WhitePaper; 11] = [
     white_paper!(
         "peer-to-peer",
         "Peer-to-peer sharing without a cloud",
-        include_str!("../../docs/white-papers/peer-to-peer.html")
+        include_str!("../../docs/white-papers/peer-to-peer.html"),
+        2
     ),
     white_paper!(
         "vault",
         "The Papyrus Vault",
         include_str!("../../docs/white-papers/vault.html"),
-        2
+        3
     ),
     white_paper!(
         "design-systems",

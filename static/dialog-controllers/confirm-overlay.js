@@ -4,14 +4,18 @@
     const dialog = root.PapyrusSignalDialogs.render("confirm-overlay", options);
     root.PapyrusDialogControllers.bind(dialog, {
       ...options,
-      actions: { cancel: function () { dialog.close?.(); }, ...(options.actions || {}) },
+      actions: { cancel: function (context) { (context?.dialog || dialog).close?.(); }, ...(options.actions || {}) },
     });
     function cancel(event) {
       event?.preventDefault?.();
-      const handler = dialog.__papyrusDialogActions?.cancel;
-      if (typeof handler === "function") handler({ event, dialog, model: options.model || {} });
+      const owner = event?.currentTarget || dialog;
+      const handler = owner.__papyrusDialogActions?.cancel;
+      if (typeof handler === "function") handler({ event, dialog: owner, model: owner.__papyrusDialogModel || options.model || {} });
     }
-    dialog.addEventListener("click", function (event) { if (event.target === dialog) cancel(event); });
+    dialog.addEventListener("click", function (event) {
+      const owner = event?.currentTarget || dialog;
+      if (event.target === owner) cancel(event);
+    });
     return dialog;
   });
 })(typeof window !== "undefined" ? window : globalThis);

@@ -3191,7 +3191,7 @@ mod white_paper_tests {
             .collect()
     }
 
-    /// UT-PAP-978: ten papers, once, in one flat folder beside the earlier sets.
+    /// UT-PAP-978: thirteen papers, once, in one flat folder beside the earlier sets.
     #[test]
     fn ut_pap_978_white_papers_seed_once_into_their_folder() {
         // CONFORMANCE: REQ-PAP-403 / UT-PAP-978
@@ -3204,7 +3204,7 @@ mod white_paper_tests {
         assert_eq!(earlier.len(), 32);
 
         seed(&library, &WHITE_PAPERS);
-        assert_eq!(library.store.list().unwrap().len(), 43);
+        assert_eq!(library.store.list().unwrap().len(), 45);
         let folder = library
             .folders
             .child_named(None, WHITE_PAPERS_FOLDER)
@@ -3219,7 +3219,7 @@ mod white_paper_tests {
             .children(Some(&folder.id))
             .unwrap()
             .is_empty());
-        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 11);
+        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 13);
         // (3) Every guide and tutorial keeps its id, body and folder.
         for entry in &earlier {
             assert!(snapshot(&library).contains(entry), "{} changed", entry.0);
@@ -3385,7 +3385,7 @@ mod white_paper_tests {
         }
         let tutorials_before = snapshot(&other);
         seed(&other, &WHITE_PAPERS);
-        assert_eq!(other.store.list().unwrap().len(), 41);
+        assert_eq!(other.store.list().unwrap().len(), 43);
         for entry in &tutorials_before {
             assert!(snapshot(&other).contains(entry));
         }
@@ -3398,7 +3398,7 @@ mod white_paper_tests {
             &TUTORIALS,
         )
         .unwrap();
-        assert_eq!(other.store.list().unwrap().len(), 41);
+        assert_eq!(other.store.list().unwrap().len(), 43);
         for paper in WHITE_PAPERS.iter() {
             let id = seeded_id(&other, paper);
             assert!(!other
@@ -3426,6 +3426,14 @@ mod white_paper_tests {
                 "Privacy and data protection in the EU, Switzerland and Asia",
             ),
             ("security", "Security architecture and threat model"),
+            (
+                "post-quantum-cryptography",
+                "Post-quantum cryptography and crypto-agility",
+            ),
+            (
+                "post-quantum-explained",
+                "Post-quantum encryption explained in plain language",
+            ),
             ("ai-you-control", "AI you control"),
             (
                 "model-comparison",
@@ -3533,7 +3541,7 @@ mod white_paper_tests {
         start();
         // REQ-PAP-435 (issue #1703): on Windows the Windows provider guide
         // and the three Windows editions join the Mac set this library holds.
-        let total = 44 + if cfg!(target_os = "windows") { 4 } else { 0 };
+        let total = 46 + if cfg!(target_os = "windows") { 4 } else { 0 };
         // (1)
         assert_eq!(library.store.list().unwrap().len(), total);
         let after = snapshot(&library);
@@ -3551,7 +3559,7 @@ mod white_paper_tests {
             .child_named(None, WHITE_PAPERS_FOLDER)
             .unwrap()
             .unwrap();
-        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 11);
+        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 13);
         // (2)
         for paper in WHITE_PAPERS.iter() {
             let document = library.store.read(&seeded_id(&library, paper)).unwrap();
@@ -3566,7 +3574,7 @@ mod white_paper_tests {
         // (4)
         delete(&library, &seeded_id(&library, &WHITE_PAPERS[3]));
         start();
-        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 10);
+        assert_eq!(library.folders.documents_in(&folder.id).unwrap().len(), 12);
         assert_eq!(library.store.list().unwrap().len(), total - 1);
     }
 }

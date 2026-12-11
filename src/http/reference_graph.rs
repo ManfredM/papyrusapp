@@ -295,6 +295,24 @@ fn include_document(
                 graph.queue.push_back(target.clone());
             }
             target
+        } else if let Some(folder_id) = source.referenced_library_folder().map(str::to_string) {
+            let target = format!("context-library-folder-{folder_id}");
+            let (title, detail, available) = sources.library_folder_projection(&source);
+            graph.nodes.entry(target.clone()).or_insert_with(|| {
+                json!({
+                    "id": target,
+                    "kind": "library_folder",
+                    "folder_id": folder_id,
+                    "title": title,
+                    "detail": detail,
+                    "design": null,
+                    "html": null,
+                    "content_hash": null,
+                    "version_state": null,
+                    "available": available
+                })
+            });
+            target
         } else {
             let target = if source.is_folder() {
                 format!(
@@ -574,6 +592,118 @@ mod tests {
             .iter()
             .map(|node| node["id"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn ut_pap_1226_reference_graph_projects_library_folders() {
+        // CONFORMANCE: REQ-PAP-338 / UT-PAP-1226
+        // COUNTEREXAMPLE: a library_folder node exposes folder://library/ in detail, duplicates across owners, omits folder_id/live name/ancestor path, or marks a deleted folder available.
+        let root_dir = tempfile::tempdir().unwrap();
+        let documents = root_dir.path().join("documents");
+        let store = DocumentStore::new(documents.clone(), "ab".repeat(32)).unwrap();
+        let folders =
+            std::sync::Arc::new(crate::library_folders::FolderIndex::new(root_dir.path()).unwrap());
+        let sources = LocalSourceStore::new(documents).with_folders(folders.clone());
+
+        let wisconsin = folders.create(None, "Wisconsin AI").unwrap();
+        let subproject = folders.create(Some(&wisconsin.id), "Subproject").unwrap();
+        let temporary = folders.create(None, "Temporary folder").unwrap();
+
+        let owner = store.create("Owner", "plain", "").unwrap();
+        let co_owner = store.create("Co-owner", "plain", "").unwrap();
+        sources.reference_document(&owner.id, &co_owner.id).unwrap();
+        sources
+            .reference_library_folder(&owner.id, &wisconsin.id)
+            .unwrap();
+        sources
+            .reference_library_folder(&owner.id, &subproject.id)
+            .unwrap();
+        sources
+            .reference_library_folder(&owner.id, &temporary.id)
+            .unwrap();
+        sources
+            .reference_library_folder(&co_owner.id, &wisconsin.id)
+            .unwrap();
+
+        let graph = project_reference_graph(&store, &sources, &owner.id)
+            .unwrap_or_else(|_| panic!("reference graph failed"));
+        let serialized = graph.to_string();
+        assert!(
+            !serialized.contains("folder://library/"),
+            "graph must not expose internal folder://library/ URI: {serialized}"
+        );
+
+        let nodes = graph["nodes"].as_array().unwrap();
+        let wisconsin_nodes: Vec<_> = nodes
+            .iter()
+            .filter(|n| n["folder_id"] == wisconsin.id)
+            .collect();
+        assert_eq!(
+            wisconsin_nodes.len(),
+            1,
+            "shared library folder deduplicates"
+        );
+        let wisconsin_node = wisconsin_nodes[0];
+        assert_eq!(
+            wisconsin_node["id"],
+            format!("context-library-folder-{}", wisconsin.id)
+        );
+        assert_eq!(wisconsin_node["kind"], "library_folder");
+        assert_eq!(wisconsin_node["title"], "Wisconsin AI");
+        assert_eq!(wisconsin_node["detail"], serde_json::Value::Null);
+        assert_eq!(wisconsin_node["available"], true);
+        for field in ["design", "html", "content_hash", "version_state"] {
+            assert!(wisconsin_node[field].is_null(), "{field} must be null");
+        }
+
+        let sub_node = nodes
+            .iter()
+            .find(|n| n["folder_id"] == subproject.id)
+            .unwrap();
+        assert_eq!(sub_node["kind"], "library_folder");
+        assert_eq!(sub_node["title"], "Subproject");
+        assert_eq!(sub_node["detail"], "Wisconsin AI");
+        assert_eq!(sub_node["available"], true);
+
+        let edges = graph["edges"].as_array().unwrap();
+        let wisconsin_edges: Vec<_> = edges
+            .iter()
+            .filter(|e| e["target"] == wisconsin_node["id"])
+            .collect();
+        assert_eq!(wisconsin_edges.len(), 2);
+        for edge in wisconsin_edges {
+            assert!(edge["accessed_hash"].is_null());
+            assert!(edge["accessed_version_state"].is_null());
+        }
+
+        // Rename parent folder -> live title and nested ancestor path update.
+        folders
+            .rename(&wisconsin.id, "Wisconsin AI Renamed")
+            .unwrap();
+        // Delete empty folder -> unavailable with stored fallback title and null detail.
+        folders.remove_empty(&temporary.id, |_| Ok(false)).unwrap();
+
+        let updated = project_reference_graph(&store, &sources, &owner.id)
+            .unwrap_or_else(|_| panic!("reference graph failed"));
+        let updated_nodes = updated["nodes"].as_array().unwrap();
+        let renamed_node = updated_nodes
+            .iter()
+            .find(|n| n["folder_id"] == wisconsin.id)
+            .unwrap();
+        assert_eq!(renamed_node["title"], "Wisconsin AI Renamed");
+        assert_eq!(renamed_node["available"], true);
+        let updated_sub = updated_nodes
+            .iter()
+            .find(|n| n["folder_id"] == subproject.id)
+            .unwrap();
+        assert_eq!(updated_sub["detail"], "Wisconsin AI Renamed");
+        let deleted_node = updated_nodes
+            .iter()
+            .find(|n| n["folder_id"] == temporary.id)
+            .unwrap();
+        assert_eq!(deleted_node["title"], "Temporary folder");
+        assert_eq!(deleted_node["detail"], serde_json::Value::Null);
+        assert_eq!(deleted_node["available"], false);
     }
 }
 

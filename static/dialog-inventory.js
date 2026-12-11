@@ -457,6 +457,7 @@
     "group": "People",
     "states": [
       "How connecting works",
+      "Loading identities",
       "Active identity",
       "Inactive identity",
       "Retired identity",

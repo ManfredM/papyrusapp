@@ -5,7 +5,7 @@
     // While the shown document's turn runs the header lock owns every disabled
     // state — a mid-turn refresh may repaint hidden/shown but must not
     // re-enable anything (DET-PAP-092 4); another document's turn does not (#1420).
-    const effective = enabled && !selectedTurnActive();
+    const effective = enabled && !selectedTurnActive() && !(typeof designApplying !== 'undefined' && designApplying);
     const authored = !!current && !current.immutable && !current.waiting_drop && !activeReceivedReview;
     const deliverable = !!current && !activeReceivedReview;
     const deliveryEnabled = deliverable && !selectedTurnActive() && !current.waiting_drop && (effective || current.immutable);
@@ -35,6 +35,7 @@
   }
   function designWorkspaceNavigationReady() {
     return !streaming
+      && !(typeof designApplying !== 'undefined' && designApplying)
       && (typeof workspaceStartupReady === 'undefined' || workspaceStartupReady)
       && !(typeof documentPresentationPending !== 'undefined' && documentPresentationPending)
       && !(typeof designWorkspaceEntering === 'function' && designWorkspaceEntering());

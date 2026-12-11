@@ -285,11 +285,12 @@ pub(crate) fn schedule_document_insight(
     {
         previous.abort();
     }
+    let cleanup = DocumentInsightTaskCleanup {
+        key: key_for_task.clone(),
+        generation,
+    };
     let handle = tokio::spawn(async move {
-        let _cleanup = DocumentInsightTaskCleanup {
-            key: key_for_task.clone(),
-            generation,
-        };
+        let _cleanup = cleanup;
         // DET-PAP-176: the clock only settles an already-eligible edit burst;
         // it never creates eligibility by itself.
         tokio::time::sleep(std::time::Duration::from_secs(15)).await;
@@ -356,6 +357,17 @@ pub(crate) fn cancel_document_insight_tasks_under(directory: &std::path::Path) {
             .expect("insight lock registry poisoned")
             .retain(|key, _| !key.starts_with(&prefix));
     }
+}
+
+#[cfg(test)]
+pub(crate) fn has_document_insight_task(path: &std::path::Path) -> bool {
+    let key = path.display().to_string();
+    DOCUMENT_INSIGHT_TASKS.get().is_some_and(|tasks| {
+        tasks
+            .lock()
+            .expect("insight task lock poisoned")
+            .contains_key(&key)
+    })
 }
 
 #[cfg(test)]

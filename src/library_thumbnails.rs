@@ -79,7 +79,15 @@ pub struct LibraryThumbnails {
     store: Arc<DocumentStore>,
     state: Mutex<State>,
     worker: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    wake: tokio::sync::Notify,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for LibraryThumbnails {
+    fn drop(&mut self) {
+        if let Some(task) = self.worker.get_mut().take() {
+            task.abort();
+        }
+    }
 }
 static SERVICES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<LibraryThumbnails>>>> = OnceLock::new();
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
@@ -165,7 +173,7 @@ impl LibraryThumbnails {
                 error,
             }),
             worker: tokio::sync::Mutex::new(None),
-            wake: tokio::sync::Notify::new(),
+            wake: Arc::new(tokio::sync::Notify::new()),
         });
         services.insert(profile, Arc::downgrade(&service));
         service
@@ -322,7 +330,9 @@ impl LibraryThumbnails {
                     tokio::task::yield_now().await;
                     continue;
                 }
-                tokio::select! {_=service.wake.notified()=>(),_=tokio::time::sleep(std::time::Duration::from_secs(2))=>()}
+                let wake = service.wake.clone();
+                drop(service);
+                tokio::select! {_=wake.notified()=>(),_=tokio::time::sleep(std::time::Duration::from_secs(2))=>()}
             }
         })
     }

@@ -1765,6 +1765,11 @@
     // REQ-PAP-338 / DET-PAP-333: display names never replace persistent keys.
     const labels = new Map(designs.map(style => [style.name, style.label]));
     return { ...data, nodes: data.nodes.map(node => {
+      if (node.kind === 'library_folder') {
+        if (node.available === false) return { ...node, detail: '' };
+        const ancestors = typeof node.detail === 'string' ? node.detail.trim() : '';
+        return { ...node, detail: ancestors ? t('folders.root') + ' / ' + ancestors : t('sources.libraryFolderDescription') };
+      }
       if (node.kind !== 'document' || node.available === false) return node;
       const label = labels.get(node.design);
       return { ...node, detail: typeof label === 'string' && label.trim()
@@ -1799,7 +1804,7 @@
         open:(kind,title)=>t('references.open',{kind,title}),incoming:title=>t('references.incoming',{title}),expanded:title=>t('references.expanded',{title}),
         connectionCount:count=>t('references.connections',{count}),
         missingVersion:t('references.missingVersion'),missingTarget:t('references.missingTarget'),ambiguousTarget:t('references.ambiguousTarget'),lastUsed:version=>t('references.lastUsed',{version}),allShown:t('references.allShown'),unknown:t('references.unknown'),
-        folderOpen:title=>t('references.folderOpen',{title}),directoryUnavailable:t('references.directoryUnavailable'),replaceDirectory:t('references.replaceDirectory'),zoomIn:t('references.zoomIn'),zoomOut:t('references.zoomOut'),fit:t('references.fit'),reset:t('references.reset')};
+        folderOpen:title=>t('references.folderOpen',{title}),directoryUnavailable:t('references.directoryUnavailable'),libraryFolderUnavailable:t('sources.libraryFolderUnavailable'),replaceDirectory:t('references.replaceDirectory'),zoomIn:t('references.zoomIn'),zoomOut:t('references.zoomOut'),fit:t('references.fit'),reset:t('references.reset')};
       if (referenceController) referenceController.configure({...data,roots:[rootId],versionBadge:referenceVersionBadge});
       else {
         const graph = Signal.referenceGraph({document,...data,roots:[rootId],labels,versionBadge:referenceVersionBadge,scoped:true,
@@ -1821,10 +1826,37 @@
   async function openReferenceNode(node, edges) {
     const identity = activeFingerprint;
     // REQ-PAP-338 / DET-PAP-333: missing folders report through their red Card pill.
-    if (!node.available) { await refreshReferenceWorkspace(); if(node.kind!=='directory') referenceController.feedback.replaceChildren(Signal.snackbar({document,kind:'error',text:t('references.unavailable')})); return; }
+    if (!node.available) { await refreshReferenceWorkspace(); if(node.kind!=='directory'&&node.kind!=='library_folder') referenceController.feedback.replaceChildren(Signal.snackbar({document,kind:'error',text:t('references.unavailable')})); return; }
     if (node.kind === 'document') {
       await openDoc(node.id);
       renderReferenceNavigation();
+      return;
+    }
+    if (node.kind === 'library_folder') {
+      const folderId = typeof node.folder_id === 'string' ? node.folder_id : '';
+      if (!folderId) {
+        await refreshReferenceWorkspace();
+        if (identity === activeFingerprint && referenceVisible) {
+          referenceController.feedback.replaceChildren(Signal.snackbar({document,kind:'error',text:t('references.unavailable')}));
+        }
+        return;
+      }
+      try {
+        const folders = await api('/library/folders');
+        if (identity !== activeFingerprint || !referenceVisible) return;
+        const exists = Array.isArray(folders) && folders.some(folder => folder.id === folderId);
+        if (!exists) {
+          await refreshReferenceWorkspace();
+          return;
+        }
+        await openLibraryFolder(folderId);
+      } catch (error) {
+        if (identity === activeFingerprint && referenceVisible) {
+          await refreshReferenceWorkspace();
+          const missingLibraryFolder = referenceController?.projection.nodes.some(item => item.id === node.id && item.available === false);
+          if (!missingLibraryFolder) referenceController.feedback.replaceChildren(Signal.snackbar({document,kind:'error',text:error.message}));
+        }
+      }
       return;
     }
     const edge = edges.find(edge=>edge.target===node.id);

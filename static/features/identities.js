@@ -128,6 +128,8 @@
   // REQ-PAP-395 / DET-PAP-395 (issue #1481): People is a workspace. `var`, so
   // the shell's rail can read it before this fragment has run.
   var peopleVisible = false;
+  var peopleLoading = false;
+  let peopleOpenGeneration = 0;
   const peopleHost = el('people-workspace');
   let peopleView = 'list';
   let chatDrawerBeforePeople = false;
@@ -165,7 +167,7 @@
 
   function identityMessage(message = '', kind = 'info') {
     peopleFeedback = message ? { text: message, kind } : null;
-    if (peopleVisible) renderPeopleDialog();
+    if (peopleVisible && !peopleLoading) renderPeopleDialog();
     else if (identitySettingsDialog?.open) renderIdentitySettings();
   }
 
@@ -198,6 +200,8 @@
     renderHeader();
   }
   function leavePeople() {
+    peopleOpenGeneration += 1;
+    peopleLoading = false;
     if (!peopleVisible) return;
     if (identitySettingsDialog?.open) identitySettingsDialog.close();
     if (identityNewDialog?.open) identityNewDialog.close();
@@ -214,18 +218,29 @@
       await headerHooks.leaveSettings?.();
       if (settingsVisible) return;
     }
+    const openGeneration = ++peopleOpenGeneration;
+    peopleLoading = true;
+    renderPeopleDialog();
+    if (!peopleVisible) showPeopleWorkspace(true);
     try {
-      await refreshIdentities();
-      await refreshPeers();
-      if (selectedIdentityFingerprint && !isActiveIdentityFingerprint(selectedIdentityFingerprint)
+      const results = await Promise.allSettled([refreshIdentities(), refreshPeers()]);
+      if (openGeneration !== peopleOpenGeneration || !peopleVisible) return;
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) {
+        peopleFeedback = { text: failure.reason?.message || String(failure.reason), kind: 'error' };
+      } else if (selectedIdentityFingerprint && !isActiveIdentityFingerprint(selectedIdentityFingerprint)
         && identityProfiles.some(profile => profile.fingerprint === selectedIdentityFingerprint)) {
         await loadIdentityPeople(selectedIdentityFingerprint, { force: true });
       }
     } catch (error) {
+      if (openGeneration !== peopleOpenGeneration) return;
       peopleFeedback = { text: error.message, kind: 'error' };
+    } finally {
+      if (openGeneration === peopleOpenGeneration) {
+        peopleLoading = false;
+        if (peopleVisible) renderPeopleDialog();
+      }
     }
-    renderPeopleDialog();
-    if (!peopleVisible) showPeopleWorkspace(true);
   }
   headerHooks.people = () => openPeopleDialog();
   headerHooks.leavePeople = () => leavePeople();
@@ -894,18 +909,20 @@
   // REQ-PAP-395 / DET-PAP-395: People renders into its workspace host; it is
   // shown and hidden by showPeopleWorkspace, never opened as a modal.
   function renderPeopleDialog() {
-    const identities = [...identityProfiles, ...retiredIdentityProfiles].map(identityModel);
+    const identities = peopleLoading ? [] : [...identityProfiles, ...retiredIdentityProfiles].map(identityModel);
     const shown = identities.find(identity => identity.fingerprint === selectedIdentityFingerprint);
     const dialog = window.PapyrusDialogControllers.transition(peopleDialog, {
       Signal,
       document,
       id: 'people-dialog',
       state: peopleHowConnecting ? 'How connecting works'
+        : peopleLoading ? 'Loading identities'
         : shown?.retired ? 'Retired identity'
         : shown?.active ? 'Active identity' : 'Inactive identity',
       mode: 'application',
       model: {
         presentation: 'workspace',
+        loading: peopleLoading,
         identities,
         howConnecting: peopleHowConnecting,
         selectedFingerprint: selectedIdentityFingerprint,
@@ -1045,7 +1062,7 @@
       updateHeader({ peopleName: identityDisplayName(active) });
       updateSharingIdentity(identityDisplayName(active), active.fingerprint);
     }
-    if (peopleVisible) renderPeopleDialog();
+    if (peopleVisible && !peopleLoading) renderPeopleDialog();
     else if (identitySettingsDialog?.open) renderIdentitySettings();
     return identityProfiles;
   }

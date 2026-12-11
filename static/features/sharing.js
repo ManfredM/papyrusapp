@@ -170,7 +170,7 @@
   // the same as no message at all.
   function peopleStatus(message = '', kind = 'info') {
     peopleFeedback = message ? { text: message, kind } : null;
-    if (peopleVisible) renderPeopleDialog();
+    if (peopleVisible && !peopleLoading) renderPeopleDialog();
   }
   function shortIdentity(value) { return value ? value.slice(0, 12) + '…' + value.slice(-8) : t('peer.unknownIdentity'); }
   /// One snackbar painter for the dialogs added by REQ-PAP-149/150, matching
@@ -760,7 +760,7 @@
     const signature = JSON.stringify(peopleProjection.people.map(person => [
       person.identity, person.name, person.relationship, person.receive, person.send,
     ]));
-    if (peopleVisible) {
+    if (peopleVisible && !peopleLoading) {
       const active = document.activeElement;
       const interacting = Boolean(active && peopleDialog.contains(active)
         && (active.matches('input, textarea, select, button') || active.isContentEditable));

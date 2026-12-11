@@ -77,8 +77,14 @@
       content=S.card({document,...(flow?{contentOrder:'preview'}:{}),title:options.title,supporting:meta,content:[n('div',{className:'rg-mini',content:frame}),...(summary&&summaryPresentation==='inline'?[n('div',{className:'rg-document-summary',attributes:{'data-summary-state':summary.state},content:[...(summary.state==='current'?[]:[S.badge({document,text:summary.label,variant:['failed','unavailable'].includes(summary.state)?'error':'outline'})]),...(summary.text?[S.summaryText({document,text:summary.text})]:[])]})]:[])]});
     }else if(flow&&options.kind==='folder'){
       content=S.card({document,leading:S.materialIcon({document,symbol:'folder'}),title:options.title,supporting:options.detail||''});
+    }else if(options.kind==='library_folder'){
+      const unavailable=options.available===false;
+      const supporting=unavailable
+        ?n('div',{content:[S.badge({document,text:labels.libraryFolderUnavailable||'No longer in your library',variant:'error'}),...(options.detail?[n('span',{text:options.detail})]:[])]})
+        :(options.detail||'');
+      content=S.card({document,titleNode:n('span',{className:'rg-source-copy',content:[S.materialIcon({document,symbol:'folder'}),n('strong',{text:options.title})]}),supporting});
     }else content=S.card({document,titleNode:n('span',{className:'rg-source-copy',content:[S.materialIcon({document,symbol:options.kind==='directory'?'folder':'description'}),n('strong',{text:options.title})]}),supporting:options.detail||''});
-    const button=S.previewSurface({document,label:(labels.open||((kind,title)=>`Open ${kind}: ${title}`))(isDocument?'document':flow&&options.kind==='folder'?'folder':'context',options.title),content,onActivate:()=>options.onOpen?.()});
+    const button=S.previewSurface({document,label:(labels.open||((kind,title)=>`Open ${kind}: ${title}`))(isDocument?'document':(flow&&options.kind==='folder'||options.kind==='library_folder')?'folder':'context',options.title),content,onActivate:()=>options.onOpen?.()});
     button.classList.add('rg-node-control');button.dataset.nodeId=options.id;
     if(isDocument&&options.versionBadge)button.setAttribute('aria-description',options.versionBadge.text);
     if(flow&&summary)button.setAttribute('aria-description',[options.versionBadge?.text,summary.label,summary.text].filter(Boolean).join(' · '));

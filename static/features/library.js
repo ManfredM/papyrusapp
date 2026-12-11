@@ -935,6 +935,9 @@
 
   var documentPresentationPending = 0;
   async function presentDocument(id, options = {}) {
+    if (typeof designApplyTarget !== 'undefined' && designApplyTarget && designApplyTarget !== id && typeof hideDesignApplyProgress === 'function') {
+      hideDesignApplyProgress();
+    }
     if (typeof flushDocumentZoomPersist === 'function') flushDocumentZoomPersist();
     referenceDocumentNavigation(id);
     // DET-PAP-140: boot restore of the working draft must not hide a review
@@ -1437,24 +1440,66 @@
 
   // DET-PAP-268: header composition replaces #design, so bind through the
   // header lifecycle after shell.js has refreshed designEl on every render.
+  let designApplying = false;
+  let designApplyGeneration = 0;
+  let designApplyTarget = null;
+  function showDesignApplyProgress(designName) {
+    const host = el('design-apply-progress');
+    if (!host) return;
+    const label = t('docactions.designApplying', { design: designName });
+    host.replaceChildren(Signal.progress({
+      document,
+      label,
+      attributes: { 'data-design-apply-progress': 'true' },
+    }));
+    host.hidden = false;
+  }
+  function hideDesignApplyProgress() {
+    const host = el('design-apply-progress');
+    if (!host) return;
+    host.hidden = true;
+    host.replaceChildren();
+  }
   addHeaderEnhancer(() => {
     if (!designEl) return;
     designEl.onchange = async () => {
     const chosen = designEl.value;
     if (window.PapyrusDesignWorkspace && window.PapyrusDesignWorkspace.isOpen()) return;
-    if (!current) return;
+    if (!current || designApplying) return;
     const target = current.id;
+    const chosenLabel = designLabel(chosen);
     const applyDesign = async () => {
-      if (typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return;
-      const meta = await api('/documents/' + target + '/design', {
-        method: 'POST',
-        ifMatch: true,
-        body: JSON.stringify({ design: chosen }),
-      });
-      current = { ...current, ...meta };
-      markDocumentModified();
-      await openDoc(current.id);
-      status(t('docactions.designApplied', { design: meta.design }));
+      const gen = ++designApplyGeneration;
+      designApplying = true;
+      designApplyTarget = target;
+      showDesignApplyProgress(chosenLabel);
+      updateHeader({ designSelect: { value: chosen, enabled: false } });
+      setDocEnabled(false);
+      try {
+        if (typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return;
+        const meta = await api('/documents/' + target + '/design', {
+          method: 'POST',
+          ifMatch: true,
+          body: JSON.stringify({ design: chosen }),
+        });
+        if (!current || current.id !== target) return;
+        current = { ...current, ...meta };
+        markDocumentModified();
+        await openDoc(current.id);
+        status(t('docactions.designApplied', { design: meta.design }));
+      } finally {
+        if (gen === designApplyGeneration) {
+          designApplying = false;
+          designApplyTarget = null;
+          hideDesignApplyProgress();
+          if (current && current.id === target) {
+            updateHeader({ designSelect: { value: current.design } });
+            if (!current.immutable && !selectedTurnActive() && !documentPresentationPending) {
+              setDocEnabled(true);
+            }
+          }
+        }
+      }
     };
     try {
       await applyDesign();
@@ -1463,7 +1508,7 @@
       // never followed by the "applied" message.
       if (e instanceof StaleDocumentError) {
         await handleStaleWrite(
-          e, target, t('docactions.designNotApplied', { design: designLabel(chosen) }), applyDesign);
+          e, target, t('docactions.designNotApplied', { design: chosenLabel }), applyDesign);
         return;
       }
       throw e;
@@ -1475,7 +1520,9 @@
 
   // ---- In-app confirmation (DET-PAP-009 3c): promise-based, Escape cancels,
   // Cancel is focused by default (destructive action must be deliberate).
-  function appConfirm(
+  let confirmPending = 0;
+  let confirmTail = Promise.resolve();
+  function openAppConfirm(
     message,
     yesLabel,
     noLabel,
@@ -1484,9 +1531,10 @@
     title = yesLabel
   ) {
     return new Promise(resolve => {
+      let settled = false;
       // REQ-PAP-313: preserve canonical confirmation anatomy when applying copy.
       const previous = el('confirm-overlay');
-      const overlay = window.PapyrusDialogControllers.mount('confirm-overlay', {
+      const mounted = window.PapyrusDialogControllers.mount('confirm-overlay', {
         Signal, document, mode: 'application', deferActions: true,
         model: {
           className: 'dialog--narrow', titleId: 'confirm-title',
@@ -1498,22 +1546,42 @@
         },
         actions: {},
       });
-      window.PapyrusDialogControllers.replace(previous, overlay);
-      // showModal puts the confirmation in the top layer, so it sits above any
-      // modal dialog it is invoked from — e.g. blocking a peer from the P2P
-      // dialog, which is itself a modal <dialog> (REQ-PAP-143).
-      overlay.showModal();
+      const overlay = window.PapyrusDialogControllers.replace(previous, mounted);
       const done = ok => {
+        if (settled) return;
+        settled = true;
         window.PapyrusDialogControllers.configure(overlay, {});
-        overlay.close();
+        if (overlay.open) overlay.close();
         resolve(ok);
       };
       window.PapyrusDialogControllers.configure(overlay, {
         confirm: () => done(true),
         cancel: () => done(false),
+        close: () => done(false),
       });
-      el('confirm-cancel').focus();
+      // showModal puts the confirmation in the top layer, so it sits above any
+      // modal dialog it is invoked from — e.g. blocking a peer from the P2P
+      // dialog, which is itself a modal <dialog> (REQ-PAP-143).
+      if (!overlay.open) overlay.showModal();
+      (overlay.querySelector('#confirm-cancel') || el('confirm-cancel'))?.focus();
     });
+  }
+  function appConfirm(
+    message,
+    yesLabel,
+    noLabel,
+    yesVariant = 'danger-primary',
+    showPermanentStatus = true,
+    title = yesLabel
+  ) {
+    const run = () => openAppConfirm(message, yesLabel, noLabel, yesVariant, showPermanentStatus, title);
+    const result = confirmPending === 0
+      ? run()
+      : confirmTail.then(run, run);
+    confirmPending += 1;
+    const finish = () => { confirmPending = Math.max(0, confirmPending - 1); };
+    confirmTail = result.then(finish, finish);
+    return result;
   }
 
   // ---- Light / dark mode (DD-020): one Signal design, two modes. Toggles

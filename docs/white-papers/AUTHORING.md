@@ -18,6 +18,8 @@ Slugs and titles, in reading order:
 | `provenance` | Versions, provenance and proof |
 | `privacy` | Privacy and data protection in the EU, Switzerland and Asia |
 | `security` | Security architecture and threat model |
+| `post-quantum-cryptography` | Post-quantum cryptography and crypto-agility |
+| `post-quantum-explained` | Post-quantum encryption explained in plain language |
 | `ai-you-control` | AI you control |
 | `model-comparison` | Choosing a model: local and cloud comparison |
 | `peer-to-peer` | Peer-to-peer sharing without a cloud |

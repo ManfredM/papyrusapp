@@ -65,6 +65,8 @@ pub struct InstallationRecord {
     pub server_preferences: BTreeMap<String, bool>,
     #[serde(default)]
     pub server_shield_exclusions: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub server_skill_gated: BTreeMap<String, bool>,
     pub credentials: Vec<CredentialMetadata>,
     #[serde(default)]
     pub oauth_credentials: BTreeMap<String, Vec<String>>,
@@ -300,6 +302,7 @@ impl RegistryStore {
             skill_preferences: skill_ids.iter().map(|id| (id.clone(), false)).collect(),
             server_preferences: server_ids.iter().map(|id| (id.clone(), false)).collect(),
             server_shield_exclusions: BTreeMap::new(),
+            server_skill_gated: BTreeMap::new(),
             credentials: credentials.to_vec(),
             oauth_credentials: BTreeMap::new(),
             validation,
@@ -482,6 +485,46 @@ impl RegistryStore {
         Ok(output)
     }
 
+    /// REQ-PAP-043 / DET-PAP-199 (issue #2291): persist whether an MCP server
+    /// requires explicit `/<skill>` invocation from its owning plugin.
+    pub fn set_server_skill_gated(
+        &self,
+        installation_id: &str,
+        expected_revision: u64,
+        server_id: &str,
+        skill_gated: bool,
+        operation_id: &str,
+    ) -> Result<InstallationRecord, RegistryError> {
+        let _guard = self
+            .mutation
+            .lock()
+            .expect("plugin registry mutex poisoned");
+        let mut registry = self.read_raw()?;
+        if registry.revision != expected_revision {
+            return Err(RegistryError::Conflict {
+                expected: expected_revision,
+                actual: registry.revision,
+            });
+        }
+        let record = registry
+            .installations
+            .get_mut(installation_id)
+            .ok_or_else(|| RegistryError::UnknownInstallation(installation_id.to_string()))?;
+        if !record.server_preferences.contains_key(server_id) {
+            return Err(RegistryError::Corrupt(
+                "server name is not owned by the installation".into(),
+            ));
+        }
+        record
+            .server_skill_gated
+            .insert(server_id.to_string(), skill_gated);
+        record.last_operation_id = operation_id.to_string();
+        let output = record.clone();
+        registry.revision += 1;
+        self.write_atomic(&registry)?;
+        Ok(output)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn publish_replacement(
         &self,
@@ -566,6 +609,19 @@ impl RegistryStore {
                         id.clone(),
                         previous
                             .server_shield_exclusions
+                            .get(id)
+                            .copied()
+                            .unwrap_or(false),
+                    )
+                })
+                .collect(),
+            server_skill_gated: server_ids
+                .iter()
+                .map(|id| {
+                    (
+                        id.clone(),
+                        previous
+                            .server_skill_gated
                             .get(id)
                             .copied()
                             .unwrap_or(false),

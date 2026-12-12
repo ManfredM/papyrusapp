@@ -2,7 +2,7 @@
 //! Routing, streaming, recording and accounting remain in the authoring path.
 use std::sync::Arc;
 
-use crate::document_store::usage::DocumentUsage;
+use crate::document_store::usage::{CodeModeRunRecord, DocumentUsage, ToolCallObservation};
 use crate::llm::TokenUsage;
 use crate::store::{ChatTurn, DocumentStore, StoreError};
 
@@ -28,6 +28,12 @@ pub(crate) trait ConversationPersistence: Send + Sync {
         provider: Option<&str>,
         model: Option<&str>,
     ) -> Result<DocumentUsage, StoreError>;
+    fn record_tool_calls(&self, _observations: &[ToolCallObservation]) -> Result<(), StoreError> {
+        Ok(())
+    }
+    fn record_code_mode_run(&self, _run: CodeModeRunRecord) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 impl ConversationPersistence for DocumentStore {
@@ -57,6 +63,12 @@ impl ConversationPersistence for DocumentStore {
     ) -> Result<DocumentUsage, StoreError> {
         DocumentStore::account_calls(self, id, calls, provider, model)
     }
+    fn record_tool_calls(&self, observations: &[ToolCallObservation]) -> Result<(), StoreError> {
+        DocumentStore::record_tool_calls(self, observations)
+    }
+    fn record_code_mode_run(&self, run: CodeModeRunRecord) -> Result<(), StoreError> {
+        DocumentStore::record_code_mode_run(self, run)
+    }
 }
 
 impl<T: ConversationPersistence + ?Sized> ConversationPersistence for Arc<T> {
@@ -85,5 +97,11 @@ impl<T: ConversationPersistence + ?Sized> ConversationPersistence for Arc<T> {
         model: Option<&str>,
     ) -> Result<DocumentUsage, StoreError> {
         self.as_ref().account_calls(id, calls, provider, model)
+    }
+    fn record_tool_calls(&self, observations: &[ToolCallObservation]) -> Result<(), StoreError> {
+        self.as_ref().record_tool_calls(observations)
+    }
+    fn record_code_mode_run(&self, run: CodeModeRunRecord) -> Result<(), StoreError> {
+        self.as_ref().record_code_mode_run(run)
     }
 }

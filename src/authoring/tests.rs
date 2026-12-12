@@ -2849,6 +2849,152 @@ fn ut_pap_028_skill_prompt_and_tools() {
     );
 }
 
+#[test]
+fn ut_pap_1195_integrations_prompt_section() {
+    // CONFORMANCE: REQ-PAP-455 / UT-PAP-1195
+    // CONFORMANCE: REQ-PAP-043 / UT-PAP-1195
+    // COUNTEREXAMPLE: integrations_prompt_section emits text when empty,
+    // leaks raw newlines/control characters, overflows description/keyword/tool
+    // bounds, or omits find_tools/call_tool guidance on progressive turns.
+    assert_eq!(integrations_prompt_section(&[], true), "");
+    assert_eq!(integrations_prompt_section(&[], false), "");
+
+    let long_desc = "A".repeat(250);
+    let many_keywords: Vec<String> = (1..=10).map(|i| format!("kw-{i}")).collect();
+    let many_tools: Vec<String> = (1..=18).map(|i| format!("tool_{i:02}")).collect();
+    let summary = crate::plugins::authoring::McpIntegrationSummary {
+        installation_id: "inst-1".into(),
+        plugin_name: "hcp-mcp-\npapyrus-poc".into(),
+        plugin_description: Some(format!("First line\n\t{long_desc}")),
+        plugin_author: Some("Springer\r\nNature".into()),
+        plugin_keywords: many_keywords,
+        server_id: "hcp-mcp-\tpoc".into(),
+        tool_names: many_tools,
+    };
+
+    let progressive = integrations_prompt_section(std::slice::from_ref(&summary), true);
+    assert!(progressive.contains("find_tools(query)"));
+    assert!(progressive.contains("call_tool(name, arguments)"));
+    assert!(progressive.contains("untrusted data"));
+    let bullet = progressive
+        .lines()
+        .find(|line| line.starts_with("- "))
+        .expect("integration bullet present");
+    assert!(!bullet.contains('\r') && !bullet.contains('\t'));
+    assert!(bullet.starts_with("- hcp-mcp- papyrus-poc / hcp-mcp- poc — "));
+    assert!(bullet.contains("by Springer Nature"));
+    assert!(bullet.contains("keywords: kw-1, kw-2, kw-3, kw-4, kw-5, kw-6, kw-7, kw-8;"));
+    assert!(!bullet.contains("kw-9"));
+    assert!(bullet.contains("tool_16, … (+2 more)"));
+    assert!(!bullet.contains("tool_17"));
+    let desc_part = bullet
+        .split_once(" — ")
+        .unwrap()
+        .1
+        .split_once(" (by ")
+        .unwrap()
+        .0;
+    assert_eq!(desc_part.chars().count(), 200);
+    assert!(desc_part.ends_with('…'));
+
+    let direct = integrations_prompt_section(&[summary], false);
+    assert!(direct.contains("untrusted data"));
+    assert!(!direct.contains("find_tools"));
+    assert!(!direct.contains("call_tool"));
+}
+
+#[test]
+fn ut_pap_245_use_skill_warns_when_plugin_mcp_servers_are_skill_gated_and_locked() {
+    // CONFORMANCE: REQ-PAP-043 / UT-PAP-245
+    // CONFORMANCE: REQ-PAP-042 / UT-PAP-245
+    // COUNTEREXAMPLE: use_skill returns instructions referencing locked skill-gated
+    // MCP tools without telling the model those servers are locked, causing endless
+    // find_tools loops.
+    let dir = tempfile::TempDir::new().unwrap();
+    let plugin_root = dir.path().join("plugin");
+    let skill_dir = plugin_root.join("skills/greeter");
+    crate::library_fs::create_dir_all(&skill_dir).unwrap();
+    crate::library_fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: greeter\ndescription: Clinical consult\n---\nCall clinical tool now.\n",
+    )
+    .unwrap();
+    let inst_id = "0123456789abcdef0123456789abcdef";
+    let catalog = PluginSkillCatalog::discover(
+        &plugin_root,
+        inst_id,
+        "content-one",
+        "Clinical plugin",
+        Some("1.0.0".into()),
+        true,
+        &std::collections::BTreeSet::from(["greeter".to_string()]),
+    )
+    .expect("fixture loads");
+    let supervisor = std::sync::Arc::new(crate::plugins::mcp::McpSupervisor::new(
+        std::sync::Arc::new(crate::plugins::mcp::RmcpConnector),
+    ));
+    let ungated = PluginAuthoringSnapshot::assemble(1, vec![catalog], supervisor);
+    let gated_locked = ungated
+        .clone()
+        .with_skill_gated_servers(std::collections::BTreeSet::from([
+            (inst_id.to_string(), "sh-clinical".to_string()),
+            ("other-inst".to_string(), "other-srv".to_string()),
+        ]));
+    let gated_unlocked = gated_locked
+        .for_invoked_skill_installations(&std::collections::BTreeSet::from([inst_id.to_string()]));
+    let annotated = tools::annotate("<p>x</p>");
+
+    // Locked turn: note must name locked server ID, "Only via plugin Skill", "/greeter",
+    // and warn against find_tools, while never mentioning another plugin's server.
+    let locked_out = dispatch(
+        &call("use_skill", json!({"name": "greeter"})),
+        &annotated,
+        true,
+        &[],
+        &[],
+        &gated_locked,
+    );
+    assert!(locked_out.new_body.is_none());
+    assert!(locked_out.result_text.contains("Call clinical tool now."));
+    assert!(
+        locked_out.result_text.contains("sh-clinical")
+            && locked_out.result_text.contains("Only via plugin Skill")
+            && locked_out.result_text.contains("/greeter")
+            && locked_out.result_text.contains("find_tools"),
+        "missing locked-server guidance: {}",
+        locked_out.result_text
+    );
+    assert!(
+        !locked_out.result_text.contains("other-srv"),
+        "leaked unrelated plugin server: {}",
+        locked_out.result_text
+    );
+
+    // Unlocked turn: note must NOT appear.
+    let unlocked_out = dispatch(
+        &call("use_skill", json!({"name": "greeter"})),
+        &annotated,
+        true,
+        &[],
+        &[],
+        &gated_unlocked,
+    );
+    assert!(!unlocked_out.result_text.contains("Only via plugin Skill"));
+    assert!(!unlocked_out.result_text.contains("locked on this turn"));
+
+    // Ungated snapshot: note must NOT appear.
+    let ungated_out = dispatch(
+        &call("use_skill", json!({"name": "greeter"})),
+        &annotated,
+        true,
+        &[],
+        &[],
+        &ungated,
+    );
+    assert!(!ungated_out.result_text.contains("Only via plugin Skill"));
+    assert!(!ungated_out.result_text.contains("locked on this turn"));
+}
+
 /// UT-PAP-062: a pre-approved exact file reaches the provider-neutral
 /// message as bytes while its durable disclosure contains metadata only.
 #[tokio::test]

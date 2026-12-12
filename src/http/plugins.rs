@@ -32,6 +32,12 @@ struct ShieldExclusionRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct SkillGatedRequest {
+    revision: u64,
+    skill_gated: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct CredentialRequest {
     value: String,
 }
@@ -249,6 +255,25 @@ async fn set_server_shield_exclusion(
     .into_response())
 }
 
+async fn set_server_skill_gated(
+    State(state): State<AppState>,
+    Path((installation_id, server_id)): Path<(String, String)>,
+    Json(request): Json<SkillGatedRequest>,
+) -> Result<Response, ApiError> {
+    Ok(Json(
+        state
+            .plugins
+            .set_server_skill_gated(
+                &installation_id,
+                &server_id,
+                request.revision,
+                request.skill_gated,
+            )
+            .await?,
+    )
+    .into_response())
+}
+
 async fn probe_server(
     State(state): State<AppState>,
     Path((installation_id, server_id)): Path<(String, String)>,
@@ -345,6 +370,10 @@ pub(crate) fn authenticated_router() -> Router<AppState> {
             put(set_server_shield_exclusion),
         )
         .route(
+            "/plugins/{installation_id}/servers/{server_id}/skill-gated",
+            put(set_server_skill_gated),
+        )
+        .route(
             "/plugins/{installation_id}/servers/{server_id}/probe",
             post(probe_server),
         )
@@ -410,7 +439,7 @@ fn selected_plugin_directory(directory: Option<PathBuf>) -> Result<PathBuf, Stat
 
 #[cfg(test)]
 mod tests {
-    use super::selected_plugin_directory;
+    use super::{selected_plugin_directory, SkillGatedRequest};
     use axum::http::StatusCode;
     use std::path::Path;
 
@@ -424,5 +453,15 @@ mod tests {
             Path::new("/tmp/selected")
         );
         assert_eq!(selected_plugin_directory(None), Err(StatusCode::NO_CONTENT));
+    }
+
+    #[test]
+    fn skill_gated_request_deserializes_expected_payload() {
+        // CONFORMANCE: REQ-PAP-224 / UT-PAP-247
+        // COUNTEREXAMPLE: HTTP request DTO field diverges from frontend JSON body.
+        let parsed: SkillGatedRequest =
+            serde_json::from_str(r#"{"revision": 3, "skill_gated": true}"#).unwrap();
+        assert_eq!(parsed.revision, 3);
+        assert!(parsed.skill_gated);
     }
 }

@@ -607,6 +607,33 @@
   --overlay-surface:      var(--glass);
   --overlay-edge:         var(--glass-edge);
   --overlay-scrim:        var(--scrim);
+
+  /* statBar and codeBlock (Issue #2305) */
+  --stat-input:       var(--info);
+  --stat-thinking:    var(--caution);
+  --stat-cache:       var(--live);
+  --stat-output:      var(--primary);
+  --stat-code-mode:   var(--live);
+  --stat-direct:      var(--info);
+  --stat-failed:      var(--error);
+  --stat-bar-height:  9px;
+  --stat-bar-gap:     1px;
+  --stat-bar-min-fill: 4px;
+  --stat-bar-min-segment: 2px;
+  --stat-swatch-size: 8px;
+  --stat-swatch-gap:  6px;
+  --code-line-height: 1.55;
+  --code-gutter-width: 2.6em;
+  --code-error-marker: inset var(--stroke-marker) 0 0 var(--error);
+
+  --syn-kw:      #ab4028;
+  --syn-str:     #2f5b24;
+  --syn-num:     #1c548a;
+  --syn-tool:    #145b57;
+  --syn-builtin: #7c580b;
+  --syn-comment: var(--content-muted);
+  --syn-key:     #1c548a;
+  --syn-punct:   var(--content-secondary);
 }
 
 /* ---- dark: "soft ink" — lifted off pure black, still flat ---- */
@@ -659,6 +686,15 @@
   --shadow-soft: none;
   --shadow-hard: none;
   --shadow-hard-accent: none;
+
+  --syn-kw:      #f08463;
+  --syn-str:     #a6cc7a;
+  --syn-num:     #7cb4ec;
+  --syn-tool:    #69d8d0;
+  --syn-builtin: #ebc862;
+  --syn-comment: var(--content-muted);
+  --syn-key:     #7cb4ec;
+  --syn-punct:   var(--content-secondary);
 }
 
 /* Follow the OS when the user hasn't picked a mode explicitly. */
@@ -706,6 +742,14 @@
     --shadow-soft: none;
     --shadow-hard: none;
     --shadow-hard-accent: none;
+    --syn-kw:      #f08463;
+    --syn-str:     #a6cc7a;
+    --syn-num:     #7cb4ec;
+    --syn-tool:    #69d8d0;
+    --syn-builtin: #ebc862;
+    --syn-comment: var(--content-muted);
+    --syn-key:     #7cb4ec;
+    --syn-punct:   var(--content-secondary);
   }
 }
 

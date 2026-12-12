@@ -48,6 +48,12 @@ pub struct ToolLoopResult {
     /// REQ-PAP-402 / DET-PAP-403: the failure in `failed` was temporary, so
     /// the author may simply try the instruction again.
     pub failed_retryable: bool,
+    /// DET-PAP-302 / DET-PAP-440 (issue #2305): per-call tool observations
+    /// (direct and nested via `run_script`) for identity usage counters.
+    pub tool_observations: Vec<crate::document_store::usage::ToolCallObservation>,
+    /// DET-PAP-302 / DET-PAP-440 (issue #2305): completed or failed `run_script`
+    /// runs captured during this turn for Settings → Usage inspection.
+    pub code_mode_runs: Vec<super::script_bridge::CodeModeRunDraft>,
 }
 
 /// DET-PAP-061: compare the pre-turn and committed annotated trees. Derivation
@@ -357,6 +363,8 @@ pub(crate) async fn monitored_exit(
         failed: None,
         failed_cause: None,
         failed_retryable: false,
+        tool_observations: Vec::new(),
+        code_mode_runs: Vec::new(),
     }
 }
 

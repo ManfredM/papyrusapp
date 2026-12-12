@@ -37,8 +37,8 @@ pub use model_tools::{
     upload_tool_spec, view_image_tool_spec,
 };
 pub use prompt::{
-    build_request, extract_document, extract_reply, skills_prompt_section, source_prompt_section,
-    tool_system_prompt, DOC_CLOSE, DOC_OPEN,
+    build_request, extract_document, extract_reply, integrations_prompt_section,
+    skills_prompt_section, source_prompt_section, tool_system_prompt, DOC_CLOSE, DOC_OPEN,
 };
 use std::time::SystemTime;
 pub(crate) use tool_loop::live_document_mutation_effect;

@@ -198,6 +198,28 @@ fn synonym_bonus(word: &str, name: &str) -> usize {
     }
 }
 
+fn description_before_schema(description_lower: &str) -> &str {
+    description_lower
+        .split_once("original mcp input schema:")
+        .map_or(description_lower, |(before, _)| before)
+}
+
+fn mcp_original_identity(description_lower: &str) -> Option<(&str, &str)> {
+    let line = description_before_schema(description_lower)
+        .lines()
+        .find(|line| line.starts_with("mcp server: "))?;
+    let rest = line.strip_prefix("mcp server: ")?;
+    let (server, tool) = rest.split_once(" · tool: ")?;
+    Some((server.trim(), tool.trim()))
+}
+
+fn mcp_plugin_context(description_lower: &str) -> Option<&str> {
+    let line = description_before_schema(description_lower)
+        .lines()
+        .find(|line| line.starts_with("plugin: "))?;
+    Some(line.strip_prefix("plugin: ")?.trim())
+}
+
 /// Cache-safe discovery: returns complete matching definitions in the tool
 /// result while leaving `active_specs` untouched for the whole turn/session.
 pub(crate) fn discover(
@@ -233,11 +255,26 @@ pub(crate) fn discover(
         .filter_map(|spec| {
             let name = spec.name.to_lowercase();
             let description = spec.description.to_lowercase();
+            let mcp_identity = if spec.name.starts_with(INTEGRATION_PREFIX) {
+                mcp_original_identity(&description)
+            } else {
+                None
+            };
+            let mcp_plugin = if spec.name.starts_with(INTEGRATION_PREFIX) {
+                mcp_plugin_context(&description)
+            } else {
+                None
+            };
             let score: usize = words
                 .iter()
                 .map(|word| {
-                    let base = if name.contains(word) {
+                    let base = if name.contains(word)
+                        || mcp_identity.is_some_and(|(server, tool)| {
+                            server.contains(word) || tool.contains(word)
+                        }) {
                         10
+                    } else if mcp_plugin.is_some_and(|plugin| plugin.contains(word)) {
+                        5
                     } else if description.contains(word) {
                         1
                     } else {
@@ -901,5 +938,157 @@ mod tests {
             };
             assert!(crate::authoring::turn::unwrap_call_tool(&bad, &base).is_err());
         }
+    }
+
+    #[test]
+    fn ut_pap_1196_find_tools_matches_truncated_mcp_tool_names() {
+        // CONFORMANCE: REQ-PAP-455 / UT-PAP-1196
+        // CONFORMANCE: REQ-PAP-043 / UT-PAP-1196
+        // COUNTEREXAMPLE: 64-byte MCP external_name truncation causes
+        // find_tools("ask_clinical_question") to return empty results even when
+        // the server is unlocked.
+        let mut all = crate::authoring::tool_specs();
+        all.extend(crate::authoring::inspection_tool_specs());
+        let mcp_tools = [
+            (
+                "mcp__8b98509e0e96__sh_clinical__ask_clinical_quest__111111111111",
+                "ask_clinical_question",
+                "Ask a clinical oncology question",
+            ),
+            (
+                "mcp__8b98509e0e96__sh_clinical__answer_clinical_cl__222222222222",
+                "answer_clinical_clarification",
+                "Answer clarifying questions",
+            ),
+            (
+                "mcp__8b98509e0e96__sh_clinical__convert_clinical_j__333333333333",
+                "convert_clinical_json_to_html",
+                "Convert structured clinical response to HTML",
+            ),
+            (
+                "mcp__8b98509e0e96__sh_clinical__submit_clinical_fe__444444444444",
+                "submit_clinical_feedback",
+                "Submit tester feedback",
+            ),
+        ];
+        for (ext_name, tool_name, desc) in &mcp_tools {
+            all.push(crate::plugins::authoring::mcp_tool_spec(
+                ext_name,
+                &format!("{desc}\nMCP server: sh-clinical · Tool: {tool_name}"),
+                &json!({"type": "object"}),
+            ));
+        }
+        // Alphabetically earlier sibling whose prose merely mentions ask_clinical_question;
+        // exact Tool: metadata must still rank above prose description matches (score 10 vs 1).
+        all.push(crate::plugins::authoring::mcp_tool_spec(
+            "mcp__000000000000__other_srv__audit_log__000000000000",
+            "Inspect audit log entries related to ask_clinical_question calls.\nMCP server: other-srv · Tool: audit_log",
+            &json!({"type": "object"}),
+        ));
+
+        let mut discovered = HashSet::new();
+        let single: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({"query": "ask_clinical_question"})),
+            &all,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(single["count"], 2);
+        assert_eq!(
+            single["loaded_names"][0],
+            json!("mcp__8b98509e0e96__sh_clinical__ask_clinical_quest__111111111111")
+        );
+
+        let multi: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({
+                "query": "ask_clinical_question answer_clinical_clarification convert_clinical_json_to_html submit_clinical_feedback"
+            })),
+            &all,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(multi["count"], 4);
+
+        let by_server: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({"query": "sh-clinical"})),
+            &all,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(by_server["count"], 4);
+
+        let legacy: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({"query": "list_components"})),
+            &all,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(legacy["loaded_names"], json!(["list_components"]));
+    }
+
+    #[test]
+    fn ut_pap_1196_find_tools_matches_plugin_metadata() {
+        // CONFORMANCE: REQ-PAP-455 / UT-PAP-1196
+        // CONFORMANCE: REQ-PAP-043 / UT-PAP-1196
+        // COUNTEREXAMPLE: find_tools("Springer") or find_tools("springer-medizin")
+        // misses or misranks a connected plugin tool whose description omits the
+        // publisher name, or schema JSON matches outrank Plugin: metadata.
+        let mut all = crate::authoring::tool_specs();
+        all.extend(crate::authoring::inspection_tool_specs());
+        let search_cme = "mcp__8b98509e0e96__hcp_mcp_poc__search_cme_courses__111111111111";
+        let list_fat = "mcp__8b98509e0e96__hcp_mcp_poc__list_fat_clusters__222222222222";
+        all.push(crate::plugins::authoring::mcp_tool_spec(
+            search_cme,
+            "Search continuing-medical-education courses by term in the CME API.\nMCP server: hcp-mcp-poc · Tool: search_cme_courses\nPlugin: hcp-mcp-papyrus-poc · Author: Springer Nature, team hcp-app · Keywords: mcp, cme, nemo, springer-medizin",
+            &json!({"type": "object"}),
+        ));
+        all.push(crate::plugins::authoring::mcp_tool_spec(
+            list_fat,
+            "List the FAT (Facharzttraining) clusters.\nMCP server: hcp-mcp-poc · Tool: list_fat_clusters\nPlugin: hcp-mcp-papyrus-poc · Author: Springer Nature, team hcp-app · Keywords: mcp, cme, nemo, springer-medizin",
+            &json!({"type": "object"}),
+        ));
+        // Alphabetically earlier sibling that only mentions "springer" in prose description
+        // (score 1) must rank below Plugin: metadata matches (score 5).
+        let prose_only = "mcp__000000000000__other_srv__notes__000000000000";
+        all.push(crate::plugins::authoring::mcp_tool_spec(
+            prose_only,
+            "Read notes mentioning springer.\nMCP server: other-srv · Tool: notes\nPlugin: personal-notes",
+            &json!({"type": "object"}),
+        ));
+        // Alphabetically earlier sibling that only has "springer" inside schema JSON
+        // must not get Plugin: priority (or even match Plugin:).
+        let schema_only = "mcp__000000000001__alpha_srv__fetch__000000000001";
+        all.push(crate::plugins::authoring::mcp_tool_spec(
+            schema_only,
+            "Fetch record.\nMCP server: alpha-srv · Tool: fetch\nPlugin: generic-plugin",
+            &json!({"type": "object", "properties": {"springer_id": {"type": "string"}}}),
+        ));
+
+        let mut discovered = HashSet::new();
+        let by_author: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({"query": "Springer"})),
+            &all,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(by_author["loaded_names"][0], json!(list_fat));
+        assert_eq!(by_author["loaded_names"][1], json!(search_cme));
+
+        let by_keyword: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({"query": "springer-medizin"})),
+            &all,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(by_keyword["loaded_names"], json!([list_fat, search_cme]));
+
+        // Multi-word query combining Plugin: author (5) + Tool: name (10) puts search_cme first.
+        let combined: serde_json::Value = serde_json::from_str(&discover(
+            &call(json!({"query": "Springer search_cme_courses"})),
+            &all,
+            &mut discovered,
+        ))
+        .unwrap();
+        assert_eq!(combined["loaded_names"][0], json!(search_cme));
     }
 }

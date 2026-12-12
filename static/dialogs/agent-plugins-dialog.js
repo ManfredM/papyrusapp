@@ -73,6 +73,18 @@
           "data-server-id": server.id || server.name || "",
         },
       });
+      const skillGatedToggle = ui.Signal.switchControl({
+        document: ui.document,
+        label: server.skillGated
+          ? (copy.skillGatedOn || "Skill only")
+          : (copy.skillGatedOff || "Always available"),
+        checked: Boolean(server.skillGated),
+        disabled: credentialEditing,
+        attributes: {
+          "data-dialog-action": "toggle-server-skill-gated",
+          "data-server-id": server.id || server.name || "",
+        },
+      });
       return [
         compactFacts(server.facts || []),
         credentials.length ? ui.recordSection(copy.secureValues || "Secure values", credentials.map((credential) => credentialRecord(credential, true)), null, { appearance: "flush", count: credentials.length }) : null,
@@ -80,12 +92,20 @@
           server.feedback ? ui.Signal.snackbar({ document: ui.document, text: server.feedback.message, kind: server.feedback.kind }) : null,
           ui.Signal.actionGroup({ document: ui.document, actions: connectionActions }),
         ].filter(Boolean) }]),
-        embedded([{
-          id: "privacy-shield-exclusion",
-          title: copy.privacyShieldExclude || "Exclude from Privacy Shield",
-          detail: copy.privacyShieldExcludeDetail || "Allow real personal details to be sent to this server when Privacy Shield is on. Use only for trusted systems such as an EHR. Results are still checked before they reach the cloud model.",
-          control: shieldExclusionToggle,
-        }]),
+        embedded([
+          {
+            id: "privacy-shield-exclusion",
+            title: copy.privacyShieldExclude || "Exclude from Privacy Shield",
+            detail: copy.privacyShieldExcludeDetail || "Allow real personal details to be sent to this server when Privacy Shield is on. Use only for trusted systems such as an EHR. Results are still checked before they reach the cloud model.",
+            control: shieldExclusionToggle,
+          },
+          {
+            id: "skill-gated",
+            title: copy.skillGated || "Only via plugin Skill",
+            detail: copy.skillGatedDetail || "Make this server's tools available only on turns where you explicitly invoke a /skill from this plugin. Turn off to allow use on any turn.",
+            control: skillGatedToggle,
+          },
+        ]),
         ui.recordSection(copy.discoveredTools || "Discovered tools", (server.tools || []).map((item) => record(item)), toolsEmpty, { appearance: "flush", count: (server.tools || []).length }),
       ].filter(Boolean);
     };

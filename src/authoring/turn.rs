@@ -756,6 +756,8 @@ pub(crate) async fn run_conversation_tool_loop(
     let mut iterations = 0usize;
     let mut write_attempted = false;
     let mut locked_refused = false;
+    let mut tool_observations = Vec::new();
+    let mut code_mode_runs = Vec::new();
     let mut monitor = ToolLoopMonitor::new(loop_config);
     let advertised_generation = sources
         .map(|(store, id, _)| {
@@ -861,6 +863,8 @@ pub(crate) async fn run_conversation_tool_loop(
                         failed: (!changed).then(|| error.to_string()),
                         failed_cause: (!changed).then(|| error.failure_cause().into()),
                         failed_retryable: !changed && error.is_retryable_in_dialog(),
+                        tool_observations,
+                        code_mode_runs,
                     });
                 }
                 native_call_correction_attempts += 1;
@@ -945,6 +949,8 @@ pub(crate) async fn run_conversation_tool_loop(
                             failed: None,
                             failed_cause: None,
                             failed_retryable: false,
+                            tool_observations,
+                            code_mode_runs,
                             });
                         }
                     } else if let Some(finding) = crate::parallel_passages::markup_violation(&body)
@@ -992,6 +998,8 @@ pub(crate) async fn run_conversation_tool_loop(
                                 failed: None,
                                 failed_cause: None,
                                 failed_retryable: false,
+                                tool_observations,
+                                code_mode_runs,
                             });
                         }
                     } else {
@@ -1064,6 +1072,8 @@ pub(crate) async fn run_conversation_tool_loop(
                                     failed: None,
                                     failed_cause: None,
                                     failed_retryable: false,
+                                    tool_observations,
+                                    code_mode_runs,
                                 });
                             }
                         } else {
@@ -1083,6 +1093,8 @@ pub(crate) async fn run_conversation_tool_loop(
                                 failed: None,
                                 failed_cause: None,
                                 failed_retryable: false,
+                                tool_observations,
+                                code_mode_runs,
                             });
                         }
                     }
@@ -1108,6 +1120,8 @@ pub(crate) async fn run_conversation_tool_loop(
                         failed: None,
                         failed_cause: None,
                         failed_retryable: false,
+                        tool_observations,
+                        code_mode_runs,
                     });
                 }
             }
@@ -1122,8 +1136,12 @@ pub(crate) async fn run_conversation_tool_loop(
                 // Record the assistant's tool-call turn before its results so the
                 // model can correlate them and doesn't re-issue the same calls.
                 messages.push(ToolMessage::AssistantToolCalls(calls.clone()));
+                let batch_msg_start = messages.len();
+                let mut batch_resolved_names = std::collections::HashMap::<String, String>::new();
+                let mut batch_script_ids = std::collections::HashSet::<String>::new();
                 for raw_call in &calls {
                     let wire_name = raw_call.name.clone();
+                    batch_resolved_names.insert(raw_call.id.clone(), raw_call.name.clone());
                     if let Some(domain) = domain {
                         domain.check_live()?;
                     }
@@ -1179,6 +1197,7 @@ pub(crate) async fn run_conversation_tool_loop(
                         None
                     };
                     let call = unwrapped.as_ref().unwrap_or(raw_call);
+                    batch_resolved_names.insert(call.id.clone(), call.name.clone());
                     acted |= matches!(
                         call.name.as_str(),
                         "submit_report" | "assign_helpers" | "plan_work" | "plan_steps"
@@ -1245,6 +1264,12 @@ pub(crate) async fn run_conversation_tool_loop(
                             content,
                         });
                         if super::delivery_plan::opening_recorded() {
+                            record_batch_tool_observations(
+                                &mut tool_observations,
+                                &messages[batch_msg_start..],
+                                &batch_resolved_names,
+                                &batch_script_ids,
+                            );
                             return Ok(ToolLoopResult {
                                 changes: changes_for(&initial_body, &working),
                                 body: tools::strip(&working),
@@ -1261,6 +1286,8 @@ pub(crate) async fn run_conversation_tool_loop(
                                 failed: None,
                                 failed_cause: None,
                                 failed_retryable: false,
+                                tool_observations,
+                                code_mode_runs,
                             });
                         }
                         continue;
@@ -1284,9 +1311,17 @@ pub(crate) async fn run_conversation_tool_loop(
                             monitor.source_recovery_attempts(),
                         );
                         if let Some(reason) = source_stop {
+                            record_batch_tool_observations(
+                                &mut tool_observations,
+                                &messages[batch_msg_start..],
+                                &batch_resolved_names,
+                                &batch_script_ids,
+                            );
                             return Ok(ToolLoopResult {
                                 title: title_choice.clone(),
                                 state_operations: state_operations.clone(),
+                                tool_observations,
+                                code_mode_runs,
                                 ..monitored_exit(
                                     llm,
                                     &working,
@@ -1357,6 +1392,7 @@ pub(crate) async fn run_conversation_tool_loop(
                     if call.name == crate::script_tool::TOOL
                         && specs.iter().any(|spec| spec.name == call.name)
                     {
+                        batch_script_ids.insert(call.id.clone());
                         let mut bridge = super::script_bridge::ScriptBridge {
                             specs,
                             advertised: &active_specs,
@@ -1376,15 +1412,20 @@ pub(crate) async fn run_conversation_tool_loop(
                             calls: 0,
                             write_attempted: false,
                             edits: 0,
+                            nested_log: Vec::new(),
+                            tool_observations: Vec::new(),
                         };
-                        let content =
-                            super::script_bridge::run_script_call(call, &mut bridge).await;
+                        let report = super::script_bridge::run_script_call(call, &mut bridge).await;
+                        tool_observations.extend(report.tool_observations);
+                        if let Some(run) = report.run {
+                            code_mode_runs.push(run);
+                        }
                         // DET-PAP-443: a script's edits count as the turn's writes.
                         write_attempted |= bridge.write_attempted;
                         messages.push(ToolMessage::ToolResult {
                             call_id: call.id.clone(),
                             name: wire_name.clone(),
-                            content,
+                            content: report.tool_text,
                         });
                         continue;
                     }
@@ -2412,6 +2453,12 @@ pub(crate) async fn run_conversation_tool_loop(
                     if call.name == "submit_report"
                         && crate::helpers::report_job_submitted(sources.map(|(_, id, _)| id))
                     {
+                        record_batch_tool_observations(
+                            &mut tool_observations,
+                            &messages[batch_msg_start..],
+                            &batch_resolved_names,
+                            &batch_script_ids,
+                        );
                         return Ok(ToolLoopResult {
                             changes: changes_for(&initial_body, &working),
                             body: tools::strip(&working),
@@ -2428,6 +2475,8 @@ pub(crate) async fn run_conversation_tool_loop(
                             failed: None,
                             failed_cause: None,
                             failed_retryable: false,
+                            tool_observations,
+                            code_mode_runs,
                         });
                     }
                     let source_success = !result_text.starts_with("error:");
@@ -2444,9 +2493,17 @@ pub(crate) async fn run_conversation_tool_loop(
                         monitor.source_recovery_attempts(),
                     );
                     if let Some(reason) = source_stop {
+                        record_batch_tool_observations(
+                            &mut tool_observations,
+                            &messages[batch_msg_start..],
+                            &batch_resolved_names,
+                            &batch_script_ids,
+                        );
                         return Ok(ToolLoopResult {
                             title: title_choice.clone(),
                             state_operations: state_operations.clone(),
+                            tool_observations,
+                            code_mode_runs,
                             ..monitored_exit(
                                 llm,
                                 &working,
@@ -2467,6 +2524,12 @@ pub(crate) async fn run_conversation_tool_loop(
                         });
                     }
                 }
+                record_batch_tool_observations(
+                    &mut tool_observations,
+                    &messages[batch_msg_start..],
+                    &batch_resolved_names,
+                    &batch_script_ids,
+                );
             }
         }
         iterations += 1;
@@ -2596,6 +2659,8 @@ pub(crate) async fn run_conversation_tool_loop(
                             failed: Some(error.to_string()),
                             failed_cause: Some(error.failure_cause().into()),
                             failed_retryable: error.is_retryable_in_dialog(),
+                            tool_observations,
+                            code_mode_runs,
                         });
                     }
                     return Err(error);
@@ -2626,8 +2691,53 @@ pub(crate) async fn run_conversation_tool_loop(
                     failed: None,
                     failed_cause: None,
                     failed_retryable: false,
+                    tool_observations,
+                    code_mode_runs,
                 });
             }
+        }
+    }
+}
+
+fn record_batch_tool_observations(
+    out: &mut Vec<crate::document_store::usage::ToolCallObservation>,
+    batch_messages: &[ToolMessage],
+    resolved_names: &std::collections::HashMap<String, String>,
+    script_ids: &std::collections::HashSet<String>,
+) {
+    for message in batch_messages {
+        match message {
+            ToolMessage::ToolResult {
+                call_id,
+                name,
+                content,
+            } => {
+                if script_ids.contains(call_id) {
+                    continue;
+                }
+                let resolved = resolved_names.get(call_id).unwrap_or(name);
+                let trimmed = content.trim_start();
+                let failed = trimmed.starts_with("error:") || trimmed.starts_with("Error:");
+                out.push(crate::document_store::usage::ToolCallObservation {
+                    name: resolved.clone(),
+                    via_code_mode: false,
+                    failed,
+                    nested_calls: 0,
+                });
+            }
+            ToolMessage::FileResult { call_id, name, .. } => {
+                if script_ids.contains(call_id) {
+                    continue;
+                }
+                let resolved = resolved_names.get(call_id).unwrap_or(name);
+                out.push(crate::document_store::usage::ToolCallObservation {
+                    name: resolved.clone(),
+                    via_code_mode: false,
+                    failed: false,
+                    nested_calls: 0,
+                });
+            }
+            _ => {}
         }
     }
 }

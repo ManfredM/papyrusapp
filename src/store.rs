@@ -23,6 +23,9 @@ pub use crate::document_store::render::{
     is_self_styled, read_document_at, read_document_metadata_at,
 };
 pub use crate::document_store::repository::DocumentStore;
+pub use crate::document_store::usage::{
+    CodeModeNestedCall, CodeModeRunRecord, ToolCallObservation,
+};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 /// REQ-PAP-006 / DET-PAP-008 (issues #337, #1282): the largest document body

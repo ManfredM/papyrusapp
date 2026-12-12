@@ -13,7 +13,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use zeroize::Zeroizing;
 
 use crate::plugins::{
-    authoring::PluginAuthoringSnapshot,
+    authoring::{PluginAuthoringSnapshot, PluginIntegrationMetadata},
     credentials::{
         build_launch_environment, parse_papyrus_extension, CredentialDescriptor,
         CredentialIdentity, CredentialVault, KeychainCredentialVault,
@@ -872,6 +872,27 @@ impl PluginService {
         self.detail(installation_id).await
     }
 
+    /// REQ-PAP-043 / DET-PAP-199 (issue #2291): update per-server Skill-gating
+    /// preference and immediately refresh the authoring snapshot.
+    pub async fn set_server_skill_gated(
+        &self,
+        installation_id: &str,
+        server_id: &str,
+        expected_revision: u64,
+        skill_gated: bool,
+    ) -> Result<PluginDetailDto, PluginServiceError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.store.set_server_skill_gated(
+            installation_id,
+            expected_revision,
+            server_id,
+            skill_gated,
+            &random_id()?,
+        )?;
+        self.refresh_authoring_snapshot()?;
+        self.detail(installation_id).await
+    }
+
     pub async fn set_skill_enabled(
         &self,
         installation_id: &str,
@@ -1371,6 +1392,8 @@ impl PluginService {
             .into_values()
             .collect::<Vec<_>>();
         let mut shield_excluded_servers = BTreeSet::new();
+        let mut skill_gated_servers = BTreeSet::new();
+        let mut plugin_metadata = BTreeMap::new();
         let mut catalogs = Vec::with_capacity(records.len());
         for record in records {
             for (server_id, excluded) in &record.server_shield_exclusions {
@@ -1379,9 +1402,36 @@ impl PluginService {
                         .insert((record.installation_id.clone(), server_id.clone()));
                 }
             }
+            for (server_id, gated) in &record.server_skill_gated {
+                if *gated {
+                    skill_gated_servers.insert((record.installation_id.clone(), server_id.clone()));
+                }
+            }
             let snapshot = self
                 .store
                 .snapshot_path(&record.installation_id, &record.active_content_id)?;
+            let manifest = validate_manifest(&snapshot).manifest;
+            let description = record
+                .description
+                .clone()
+                .or_else(|| manifest.as_ref().and_then(|m| m.description.clone()));
+            let author = manifest
+                .as_ref()
+                .and_then(|m| m.author.as_ref())
+                .and_then(|a| a.name.clone());
+            let keywords = manifest
+                .as_ref()
+                .and_then(|m| m.keywords.clone())
+                .unwrap_or_default();
+            plugin_metadata.insert(
+                record.installation_id.clone(),
+                PluginIntegrationMetadata {
+                    plugin_name: record.plugin_name.clone(),
+                    description,
+                    author,
+                    keywords,
+                },
+            );
             let enabled = record
                 .skill_preferences
                 .iter()
@@ -1403,7 +1453,9 @@ impl PluginService {
         let generation = self.authoring_generation.fetch_add(1, Ordering::SeqCst);
         let snapshot =
             PluginAuthoringSnapshot::assemble(generation, catalogs, Arc::clone(&self.supervisor))
-                .with_shield_excluded_servers(shield_excluded_servers);
+                .with_shield_excluded_servers(shield_excluded_servers)
+                .with_skill_gated_servers(skill_gated_servers)
+                .with_plugin_metadata(plugin_metadata);
         *self
             .authoring
             .write()
@@ -1713,6 +1765,11 @@ impl PluginService {
             .get(&entry.server_id)
             .copied()
             .unwrap_or(false);
+        let skill_gated = record
+            .server_skill_gated
+            .get(&entry.server_id)
+            .copied()
+            .unwrap_or(false);
         ServerDto {
             installation_id: record.installation_id.clone(),
             content_id: record.active_content_id.clone(),
@@ -1730,6 +1787,7 @@ impl PluginService {
             valid,
             preferred_enabled: preferred,
             exclude_from_privacy_shield,
+            skill_gated,
             effective_enabled: record.enabled
                 && preferred
                 && supported
@@ -3095,6 +3153,23 @@ mod tests {
         assert_eq!(activated.owner, "github-tools");
         assert!(activated.skill.instructions.contains("workflow"));
         assert_eq!(activated.resources.len(), 2);
+        let integrations = authoring.integration_summaries();
+        assert_eq!(integrations.len(), 1);
+        assert_eq!(integrations[0].plugin_name, "github-tools");
+        assert_eq!(integrations[0].server_id, "github");
+        assert_eq!(integrations[0].plugin_author.as_deref(), Some("Papyrus"));
+        assert_eq!(
+            integrations[0].plugin_keywords,
+            vec!["github", "review", "issues", "mcp", "skill"]
+        );
+        assert!(integrations[0]
+            .plugin_description
+            .as_deref()
+            .is_some_and(|d| d.contains("Review live GitHub repositories")));
+        assert_eq!(integrations[0].tool_names, vec!["get_file_contents"]);
+        assert!(authoring.tools[0].spec.description.contains(
+            "Plugin: github-tools · Author: Papyrus · Keywords: github, review, issues, mcp, skill"
+        ));
         assert_eq!(authoring.tools.len(), 1);
         assert_eq!(
             authoring.tool_specs()[0].name,
@@ -3780,6 +3855,142 @@ mod tests {
         assert!(!service
             .authoring_snapshot()
             .is_mcp_tool_excluded_from_privacy_shield(&tool_name));
+    }
+
+    #[tokio::test]
+    async fn ut_pap_247_server_skill_gated_persists_and_updates_snapshot() {
+        // CONFORMANCE: REQ-PAP-043 / UT-PAP-245
+        // CONFORMANCE: REQ-PAP-043 / UT-PAP-247
+        // CONFORMANCE: REQ-PAP-224 / UT-PAP-247
+        // COUNTEREXAMPLE: newly installed MCP server defaults to skill-gated,
+        // toggling fails to persist or update authoring_snapshot(), or
+        // replacement drops the saved skill-gated preference.
+        let temp = tempfile::tempdir().unwrap();
+        let pkg_dir = temp.path().join("clinical-plugin");
+        std::fs::create_dir_all(pkg_dir.join("skills/ask-clinical")).unwrap();
+        std::fs::write(
+            pkg_dir.join("plugin.json"),
+            format!(
+                r#"{{"$schema":"{}","name":"clinical-plugin","version":"1.0.0","description":"Clinical connector"}}"#,
+                crate::plugins::package::PLUGIN_SCHEMA_ID
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("mcp.json"),
+            format!(
+                r#"{{"$schema":"{}","mcpServers":{{"clinical":{{"type":"streamable-http","url":"https://clinical.example.invalid/mcp"}}}}}}"#,
+                crate::plugins::package::MCP_SCHEMA_ID
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("skills/ask-clinical/SKILL.md"),
+            "---\nname: ask-clinical\ndescription: Ask clinical tool\n---\nUse clinical tool.\n",
+        )
+        .unwrap();
+
+        let data_root = temp.path().join("data");
+        let service = PluginService::with_dependencies(
+            &data_root,
+            Arc::new(MemoryVault::default()),
+            Arc::new(McpSupervisor::new(Arc::new(FixtureConnector))),
+        );
+        let review = service.review_directory(&pkg_dir).unwrap();
+        let detail = service.install_disabled(&review.review_id).await.unwrap();
+        let installation_id = detail.summary.installation_id.clone();
+
+        // Default: Always available (skill_gated = false).
+        assert!(!detail.servers[0].skill_gated);
+
+        let rev = service.collection(None).await.unwrap().revision;
+        service
+            .set_plugin_enabled(&installation_id, rev, true)
+            .await
+            .unwrap();
+        let rev = service.collection(None).await.unwrap().revision;
+        service
+            .set_skill_enabled(&installation_id, "ask-clinical", rev, true)
+            .await
+            .unwrap();
+        let rev = service.collection(None).await.unwrap().revision;
+        service
+            .set_server_enabled(&installation_id, "clinical", rev, true)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while service.authoring_snapshot().tools.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(service.authoring_snapshot().tool_specs().len(), 1);
+        assert!(!service
+            .authoring_snapshot()
+            .is_mcp_server_skill_gated(&installation_id, "clinical"));
+
+        // Stale revision fails cleanly.
+        let rev = service.collection(None).await.unwrap().revision;
+        assert!(service
+            .set_server_skill_gated(&installation_id, "clinical", rev - 1, true)
+            .await
+            .is_err());
+
+        // Enable skill-gating -> hidden on ordinary turns, visible when skill invoked.
+        let updated = service
+            .set_server_skill_gated(&installation_id, "clinical", rev, true)
+            .await
+            .unwrap();
+        assert!(updated.servers[0].skill_gated);
+        let snap = service.authoring_snapshot();
+        assert!(snap.is_mcp_server_skill_gated(&installation_id, "clinical"));
+        assert!(snap.tool_specs().is_empty());
+        let activated = snap.activate_skill("ask-clinical").unwrap();
+        assert_eq!(activated.installation_id, installation_id);
+        let scoped =
+            snap.for_invoked_skill_installations(&BTreeSet::from([activated.installation_id]));
+        assert_eq!(scoped.tool_specs().len(), 1);
+
+        // Reload from disk -> skill_gated remains true.
+        let reloaded = PluginService::with_dependencies(
+            &data_root,
+            Arc::new(MemoryVault::default()),
+            Arc::new(McpSupervisor::new(Arc::new(FixtureConnector))),
+        );
+        let reloaded_detail = reloaded.detail(&installation_id).await.unwrap();
+        assert!(reloaded_detail.servers[0].skill_gated);
+        assert!(reloaded
+            .authoring_snapshot()
+            .is_mcp_server_skill_gated(&installation_id, "clinical"));
+
+        // Preserve across replacement.
+        std::fs::write(
+            pkg_dir.join("plugin.json"),
+            format!(
+                r#"{{"$schema":"{}","name":"clinical-plugin","version":"1.0.1","description":"Clinical connector"}}"#,
+                crate::plugins::package::PLUGIN_SCHEMA_ID
+            ),
+        )
+        .unwrap();
+        let replace_rev = service.collection(None).await.unwrap().revision;
+        let replace_review = service
+            .review_replacement_directory(&installation_id, &pkg_dir)
+            .unwrap();
+        let replaced = service
+            .confirm_replacement(&replace_review.review_id, replace_rev)
+            .await
+            .unwrap();
+        assert!(replaced.servers[0].skill_gated);
+
+        // Disable skill-gating -> always available again.
+        let rev = service.collection(None).await.unwrap().revision;
+        let ungated = service
+            .set_server_skill_gated(&installation_id, "clinical", rev, false)
+            .await
+            .unwrap();
+        assert!(!ungated.servers[0].skill_gated);
+        assert_eq!(service.authoring_snapshot().tool_specs().len(), 1);
     }
 
     #[tokio::test]

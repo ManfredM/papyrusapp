@@ -3376,6 +3376,7 @@ window.PapyrusApp = {
       toolsBlocked: t('plugins.toolsBlocked'), toolsBlockedSupporting: t('plugins.toolsBlockedSupporting'),
       startServer: t('plugins.startServer'), stopServer: t('plugins.stopServer'),
       privacyShieldExclude: t('plugins.privacyShieldExclude'), privacyShieldExcludeDetail: t('plugins.privacyShieldExcludeDetail'), privacyShieldExcluded: t('plugins.privacyShieldExcluded'), privacyShieldProtected: t('plugins.privacyShieldProtected'),
+      skillGated: t('plugins.skillGated'), skillGatedDetail: t('plugins.skillGatedDetail'), skillGatedOn: t('plugins.skillGatedOn'), skillGatedOff: t('plugins.skillGatedOff'),
       nativeTitle: t('plugins.nativeTitle'), nativeBody: t('plugins.nativeBody'), installSummary: t('plugins.installSummary'), technicalPackageDetails: t('plugins.technicalPackageDetails'), none: t('plugins.none'),
       removeTitle: t('plugins.removeTitle'), removeBody: t('plugins.removeBody'),
     };
@@ -3466,7 +3467,7 @@ window.PapyrusApp = {
     const credentialEditing = credentials.some(credential => credential.editing);
     return {
       id: server.server_id, name: server.server_id, stateTitle: t('plugins.serverStateTitle.' + state), stateSupporting: server.unavailable_on_platform ? t('plugins.serverState.localUnavailableOnPlatform') : (server.diagnostic?.message || t('plugins.serverState.' + state)),
-      enabled: control.checked, enableDisabled: !control.enabled, excludeFromPrivacyShield: Boolean(server.exclude_from_privacy_shield), ...statusModel(state), feedback,
+      enabled: control.checked, enableDisabled: !control.enabled, excludeFromPrivacyShield: Boolean(server.exclude_from_privacy_shield), skillGated: Boolean(server.skill_gated), ...statusModel(state), feedback,
       canSignIn: server.can_sign_in, signedIn: server.signed_in,
       signingIn: pluginsState.signingIn === server.installation_id + '/' + server.server_id,
       missingRequired, testDisabled: !server.actions.can_test || feedback?.kind === 'live' || missingRequired || credentialEditing,
@@ -3546,6 +3547,7 @@ window.PapyrusApp = {
         if (action === 'toggle-enabled') return model.onEnabledChange?.(context.checked);
         if (action === 'toggle-server-enabled') return updateServerEnabled(activePluginServer(), context.checked == null ? context.dataset.enabled === 'true' : context.checked);
         if (action === 'toggle-server-shield-exclusion') return updateServerShieldExclusion(activePluginServer(), Boolean(context.checked));
+        if (action === 'toggle-server-skill-gated') return updateServerSkillGated(activePluginServer(), Boolean(context.checked));
         if (action === 'review-replacement') return selectPluginReplacement();
         if (action === 'remove') return goPlugins({ screen: 'remove', installationId: pluginsState.detail.summary.installation_id });
         if (action === 'test') return probePluginServer();
@@ -3559,7 +3561,7 @@ window.PapyrusApp = {
         if (action === 'remove-confirm') return removePlugin();
       } catch (error) { renderPluginError(error); }
     };
-    return Object.fromEntries(['install', 'view-plugin', 'view-skill', 'view-server', 'toggle-enabled', 'toggle-server-enabled', 'toggle-server-shield-exclusion', 'review-replacement', 'remove', 'test', 'sign-in', 'disconnect', 'credential-edit', 'credential-cancel', 'credential-save', 'credential-remove', 'install-confirm', 'remove-confirm'].map(action => [action, run(action)]));
+    return Object.fromEntries(['install', 'view-plugin', 'view-skill', 'view-server', 'toggle-enabled', 'toggle-server-enabled', 'toggle-server-shield-exclusion', 'toggle-server-skill-gated', 'review-replacement', 'remove', 'test', 'sign-in', 'disconnect', 'credential-edit', 'credential-cancel', 'credential-save', 'credential-remove', 'install-confirm', 'remove-confirm'].map(action => [action, run(action)]));
   }
 
   function renderAgentPluginComposition() {
@@ -3617,6 +3619,11 @@ window.PapyrusApp = {
 
   async function updateServerShieldExclusion(server, exclude) {
     pluginsState.detail = await api('/plugins/' + encodeURIComponent(server.installation_id) + '/servers/' + encodeURIComponent(server.server_id) + '/privacy-shield-exclusion', { method: 'PUT', body: JSON.stringify({ revision: pluginsState.collection.revision, exclude: Boolean(exclude) }) });
+    await refreshPluginCollection(); renderAgentPluginComposition();
+  }
+
+  async function updateServerSkillGated(server, skillGated) {
+    pluginsState.detail = await api('/plugins/' + encodeURIComponent(server.installation_id) + '/servers/' + encodeURIComponent(server.server_id) + '/skill-gated', { method: 'PUT', body: JSON.stringify({ revision: pluginsState.collection.revision, skill_gated: Boolean(skillGated) }) });
     await refreshPluginCollection(); renderAgentPluginComposition();
   }
 
@@ -14896,6 +14903,81 @@ window.PapyrusApp = {
       } catch (error) { Object.assign(licensePage, { loaded: false, error: true }); }
     },
   };
+  // Issue #2305: Settings › Usage. In-place drill-down and script filter state.
+  const usagePage = { query: '', inspectingRunId: null, focusFilter: false, listScroll: null, scrollTo: null };
+  function usageToolLabels(usage) {
+    const labels = {};
+    for (const tool of (usage && Array.isArray(usage.tools) ? usage.tools : [])) {
+      const name = tool && tool.name;
+      if (!name) continue;
+      if (typeof name === 'string' && name.startsWith('mcp__')) {
+        labels[name] = `${t('tool.mcp')} · ${name}`;
+      } else if (typeof window.PapyrusI18n?.has === 'function' ? window.PapyrusI18n.has(`tool.${name}`) : typeof t === 'function') {
+        const key = `tool.${name}`;
+        const translated = t(key);
+        if (translated && translated !== key) labels[name] = translated;
+      }
+    }
+    return labels;
+  }
+  settingsPages.owners.usage = {
+    model: (state) => {
+      const raw = (state && state.usage) || {};
+      return {
+        usage: {
+          ...raw,
+          query: usagePage.query,
+          inspectingRunId: usagePage.inspectingRunId,
+          focusFilter: usagePage.focusFilter,
+          toolLabels: usageToolLabels(raw),
+        },
+      };
+    },
+    actions: {
+      'usage-filter-scripts'({ value }) {
+        Object.assign(usagePage, { query: String(value || ''), focusFilter: true });
+        settingsPages.rerender('usage');
+      },
+      'usage-inspect-run'({ dataset }) {
+        usagePage.listScroll = licenseFlow()?.scrollTop ?? 0;
+        Object.assign(usagePage, { inspectingRunId: dataset.runId || null, focusFilter: false, scrollTo: 0 });
+        settingsPages.rerender('usage');
+      },
+      'usage-back'() {
+        Object.assign(usagePage, { inspectingRunId: null, focusFilter: false, scrollTo: usagePage.listScroll });
+        settingsPages.rerender('usage');
+      },
+      async 'usage-copy-script'({ dataset, model, control }) {
+        const run = (model?.usage?.code_mode_runs || []).find((entry) => entry.id === dataset.runId);
+        if (run && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(run.script || '');
+          const message = control?.dataset?.copiedText || settingsPages.copy?.()?.copy?.usageCopied;
+          if (typeof snackbar === 'function' && message) snackbar(message);
+        }
+      },
+      async 'usage-copy-result'({ dataset, model, control }) {
+        const run = (model?.usage?.code_mode_runs || []).find((entry) => entry.id === dataset.runId);
+        const payload = run ? (run.result_json || run.error_text || '') : '';
+        if (payload && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(payload);
+          const message = control?.dataset?.copiedText || settingsPages.copy?.()?.copy?.usageCopied;
+          if (typeof snackbar === 'function' && message) snackbar(message);
+        }
+      },
+    },
+    afterRender() {
+      if (usagePage.scrollTo == null) return;
+      const flow = licenseFlow();
+      if (flow) flow.scrollTop = usagePage.scrollTo;
+      usagePage.scrollTo = null;
+    },
+    open() {
+      Object.assign(usagePage, { query: '', inspectingRunId: null, focusFilter: false, listScroll: 0, scrollTo: null });
+    },
+    close() {
+      Object.assign(usagePage, { query: '', inspectingRunId: null, focusFilter: false, listScroll: 0, scrollTo: null });
+    },
+  };
   // REQ-PAP-375 / DET-PAP-373 (issue #1461): Settings › Vault. The recovery
   // code lives only in this page's memory between Turn on and the
   // confirmation; no route returns it again.
@@ -15305,9 +15387,75 @@ window.PapyrusApp = {
       usageOutput: t('settings.usageOutput'),
       usageUnavailable: t('settings.usageUnavailable'),
       usagePartial: t('settings.usagePartial', { value: '{value}' }),
-      usageEmpty: t('settings.usageEmpty'),
-      usageDocuments: t('settings.usageDocuments'),
+      usageCategoryPerCall: t('settings.usageCategoryPerCall', { total: '{total}', rate: '{rate}' }),
+      usageCallSingular: t('settings.usageCallSingular', { count: '{count}' }),
+      usageCallPlural: t('settings.usageCallPlural', { count: '{count}' }),
       usageOverview: t('settings.usageOverview'),
+      usageModelCallsLabel: t('settings.usageModelCallsLabel'),
+      usageAvgPerCallLabel: t('settings.usageAvgPerCallLabel'),
+      usageToolCallsLabel: t('settings.usageToolCallsLabel'),
+      usageCodeModeRunsLabel: t('settings.usageCodeModeRunsLabel'),
+      usageCodeModeRunsWithFailed: t('settings.usageCodeModeRunsWithFailed', { runs: '{runs}', failed: '{failed}' }),
+      usagePerCallRate: t('settings.usagePerCallRate', { rate: '{rate}' }),
+      usagePerCallApprox: t('settings.usagePerCallApprox', { rate: '{rate}' }),
+      usageTokenMix: t('settings.usageTokenMix'),
+      usageAcrossCalls: t('settings.usageAcrossCalls', { tokens: '{tokens}', calls: '{calls}' }),
+      usageModelShare: t('settings.usageModelShare'),
+      usageOtherModels: t('settings.usageOtherModels'),
+      usageModelsHeading: t('settings.usageModelsHeading'),
+      usageModelsEmpty: t('settings.usageModelsEmpty'),
+      usageModelUnattributed: t('settings.usageModelUnattributed'),
+      usageModelUnattributedHelp: t('settings.usageModelUnattributedHelp'),
+      usageModelTokenBreakdown: t('settings.usageModelTokenBreakdown', { model: '{model}' }),
+      usageToolsHeading: t('settings.usageToolsHeading'),
+      usageToolsEmpty: t('settings.usageToolsEmpty'),
+      usageCodeModeTool: t('settings.usageCodeModeTool'),
+      usageViaCodeMode: t('settings.usageViaCodeMode'),
+      usageDirectCalls: t('settings.usageDirectCalls'),
+      usageNestedCountLabel: t('settings.usageNestedCountLabel', { count: '{count}' }),
+      usageFailedCountBadge: t('settings.usageFailedCountBadge', { count: '{count}' }),
+      usageToolCallsBreakdown: t('settings.usageToolCallsBreakdown', { tool: '{tool}' }),
+      usageCodeModeHeading: t('settings.usageCodeModeHeading'),
+      usageFilterScripts: t('settings.usageFilterScripts'),
+      usageOutcomeFinished: t('settings.usageOutcomeFinished'),
+      usageOutcomeFailed: t('settings.usageOutcomeFailed'),
+      usageEditsShort: t('settings.usageEditsShort', { count: '{count}' }),
+      usageEditsUndoneShort: t('settings.usageEditsUndoneShort', { count: '{count}' }),
+      usageNestedShort: t('settings.usageNestedShort', { count: '{count}' }),
+      usagePrivacyShield: t('settings.usagePrivacyShield'),
+      usageInspectCode: t('settings.usageInspectCode'),
+      usageCodeModeEmpty: t('settings.usageCodeModeEmpty'),
+      usageCodeModeFilterEmpty: t('settings.usageCodeModeFilterEmpty'),
+      usageBack: t('settings.usageBack'),
+      usageUntitledDoc: t('settings.usageUntitledDoc'),
+      usageInspectorHeading: t('settings.usageInspectorHeading'),
+      usageDocLabel: t('settings.usageDocLabel'),
+      usageModelLabel: t('settings.usageModelLabel'),
+      usageStatusLabel: t('settings.usageStatusLabel'),
+      usageWhenLabel: t('settings.usageWhenLabel'),
+      usageDurationLabel: t('settings.usageDurationLabel'),
+      usageNestedLabel: t('settings.usageNestedLabel'),
+      usageEditsLabel: t('settings.usageEditsLabel'),
+      usageEditsReverted: t('settings.usageEditsReverted', { count: '{count}' }),
+      usageShieldLabel: t('settings.usageShieldLabel'),
+      usageShieldActive: t('settings.usageShieldActive'),
+      usageShieldOff: t('settings.usageShieldOff'),
+      usageFailedNotice: t('settings.usageFailedNotice'),
+      usageShieldNotice: t('settings.usageShieldNotice'),
+      usageScriptTruncated: t('settings.usageScriptTruncated'),
+      usageScriptTitle: t('settings.usageScriptTitle'),
+      usageCopyScript: t('settings.usageCopyScript'),
+      usageCopied: t('settings.usageCopied'),
+      usageNestedTitle: t('settings.usageNestedTitle'),
+      usageNestedOk: t('settings.usageNestedOk'),
+      usageNestedReverted: t('settings.usageNestedReverted'),
+      usageNestedError: t('settings.usageNestedError'),
+      usageNoNestedCalls: t('settings.usageNoNestedCalls'),
+      usagePrintedTitle: t('settings.usagePrintedTitle'),
+      usageResultTitle: t('settings.usageResultTitle'),
+      usageErrorOutputTitle: t('settings.usageErrorOutputTitle'),
+      usageCopyResult: t('settings.usageCopyResult'),
+      usageCopyError: t('settings.usageCopyError'),
       appearance: t('settings.appearance'),
       libraryPalette: t('library.palette'),
       language: t('settings.language'),
@@ -15714,7 +15862,7 @@ window.PapyrusApp = {
         }).filter(Boolean) : [];
       // Issue #1143: an in-place page's owner supplies its model and actions.
       const owner = settingsPages.owners[state.page];
-      const ownerModel = owner ? owner.model() : {};
+      const ownerModel = owner ? owner.model(state) : {};
       const ownerActions = owner ? (typeof owner.actions === 'function' ? owner.actions() : owner.actions) : {};
       const model = {
         ...state,

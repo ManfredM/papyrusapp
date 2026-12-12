@@ -147,6 +147,8 @@
     ["turnNote", ".chat-turn-note", ["P"]],
     ["contextLane", ".context-lane", ["SECTION"]],
     ["factsGrid", ".facts-grid", ["DL"]],
+    ["statBar", ".stat-bar", ["DIV"]],
+    ["codeBlock", ".code-block", ["DIV"]],
     ["list", ".list", ["DIV"]],
     ["listItem", ".list-item", ["DIV", "LI"]],
     ["listSection", ".list-section", ["SECTION"]],
@@ -1481,6 +1483,244 @@
       document,
       className: ["facts-grid", density === "compact" ? "facts-grid--compact" : "", options.inset ? "facts-grid--inset" : "", ...classes(options.className)].filter(Boolean),
       content: facts,
+    });
+  }
+
+  function statBar(options = {}) {
+    const document = resolveDocument(options);
+    if (!Array.isArray(options.segments)) throw new TypeError("statBar segments must be an array");
+    const showLegend = options.showLegend !== false;
+    const positive = options.segments.filter((seg) => Number(seg && seg.value) > 0);
+    const sum = positive.reduce((acc, seg) => acc + Number(seg.value), 0);
+    const scaleTotal = options.scaleTotal != null ? Number(options.scaleTotal) : sum;
+    const header = (options.title || options.meta)
+      ? node("div", {
+          document,
+          className: "stat-bar__header",
+          content: [
+            options.title ? node("span", { document, className: "stat-bar__title", text: String(options.title) }) : null,
+            options.meta ? node("span", { document, className: "stat-bar__meta", text: String(options.meta) }) : null,
+          ].filter(Boolean),
+        })
+      : null;
+    const track = (sum > 0 && scaleTotal > 0)
+      ? (() => {
+          const fillPct = Math.max(2, Math.min(100, (sum / scaleTotal) * 100));
+          const segNodes = positive.map((seg) => node("span", {
+            document,
+            className: ["stat-bar__seg", seg.tone ? `stat-bar__seg--${seg.tone}` : ""].filter(Boolean),
+            attributes: {
+              style: `flex: ${Number(seg.value)} 1 0%;`,
+              title: `${seg.label}: ${seg.valueText != null ? String(seg.valueText) : String(seg.value)}`,
+            },
+          }));
+          const fill = node("div", {
+            document,
+            className: "stat-bar__fill",
+            content: segNodes,
+            attributes: { style: `inline-size: ${fillPct.toFixed(2)}%;` },
+          });
+          return node("div", {
+            document,
+            className: "stat-bar__track",
+            content: fill,
+            attributes: { role: "img", "aria-label": options.label || options.title || "Usage distribution" },
+          });
+        })()
+      : null;
+    const legendItems = showLegend ? options.segments.filter((seg) => seg && seg.inLegend !== false) : [];
+    const legend = legendItems.length
+      ? node("ul", {
+          document,
+          className: "stat-legend",
+          content: legendItems.map((seg) => node("li", {
+            document,
+            className: "stat-legend__item",
+            content: [
+              node("span", {
+                document,
+                className: ["stat-legend__swatch", seg.tone ? `stat-bar__seg--${seg.tone}` : ""].filter(Boolean),
+              }),
+              node("span", { document, text: String(seg.label) }),
+              seg.valueText != null
+                ? node("span", { document, className: "stat-legend__value", text: String(seg.valueText) })
+                : null,
+            ].filter(Boolean),
+          })),
+        })
+      : null;
+    return node("div", {
+      document,
+      className: ["stat-bar", options.compact ? "stat-row-viz" : "", ...classes(options.className)].filter(Boolean),
+      attributes: options.attributes,
+      content: [header, track, legend].filter(Boolean),
+    });
+  }
+
+  const CODE_PY_KEYWORDS = new Set([
+    "import", "from", "as", "def", "return", "while", "for", "in", "if",
+    "elif", "else", "break", "continue", "not", "and", "or", "True", "False",
+    "None", "try", "except", "with", "pass", "raise",
+  ]);
+  const CODE_PY_TOOLS = new Set([
+    "file_read", "read_element", "replace_element", "get_outline",
+    "find_in_document", "search_library", "read_library_context",
+    "append_document", "insert_section", "insert_after", "insert_before",
+    "delete_element", "edit_script", "cut_and_paste", "list_directory",
+    "line_count", "search_files", "search_tools", "rename_document", "apply_design",
+  ]);
+  const CODE_PY_BUILTINS = new Set([
+    "print", "len", "round", "str", "int", "float", "list", "dict", "set",
+    "Decimal", "DictReader", "StringIO", "range", "enumerate",
+  ]);
+
+  function codeTokenNode(document, cls, text) {
+    return cls ? node("span", { document, className: cls, text }) : document.createTextNode(text);
+  }
+
+  function tokenizePythonLine(document, line) {
+    const nodes = [];
+    let i = 0;
+    const n = line.length;
+    while (i < n) {
+      const ch = line[i];
+      if (ch === "#") {
+        nodes.push(codeTokenNode(document, "code-tok--comment", line.slice(i)));
+        break;
+      }
+      const isPrefixedStr = (ch === "f" || ch === "r" || ch === "b")
+        && i + 1 < n && (line[i + 1] === '"' || line[i + 1] === "'");
+      if (isPrefixedStr || ch === '"' || ch === "'") {
+        const start = i;
+        if (isPrefixedStr) i += 1;
+        const quote = line[i];
+        i += 1;
+        while (i < n) {
+          if (line[i] === "\\" && i + 1 < n) i += 2;
+          else if (line[i] === quote) { i += 1; break; }
+          else i += 1;
+        }
+        nodes.push(codeTokenNode(document, "code-tok--str", line.slice(start, i)));
+        continue;
+      }
+      if (/[0-9]/.test(ch)) {
+        const match = line.slice(i).match(/^[0-9]+(?:\.[0-9]+)?/);
+        nodes.push(codeTokenNode(document, "code-tok--num", match[0]));
+        i += match[0].length;
+        continue;
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        const match = line.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+        const word = match[0];
+        let cls = null;
+        if (CODE_PY_KEYWORDS.has(word)) cls = "code-tok--kw";
+        else if (CODE_PY_TOOLS.has(word)) cls = "code-tok--tool";
+        else if (CODE_PY_BUILTINS.has(word)) cls = "code-tok--builtin";
+        nodes.push(codeTokenNode(document, cls, word));
+        i += word.length;
+        continue;
+      }
+      if (/[()[\]{}:,.=+\-*/<>!]/.test(ch)) {
+        nodes.push(codeTokenNode(document, "code-tok--punct", ch));
+        i += 1;
+        continue;
+      }
+      let end = i + 1;
+      while (end < n && !/[#"'\dA-Za-z_()[\]{}:,.=+\-*/<>!]/.test(line[end])) end += 1;
+      nodes.push(document.createTextNode(line.slice(i, end)));
+      i = end;
+    }
+    return nodes;
+  }
+
+  function tokenizeJsonLine(document, line) {
+    const nodes = [];
+    let i = 0;
+    const n = line.length;
+    while (i < n) {
+      const ch = line[i];
+      if (ch === '"') {
+        const start = i;
+        i += 1;
+        while (i < n) {
+          if (line[i] === "\\" && i + 1 < n) i += 2;
+          else if (line[i] === '"') { i += 1; break; }
+          else i += 1;
+        }
+        const rest = line.slice(i).trimStart();
+        const isKey = rest.startsWith(":");
+        nodes.push(codeTokenNode(document, isKey ? "code-tok--key" : "code-tok--str", line.slice(start, i)));
+        continue;
+      }
+      if (/[0-9-]/.test(ch)) {
+        const match = line.slice(i).match(/^-?[0-9]+(?:\.[0-9]+)?/);
+        if (match) {
+          nodes.push(codeTokenNode(document, "code-tok--num", match[0]));
+          i += match[0].length;
+          continue;
+        }
+      }
+      if (/[A-Za-z]/.test(ch)) {
+        const match = line.slice(i).match(/^(?:true|false|null)\b/);
+        if (match) {
+          nodes.push(codeTokenNode(document, "code-tok--kw", match[0]));
+          i += match[0].length;
+          continue;
+        }
+      }
+      if (/[{}[\]:,]/.test(ch)) {
+        nodes.push(codeTokenNode(document, "code-tok--punct", ch));
+        i += 1;
+        continue;
+      }
+      nodes.push(document.createTextNode(ch));
+      i += 1;
+    }
+    return nodes;
+  }
+
+  function codeBlock(options = {}) {
+    const document = resolveDocument(options);
+    const code = options.code == null ? "" : String(options.code);
+    const language = options.language == null ? "plain" : String(options.language);
+    if (!["python", "json", "plain"].includes(language)) throw new TypeError(`unsupported codeBlock language: ${language}`);
+    const lineNumbers = options.lineNumbers !== false;
+    const highlightLine = options.highlightLine == null ? null : Number(options.highlightLine);
+    const lines = code.split("\n");
+    const lineNodes = lines.map((lineText, idx) => {
+      const lineNum = idx + 1;
+      const tokens = language === "python"
+        ? tokenizePythonLine(document, lineText)
+        : language === "json"
+          ? tokenizeJsonLine(document, lineText)
+          : [document.createTextNode(lineText)];
+      return node("div", {
+        document,
+        className: [
+          "code-line",
+          lineNumbers ? "" : "code-line--no-numbers",
+          highlightLine === lineNum ? "code-line--error" : "",
+        ].filter(Boolean),
+        content: [
+          lineNumbers
+            ? node("span", { document, className: "code-line__num", text: String(lineNum), attributes: { "aria-hidden": "true" } })
+            : null,
+          node("span", { document, className: "code-line__text", content: tokens }),
+        ].filter(Boolean),
+      });
+    });
+    return node("div", {
+      document,
+      className: ["code-block", ...classes(options.className)].filter(Boolean),
+      attributes: {
+        ...(options.label ? { role: "region", "aria-label": String(options.label) } : {}),
+        ...(options.attributes || {}),
+      },
+      content: node("pre", {
+        document,
+        className: "code-block__pre",
+        content: lineNodes,
+      }),
     });
   }
 
@@ -5532,6 +5772,8 @@
     turnNote,
     contextLane,
     factsGrid,
+    statBar,
+    codeBlock,
     list,
     listItem,
     listSection,

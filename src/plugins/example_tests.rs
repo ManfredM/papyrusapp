@@ -228,3 +228,59 @@ fn ut_pap_248_github_skill_is_progressive_contained_and_field_complete() {
         .unwrap()
         .starts_with(b"# Review checklist"));
 }
+
+/// CONFORMANCE: REQ-PAP-226 / UT-PAP-248
+/// COUNTEREXAMPLE: sh-clinical prototype plugin fails canonical manifest, MCP,
+/// optional-credential, or /ask-springer Skill discovery validation.
+#[test]
+fn ut_pap_248_sh_clinical_prototype_validates_and_discovers_skill() {
+    let root = example("examples/agent-plugins/sh-clinical");
+    let (manifest, mcp) = validate_package("examples/agent-plugins/sh-clinical");
+    assert_eq!(manifest.name, "sh-clinical");
+    assert_eq!(manifest.version.as_deref(), Some("0.1.0"));
+    let (server_id, launch) = supported_entry(&mcp);
+    assert_eq!(server_id, "sh-clinical");
+    assert_eq!(launch.command, "uv");
+    assert_eq!(
+        launch.args[..5],
+        ["run", "--with", "mcp", "--with", "truststore"].map(String::from)
+    );
+    assert_eq!(
+        std::path::Path::new(&launch.args[5]),
+        root.join("server.py")
+    );
+    assert_eq!(launch.cwd, root);
+
+    let credentials = parse_papyrus_extension(&manifest, &BTreeSet::from([server_id.to_string()]));
+    assert!(credentials.is_valid());
+    assert_eq!(
+        credentials
+            .credentials
+            .iter()
+            .map(|c| (&c.credential_id[..], &c.target_env[..], c.required))
+            .collect::<Vec<_>>(),
+        [
+            ("sh-api-base-url", "SH_API_BASE_URL", false),
+            ("sh-api-key", "SH_API_KEY", false),
+            ("sh-user-ref", "SH_USER_REF", false),
+        ]
+    );
+
+    let catalog = SkillCatalog::discover(
+        &root,
+        "sh-installation",
+        "sh-content",
+        "sh-clinical",
+        Some("0.1.0".to_string()),
+        true,
+        &BTreeSet::from(["ask-springer".to_string()]),
+    )
+    .unwrap();
+    assert!(catalog.diagnostics().is_empty());
+    assert_eq!(catalog.descriptors().len(), 1);
+    let skill = &catalog.descriptors()[0];
+    assert_eq!(skill.name.as_deref(), Some("ask-springer"));
+    assert!(skill.valid && skill.preferred_enabled && skill.effective_enabled);
+    let activated = catalog.activate(&skill.route, "sh-content").unwrap();
+    assert!(activated.instructions.contains("ask_clinical_question"));
+}

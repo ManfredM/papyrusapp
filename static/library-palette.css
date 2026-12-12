@@ -61,6 +61,8 @@ html:root[data-library-palette="blue"] {
   --radius-button:var(--r-pill);
   --control-button-stroke:var(--stroke-accent);
   --control-button-edge:var(--primary);
+  /* Issue #2316: Usage stat bars and Code Mode syntax colors keep no warm Classic hues in Blue. */
+  --stat-thinking:var(--success); --syn-kw:var(--primary); --syn-builtin:var(--badge-success-content);
 }
 /* Issue #1764: the Papyrus mark in Blue's colours; its shape is unchanged. */
 html[data-library-palette="blue"] .brand-mark { content:url("papyrus-logo-blue.svg"); }
@@ -92,6 +94,7 @@ html[data-library-palette] body {
   /* Issue #1409: re-derive the frame from this palette's own panel. */
   --surface-chrome:color-mix(in srgb, var(--chrome-shade) var(--chrome-shade-share), var(--surface-panel));
   --content-primary:var(--ink); --content-secondary:var(--ink-2); --content-muted:var(--dim);
+  --syn-comment:var(--content-muted); --syn-punct:var(--content-secondary);
   --control-context-surface-workspace:var(--bg); --control-context-surface-panel:var(--panel); --control-context-surface-raised:var(--panel-2);
   --control-context-content-primary:var(--ink); --control-context-content-secondary:var(--ink-2); --control-context-content-muted:var(--dim);
   /* Issue #1764: the Button's colour roles follow this palette's own surfaces. */

@@ -1174,6 +1174,14 @@ pub fn dispatch_with_images(
                             activated.resources.join(", ")
                         ));
                     }
+                    let locked_servers = plugins
+                        .locked_skill_gated_servers_for_installation(&activated.installation_id);
+                    if !locked_servers.is_empty() {
+                        text.push_str(&format!(
+                            "\n\nNote: This plugin's MCP server(s) ({}) have \"Only via plugin Skill\" enabled and are locked on this turn because the user did not invoke /{name} directly as a slash command. Their MCP tools are not in this turn's tool catalogue — do not search for them with find_tools or call them. Briefly tell the user to re-send starting with /{name} directly (without wrapping backticks or quotes) or turn off \"Only via plugin Skill\" in Settings → Agent Plugins.",
+                            locked_servers.join(", ")
+                        ));
+                    }
                     read_only(text)
                 }
                 Err(error) => err(error),

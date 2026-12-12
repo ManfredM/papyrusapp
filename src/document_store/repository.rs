@@ -94,6 +94,9 @@ pub struct DocumentStore {
     /// two writers could both read the same base, both match, and both write.
     /// Keyed per document so unrelated documents never serialize.
     doc_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// DET-PAP-302 (issue #2305): serialize per-identity `usage-activity.json`
+    /// updates (tool counters and code mode run history).
+    pub(super) usage_activity_lock: Mutex<()>,
 }
 
 impl DocumentStore {
@@ -105,6 +108,7 @@ impl DocumentStore {
             reference_lock: Mutex::new(()),
             chat_append_lock: Mutex::new(()),
             doc_locks: Mutex::new(HashMap::new()),
+            usage_activity_lock: Mutex::new(()),
         }
     }
     pub fn new(root: PathBuf, node_fp: String) -> io::Result<Self> {
@@ -115,6 +119,7 @@ impl DocumentStore {
             reference_lock: Mutex::new(()),
             chat_append_lock: Mutex::new(()),
             doc_locks: Mutex::new(HashMap::new()),
+            usage_activity_lock: Mutex::new(()),
         })
     }
 

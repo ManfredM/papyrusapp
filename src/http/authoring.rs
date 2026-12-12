@@ -111,13 +111,62 @@ fn persist_document_usage(
     if calls.is_empty() {
         return store.read_usage(document_id).ok();
     }
-    match store.account_calls(document_id, calls, Some(provider), None) {
+    let (provider_name, model_name) = match provider.split_once('/') {
+        Some((p, m)) if !m.trim().is_empty() => (p, Some(m)),
+        _ => (provider, None),
+    };
+    match store.account_calls(document_id, calls, Some(provider_name), model_name) {
         Ok(account) => Some(account),
         Err(error) => {
             if crate::debug_enabled() {
                 eprintln!("[papyrus-debug] document usage persist failed: {error}");
             }
             None
+        }
+    }
+}
+
+fn persist_turn_activity(
+    store: &dyn ConversationPersistence,
+    document_id: Option<&str>,
+    document_title: &str,
+    model: &str,
+    result: &authoring::ToolLoopResult,
+) {
+    if !result.tool_observations.is_empty() {
+        if let Err(error) = store.record_tool_calls(&result.tool_observations) {
+            if crate::debug_enabled() {
+                eprintln!("[papyrus-debug] tool activity persist failed: {error}");
+            }
+        }
+    }
+    for draft in &result.code_mode_runs {
+        let record = crate::document_store::usage::CodeModeRunRecord {
+            id: format!("run-{}", crate::llm::mint_usage_call_id()),
+            timestamp: crate::store::now_rfc3339(),
+            document_id: document_id.map(str::to_string),
+            document_title: document_title.to_string(),
+            model: model.to_string(),
+            outcome: draft.outcome.clone(),
+            failure_kind: draft.failure_kind.clone(),
+            error_message: draft.error_message.clone(),
+            error_line: draft.error_line,
+            duration_ms: draft.duration_ms,
+            nested_count: draft.nested_count,
+            edits: draft.edits,
+            edits_undone: draft.edits_undone,
+            privacy_shield: draft.privacy_shield,
+            script: draft.script.clone(),
+            script_truncated: false,
+            nested_calls: draft.nested_calls.clone(),
+            printed: draft.printed.clone(),
+            result_json: draft.result_json.clone(),
+            error_text: draft.error_text.clone(),
+        };
+        if let Err(error) = store.record_code_mode_run(record) {
+            if crate::debug_enabled() {
+                eprintln!("[papyrus-debug] code mode run persist failed: {error}");
+            }
         }
     }
 }
@@ -1008,9 +1057,13 @@ async fn run_helper_fill(
             &ctx.sources.reference_designs(&document_id),
         ));
     }
+    let helper_integrations = authoring::integrations_prompt_section(
+        &plugins.reader_integration_summaries(),
+        crate::authoring::local_tools::uses_progressive_catalogue(&llm.name()),
+    );
     let mut messages = vec![
         crate::llm::ToolMessage::System(format!(
-            "Parallel helpers gather and prepare information. Do this task titled {title}. When finished, call submit_report with job_id={job_id} and your findings — facts, critique, notes, suggested wording, or proposed edits. You do not write the live document. The main conversation will write it from every report. Do not assign helpers or change the live page."
+            "Parallel helpers gather and prepare information. Do this task titled {title}. When finished, call submit_report with job_id={job_id} and your findings — facts, critique, notes, suggested wording, or proposed edits. You do not write the live document. The main conversation will write it from every report. Do not assign helpers or change the live page.{helper_integrations}"
         )),
         // REQ-PAP-240 (issue #1650): the helper starts like the main
         // conversation — its task, never the document. It reads the dispatch
@@ -1188,6 +1241,13 @@ async fn run_helper_fill(
                 &outcome.usage_calls,
                 &llm.name(),
             );
+            persist_turn_activity(
+                persistence.as_ref(),
+                Some(&document_id),
+                doc.as_ref().map(|d| d.meta.title.as_str()).unwrap_or(""),
+                &llm.name(),
+                &outcome,
+            );
             outcome
         }
         Err(error) => {
@@ -1347,6 +1407,10 @@ async fn run_compose(
     });
     let mut system = crate::provider_runtime::policy(&provider).system_prompt();
     system.push_str(crate::authoring::prompt::compose_prompt_clause());
+    system.push_str(&authoring::integrations_prompt_section(
+        &plugins.integration_summaries(),
+        crate::authoring::local_tools::uses_progressive_catalogue(&llm.name()),
+    ));
     let mut messages = vec![
         crate::llm::ToolMessage::System(system),
         // REQ-PAP-240 (issue #1650): compose reads the current document
@@ -1516,6 +1580,13 @@ async fn run_compose(
         &document_id,
         &outcome.usage_calls,
         &llm.name(),
+    );
+    persist_turn_activity(
+        &state.identity_runtime().store,
+        Some(&document_id),
+        &doc.meta.title,
+        &llm.name(),
+        &outcome,
     );
     let usage = attach_document_usage(
         usage_json(&outcome.usage, llm.context_window()),
@@ -3406,6 +3477,16 @@ async fn chat_with_tools_stream(
     // of them. Adapted content keeps its own contract.
     let local_opening = adapter.is_none() && crate::authoring::local_tools::is_local(&llm.name());
     let plugins = state.plugins.authoring_snapshot();
+    // Forced skills (REQ-PAP-042 / REQ-PAP-460) and skill-gated MCP servers
+    // (REQ-PAP-043, issue #2291): resolve explicit `/<skill>` invocations before
+    // building tool specs so gated MCP servers unlock only for turns that
+    // explicitly invoked a Skill from the same plugin installation.
+    let forced_skills = activate_requested_skills(&plugins, &req);
+    let invoked_skill_installations: std::collections::BTreeSet<String> = forced_skills
+        .iter()
+        .map(|activated| activated.installation_id.clone())
+        .collect();
+    let plugins = Arc::new(plugins.for_invoked_skill_installations(&invoked_skill_installations));
     let native_document_screenshot = req
         .native_document_screenshot
         .as_deref()
@@ -3500,6 +3581,15 @@ async fn chat_with_tools_stream(
         prompt_suffix.push_str(crate::authoring::prompt::several_helpers_prompt_clause());
     }
     prompt_suffix.push_str(&authoring::skills_prompt_section(&plugins.skills));
+    let integrations = if adapter.is_some() {
+        plugins.reader_integration_summaries()
+    } else {
+        plugins.integration_summaries()
+    };
+    prompt_suffix.push_str(&authoring::integrations_prompt_section(
+        &integrations,
+        crate::authoring::local_tools::uses_progressive_catalogue(&llm.name()),
+    ));
     // The plan rule is an instruction, so it comes before the source section,
     // which ends with the sources' JSON. Progressive-catalogue turns keep
     // plan_steps discoverable via find_tools + call_tool and omit the inline prose.
@@ -3521,7 +3611,6 @@ async fn chat_with_tools_stream(
     }
     // Forced skills (REQ-PAP-042 / REQ-PAP-460): `/name` invocations load all
     // requested skills up front so multiple commands in one turn apply cleanly.
-    let forced_skills = activate_requested_skills(&plugins, &req);
     let forced_prompts: Vec<String> = forced_skills
         .iter()
         .map(|activated| {
@@ -4041,6 +4130,8 @@ async fn chat_with_tools_stream(
         let mut saved_token = turn_token.clone();
         let mut spent = crate::llm::TurnUsage::default();
         let mut spent_calls = Vec::new();
+        let mut spent_tools = Vec::new();
+        let mut spent_runs = Vec::new();
         let mut chosen_design = None;
         let mut chosen_title = None;
         let mut chosen_states = Vec::new();
@@ -4127,7 +4218,7 @@ async fn chat_with_tools_stream(
         };
         // An ordinary turn: no plan was recorded.
         let Some(phase) = phase else { return result; };
-        let step_failure = |error: String, body: String, changes, spent: crate::llm::TurnUsage, spent_calls, design, title, states| {
+        let step_failure = |error: String, body: String, changes, spent: crate::llm::TurnUsage, spent_calls, spent_tools, spent_runs, design, title, states| {
             let mut ds = delivery.lock().expect("delivery state");
             ds.paused = true;
             let authoring::delivery_plan::Phase::Step(step) = ds.phase else { unreachable!("a step failed outside a step") };
@@ -4152,18 +4243,22 @@ async fn chat_with_tools_stream(
                 failed: None,
                 failed_cause: None,
                 failed_retryable: false,
+                tool_observations: spent_tools,
+                code_mode_runs: spent_runs,
             }
         };
         let mut outcome = match result {
             Ok(outcome) => outcome,
             Err(error) if matches!(phase, authoring::delivery_plan::Phase::Step(_)) => {
                 spent.record(error.accounted_usage().cloned());
-                return Ok(step_failure(error.to_string(), body, Default::default(), spent, spent_calls, chosen_design, chosen_title, chosen_states));
+                return Ok(step_failure(error.to_string(), body, Default::default(), spent, spent_calls, spent_tools, spent_runs, chosen_design, chosen_title, chosen_states));
             }
             Err(error) => return Err(error),
         };
         spent.merge(std::mem::take(&mut outcome.usage));
         spent_calls.append(&mut outcome.usage_calls);
+        spent_tools.append(&mut outcome.tool_observations);
+        spent_runs.append(&mut outcome.code_mode_runs);
         if outcome.design.is_some() { chosen_design = outcome.design.take(); }
         if outcome.title.is_some() { chosen_title = outcome.title.take(); }
         chosen_states.append(&mut outcome.state_operations);
@@ -4178,7 +4273,7 @@ async fn chat_with_tools_stream(
             authoring::delivery_plan::Phase::Step(step) => {
                 if outcome.failed.is_some() || outcome.interrupted {
                     let error = outcome.failed.clone().unwrap_or_else(|| "The model stopped before finishing this step.".into());
-                    return Ok(step_failure(error, outcome.body, outcome.changes, spent, spent_calls, chosen_design, chosen_title, chosen_states));
+                    return Ok(step_failure(error, outcome.body, outcome.changes, spent, spent_calls, spent_tools, spent_runs, chosen_design, chosen_title, chosen_states));
                 }
                 let next = {
                     let mut ds = delivery.lock().expect("delivery state");
@@ -4192,6 +4287,8 @@ async fn chat_with_tools_stream(
                     // The last step: the route commits it like any turn.
                     outcome.usage = spent;
                     outcome.usage_calls = spent_calls;
+                    outcome.tool_observations = spent_tools;
+                    outcome.code_mode_runs = spent_runs;
                     outcome.design = chosen_design;
                     outcome.title = chosen_title;
                     outcome.state_operations = chosen_states;
@@ -4203,7 +4300,7 @@ async fn chat_with_tools_stream(
         };
         let Some(step) = next else {
             // A plan whose steps are all done already (nothing to carry out).
-            return Ok(authoring::ToolLoopResult { body, reply: String::new(), write_attempted: false, locked_refused: false, watchdog_stopped: false, changes: Default::default(), usage: spent, usage_calls: spent_calls, design: chosen_design, title: chosen_title, state_operations: chosen_states, interrupted: false, failed: None, failed_cause: None, failed_retryable: false });
+            return Ok(authoring::ToolLoopResult { body, reply: String::new(), write_attempted: false, locked_refused: false, watchdog_stopped: false, changes: Default::default(), usage: spent, usage_calls: spent_calls, design: chosen_design, title: chosen_title, state_operations: chosen_states, interrupted: false, failed: None, failed_cause: None, failed_retryable: false, tool_observations: spent_tools, code_mode_runs: spent_runs });
         };
         // DET-PAP-427 rule 5: a finished step that changed the document is
         // saved as its own version before the next step starts.
@@ -4241,7 +4338,7 @@ async fn chat_with_tools_stream(
                         }
                         Ok(Err(error)) => {
                             let message = stale_turn_message(error);
-                            return Ok(step_failure(message, body, Default::default(), spent, spent_calls, chosen_design, chosen_title, chosen_states));
+                            return Ok(step_failure(message, body, Default::default(), spent, spent_calls, spent_tools, spent_runs, chosen_design, chosen_title, chosen_states));
                         }
                         Err(error) => return Err(crate::llm::LlmError::Unavailable(format!("could not save the finished step: {error}"))),
                     }
@@ -4276,7 +4373,7 @@ async fn chat_with_tools_stream(
             Ok(first) => first,
             Err(error) => {
                 spent.record(error.accounted_usage().cloned());
-                return Ok(step_failure(error.to_string(), body, Default::default(), spent, spent_calls, chosen_design, chosen_title, chosen_states));
+                return Ok(step_failure(error.to_string(), body, Default::default(), spent, spent_calls, spent_tools, spent_runs, chosen_design, chosen_title, chosen_states));
             }
         };
         }
@@ -4441,6 +4538,17 @@ async fn chat_with_tools_stream(
         }
         let document_usage =
             persist_document_usage(&recorder.store, &recorder.document_id, &accounted, &llm.name());
+        persist_turn_activity(
+            &recorder.store,
+            Some(&recorder.document_id),
+            outcome
+                .title
+                .as_deref()
+                .or_else(|| doc.as_ref().map(|d| d.meta.title.as_str()))
+                .unwrap_or(""),
+            &llm.name(),
+            &outcome,
+        );
         let answer = crate::document_store::usage::breakdown_for_calls(&accounted);
         if let Some(domain)=&parallel_domain {
             let refused=domain.refusal().or_else(||(outcome.interrupted || outcome.failed.is_some()).then(||"Parallel replacement was interrupted; no counterpart changes were saved.".to_string()));

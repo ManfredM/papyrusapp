@@ -140,6 +140,8 @@ async fn ut_pap_1102_offer_and_call_gates() {
         calls: 0,
         write_attempted: false,
         edits: 0,
+        nested_log: Vec::new(),
+        tool_observations: Vec::new(),
     };
     assert_eq!(
         bridge
@@ -494,6 +496,8 @@ async fn ut_pap_1103_shared_read_path_and_signatures() {
         calls: 0,
         write_attempted: false,
         edits: 0,
+        nested_log: Vec::new(),
+        tool_observations: Vec::new(),
     };
     let read =
         json!({"source_id": "s", "path": "a.csv", "range_mode": "lines", "offset": 1, "count": 2});
@@ -874,6 +878,8 @@ async fn ut_pap_1104_mcp_functions_and_search() {
         calls: 0,
         write_attempted: false,
         edits: 0,
+        nested_log: Vec::new(),
+        tool_observations: Vec::new(),
     };
 
     // search_tools: best first, original schema and read-only flag, no event.
@@ -1210,6 +1216,8 @@ async fn ut_pap_1105_script_edits_through_the_write_path() {
         calls: 0,
         write_attempted: false,
         edits: 0,
+        nested_log: Vec::new(),
+        tool_observations: Vec::new(),
     };
 
     // The same body and text as the direct edit, shown on the canvas.
@@ -1671,6 +1679,8 @@ async fn it_pap_376_shielded_script_blocks_non_excluded_mcp_and_allows_excluded_
         calls: 0,
         write_attempted: false,
         edits: 0,
+        nested_log: Vec::new(),
+        tool_observations: Vec::new(),
     };
     let search_blocked: Value = serde_json::from_str(
         &protected_bridge
@@ -1761,4 +1771,85 @@ async fn it_pap_376_shielded_script_blocks_non_excluded_mcp_and_allows_excluded_
         outcome.reply,
         "The customer is [Person 1].".replace("[Person 1]", "Anna Berger")
     );
+}
+
+#[tokio::test]
+async fn it_pap_370_script_call_report_records_failure_rollback_and_error_line() {
+    // CONFORMANCE: REQ-PAP-430 / IT-PAP-370
+    // COUNTEREXAMPLE: a failed run_script after a nested edit omits reverted
+    // nested_calls status, drops error_line, or fails to mark run_script failed.
+    script_tool::use_built_helper();
+    let mut specs = tool_specs();
+    specs.push(script_tool::tool_spec(&specs));
+    let initial = tools::annotate(BODY);
+    let mut working = initial.clone();
+    let target = found_ids(&initial, "Invoice 2")
+        .first()
+        .expect("Invoice 2 id")
+        .clone();
+    let (events, _received) = tokio::sync::mpsc::unbounded_channel();
+    let plugins = PluginAuthoringSnapshot::empty();
+    let mut bridge = ScriptBridge {
+        specs: &specs,
+        advertised: &specs,
+        local: false,
+        domain: None,
+        working: &mut working,
+        initial_body: &initial,
+        strict: false,
+        history: &[],
+        components: &[],
+        plugins: &plugins,
+        events: &events,
+        read_tools: true,
+        privacy_shield_active: false,
+        sources: None,
+        library: None,
+        calls: 0,
+        write_attempted: false,
+        edits: 0,
+        nested_log: Vec::new(),
+        tool_observations: Vec::new(),
+    };
+    let call = ToolCall {
+        id: "script-fail-rollback".into(),
+        name: "run_script".into(),
+        arguments: json!({
+            "script": format!("replace_element(id='{target}', html='<p>Invoice 2 settled.</p>')\nprint('before boom')\n1 / 0\n")
+        }),
+        meta: None,
+    };
+    let report = super::script_bridge::run_script_call(&call, &mut bridge).await;
+    let run = report
+        .run
+        .expect("run draft should be captured on execution");
+    assert_eq!(run.outcome, "failed");
+    assert_eq!(run.failure_kind.as_deref(), Some("exception"));
+    assert_eq!(run.error_line, Some(3));
+    assert!(run.edits_undone);
+    assert_eq!(run.nested_count, 1);
+    assert_eq!(run.nested_calls.len(), 1);
+    assert_eq!(run.nested_calls[0].tool, "replace_element");
+    assert_eq!(run.nested_calls[0].status, "reverted");
+    assert!(run.printed.contains("before boom"));
+    assert!(run
+        .error_text
+        .as_deref()
+        .unwrap_or("")
+        .contains("ZeroDivisionError"));
+    assert_eq!(
+        report
+            .tool_observations
+            .iter()
+            .filter(|o| o.via_code_mode && o.name == "replace_element")
+            .count(),
+        1
+    );
+    let top_script = report
+        .tool_observations
+        .iter()
+        .find(|o| !o.via_code_mode && o.name == "run_script")
+        .expect("run_script observation recorded");
+    assert!(top_script.failed);
+    assert_eq!(top_script.nested_calls, 1);
 }

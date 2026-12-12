@@ -1033,22 +1033,346 @@
         !settings ? ui.Signal.node('p', { document: ui.document, text: text('toolsLoading', 'Loading tool settings…'), attributes: { role: 'status' } }) : null,
       ].filter(Boolean);
     } else if (page === 'usage') {
-      const format = (value) => {
-        if (!value || value.coverage === 'unavailable') return text('usageUnavailable', 'Unavailable');
-        const known = String(value.known);
-        return value.coverage === 'partial' ? text('usagePartial', '{value} (partial)').replace('{value}', known) : known;
+      const locale = model.locale || undefined;
+      const fmtNum = (value) => Number(value || 0).toLocaleString(locale);
+      const fmtCompact = (value) => {
+        const n = Number(value || 0);
+        if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+        if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+        return fmtNum(n);
       };
-      const usage = model.usage || { input: null, thinking: null, cache: null, output: null, documents: [], scope: {} };
-      const categoryFacts = (row) => ui.facts([
-        [text('usageInput', 'Input'), format(row.input)],
-        [text('usageThinking', 'Thinking'), format(row.thinking)],
-        [text('usageCache', 'Cache'), format(row.cache)],
-        [text('usageOutput', 'Output'), format(row.output)],
+      const fmtDuration = (ms) => {
+        const n = Number(ms || 0);
+        return n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${fmtNum(n)} ms`;
+      };
+      const fmtTimestamp = (iso) => {
+        if (!iso) return '—';
+        const parsed = Date.parse(iso);
+        if (Number.isNaN(parsed)) return String(iso);
+        return new Date(parsed).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
+      };
+      const usage = model.usage || { scope: {}, summary: {}, input: null, thinking: null, cache: null, output: null, models: [], tools: [], code_mode_runs: [] };
+      const summary = usage.summary || {
+        model_calls: (usage.models || []).reduce((acc, m) => acc + Number(m.calls || 0), 0),
+        tool_calls: (usage.tools || []).reduce((acc, t) => acc + Number(t.calls || 0), 0),
+        code_mode_runs: (usage.code_mode_runs || []).length,
+        code_mode_failed: (usage.code_mode_runs || []).filter((r) => r.outcome === 'failed').length,
+      };
+      const rowTotals = (row) => {
+        let known = 0;
+        let hasKnown = false;
+        let hasPartial = false;
+        for (const cat of [row && row.input, row && row.thinking, row && row.cache, row && row.output]) {
+          if (!cat || cat.coverage === 'unavailable') {
+            hasPartial = true;
+          } else {
+            hasKnown = true;
+            known += Number(cat.known || 0);
+            if (cat.coverage === 'partial') hasPartial = true;
+          }
+        }
+        return { known, hasKnown, partial: hasKnown && hasPartial };
+      };
+      const formatCategory = (value, calls) => {
+        if (!value || value.coverage === 'unavailable') return text('usageUnavailable', 'Unavailable');
+        const known = fmtNum(value.known);
+        const base = value.coverage === 'partial'
+          ? text('usagePartial', '{value} (partial)').replace('{value}', known)
+          : known;
+        if (calls > 0) {
+          const perCall = fmtNum(Math.round(Number(value.known || 0) / calls));
+          return text('usageCategoryPerCall', '{total} · {rate} / call').replace('{total}', base).replace('{rate}', perCall);
+        }
+        return base;
+      };
+      const categoryFacts = (row, calls) => ui.facts([
+        [text('usageInput', 'Input'), formatCategory(row && row.input, calls)],
+        [text('usageThinking', 'Thinking'), formatCategory(row && row.thinking, calls)],
+        [text('usageCache', 'Cache'), formatCategory(row && row.cache, calls)],
+        [text('usageOutput', 'Output'), formatCategory(row && row.output, calls)],
       ], { density: 'compact' });
+      const callsWord = (count) => (count === 1
+        ? text('usageCallSingular', '{count} call')
+        : text('usageCallPlural', '{count} calls')).replace('{count}', fmtNum(count));
       const scopeName = usage.scope && usage.scope.name ? usage.scope.name : text('usageScope', 'Selected identity');
-      pageLead = text('usageHelp', 'Token counts for documents in the selected identity.') + ' ' + text('usageScope', 'Selected identity') + ': ' + scopeName;
-      detail = [group(text('usageOverview', 'Overview'), null, categoryFacts(usage)),
-        group(text('usageDocuments', 'Documents'), null, rows((usage.documents || []).map(document => ({ id: document.id, title: document.title, content: categoryFacts(document) })), { title: text('usageEmpty', 'No documents in this identity yet.') }))];
+      pageLead = text('usageHelp', 'Model calls, tools, and code mode scripts recorded in this identity.') + ' ' + text('usageScope', 'Selected identity') + ': ' + scopeName;
+
+      const runs = Array.isArray(usage.code_mode_runs) ? usage.code_mode_runs : [];
+      const inspectingRun = usage.inspectingRunId ? runs.find((run) => run.id === usage.inspectingRunId) : null;
+
+      if (inspectingRun) {
+        const back = ui.Signal.button({
+          document: ui.document,
+          variant: 'quiet',
+          leadingSymbol: 'arrow_back',
+          text: text('usageBack', 'Back to Usage'),
+          attributes: { 'data-dialog-action': 'usage-back', 'data-usage-back': '' },
+        });
+        pageBack = ui.Signal.actionGroup({ document: ui.document, align: 'start', actions: [back], attributes: { 'data-settings-back': '' } });
+        const failed = inspectingRun.outcome === 'failed';
+        const outcomeLabel = failed
+          ? text('usageOutcomeFailed', 'Failed') + (inspectingRun.failure_kind ? ` · ${inspectingRun.failure_kind}` : '')
+          : text('usageOutcomeFinished', 'Finished');
+        const editsValue = inspectingRun.edits_undone
+          ? text('usageEditsReverted', '{count} (undone on failure)').replace('{count}', fmtNum(inspectingRun.edits))
+          : fmtNum(inspectingRun.edits);
+        const metaFacts = ui.facts([
+          [text('usageDocLabel', 'Document'), inspectingRun.document_title || text('usageUntitledDoc', 'Untitled document')],
+          [text('usageModelLabel', 'Model'), inspectingRun.model || text('usageModelUnattributed', 'Unattributed')],
+          [text('usageStatusLabel', 'Status'), outcomeLabel],
+          [text('usageWhenLabel', 'Recorded'), fmtTimestamp(inspectingRun.timestamp)],
+          [text('usageDurationLabel', 'Duration'), fmtDuration(inspectingRun.duration_ms)],
+          [text('usageNestedLabel', 'Nested tool calls'), fmtNum(inspectingRun.nested_count)],
+          [text('usageEditsLabel', 'Document edits'), editsValue],
+          [text('usageShieldLabel', 'Privacy Shield'), inspectingRun.privacy_shield ? text('usageShieldActive', 'Active') : text('usageShieldOff', 'Inactive')],
+        ], { density: 'compact' });
+
+        const summaryContent = [
+          metaFacts,
+          failed ? ui.notice(inspectingRun.error_message || text('usageFailedNotice', 'The script ended in an error.'), 'error') : null,
+          inspectingRun.privacy_shield ? ui.notice(text('usageShieldNotice', 'Privacy Shield was active on this turn. Non-excluded external integrations were unavailable to the script, and script output was checked before reaching the model.'), 'info') : null,
+          inspectingRun.script_truncated ? ui.notice(text('usageScriptTruncated', 'This script exceeded the 64 KiB storage limit; only the stored prefix is shown.'), 'caution') : null,
+        ].filter(Boolean);
+
+        const nestedRows = rows((inspectingRun.nested_calls || []).map((entry, idx) => {
+          const st = String(entry.status || 'ok').toLowerCase();
+          const variant = st === 'ok' ? 'success' : st === 'reverted' ? 'caution' : 'error';
+          const statusLabel = st === 'ok' ? text('usageNestedOk', 'OK')
+            : st === 'reverted' ? text('usageNestedReverted', 'Reverted')
+              : text('usageNestedError', 'Error');
+          return {
+            id: `settings-usage-nested-${idx}`,
+            title: `${entry.seq || idx + 1}. ${entry.tool}`,
+            detail: entry.summary || '—',
+            status: [{ text: statusLabel, variant }],
+          };
+        }), { title: text('usageNoNestedCalls', 'No nested tool calls recorded.') });
+
+        const inspectorGroups = [
+          group(inspectingRun.document_title || text('usageInspectorHeading', 'Code mode run'), null, summaryContent, [], { 'data-usage-inspector': inspectingRun.id }),
+          group(
+            text('usageScriptTitle', 'Python script'),
+            null,
+            ui.Signal.codeBlock({
+              document: ui.document,
+              code: inspectingRun.script || '',
+              language: 'python',
+              highlightLine: inspectingRun.error_line != null ? Number(inspectingRun.error_line) : null,
+              label: text('usageScriptTitle', 'Python script'),
+            }),
+            [ui.action('usage-copy-script', text('usageCopyScript', 'Copy script'), 'secondary', false, { 'data-run-id': inspectingRun.id, 'data-copied-text': text('usageCopied', 'Copied to clipboard.') })],
+          ),
+          group(text('usageNestedTitle', 'Nested tool calls'), null, nestedRows),
+        ];
+        if (inspectingRun.printed) {
+          inspectorGroups.push(group(
+            text('usagePrintedTitle', 'Printed output'),
+            null,
+            ui.Signal.codeBlock({ document: ui.document, code: inspectingRun.printed, language: 'plain', label: text('usagePrintedTitle', 'Printed output') }),
+          ));
+        }
+        if (inspectingRun.result_json || inspectingRun.error_text) {
+          const hasResult = Boolean(inspectingRun.result_json);
+          inspectorGroups.push(group(
+            hasResult ? text('usageResultTitle', 'Returned value') : text('usageErrorOutputTitle', 'Error output'),
+            null,
+            ui.Signal.codeBlock({
+              document: ui.document,
+              code: hasResult ? inspectingRun.result_json : inspectingRun.error_text,
+              language: hasResult ? 'json' : 'plain',
+              label: hasResult ? text('usageResultTitle', 'Returned value') : text('usageErrorOutputTitle', 'Error output'),
+            }),
+            [ui.action('usage-copy-result', hasResult ? text('usageCopyResult', 'Copy result') : text('usageCopyError', 'Copy error'), 'secondary', false, { 'data-run-id': inspectingRun.id, 'data-copied-text': text('usageCopied', 'Copied to clipboard.') })],
+          ));
+        }
+        detail = inspectorGroups;
+      } else {
+        const models = Array.isArray(usage.models) ? usage.models : [];
+        const tools = Array.isArray(usage.tools) ? usage.tools : [];
+        const overviewTotals = rowTotals(usage);
+        const totalModelCalls = Number(summary.model_calls || 0);
+        const avgPerCallValue = totalModelCalls > 0 && overviewTotals.hasKnown
+          ? (overviewTotals.partial
+            ? text('usagePerCallApprox', '~{rate} tok / call').replace('{rate}', fmtNum(Math.round(overviewTotals.known / totalModelCalls)))
+            : text('usagePerCallRate', '{rate} tok / call').replace('{rate}', fmtNum(Math.round(overviewTotals.known / totalModelCalls))))
+          : text('usageUnavailable', 'Unavailable');
+        const runsSummaryValue = Number(summary.code_mode_failed || 0) > 0
+          ? text('usageCodeModeRunsWithFailed', '{runs} ({failed} failed)').replace('{runs}', fmtNum(summary.code_mode_runs)).replace('{failed}', fmtNum(summary.code_mode_failed))
+          : fmtNum(summary.code_mode_runs);
+
+        const overviewFacts = ui.facts([
+          [text('usageModelCallsLabel', 'Model calls'), fmtNum(totalModelCalls)],
+          [text('usageAvgPerCallLabel', 'Average / call'), avgPerCallValue],
+          [text('usageToolCallsLabel', 'Tool calls'), fmtNum(summary.tool_calls)],
+          [text('usageCodeModeRunsLabel', 'Code mode runs'), runsSummaryValue],
+        ], { density: 'compact' });
+
+        const tokenMixBar = overviewTotals.known > 0 ? ui.Signal.statBar({
+          document: ui.document,
+          title: text('usageTokenMix', 'Token mix'),
+          meta: totalModelCalls > 0
+            ? text('usageAcrossCalls', '{tokens} across {calls}').replace('{tokens}', fmtCompact(overviewTotals.known)).replace('{calls}', callsWord(totalModelCalls))
+            : fmtCompact(overviewTotals.known),
+          label: text('usageTokenMix', 'Token mix'),
+          segments: [
+            { label: text('usageInput', 'Input'), value: usage.input && usage.input.coverage !== 'unavailable' ? usage.input.known : 0, tone: 'input', valueText: usage.input && usage.input.coverage !== 'unavailable' ? fmtCompact(usage.input.known) : text('usageUnavailable', 'Unavailable') },
+            { label: text('usageThinking', 'Thinking'), value: usage.thinking && usage.thinking.coverage !== 'unavailable' ? usage.thinking.known : 0, tone: 'thinking', valueText: usage.thinking && usage.thinking.coverage !== 'unavailable' ? fmtCompact(usage.thinking.known) : text('usageUnavailable', 'Unavailable') },
+            { label: text('usageCache', 'Cache'), value: usage.cache && usage.cache.coverage !== 'unavailable' ? usage.cache.known : 0, tone: 'cache', valueText: usage.cache && usage.cache.coverage !== 'unavailable' ? fmtCompact(usage.cache.known) : text('usageUnavailable', 'Unavailable') },
+            { label: text('usageOutput', 'Output'), value: usage.output && usage.output.coverage !== 'unavailable' ? usage.output.known : 0, tone: 'output', valueText: usage.output && usage.output.coverage !== 'unavailable' ? fmtCompact(usage.output.known) : text('usageUnavailable', 'Unavailable') },
+          ],
+        }) : null;
+
+        const modelLabelFor = (entry) => entry.id === 'unattributed'
+          ? text('usageModelUnattributed', 'Unattributed')
+          : (entry.model && entry.provider ? `${entry.provider} · ${entry.model}` : (entry.provider || entry.id));
+
+        const modelShareBar = totalModelCalls > 0 && models.length > 0 ? (() => {
+          const top = models.slice(0, 4);
+          const restCalls = models.slice(4).reduce((acc, m) => acc + Number(m.calls || 0), 0);
+          const segments = top.map((m, idx) => ({
+            label: modelLabelFor(m),
+            value: Number(m.calls || 0),
+            tone: `model-${idx}`,
+            valueText: callsWord(m.calls),
+          }));
+          if (restCalls > 0) {
+            segments.push({ label: text('usageOtherModels', 'Other'), value: restCalls, tone: 'model-4', valueText: callsWord(restCalls) });
+          }
+          return ui.Signal.statBar({
+            document: ui.document,
+            title: text('usageModelShare', 'Call share by model'),
+            meta: callsWord(totalModelCalls),
+            label: text('usageModelShare', 'Call share by model'),
+            segments,
+          });
+        })() : null;
+
+        const maxModelTokens = Math.max(1, ...models.map((m) => rowTotals(m).known));
+        const modelRows = rows(models.map((entry) => {
+          const totals = rowTotals(entry);
+          const rateBadge = entry.calls > 0 && totals.hasKnown
+            ? (totals.partial
+              ? text('usagePerCallApprox', '~{rate} tok / call').replace('{rate}', fmtNum(Math.round(totals.known / entry.calls)))
+              : text('usagePerCallRate', '{rate} tok / call').replace('{rate}', fmtNum(Math.round(totals.known / entry.calls))))
+            : null;
+          const modelBar = totals.known > 0 ? ui.Signal.statBar({
+            document: ui.document,
+            compact: true,
+            showLegend: false,
+            scaleTotal: maxModelTokens,
+            label: text('usageModelTokenBreakdown', '{model} token breakdown').replace('{model}', modelLabelFor(entry)),
+            segments: [
+              { label: text('usageInput', 'Input'), value: entry.input && entry.input.coverage !== 'unavailable' ? entry.input.known : 0, tone: 'input', valueText: fmtNum(entry.input?.known || 0) },
+              { label: text('usageThinking', 'Thinking'), value: entry.thinking && entry.thinking.coverage !== 'unavailable' ? entry.thinking.known : 0, tone: 'thinking', valueText: fmtNum(entry.thinking?.known || 0) },
+              { label: text('usageCache', 'Cache'), value: entry.cache && entry.cache.coverage !== 'unavailable' ? entry.cache.known : 0, tone: 'cache', valueText: fmtNum(entry.cache?.known || 0) },
+              { label: text('usageOutput', 'Output'), value: entry.output && entry.output.coverage !== 'unavailable' ? entry.output.known : 0, tone: 'output', valueText: fmtNum(entry.output?.known || 0) },
+            ],
+          }) : null;
+          return {
+            id: `settings-usage-model-${entry.id}`,
+            title: modelLabelFor(entry),
+            detail: entry.id === 'unattributed'
+              ? text('usageModelUnattributedHelp', 'Earlier turns recorded without model attribution.')
+              : (entry.provider || undefined),
+            status: [
+              { text: callsWord(entry.calls), variant: 'outline' },
+              rateBadge ? { text: rateBadge, variant: 'info' } : null,
+            ].filter(Boolean),
+            content: [modelBar, categoryFacts(entry, entry.calls)].filter(Boolean),
+          };
+        }), { title: text('usageModelsEmpty', 'No model calls recorded in this identity yet.') });
+
+        const maxToolCalls = Math.max(1, ...tools.map((t) => Number(t.calls || 0)));
+        const toolRows = rows(tools.map((tool) => {
+          const isCodeMode = tool.name === 'run_script';
+          const friendly = (usage.toolLabels && usage.toolLabels[tool.name]) || (isCodeMode ? text('usageCodeModeTool', 'Code mode') : tool.name);
+          const segments = isCodeMode
+            ? [
+                { label: text('usageOutcomeFinished', 'Finished'), value: Math.max(0, Number(tool.calls || 0) - Number(tool.failed || 0)), tone: 'code-mode', valueText: fmtNum(Math.max(0, Number(tool.calls || 0) - Number(tool.failed || 0))) },
+                ...(Number(tool.failed || 0) > 0 ? [{ label: text('usageOutcomeFailed', 'Failed'), value: Number(tool.failed), tone: 'failed', valueText: fmtNum(tool.failed) }] : []),
+              ]
+            : [
+                { label: text('usageViaCodeMode', 'Via code mode'), value: Number(tool.via_code_mode || 0), tone: 'code-mode', valueText: fmtNum(tool.via_code_mode || 0) },
+                { label: text('usageDirectCalls', 'Direct'), value: Number(tool.direct || 0), tone: 'direct', valueText: fmtNum(tool.direct || 0) },
+                ...(Number(tool.failed || 0) > 0 ? [{ label: text('usageOutcomeFailed', 'Failed'), value: Number(tool.failed), tone: 'failed', valueText: fmtNum(tool.failed) }] : []),
+              ];
+          const toolBar = ui.Signal.statBar({
+            document: ui.document,
+            compact: true,
+            scaleTotal: maxToolCalls,
+            label: text('usageToolCallsBreakdown', '{tool} calls breakdown').replace('{tool}', friendly),
+            segments: segments.filter((seg) => seg.value > 0 || (isCodeMode && seg.tone === 'code-mode') || (!isCodeMode && seg.tone !== 'failed')),
+          });
+          const detailParts = [ui.Signal.node('code', { document: ui.document, text: tool.name })];
+          if (isCodeMode && Number(tool.nested_calls || 0) > 0) {
+            detailParts.push(document.createTextNode(` · ${text('usageNestedCountLabel', '{count} nested tool calls').replace('{count}', fmtNum(tool.nested_calls))}`));
+          }
+          const detailNode = ui.Signal.node('span', { document: ui.document, content: detailParts });
+          const failedBadge = Number(tool.failed || 0) > 0
+            ? { text: text('usageFailedCountBadge', '{count} failed').replace('{count}', fmtNum(tool.failed)), variant: 'error' }
+            : null;
+          return {
+            id: `settings-usage-tool-${tool.name}`,
+            title: friendly,
+            detail: detailNode,
+            status: [{ text: callsWord(tool.calls), variant: 'outline' }, failedBadge].filter(Boolean),
+            content: [toolBar],
+          };
+        }), { title: text('usageToolsEmpty', 'No tool calls recorded in this identity yet.') });
+
+        const filterQuery = String(usage.query || '').trim().toLowerCase();
+        const filteredRuns = filterQuery
+          ? runs.filter((run) => [
+              run.document_title,
+              run.model,
+              run.outcome,
+              run.failure_kind,
+              run.error_message,
+              run.script,
+              ...(run.nested_calls || []).map((n) => n.tool),
+            ].some((part) => part && String(part).toLowerCase().includes(filterQuery)))
+          : runs;
+        const filterField = ui.field(text('usageFilterScripts', 'Filter scripts'), usage.query || '', null, {
+          type: 'text',
+          autocomplete: 'off',
+          attributes: { id: 'settings-usage-filter', 'data-dialog-action': 'usage-filter-scripts', 'data-usage-filter-scripts': '', spellcheck: 'false' },
+        });
+        const runRows = rows(filteredRuns.map((run) => {
+          const failed = run.outcome === 'failed';
+          const outcomeLabel = failed ? text('usageOutcomeFailed', 'Failed') : text('usageOutcomeFinished', 'Finished');
+          const editsSummary = run.edits_undone
+            ? text('usageEditsUndoneShort', '{count} edits undone').replace('{count}', fmtNum(run.edits))
+            : text('usageEditsShort', '{count} edits').replace('{count}', fmtNum(run.edits));
+          const summaryLine = [
+            fmtTimestamp(run.timestamp),
+            run.model || text('usageModelUnattributed', 'Unattributed'),
+            text('usageNestedShort', '{count} tool calls').replace('{count}', fmtNum(run.nested_count)),
+            editsSummary,
+            fmtDuration(run.duration_ms),
+          ].join(' · ');
+          return {
+            id: `settings-usage-run-${run.id}`,
+            title: run.document_title || text('usageUntitledDoc', 'Untitled document'),
+            detail: summaryLine,
+            status: [
+              { text: outcomeLabel, variant: failed ? 'error' : 'success' },
+              run.privacy_shield ? { text: text('usagePrivacyShield', 'Privacy Shield'), variant: 'info' } : null,
+            ].filter(Boolean),
+            trailing: [ui.action('usage-inspect-run', text('usageInspectCode', 'Inspect code'), 'secondary', false, { 'data-run-id': run.id })],
+          };
+        }), {
+          title: runs.length === 0
+            ? text('usageCodeModeEmpty', 'No code mode runs recorded in this identity yet.')
+            : text('usageCodeModeFilterEmpty', 'No recorded script matches your filter.'),
+        });
+
+        detail = [
+          group(text('usageOverview', 'Overview'), null, [overviewFacts, tokenMixBar, modelShareBar, categoryFacts(usage, totalModelCalls)].filter(Boolean)),
+          group(text('usageModelsHeading', 'Model calls'), null, modelRows),
+          group(text('usageToolsHeading', 'Tools'), null, toolRows),
+          group(text('usageCodeModeHeading', 'Code mode history'), null, [runs.length > 0 ? filterField : null, runRows].filter(Boolean)),
+        ];
+      }
     } else if (page === 'appearance') {
       pageLead = text('appearanceHelp', 'How Papyrus looks on this computer.');
       const modeContent = model.appearanceOptions

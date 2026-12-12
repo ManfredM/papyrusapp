@@ -212,6 +212,26 @@
       "gallery": "factsGrid"
     },
     {
+      "id": "stat-bar",
+      "name": "Stat bar",
+      "kind": "constructor",
+      "owner": "statBar",
+      "roots": [
+        "stat-bar"
+      ],
+      "gallery": "statBar"
+    },
+    {
+      "id": "code-block",
+      "name": "Code block",
+      "kind": "constructor",
+      "owner": "codeBlock",
+      "roots": [
+        "code-block"
+      ],
+      "gallery": "codeBlock"
+    },
+    {
       "id": "list",
       "name": "List",
       "kind": "constructor",

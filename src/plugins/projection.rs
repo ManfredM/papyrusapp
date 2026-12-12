@@ -139,6 +139,11 @@ pub struct ServerDto {
     /// keeps Privacy Shield active for this server unless explicitly excluded.
     #[serde(default)]
     pub exclude_from_privacy_shield: bool,
+    /// REQ-PAP-043 / DET-PAP-199 (issue #2291): default `false` makes tools
+    /// available on every turn; `true` requires explicitly invoking a Skill
+    /// from this server's plugin via `/<skill>`.
+    #[serde(default)]
+    pub skill_gated: bool,
     pub state: ServerState,
     pub last_attempt_at: Option<String>,
     pub diagnostic: Option<RuntimeDiagnostic>,

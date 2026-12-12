@@ -25,6 +25,14 @@
         search.setSelectionRange(search.value.length, search.value.length);
       });
     }
+    const usageFilter = dialog.querySelector("[data-usage-filter-scripts]");
+    const usageModel = options.model && options.model.usage;
+    if (usageFilter && usageModel && usageModel.focusFilter) {
+      Promise.resolve().then(function () {
+        usageFilter.focus({ preventScroll: true });
+        usageFilter.setSelectionRange(usageFilter.value.length, usageFilter.value.length);
+      });
+    }
     return root.PapyrusDialogControllers.bind(dialog, options);
   });
 })(typeof window !== "undefined" ? window : globalThis);

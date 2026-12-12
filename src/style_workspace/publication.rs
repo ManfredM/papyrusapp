@@ -989,6 +989,336 @@ impl StyleWorkspaceStore {
         let completed = self.finish_publication(s, intent)?;
         Ok(completed.json_results[&request].envelope.clone())
     }
+
+    /// REQ-PAP-325 / DET-PAP-312 (issue #2301): Atomically create or update a custom
+    /// identity-local style across all logical elements and publish it into the
+    /// active profile catalogue without modifying shipped counterparts.
+    pub fn upsert_published_style(
+        &self,
+        shipped: &DesignCatalog,
+        label: &str,
+        description: &str,
+        definitions_by_element_name: BTreeMap<String, crate::style_workspace::ItemContent>,
+        foundation_names: Vec<String>,
+    ) -> Result<String, StyleWorkspaceError> {
+        use crate::style_workspace::content::{
+            AllTarget, ContentEdit, ContentOperation, ContentTarget, FieldPatch, StyleTargets,
+        };
+        use crate::style_workspace::ItemContent;
+        let clean_label = label.trim();
+        if clean_label.is_empty() {
+            return Err(StyleWorkspaceError::InvalidInput(
+                "style label must not be empty".into(),
+            ));
+        }
+
+        let open_req = format!("upsert-open-{}", new_id()?);
+        let opened = self.open_content_with_default(shipped, open_req, None)?;
+        let workspace_id = opened
+            .data
+            .as_ref()
+            .and_then(|d| d["id"].as_str())
+            .ok_or_else(|| StyleWorkspaceError::Corrupt("missing workspace id".into()))?
+            .to_owned();
+
+        let (style_id, changed) = {
+            let _guard = self.lock.lock().expect("workspace upsert");
+            let mut s = self.require(&workspace_id)?;
+            if s.workspace.active_turn_id.is_some() {
+                return Err(StyleWorkspaceError::Busy);
+            }
+            let draft = s
+                .draft
+                .as_ref()
+                .ok_or_else(|| {
+                    StyleWorkspaceError::InvalidInput("shared content not admitted".into())
+                })?
+                .clone();
+            draft.validate()?;
+
+            let mut name_to_id = BTreeMap::new();
+            for elem in &draft.content.elements {
+                name_to_id.insert(elem.label.clone(), elem.id.clone());
+                if let Some(first_def) = elem.definitions_by_style.values().next() {
+                    name_to_id
+                        .entry(first_def.name.clone())
+                        .or_insert_with(|| elem.id.clone());
+                }
+            }
+
+            let mut definitions_by_id = BTreeMap::new();
+            for (name, content) in definitions_by_element_name {
+                let Some(elem_id) = name_to_id.get(&name).cloned() else {
+                    return Err(StyleWorkspaceError::InvalidInput(format!(
+                        "unknown logical style element '{name}'"
+                    )));
+                };
+                if definitions_by_id.insert(elem_id, content).is_some() {
+                    return Err(StyleWorkspaceError::InvalidInput(format!(
+                        "duplicate logical style element '{name}'"
+                    )));
+                }
+            }
+
+            if definitions_by_id.len() != draft.content.elements.len()
+                || !draft
+                    .content
+                    .elements
+                    .iter()
+                    .all(|elem| definitions_by_id.contains_key(&elem.id))
+            {
+                return Err(StyleWorkspaceError::InvalidInput(
+                    "upsert must supply complete definitions for every logical element".into(),
+                ));
+            }
+
+            let mut foundation_order = Vec::with_capacity(foundation_names.len());
+            for name in &foundation_names {
+                let Some(elem_id) = name_to_id.get(name).cloned() else {
+                    return Err(StyleWorkspaceError::InvalidInput(format!(
+                        "unknown foundation element '{name}'"
+                    )));
+                };
+                foundation_order.push(elem_id);
+            }
+
+            let existing_id = draft
+                .content
+                .styles
+                .iter()
+                .find(|(_, style)| style.label == clean_label)
+                .map(|(id, _)| id.clone());
+
+            let shipped_style_ids: BTreeSet<String> = draft
+                .source_provenance
+                .get("styles")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.get("styleId").and_then(|v| v.as_str()))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let mut next_content = draft.content.clone();
+            let style_id = if let Some(existing_id) = existing_id {
+                if shipped_style_ids.contains(&existing_id) {
+                    return Err(StyleWorkspaceError::InvalidInput(format!(
+                        "cannot overwrite shipped style '{clean_label}'"
+                    )));
+                }
+                let mut ops = Vec::new();
+                if draft.content.styles[&existing_id].description != description {
+                    ops.push(ContentOperation::UpdateMetadata {
+                        style_id: existing_id.clone(),
+                        label: clean_label.into(),
+                        description: description.into(),
+                    });
+                }
+                for elem in &draft.content.elements {
+                    let old_def = &elem.definitions_by_style[&existing_id].content;
+                    let new_def = &definitions_by_id[&elem.id];
+                    let patch = match (old_def, new_def) {
+                        (ItemContent::Foundation(old_f), ItemContent::Foundation(new_f)) => {
+                            let mut patches = Vec::new();
+                            if old_f.css != new_f.css {
+                                patches.push(FieldPatch {
+                                    field: "css".into(),
+                                    old: old_f.css.clone(),
+                                    new: new_f.css.clone(),
+                                });
+                            }
+                            if old_f.tokens != new_f.tokens {
+                                return Err(StyleWorkspaceError::InvalidInput(
+                                    "typed token definitions are not supported".into(),
+                                ));
+                            }
+                            patches
+                        }
+                        (
+                            ItemContent::Component(old_c) | ItemContent::Graphic(old_c),
+                            ItemContent::Component(new_c) | ItemContent::Graphic(new_c),
+                        ) => {
+                            let mut patches = Vec::new();
+                            if old_c.html != new_c.html {
+                                patches.push(FieldPatch {
+                                    field: "html".into(),
+                                    old: old_c.html.clone(),
+                                    new: new_c.html.clone(),
+                                });
+                            }
+                            if old_c.css != new_c.css {
+                                patches.push(FieldPatch {
+                                    field: "css".into(),
+                                    old: old_c.css.clone(),
+                                    new: new_c.css.clone(),
+                                });
+                            }
+                            if old_c.javascript != new_c.javascript {
+                                patches.push(FieldPatch {
+                                    field: "javascript".into(),
+                                    old: old_c.javascript.clone(),
+                                    new: new_c.javascript.clone(),
+                                });
+                            }
+                            if old_c.interactive != new_c.interactive {
+                                patches.push(FieldPatch {
+                                    field: "interactive".into(),
+                                    old: serde_json::to_string(&old_c.interactive).unwrap(),
+                                    new: serde_json::to_string(&new_c.interactive).unwrap(),
+                                });
+                            }
+                            if old_c.slots != new_c.slots {
+                                patches.push(FieldPatch {
+                                    field: "slots".into(),
+                                    old: serde_json::to_string(&old_c.slots).unwrap(),
+                                    new: serde_json::to_string(&new_c.slots).unwrap(),
+                                });
+                            }
+                            if old_c.variants != new_c.variants {
+                                patches.push(FieldPatch {
+                                    field: "variants".into(),
+                                    old: serde_json::to_string(&old_c.variants).unwrap(),
+                                    new: serde_json::to_string(&new_c.variants).unwrap(),
+                                });
+                            }
+                            if old_c.dependencies != new_c.dependencies {
+                                patches.push(FieldPatch {
+                                    field: "dependencies".into(),
+                                    old: serde_json::to_string(&old_c.dependencies).unwrap(),
+                                    new: serde_json::to_string(&new_c.dependencies).unwrap(),
+                                });
+                            }
+                            patches
+                        }
+                        _ => {
+                            return Err(StyleWorkspaceError::InvalidInput(format!(
+                                "mismatched element kind for '{}'",
+                                elem.label
+                            )));
+                        }
+                    };
+                    if !patch.is_empty() {
+                        ops.push(ContentOperation::UpdateElement {
+                            element_id: elem.id.clone(),
+                            target: ContentTarget::Styles(StyleTargets {
+                                style_ids: vec![existing_id.clone()],
+                            }),
+                            patch: Some(patch),
+                            patches_by_style: None,
+                        });
+                    }
+                }
+                if !ops.is_empty() {
+                    let (edited, _) = next_content.edited(
+                        draft.revision,
+                        &ContentEdit {
+                            expected_revision: draft.revision,
+                            operations: ops,
+                        },
+                        None,
+                    )?;
+                    next_content = edited;
+                }
+                if next_content.styles[&existing_id].foundation_order != foundation_order {
+                    next_content
+                        .styles
+                        .get_mut(&existing_id)
+                        .expect("existing style")
+                        .foundation_order = foundation_order;
+                }
+                let _ = &AllTarget { all: true };
+                existing_id
+            } else {
+                let (mut edited, _) = next_content.edited(
+                    draft.revision,
+                    &ContentEdit {
+                        expected_revision: draft.revision,
+                        operations: vec![ContentOperation::CreateStyle {
+                            label: clean_label.into(),
+                            description: Some(description.into()),
+                            local_key: Some("custom".into()),
+                            copy_from_style_id: None,
+                            definitions: Some(definitions_by_id),
+                            foundation_order: Some(foundation_order),
+                        }],
+                    },
+                    None,
+                )?;
+                let created_id = edited
+                    .styles
+                    .iter()
+                    .find(|(id, style)| {
+                        !draft.content.styles.contains_key(*id) && style.label == clean_label
+                    })
+                    .map(|(id, _)| id.clone())
+                    .ok_or_else(|| StyleWorkspaceError::Corrupt("created style missing".into()))?;
+                for elem in &mut edited.elements {
+                    let sample_desc = elem
+                        .definitions_by_style
+                        .iter()
+                        .find(|(id, _)| *id != &created_id)
+                        .map(|(_, item)| item.description.clone())
+                        .unwrap_or_default();
+                    if let Some(created_item) = elem.definitions_by_style.get_mut(&created_id) {
+                        if created_item.description.is_empty() && !sample_desc.is_empty() {
+                            created_item.description = sample_desc;
+                        }
+                    }
+                }
+                next_content = edited;
+                created_id
+            };
+
+            let compiled = next_content.source(&style_id)?;
+            validate_content_source(&compiled)?;
+            next_content.validate()?;
+
+            let mut next_draft = draft.clone();
+            let did_change =
+                next_draft.commit_turn(next_draft.revision, next_content, next_draft.revision)?;
+            let needs_save = did_change || !next_draft.changed_styles().is_empty();
+            if did_change {
+                next_draft.validate()?;
+                s.workspace.revision = next_draft.revision;
+                s.draft = Some(next_draft);
+                self.commit(s)?;
+            }
+            (style_id, needs_save)
+        };
+
+        if changed {
+            let s = self.require(&workspace_id)?;
+            let d = s.draft.as_ref().expect("draft after upsert");
+            let save_req = format!("upsert-save-{}", new_id()?);
+            let saved = self.save_content(
+                &workspace_id,
+                save_req,
+                d.revision,
+                d.published_versions.clone(),
+                s.workspace.catalogue_revision,
+            )?;
+            if !saved.ok {
+                return Err(StyleWorkspaceError::Corrupt(
+                    saved
+                        .error
+                        .map(|err| err.message)
+                        .unwrap_or_else(|| "style save failed".into()),
+                ));
+            }
+        }
+
+        let s = self.require(&workspace_id)?;
+        let catalogue_key = s
+            .draft
+            .as_ref()
+            .and_then(|d| d.content.styles.get(&style_id))
+            .map(|style| style.catalogue_key.clone())
+            .ok_or_else(|| StyleWorkspaceError::Corrupt("missing upserted style".into()))?;
+        Ok(catalogue_key)
+    }
 }
 
 #[cfg(test)]
@@ -1692,5 +2022,167 @@ mod tests {
                 serde_json::to_value(final_draft).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn ut_pap_577_upsert_published_style_creates_updates_and_publishes_atomically() {
+        // CONFORMANCE: REQ-PAP-325 / UT-PAP-577
+        // COUNTEREXAMPLE: programmatic custom style upsert skips validation,
+        // overwrites a shipped counterpart, duplicates styles on re-run, or
+        // leaves published_catalogue stale.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = StyleWorkspaceStore::new(tmp.path()).unwrap();
+        let shipped = DesignCatalog::load(Path::new("designs")).unwrap();
+
+        let opened = store
+            .open_content_with_default(&shipped, "open".into(), None)
+            .unwrap();
+        let workspace = opened.data.unwrap()["id"].as_str().unwrap().to_owned();
+        let initial_styles = store
+            .require(&workspace)
+            .unwrap()
+            .draft
+            .unwrap()
+            .content
+            .styles
+            .len();
+
+        let make_defs = |accent: &str| -> BTreeMap<String, crate::style_workspace::ItemContent> {
+            use crate::style_workspace::{ComponentDefinition, Foundation, ItemContent};
+            let foundations = [
+                (
+                    "Residual layout",
+                    format!(":root{{--sn-bg:#fff;--sn-accent:{accent};}}"),
+                ),
+                (
+                    "Body typography",
+                    "body{font-family:sans-serif;}".to_string(),
+                ),
+                ("Heading typography", "h1{font-weight:700;}".to_string()),
+                ("Accent color", format!("a{{color:{accent};}}")),
+            ];
+            let components = [
+                "title-block",
+                "info-box",
+                "figure",
+                "pull-quote",
+                "checklist",
+                "data-table",
+                "bar-chart",
+            ];
+            let mut map = BTreeMap::new();
+            for (name, css) in foundations {
+                map.insert(
+                    name.to_string(),
+                    ItemContent::Foundation(Foundation {
+                        css,
+                        tokens: Vec::new(),
+                    }),
+                );
+            }
+            for name in components {
+                map.insert(
+                    name.to_string(),
+                    ItemContent::Component(ComponentDefinition {
+                        html: format!("<div class=\"pap-{name}\">Example</div>"),
+                        css: format!(".pap-{name}{{color:{accent};}}"),
+                        javascript: String::new(),
+                        interactive: false,
+                        slots: Vec::new(),
+                        variants: Vec::new(),
+                        dependencies: Vec::new(),
+                    }),
+                );
+            }
+            map
+        };
+        let order = vec![
+            "Residual layout".to_string(),
+            "Body typography".to_string(),
+            "Heading typography".to_string(),
+            "Accent color".to_string(),
+        ];
+
+        // 1. Shipped style collision and incomplete definitions refuse before mutating CURRENT.
+        assert!(store
+            .upsert_published_style(
+                &shipped,
+                "Nordic Paper",
+                "Overwrite attempt",
+                make_defs("#01324b"),
+                order.clone(),
+            )
+            .is_err());
+        let mut incomplete = make_defs("#01324b");
+        incomplete.remove("bar-chart");
+        assert!(store
+            .upsert_published_style(
+                &shipped,
+                "Springer Nature Health",
+                "Missing element",
+                incomplete,
+                order.clone(),
+            )
+            .is_err());
+
+        // 2. Create custom style at version 1 and publish into catalogue.
+        let key = store
+            .upsert_published_style(
+                &shipped,
+                "Springer Nature Health",
+                "Clinical style",
+                make_defs("#01324b"),
+                order.clone(),
+            )
+            .unwrap();
+        let after_create = store.require(&workspace).unwrap().draft.unwrap();
+        assert_eq!(after_create.content.styles.len(), initial_styles + 1);
+        let style_id = after_create
+            .content
+            .styles
+            .iter()
+            .find(|(_, s)| s.catalogue_key == key)
+            .unwrap()
+            .0
+            .clone();
+        assert_eq!(after_create.published_versions[&style_id], 1);
+
+        let cat = store.published_catalogue(&shipped).unwrap();
+        let info = cat
+            .list()
+            .into_iter()
+            .find(|i| i.name == key)
+            .expect("custom style in published catalogue");
+        assert_eq!(info.label, "Springer Nature Health");
+        assert_eq!(info.components.len(), 7);
+        assert!(cat.css(&key).unwrap().contains("#01324b"));
+        let picker = store.picker_catalogue(&shipped).unwrap();
+        assert!(picker
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["name"] == key && d["label"] == "Springer Nature Health"));
+
+        // 3. Re-running with updated CSS updates the same custom style to version 2 (no duplicate).
+        let updated_key = store
+            .upsert_published_style(
+                &shipped,
+                "Springer Nature Health",
+                "Clinical style v2",
+                make_defs("#005172"),
+                order,
+            )
+            .unwrap();
+        assert_eq!(updated_key, key);
+        let reopened = StyleWorkspaceStore::new(tmp.path()).unwrap();
+        let after_update = reopened.require(&workspace).unwrap().draft.unwrap();
+        assert_eq!(after_update.content.styles.len(), initial_styles + 1);
+        assert_eq!(after_update.published_versions[&style_id], 2);
+        assert!(reopened
+            .published_catalogue(&shipped)
+            .unwrap()
+            .css(&key)
+            .unwrap()
+            .contains("#005172"));
     }
 }

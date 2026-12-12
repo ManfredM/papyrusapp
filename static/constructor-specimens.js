@@ -995,6 +995,46 @@
         { label: 'Compact', control: Signal.factsGrid({ density: 'compact', facts: [{ label: 'Initiated', value: '25 Aug, 09:00' }, { label: 'Last try', value: '25 Aug, 09:01' }, { label: 'Tries', value: '3' }, { label: 'Next try', value: 'in 14 seconds' }] }) }
       ], { captionBelow: true });
     },
+    statBar: function () {
+      return Signal.node('div', { className: 'stat-viz', content: [
+        Signal.statBar({
+          title: 'Token mix',
+          meta: '1.77M total across 148 calls',
+          label: 'Token breakdown by category',
+          segments: [
+            { label: 'Input', value: 412840, tone: 'input', valueText: '412.8k' },
+            { label: 'Thinking', value: 89120, tone: 'thinking', valueText: '89.1k' },
+            { label: 'Cache', value: 1204500, tone: 'cache', valueText: '1.2M' },
+            { label: 'Output', value: 64310, tone: 'output', valueText: '64.3k' }
+          ]
+        }),
+        Signal.statBar({
+          title: 'file_read',
+          meta: '84 calls',
+          scaleTotal: 100,
+          compact: true,
+          segments: [
+            { label: 'Via code mode', value: 62, tone: 'code-mode', valueText: '62' },
+            { label: 'Direct', value: 22, tone: 'direct', valueText: '22' }
+          ]
+        })
+      ] });
+    },
+    codeBlock: function () {
+      return Signal.node('div', { className: 'stack', content: [
+        Signal.codeBlock({
+          language: 'python',
+          highlightLine: 3,
+          label: 'Python script example',
+          code: 'import json\noutline = get_outline()\ndelta = 1 / 0  # runtime error\nprint(json.dumps({"sections": len(outline)}))'
+        }),
+        Signal.codeBlock({
+          language: 'json',
+          label: 'Returned value example',
+          code: '{"transactions": 2000, "edits": 2, "ok": true}'
+        })
+      ] });
+    },
     list: function () {
       var status = Signal.node('p', { className: 'caption list-drop-demo__status', text: 'Drag a document handle to reorder, to the folder, or to the path.', attributes: { role: 'status' } });
       function documentTile(title, detail) { return Signal.listTile({ title: title, detail: detail, composite: true }); }

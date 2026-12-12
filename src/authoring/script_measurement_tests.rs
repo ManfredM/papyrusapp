@@ -370,6 +370,8 @@ async fn it_pap_377_large_csv_measurement() {
             calls: 0,
             write_attempted: false,
             edits: 0,
+            nested_log: Vec::new(),
+            tool_observations: Vec::new(),
         };
         let mut timed = Timed {
             bridge: &mut bridge,

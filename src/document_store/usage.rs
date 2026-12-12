@@ -11,6 +11,11 @@ use crate::llm::TokenUsage;
 use crate::store::StoreError;
 
 const USAGE_SCHEMA: u32 = 1;
+const ACTIVITY_SCHEMA: u32 = 1;
+const MAX_CODE_MODE_RUNS: usize = 200;
+const MAX_STORED_SCRIPT_BYTES: usize = 64 * 1024;
+const MAX_STORED_TEXT_BYTES: usize = 32 * 1024;
+const MAX_STORED_NESTED_CALLS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -259,15 +264,123 @@ pub struct UsageScope {
     pub fingerprint: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct DocumentUsageRow {
+/// DET-PAP-302 / DET-PAP-440 (issue #2305): one observed tool invocation
+/// recorded against the active identity's usage activity ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallObservation {
+    pub name: String,
+    pub via_code_mode: bool,
+    pub failed: bool,
+    pub nested_calls: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolUsageCounters {
+    pub calls: u64,
+    pub direct: u64,
+    pub via_code_mode: u64,
+    pub failed: u64,
+    #[serde(default)]
+    pub nested_calls: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeModeNestedCall {
+    pub seq: u64,
+    pub tool: String,
+    pub summary: String,
+    pub status: String,
+}
+
+/// DET-PAP-302 / DET-PAP-440 (issue #2305): durable, bounded record of one
+/// `run_script` execution persisted per identity for inspection in Settings → Usage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeModeRunRecord {
     pub id: String,
-    pub title: String,
-    pub archived: bool,
+    pub timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    pub document_title: String,
+    pub model: String,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_line: Option<u32>,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub nested_count: u64,
+    #[serde(default)]
+    pub edits: u64,
+    #[serde(default)]
+    pub edits_undone: bool,
+    #[serde(default)]
+    pub privacy_shield: bool,
+    pub script: String,
+    #[serde(default)]
+    pub script_truncated: bool,
+    #[serde(default)]
+    pub nested_calls: Vec<CodeModeNestedCall>,
+    #[serde(default)]
+    pub printed: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UsageActivityFile {
+    pub schema: u32,
+    #[serde(default)]
+    pub tools: BTreeMap<String, ToolUsageCounters>,
+    #[serde(default)]
+    pub code_mode_runs: Vec<CodeModeRunRecord>,
+}
+
+impl Default for UsageActivityFile {
+    fn default() -> Self {
+        Self {
+            schema: ACTIVITY_SCHEMA,
+            tools: BTreeMap::new(),
+            code_mode_runs: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsageSummary {
+    pub model_calls: u64,
+    pub tool_calls: u64,
+    pub code_mode_runs: u64,
+    pub code_mode_failed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelUsageRow {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub calls: u64,
     pub input: CategoryValue,
     pub thinking: CategoryValue,
     pub cache: CategoryValue,
     pub output: CategoryValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolUsageRow {
+    pub name: String,
+    pub calls: u64,
+    pub direct: u64,
+    pub via_code_mode: u64,
+    pub failed: u64,
+    pub nested_calls: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -277,7 +390,48 @@ pub struct UsageOverview {
     pub thinking: CategoryValue,
     pub cache: CategoryValue,
     pub output: CategoryValue,
-    pub documents: Vec<DocumentUsageRow>,
+    pub summary: UsageSummary,
+    pub models: Vec<ModelUsageRow>,
+    pub tools: Vec<ToolUsageRow>,
+    pub code_mode_runs: Vec<CodeModeRunRecord>,
+}
+
+fn truncate_utf8_bytes(raw: &str, max_bytes: usize) -> (String, bool) {
+    if raw.len() <= max_bytes {
+        return (raw.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    (raw[..end].to_string(), true)
+}
+
+fn normalize_provider_model(
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let clean_provider = provider.map(str::trim).filter(|s| !s.is_empty());
+    let clean_model = model.map(str::trim).filter(|s| !s.is_empty());
+    match (clean_provider, clean_model) {
+        (Some(p), Some(m)) => (format!("{p}/{m}"), Some(p.to_string()), Some(m.to_string())),
+        (Some(p), None) => {
+            if let Some((prov, mdl)) = p.split_once('/') {
+                let prov = prov.trim();
+                let mdl = mdl.trim();
+                if !prov.is_empty() && !mdl.is_empty() {
+                    return (
+                        format!("{prov}/{mdl}"),
+                        Some(prov.to_string()),
+                        Some(mdl.to_string()),
+                    );
+                }
+            }
+            (p.to_string(), Some(p.to_string()), None)
+        }
+        (None, Some(m)) => (m.to_string(), None, Some(m.to_string())),
+        (None, None) => ("unattributed".to_string(), None, None),
+    }
 }
 
 /// DET-PAP-302: map one provider report into disjoint Input/Thinking/Cache/Output.
@@ -532,59 +686,248 @@ impl DocumentStore {
         destination.write_usage_unlocked(destination_id, &account)
     }
 
+    pub(crate) fn usage_activity_path(&self) -> std::path::PathBuf {
+        self.root.join("usage-activity.json")
+    }
+
+    fn load_usage_activity_unlocked(&self) -> Result<UsageActivityFile, StoreError> {
+        let path = self.usage_activity_path();
+        if !path.exists() {
+            return Ok(UsageActivityFile::default());
+        }
+        let raw = fs::read_to_string(&path)?;
+        let activity: UsageActivityFile = serde_json::from_str(&raw)
+            .map_err(|error| StoreError::Corrupt(format!("unreadable usage activity: {error}")))?;
+        if activity.schema != ACTIVITY_SCHEMA {
+            return Err(StoreError::Corrupt(format!(
+                "unsupported usage activity schema {}",
+                activity.schema
+            )));
+        }
+        Ok(activity)
+    }
+
+    fn write_usage_activity_unlocked(
+        &self,
+        activity: &UsageActivityFile,
+    ) -> Result<(), StoreError> {
+        fs::create_dir_all(&self.root)?;
+        let json = serde_json::to_string_pretty(activity).map_err(|error| {
+            StoreError::Corrupt(format!("usage activity serialization failed: {error}"))
+        })?;
+        self.write_atomic(&self.usage_activity_path(), &json)?;
+        Ok(())
+    }
+
+    pub(crate) fn read_usage_activity(&self) -> Result<UsageActivityFile, StoreError> {
+        let _held = self
+            .usage_activity_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.load_usage_activity_unlocked()
+    }
+
+    /// DET-PAP-302 / DET-PAP-440 (issue #2305): record direct and code-mode
+    /// tool invocations atomically in the active identity's usage activity ledger.
+    pub fn record_tool_calls(
+        &self,
+        observations: &[ToolCallObservation],
+    ) -> Result<(), StoreError> {
+        if observations.is_empty() {
+            return Ok(());
+        }
+        let _held = self
+            .usage_activity_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut activity = self.load_usage_activity_unlocked()?;
+        for obs in observations {
+            if obs.name.trim().is_empty() {
+                continue;
+            }
+            let entry = activity.tools.entry(obs.name.clone()).or_default();
+            entry.calls = entry.calls.saturating_add(1);
+            if obs.via_code_mode {
+                entry.via_code_mode = entry.via_code_mode.saturating_add(1);
+            } else {
+                entry.direct = entry.direct.saturating_add(1);
+            }
+            if obs.failed {
+                entry.failed = entry.failed.saturating_add(1);
+            }
+            entry.nested_calls = entry.nested_calls.saturating_add(obs.nested_calls);
+        }
+        self.write_usage_activity_unlocked(&activity)
+    }
+
+    /// DET-PAP-302 / DET-PAP-440 (issue #2305): persist one bounded
+    /// `CodeModeRunRecord` newest-first in the identity's usage activity ledger.
+    pub fn record_code_mode_run(&self, mut run: CodeModeRunRecord) -> Result<(), StoreError> {
+        let (script, truncated) = truncate_utf8_bytes(&run.script, MAX_STORED_SCRIPT_BYTES);
+        run.script = script;
+        run.script_truncated |= truncated;
+        run.printed = truncate_utf8_bytes(&run.printed, MAX_STORED_TEXT_BYTES).0;
+        run.result_json = run
+            .result_json
+            .map(|v| truncate_utf8_bytes(&v, MAX_STORED_TEXT_BYTES).0);
+        run.error_text = run
+            .error_text
+            .map(|v| truncate_utf8_bytes(&v, MAX_STORED_TEXT_BYTES).0);
+        run.error_message = run
+            .error_message
+            .map(|v| truncate_utf8_bytes(&v, MAX_STORED_TEXT_BYTES).0);
+        if run.nested_calls.len() > MAX_STORED_NESTED_CALLS {
+            run.nested_calls.truncate(MAX_STORED_NESTED_CALLS);
+        }
+
+        let _held = self
+            .usage_activity_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut activity = self.load_usage_activity_unlocked()?;
+        activity.code_mode_runs.insert(0, run);
+        if activity.code_mode_runs.len() > MAX_CODE_MODE_RUNS {
+            activity.code_mode_runs.truncate(MAX_CODE_MODE_RUNS);
+        }
+        self.write_usage_activity_unlocked(&activity)
+    }
+
     pub fn usage_overview(
         &self,
         name: &str,
         fingerprint: &str,
     ) -> Result<UsageOverview, StoreError> {
-        let mut documents = Vec::new();
+        struct ModelBucket {
+            provider: Option<String>,
+            model: Option<String>,
+            calls: u64,
+            input: Vec<CategoryValue>,
+            thinking: Vec<CategoryValue>,
+            cache: Vec<CategoryValue>,
+            output: Vec<CategoryValue>,
+        }
+
+        let metas = self.list()?;
+        let mut doc_count = 0usize;
         let mut input = Vec::new();
         let mut thinking = Vec::new();
         let mut cache = Vec::new();
         let mut output = Vec::new();
-        for meta in self.list()? {
+        let mut buckets: BTreeMap<String, ModelBucket> = BTreeMap::new();
+
+        for meta in metas {
+            doc_count += 1;
             let usage = self.read_usage(&meta.id)?;
             input.push(usage.input);
             thinking.push(usage.thinking);
             cache.push(usage.cache);
             output.push(usage.output);
-            documents.push(DocumentUsageRow {
-                id: meta.id,
-                title: meta.title,
-                archived: meta.archived,
-                input: usage.input,
-                thinking: usage.thinking,
-                cache: usage.cache,
-                output: usage.output,
-            });
+            for call in usage.calls.values() {
+                let (key, provider, model) =
+                    normalize_provider_model(call.provider.as_deref(), call.model.as_deref());
+                let bucket = buckets.entry(key).or_insert_with(|| ModelBucket {
+                    provider,
+                    model,
+                    calls: 0,
+                    input: Vec::new(),
+                    thinking: Vec::new(),
+                    cache: Vec::new(),
+                    output: Vec::new(),
+                });
+                bucket.calls = bucket.calls.saturating_add(1);
+                bucket.input.push(call.input);
+                bucket.thinking.push(call.thinking);
+                bucket.cache.push(call.cache);
+                bucket.output.push(call.output);
+            }
         }
+
+        let mut models: Vec<ModelUsageRow> = buckets
+            .into_iter()
+            .map(|(id, bucket)| ModelUsageRow {
+                id,
+                provider: bucket.provider,
+                model: bucket.model,
+                calls: bucket.calls,
+                input: merge_category(&bucket.input),
+                thinking: merge_category(&bucket.thinking),
+                cache: merge_category(&bucket.cache),
+                output: merge_category(&bucket.output),
+            })
+            .collect();
+        models.sort_by(|a, b| {
+            let a_unattr = a.id == "unattributed";
+            let b_unattr = b.id == "unattributed";
+            a_unattr
+                .cmp(&b_unattr)
+                .then_with(|| b.calls.cmp(&a.calls))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let activity = self.read_usage_activity()?;
+        let mut tools: Vec<ToolUsageRow> = activity
+            .tools
+            .iter()
+            .map(|(tool_name, counters)| ToolUsageRow {
+                name: tool_name.clone(),
+                calls: counters.calls,
+                direct: counters.direct,
+                via_code_mode: counters.via_code_mode,
+                failed: counters.failed,
+                nested_calls: counters.nested_calls,
+            })
+            .collect();
+        tools.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
+
+        let model_calls = models.iter().map(|m| m.calls).sum();
+        let tool_calls = tools.iter().map(|t| t.calls).sum();
+        let (code_mode_runs, code_mode_failed) = match activity.tools.get("run_script") {
+            Some(counters) => (counters.calls, counters.failed),
+            None => (
+                activity.code_mode_runs.len() as u64,
+                activity
+                    .code_mode_runs
+                    .iter()
+                    .filter(|run| run.outcome == "failed")
+                    .count() as u64,
+            ),
+        };
+
         Ok(UsageOverview {
             scope: UsageScope {
                 kind: "selected_identity",
                 name: name.to_string(),
                 fingerprint: fingerprint.to_string(),
             },
-            input: if documents.is_empty() {
+            input: if doc_count == 0 {
                 CategoryValue::complete(0)
             } else {
                 merge_category(&input)
             },
-            thinking: if documents.is_empty() {
+            thinking: if doc_count == 0 {
                 CategoryValue::complete(0)
             } else {
                 merge_category(&thinking)
             },
-            cache: if documents.is_empty() {
+            cache: if doc_count == 0 {
                 CategoryValue::complete(0)
             } else {
                 merge_category(&cache)
             },
-            output: if documents.is_empty() {
+            output: if doc_count == 0 {
                 CategoryValue::complete(0)
             } else {
                 merge_category(&output)
             },
-            documents,
+            summary: UsageSummary {
+                model_calls,
+                tool_calls,
+                code_mode_runs,
+                code_mode_failed,
+            },
+            models,
+            tools,
+            code_mode_runs: activity.code_mode_runs,
         })
     }
 }
@@ -818,9 +1161,10 @@ mod tests {
         let overview = store.usage_overview("Personal", NODE).unwrap();
         assert_eq!(overview.scope.kind, "selected_identity");
         assert_eq!(overview.scope.name, "Personal");
-        assert_eq!(overview.documents.len(), 3);
         assert_eq!(overview.input.coverage, CategoryCoverage::Partial);
         assert_eq!(overview.input.known, 138);
+        assert_eq!(overview.summary.model_calls, 5);
+        assert_eq!(overview.models.len(), 2);
 
         let mut legacy_call: DocumentUsage = serde_json::from_value(serde_json::json!({
             "schema": 1,
@@ -887,5 +1231,151 @@ mod tests {
         assert_eq!(after.consumed.coverage, CategoryCoverage::Partial);
         assert_ne!(after.consumed.coverage, CategoryCoverage::Complete);
         assert_ne!(after.input.known, 0);
+    }
+
+    #[test]
+    fn ut_pap_556_models_tools_and_code_mode_history() {
+        // CONFORMANCE: REQ-PAP-308 / UT-PAP-556
+        // COUNTEREXAMPLE: usage_overview drops per-model rows, omits unattributed
+        // bucket ordering, fails to split provider/model slashes, loses tool counters,
+        // or exceeds bounded 200-run / 64 KiB code mode storage caps.
+        let dir = TempDir::new().unwrap();
+        let store = DocumentStore::new(dir.path().join("documents"), NODE.to_string()).unwrap();
+        let doc = store.create("Metrics", "plain", CSS).unwrap();
+
+        store
+            .account_call(
+                &doc.id,
+                "call-anthropic-1",
+                Some(&sample(Some(120), Some(30), Some(10), Some(4), Some(15))),
+                Some("anthropic/claude-sonnet-4"),
+                None,
+            )
+            .unwrap();
+        store
+            .account_call(
+                &doc.id,
+                "call-anthropic-2",
+                Some(&sample(Some(80), Some(20), None, None, None)),
+                Some("anthropic"),
+                Some("claude-sonnet-4"),
+            )
+            .unwrap();
+        store
+            .account_call(
+                &doc.id,
+                "call-unattr-1",
+                Some(&sample(Some(10), Some(5), Some(0), Some(0), Some(0))),
+                None,
+                None,
+            )
+            .unwrap();
+
+        store
+            .record_tool_calls(&[
+                ToolCallObservation {
+                    name: "run_script".into(),
+                    via_code_mode: false,
+                    failed: false,
+                    nested_calls: 2,
+                },
+                ToolCallObservation {
+                    name: "replace_element".into(),
+                    via_code_mode: true,
+                    failed: false,
+                    nested_calls: 0,
+                },
+                ToolCallObservation {
+                    name: "replace_element".into(),
+                    via_code_mode: false,
+                    failed: true,
+                    nested_calls: 0,
+                },
+            ])
+            .unwrap();
+
+        let huge_script = "a".repeat(70 * 1024);
+        let huge_printed = "b".repeat(40 * 1024);
+        let many_nested: Vec<CodeModeNestedCall> = (0..250)
+            .map(|i| CodeModeNestedCall {
+                seq: i + 1,
+                tool: format!("tool_{i}"),
+                summary: "x=1".into(),
+                status: "ok".into(),
+            })
+            .collect();
+        for idx in 0..205 {
+            store
+                .record_code_mode_run(CodeModeRunRecord {
+                    id: format!("run-{idx}"),
+                    timestamp: format!("2026-12-12T00:{idx:04}Z"),
+                    document_id: Some(doc.id.clone()),
+                    document_title: "Metrics".into(),
+                    model: "anthropic/claude-sonnet-4".into(),
+                    outcome: if idx % 2 == 0 {
+                        "finished".into()
+                    } else {
+                        "failed".into()
+                    },
+                    failure_kind: None,
+                    error_message: None,
+                    error_line: None,
+                    duration_ms: 42,
+                    nested_count: 250,
+                    edits: 1,
+                    edits_undone: false,
+                    privacy_shield: false,
+                    script: if idx == 204 {
+                        huge_script.clone()
+                    } else {
+                        format!("print({idx})")
+                    },
+                    script_truncated: false,
+                    nested_calls: if idx == 204 {
+                        many_nested.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    printed: if idx == 204 {
+                        huge_printed.clone()
+                    } else {
+                        String::new()
+                    },
+                    result_json: None,
+                    error_text: None,
+                })
+                .unwrap();
+        }
+
+        let overview = store.usage_overview("Default", "fp-default").unwrap();
+        assert_eq!(overview.summary.model_calls, 3);
+        assert_eq!(overview.summary.tool_calls, 3);
+        assert_eq!(overview.summary.code_mode_runs, 1);
+        assert_eq!(overview.summary.code_mode_failed, 0);
+
+        assert_eq!(overview.models.len(), 2);
+        assert_eq!(overview.models[0].id, "anthropic/claude-sonnet-4");
+        assert_eq!(overview.models[0].calls, 2);
+        assert_eq!(overview.models[0].input.known, 215);
+        assert_eq!(overview.models[0].output.known, 46);
+        assert_eq!(overview.models[1].id, "unattributed");
+        assert_eq!(overview.models[1].calls, 1);
+
+        assert_eq!(overview.tools.len(), 2);
+        assert_eq!(overview.tools[0].name, "replace_element");
+        assert_eq!(overview.tools[0].calls, 2);
+        assert_eq!(overview.tools[0].direct, 1);
+        assert_eq!(overview.tools[0].via_code_mode, 1);
+        assert_eq!(overview.tools[0].failed, 1);
+        assert_eq!(overview.tools[1].name, "run_script");
+        assert_eq!(overview.tools[1].nested_calls, 2);
+
+        assert_eq!(overview.code_mode_runs.len(), MAX_CODE_MODE_RUNS);
+        let newest = &overview.code_mode_runs[0];
+        assert_eq!(newest.id, "run-204");
+        assert!(newest.script_truncated);
+        assert_eq!(newest.script.len(), MAX_STORED_SCRIPT_BYTES);
+        assert_eq!(newest.printed.len(), MAX_STORED_TEXT_BYTES);
+        assert_eq!(newest.nested_calls.len(), MAX_STORED_NESTED_CALLS);
     }
 }

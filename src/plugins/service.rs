@@ -2799,9 +2799,6 @@ mod tests {
 
     // CONFORMANCE: REQ-PAP-222 / UT-PAP-571
     // COUNTEREXAMPLE: an isolated probe fails provider trust beside an active route, but the API substitutes the active Connected fact and reports success.
-    // A local (stdio) plugin server is not available on Windows yet
-    // (REQ-PAP-413, issue #1165); UT-PAP-1028 covers that projection.
-    #[cfg(not(windows))]
     #[tokio::test]
     async fn ut_pap_571_failed_isolated_probe_cannot_report_active_connection() {
         let support = tempfile::TempDir::new().unwrap();
@@ -2902,9 +2899,6 @@ mod tests {
     // CONFORMANCE: REQ-PAP-219 / UT-PAP-252
     // COUNTEREXAMPLE: secure-item metadata survives but launch data is denied,
     // and Papyrus still reports Configured or leaves Test connection active.
-    // A local (stdio) plugin server is not available on Windows yet
-    // (REQ-PAP-413, issue #1165); UT-PAP-1028 covers that projection.
-    #[cfg(not(windows))]
     #[tokio::test]
     async fn ut_pap_252_unreadable_credentials_are_not_configured_or_testable() {
         let support = tempfile::TempDir::new().unwrap();
@@ -2966,9 +2960,6 @@ mod tests {
     // CONFORMANCE: REQ-PAP-223 / UT-PAP-246
     // COUNTEREXAMPLE: review, registry, Skill, server, credential, or runtime
     // fields disappear; an install starts enabled; or a secret/account enters JSON.
-    // A local (stdio) plugin server is not available on Windows yet
-    // (REQ-PAP-413, issue #1165); UT-PAP-1028 covers that projection.
-    #[cfg(not(windows))]
     #[tokio::test]
     async fn ut_pap_246_review_install_and_live_projection_are_field_complete() {
         let support = tempfile::TempDir::new().unwrap();

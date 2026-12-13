@@ -215,6 +215,10 @@ pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
             "/identities/{fingerprint}/requests",
             put(set_identity_accept_requests),
         )
+        .route(
+            "/identities/{fingerprint}/default-style",
+            get(get_identity_default_style).put(set_identity_default_style),
+        )
         .route("/connections", get(list_connections))
         .route("/connections/{identity}", delete(disconnect_connection))
         .route(

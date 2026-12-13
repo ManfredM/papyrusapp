@@ -43,51 +43,25 @@ pub const SCRIPT_CALLABLE: [&str; 9] = [
     "read_library_context",
 ];
 
-/// DET-PAP-440: the development override — `1` offers the tool to every
-/// model, `0` to none.
+/// DET-PAP-440 (issue #2318): override — `0` disables `run_script` for all
+/// models (used by test harnesses and comparative benchmarks); `1` or unset
+/// enables it for every tool-capable model.
 pub const OPT_IN_ENV: &str = "PAPYRUS_SCRIPT_TOOL";
-
-/// DD-207 / DET-PAP-440: the models `run_script` is enabled for, as their
-/// clients name themselves (`LlmClient::name()`). A name joins only with its
-/// passing IT-PAP-378 receipt in `docs/evidence/issue-1756-script-models/`.
-pub const QUALIFIED_MODELS: &[&str] = &[
-    // google-gemini.json: 8 / 6 (paced for the project's rate limit).
-    "gemini/automatic",
-    // anthropic.json: 8 of 8 right with run_script, 6 without.
-    "anthropic/automatic",
-    // openai.json: 8 / 6.
-    "openai/automatic",
-    // grok-4-7.json: 8 / 7.
-    "xai/grok-4.7",
-    // deepseek-flash.json: 8 / 7.
-    "deepseek/deepseek-flash",
-    // kimi-k3.json: 8 / 6.
-    "moonshot/kimi-k3",
-    // gemma-4-31b.json (local): 8 / 5.
-    "llamacpp/mistralrs-community/gemma-4-31B-it-UQFF",
-    // inkling-2-mini.json (local): 8 / 6.
-    "llamacpp/ggml-org/Inkling-2-Mini-GGUF",
-    // muse-glimmer-30b.json (local): 8 / 6.
-    "llamacpp/meta-models/Muse-Glimmer-30B-GGUF",
-];
 
 /// Serialises the tests that set `PAPYRUS_SCRIPT_TOOL`.
 #[cfg(test)]
 pub(crate) static OPT_IN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// DET-PAP-440: whether `run_script` is enabled for `model`, given the
-/// override's value.
-pub fn enabled_with(override_value: Option<&str>, model: &str) -> bool {
-    match override_value {
-        Some("1") => true,
-        Some("0") => false,
-        _ => QUALIFIED_MODELS.contains(&model),
-    }
+/// DET-PAP-440 (issue #2318): whether `run_script` is enabled, given the
+/// override's value. Enabled for all models unless explicitly forced off
+/// with `0`.
+pub fn enabled_with(override_value: Option<&str>, _model: &str) -> bool {
+    !matches!(override_value, Some("0"))
 }
 
 /// DET-PAP-440: whether `run_script` is enabled for `model` now. In this
-/// crate's own tests an unset override counts as `0`: fixture models share
-/// qualified names, and the tool is offered only where a test asks for it.
+/// crate's own tests an unset override counts as `0`, so fixture tests opt
+/// in explicitly when they exercise `run_script`.
 pub fn enabled_for(model: &str) -> bool {
     let value = std::env::var(OPT_IN_ENV).ok();
     let value = if cfg!(test) {
@@ -206,6 +180,32 @@ fn signature(spec: &ToolSpec) -> String {
     format!("{}({})", spec.name, arguments.join(", "))
 }
 
+/// DET-PAP-440 (issue #2327): the exact closed list of pure-compute Python
+/// standard-library modules implemented by the pinned Monty engine.
+pub const SCRIPT_STDLIB_MODULES: [&str; 21] = [
+    "json",
+    "csv",
+    "re",
+    "math",
+    "statistics",
+    "decimal",
+    "collections",
+    "itertools",
+    "functools",
+    "datetime",
+    "bisect",
+    "copy",
+    "dataclasses",
+    "fnmatch",
+    "hashlib",
+    "base64",
+    "binascii",
+    "random",
+    "tomllib",
+    "typing",
+    "unicodedata",
+];
+
 /// DET-PAP-440: the specification, for the functions this turn hands a script.
 pub fn tool_spec(specs: &[ToolSpec]) -> ToolSpec {
     let listed = SCRIPT_CALLABLE
@@ -214,6 +214,7 @@ pub fn tool_spec(specs: &[ToolSpec]) -> ToolSpec {
         .map(signature)
         .collect::<Vec<_>>()
         .join(", ");
+    let modules = SCRIPT_STDLIB_MODULES.join(", ");
     // IT-PAP-377: what makes totals over a large file come out right.
     let large_files = if specs.iter().any(|spec| spec.name == "file_read") {
         r#" To answer from a file too large for one call, read it page by page with file_read(range_mode="lines"), starting at offset=1 and continuing at each result's next_start_line until eof is true: line pages always hold whole lines of text, while byte pages cut rows and can arrive as base64. Parse each page's content with the csv module, never by splitting on commas, and update running totals on every page instead of collecting the rows, because a script has 256 MiB of memory. Add money with decimal.Decimal or as integer cents, never as floats."#
@@ -250,7 +251,7 @@ pub fn tool_spec(specs: &[ToolSpec]) -> ToolSpec {
     ToolSpec {
         name: TOOL.into(),
         description: format!(
-            "Run a short Python script that calls Papyrus's tools as functions: reading this document, documents and files attached to the chat and the Library, and, where listed, editing this document. Use it when an answer needs many reads, or counting and arithmetic over what they return: one script replaces many tool calls, and only the script's result comes back to you, not what each call returned. Functions available, called with keyword arguments exactly like the tools: {listed}. Each returns that tool's text result as a str; a tool error raises RuntimeError with its message.{large_files}{connected} The value of the script's last expression is returned to you as JSON, together with anything it printed. The Python is a subset: built-ins and standard-library modules such as json, csv, re, math, statistics, collections, itertools and datetime work; pandas, numpy and other packages do not exist, and there is no file, network or system access.{editing}"
+            "Run a short Python script that calls Papyrus's tools as functions: reading this document, documents and files attached to the chat and the Library, and, where listed, editing this document. Use it when an answer needs many reads, or counting and arithmetic over what they return: one script replaces many tool calls, and only the script's result comes back to you, not what each call returned. Functions available, called with keyword arguments exactly like the tools: {listed}. Each returns that tool's text result as a str; a tool error raises RuntimeError with its message.{large_files}{connected} The value of the script's last expression is returned to you as JSON, together with anything it printed. The Python is a subset: only built-ins and these standard-library modules exist: {modules}. No other standard-library modules exist, pandas, numpy and other packages do not exist, and there is no file, network or system access.{editing}"
         ),
         parameters: json!({
             "type": "object",

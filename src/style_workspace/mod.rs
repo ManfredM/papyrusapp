@@ -14,6 +14,6 @@ pub use source::{
 };
 pub(crate) use store::ContentPreferenceChanges;
 pub use store::{
-    Destination, PreviewOrigin, RegisterPreview, SelectPreview, StyleWorkspaceError,
-    StyleWorkspaceStore,
+    shipped_default_style_view, Destination, IdentityDefaultStyleOption, IdentityDefaultStyleView,
+    PreviewOrigin, RegisterPreview, SelectPreview, StyleWorkspaceError, StyleWorkspaceStore,
 };

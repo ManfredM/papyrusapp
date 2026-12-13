@@ -141,6 +141,14 @@ impl IdentityRegistry {
             runtime.exports = previous.exports.clone();
             runtime.deliveries = previous.deliveries.clone();
             runtime.library_conversation = previous.library_conversation.clone();
+            runtime.style_workspaces = previous.style_workspaces.clone();
+        } else if let Some(existing_sw) = self
+            .profile_style_workspaces
+            .lock()
+            .expect("profile style workspaces lock poisoned")
+            .remove(&runtime.fingerprint)
+        {
+            runtime.style_workspaces = existing_sw;
         }
         let runtime = Arc::new(runtime);
         runtimes.insert(runtime.fingerprint.clone(), runtime.clone());

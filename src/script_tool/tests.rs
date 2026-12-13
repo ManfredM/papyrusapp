@@ -345,22 +345,40 @@ async fn it_pap_369_parent_compute_watchdog_and_seatbelt_confinement() {
 }
 
 #[test]
-fn ut_pap_1112_enabled_per_model() {
-    // CONFORMANCE: REQ-PAP-430 / UT-PAP-1112
-    // COUNTEREXAMPLE: a model offered run_script without a passing
-    // qualification receipt, or a forced 0 that still offers it.
-    let unqualified = "test/unqualified";
-    for qualified in QUALIFIED_MODELS {
-        assert!(enabled_with(None, qualified), "{qualified}");
-        assert!(enabled_with(Some("1"), qualified));
-        assert!(!enabled_with(Some("0"), qualified));
-        assert!(enabled_with(Some("yes"), qualified));
+fn ut_pap_1234_run_script_enabled_for_all_models_by_default() {
+    // CONFORMANCE: REQ-PAP-430 / UT-PAP-1234
+    // COUNTEREXAMPLE: a pinned cloud, local, or new model is rejected by
+    // enabled_with(None, model), or PAPYRUS_SCRIPT_TOOL=0 still enables run_script.
+    let models = [
+        "gemini/automatic",
+        "gemini/gemini-4.8-pro",
+        "anthropic/automatic",
+        "anthropic/claude-sonnet-5-5",
+        "openai/automatic",
+        "openai/gpt-6.1-terra",
+        "xai/grok-4.7",
+        "deepseek/deepseek-v4-pro",
+        "moonshot/kimi-k3.1-pro",
+        "ollama-cloud/glm-5.2:cloud",
+        "llamacpp/mistralrs-community/gemma-4-31B-it-UQFF",
+        "llamacpp/ggml-org/Qwen4-35B-A3B-GGUF",
+        "llamacpp/ggml-org/medgemma-2-26B-A4B-it-GGUF",
+        "prism/prism-ml/Ternary-Bonsai-2-27B-gguf",
+        "custom/any-future-model",
+    ];
+    for model in models {
+        assert!(enabled_with(None, model), "{model}");
+        assert!(enabled_with(Some("1"), model), "{model}");
+        assert!(!enabled_with(Some("0"), model), "{model}");
+        assert!(enabled_with(Some("yes"), model), "{model}");
     }
-    assert!(!enabled_with(None, unqualified));
-    assert!(enabled_with(Some("1"), unqualified));
-    assert!(!enabled_with(Some("0"), unqualified));
-    assert!(!enabled_with(Some("yes"), unqualified));
+}
 
+#[test]
+fn ut_pap_1112_enabled_for_all_models() {
+    // CONFORMANCE: REQ-PAP-430 / UT-PAP-1112
+    // COUNTEREXAMPLE: a model rejected by a hardcoded allowlist when
+    // PAPYRUS_SCRIPT_TOOL is unset, or PAPYRUS_SCRIPT_TOOL=0 still offering run_script.
     // The override reaches offered_spec.
     let reading = vec![crate::llm::ToolSpec {
         name: "get_outline".into(),
@@ -373,41 +391,78 @@ fn ut_pap_1112_enabled_per_model() {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         helper();
         std::env::remove_var(OPT_IN_ENV);
-        assert!(offered_spec(&reading, unqualified).is_none());
-        // In this crate's tests an unset override counts as 0, even for a
-        // qualified name a fixture model may share.
-        if let Some(qualified) = QUALIFIED_MODELS.first() {
-            assert!(!enabled_for(qualified));
+        // In this crate's tests an unset override counts as 0 so fixture tests
+        // opt in explicitly when exercising `run_script`.
+        for model in [
+            "gemini/gemini-4.8-pro",
+            "prism/prism-ml/Ternary-Bonsai-2-27B-gguf",
+            "custom/any-future-model",
+        ] {
+            assert!(!enabled_for(model), "{model}");
+            assert!(offered_spec(&reading, model).is_none(), "{model}");
         }
         std::env::set_var(OPT_IN_ENV, "1");
-        let offered = offered_spec(&reading, unqualified).map(|spec| spec.name);
+        for model in [
+            "gemini/gemini-4.8-pro",
+            "prism/prism-ml/Ternary-Bonsai-2-27B-gguf",
+            "custom/any-future-model",
+        ] {
+            let offered = offered_spec(&reading, model).map(|spec| spec.name);
+            assert_eq!(offered.as_deref(), Some(TOOL), "{model}");
+            assert!(offered_spec(&[], model).is_none(), "{model}");
+        }
         std::env::set_var(OPT_IN_ENV, "0");
-        let forced_off = offered_spec(&reading, unqualified);
+        let forced_off = offered_spec(&reading, "gemini/gemini-4.8-pro");
         std::env::remove_var(OPT_IN_ENV);
-        assert_eq!(offered.as_deref(), Some(TOOL));
         assert!(forced_off.is_none());
     }
+}
 
-    // Every qualified name has its passing receipt.
-    let evidence = std::path::Path::new("docs/evidence/issue-1756-script-models");
-    let receipts: Vec<Value> = std::fs::read_dir(evidence)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-                .map(|path| serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
-                .collect()
-        })
-        .unwrap_or_default();
-    for qualified in QUALIFIED_MODELS {
-        assert!(
-            receipts
-                .iter()
-                .any(|receipt| receipt["client_name"] == *qualified
-                    && receipt["verdict"] == "passed"),
-            "{qualified} has no passing receipt in {}",
-            evidence.display()
-        );
+#[tokio::test]
+async fn ut_pap_1235_script_stdlib_module_list_is_closed_and_importable() {
+    // CONFORMANCE: REQ-PAP-430 / UT-PAP-1235
+    // COUNTEREXAMPLE: tool_spec uses open-ended "such as" wording, omits a
+    // module from SCRIPT_STDLIB_MODULES, or advertises a module that Monty cannot import.
+    let reading = vec![crate::llm::ToolSpec {
+        name: "get_outline".into(),
+        description: "Outline".into(),
+        parameters: serde_json::json!({"type": "object", "properties": {}}),
+    }];
+    let description = tool_spec(&reading).description;
+    assert!(description.contains("only built-ins and these standard-library modules exist:"));
+    assert!(description.contains("No other standard-library modules exist"));
+    assert!(!description.contains("such as"));
+    for module in SCRIPT_STDLIB_MODULES {
+        assert!(description.contains(module), "{module}");
     }
+
+    let exe = helper();
+    let mut host = Nobody;
+    let imports = SCRIPT_STDLIB_MODULES
+        .iter()
+        .map(|module| format!("import {module}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\nTrue";
+    let outcome = run(&exe, &imports, &[], &mut host).await;
+    assert_eq!(
+        outcome,
+        ScriptOutcome::Finished {
+            value: Value::Bool(true),
+            output: String::new(),
+        }
+    );
+
+    let missing = run(&exe, "import io\nTrue", &[], &mut host).await;
+    assert!(
+        matches!(
+            missing,
+            ScriptOutcome::Failed {
+                kind: FailureKind::Exception,
+                ref message,
+                ..
+            } if message.contains("ModuleNotFoundError")
+        ),
+        "unexpected outcome for unlisted module io: {missing:?}"
+    );
 }

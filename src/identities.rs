@@ -156,6 +156,11 @@ pub struct IdentityRegistry {
     /// per non-selected live profile root, so concurrent companion writes share
     /// the same per-document guard.
     companion_write_targets: Mutex<HashMap<PathBuf, CompanionWriteTargetHandles>>,
+    /// Issue #2326 / DET-PAP-396: one style-workspace store per inspected
+    /// non-selected live profile root, reused on selection so active and
+    /// inactive default-style operations share the same in-process store.
+    profile_style_workspaces:
+        Mutex<HashMap<String, Arc<crate::style_workspace::StyleWorkspaceStore>>>,
     entry_token_nonce: String,
     entry_tokens: Mutex<HashMap<(String, String), u64>>,
     document_changed_hook: RwLock<Option<DocumentChangedHook>>,
@@ -718,6 +723,10 @@ impl IdentityRegistry {
             .expect("bind-failure lock poisoned")
             .remove(&fingerprint);
         self.document_runtimes.lock().await.remove(&fingerprint);
+        self.profile_style_workspaces
+            .lock()
+            .expect("profile style workspaces lock poisoned")
+            .remove(&fingerprint);
         self.companion_write_targets
             .lock()
             .expect("companion write targets lock poisoned")
@@ -805,6 +814,10 @@ impl IdentityRegistry {
             .expect("bind-failure lock poisoned")
             .remove(&fingerprint);
         self.document_runtimes.lock().await.remove(&fingerprint);
+        self.profile_style_workspaces
+            .lock()
+            .expect("profile style workspaces lock poisoned")
+            .remove(&fingerprint);
         self.companion_write_targets
             .lock()
             .expect("companion write targets lock poisoned")
@@ -923,6 +936,105 @@ impl IdentityRegistry {
         let fingerprint = validate_fingerprint(fingerprint)?;
         self.require_established(&fingerprint)?;
         Ok(profile_dir(&self.data_dir, &fingerprint))
+    }
+
+    async fn resolve_style_workspace_store(
+        &self,
+        fingerprint: &str,
+        dir: &Path,
+        create_if_missing: bool,
+    ) -> Result<Option<Arc<crate::style_workspace::StyleWorkspaceStore>>, IdentitiesError> {
+        let current = self.current();
+        if current.fingerprint == fingerprint {
+            return Ok(Some(current.style_workspaces.clone()));
+        }
+        if let Some(runtime) = self
+            .document_runtimes
+            .lock()
+            .await
+            .get(fingerprint)
+            .cloned()
+        {
+            return Ok(Some(runtime.style_workspaces.clone()));
+        }
+        if let Some(store) = self
+            .profile_style_workspaces
+            .lock()
+            .expect("profile style workspaces lock poisoned")
+            .get(fingerprint)
+            .cloned()
+        {
+            return Ok(Some(store));
+        }
+        if !create_if_missing && !dir.join("style-workspaces").join("ACTIVE").exists() {
+            return Ok(None);
+        }
+        let store = Arc::new(
+            crate::style_workspace::StyleWorkspaceStore::new(dir)
+                .map_err(map_style_workspace_error)?,
+        );
+        let mut cache = self
+            .profile_style_workspaces
+            .lock()
+            .expect("profile style workspaces lock poisoned");
+        let entry = cache
+            .entry(fingerprint.to_owned())
+            .or_insert_with(|| store.clone());
+        Ok(Some(entry.clone()))
+    }
+
+    /// Read one established profile's saved styles and effective default style
+    /// without mutating disk or selecting the profile (REQ-PAP-396 / DET-PAP-396).
+    pub async fn default_style_view(
+        &self,
+        fingerprint: &str,
+        shipped: &crate::designs::DesignCatalog,
+    ) -> Result<crate::style_workspace::IdentityDefaultStyleView, IdentitiesError> {
+        let _sensitive = self.sensitive().await;
+        let fingerprint = validate_fingerprint(fingerprint)?;
+        let dir = self.established_profile_dir(&fingerprint)?;
+        match self
+            .resolve_style_workspace_store(&fingerprint, &dir, false)
+            .await?
+        {
+            Some(store) => store
+                .default_style_view(shipped)
+                .map_err(map_style_workspace_error),
+            None => Ok(crate::style_workspace::shipped_default_style_view(shipped)),
+        }
+    }
+
+    /// Persist one established profile's default style without switching the
+    /// active profile or writing on invalid uninitialized input (REQ-PAP-396).
+    pub async fn set_default_style(
+        &self,
+        fingerprint: &str,
+        shipped: &crate::designs::DesignCatalog,
+        style_key: &str,
+    ) -> Result<crate::style_workspace::IdentityDefaultStyleView, IdentitiesError> {
+        let _sensitive = self.sensitive().await;
+        let fingerprint = validate_fingerprint(fingerprint)?;
+        let dir = self.established_profile_dir(&fingerprint)?;
+        let trimmed = style_key.trim();
+        if trimmed.is_empty() {
+            return Err(IdentitiesError::Invalid("style key is required".into()));
+        }
+        let store = if let Some(store) = self
+            .resolve_style_workspace_store(&fingerprint, &dir, false)
+            .await?
+        {
+            store
+        } else {
+            if !shipped.list().iter().any(|entry| entry.name == trimmed) {
+                return Err(IdentitiesError::Invalid("unknown style".into()));
+            }
+            self.resolve_style_workspace_store(&fingerprint, &dir, true)
+                .await?
+                .expect("store created when requested")
+        };
+        store
+            .set_default_style_by_key(shipped, trimmed)
+            .map_err(map_style_workspace_error)
     }
 
     fn staging_dir(&self) -> Result<PathBuf, IdentitiesError> {
@@ -1054,6 +1166,20 @@ pub(crate) use lifecycle::atomic_write_owner_only;
 /// The directory holding one directory per identity profile (DET-PAP-433).
 pub fn profiles_directory(data_dir: &Path) -> PathBuf {
     lifecycle::profiles_dir(data_dir)
+}
+
+fn map_style_workspace_error(
+    error: crate::style_workspace::StyleWorkspaceError,
+) -> IdentitiesError {
+    use crate::style_workspace::StyleWorkspaceError as E;
+    match error {
+        E::InvalidInput(message) => IdentitiesError::Invalid(message),
+        E::Busy => {
+            IdentitiesError::Busy("a style request is running; try again when it finishes".into())
+        }
+        E::Io(error) => IdentitiesError::Io(error),
+        other => IdentitiesError::Corrupt(other.to_string()),
+    }
 }
 
 /// Issue #1050: both locks a profile mutation holds, released together.

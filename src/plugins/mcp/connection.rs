@@ -1,8 +1,9 @@
+#[cfg(not(target_os = "windows"))]
+use std::process::Stdio;
 use std::{
     collections::VecDeque,
     future::Future,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -11,10 +12,11 @@ use std::{
 };
 
 use async_trait::async_trait;
+#[cfg(not(target_os = "windows"))]
+use rmcp::transport::TokioChildProcess;
 use rmcp::{
     model::{CallToolRequestParams, CallToolResult},
     service::RunningService,
-    transport::TokioChildProcess,
     RoleClient, ServiceExt,
 };
 use serde::Serialize;
@@ -169,16 +171,46 @@ async fn start_stdio(
     redactor: &DiagnosticRedactor,
     reporter: &StateReporter,
 ) -> Result<Arc<dyn McpSession>, RuntimeFailure> {
-    let command = build_command(template, environment)?;
-    let (transport, stderr) = TokioChildProcess::builder(command)
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            RuntimeFailure::new(
-                RuntimeStage::Spawn,
-                redactor.redact("MCP server spawn failed", &error.to_string()),
+    #[cfg(not(target_os = "windows"))]
+    let (transport, stderr) = {
+        let command = build_command(template, environment)?;
+        TokioChildProcess::builder(command)
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                RuntimeFailure::new(
+                    RuntimeStage::Spawn,
+                    redactor.redact("MCP server spawn failed", &error.to_string()),
+                )
+            })?
+    };
+    #[cfg(target_os = "windows")]
+    let (transport, stderr) = {
+        let plan = resolve_launch_plan(template, environment)?;
+        let args: Vec<std::ffi::OsString> =
+            template.args.iter().map(std::ffi::OsString::from).collect();
+        let env_vars: Vec<(&str, &str)> = environment.iter().collect();
+        let (child, stdout, stdin, stderr) =
+            super::confinement::windows::WindowsConfinedChild::spawn(
+                &plan.executable,
+                &args,
+                &plan.cwd,
+                &env_vars,
+                environment.private_directories(),
+                &template.plugin_root,
+                &template.plugin_data,
             )
-        })?;
+            .map_err(|error| {
+                RuntimeFailure::new(
+                    RuntimeStage::Spawn,
+                    redactor.redact("MCP server spawn failed", &error.to_string()),
+                )
+            })?;
+        (
+            WindowsConfinedTransport::new(child, stdout, stdin),
+            Some(stderr),
+        )
+    };
     let output = Arc::new(StderrRecord::default());
     let mut reader = None;
     if let Some(mut stderr) = stderr {
@@ -380,10 +412,27 @@ pub(crate) async fn until_stalled<F: Future>(
     }
 }
 
-pub(crate) fn build_command(
+pub(crate) struct ResolvedLaunch {
+    pub(crate) executable: PathBuf,
+    pub(crate) cwd: PathBuf,
+}
+
+#[cfg(target_os = "windows")]
+fn is_forbidden_windows_shell_or_script(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "cmd"
+        || lower == "cmd.exe"
+        || [
+            ".bat", ".cmd", ".com", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+pub(crate) fn resolve_launch_plan(
     template: &LaunchTemplate,
     environment: &LaunchEnvironment,
-) -> Result<tokio::process::Command, RuntimeFailure> {
+) -> Result<ResolvedLaunch, RuntimeFailure> {
     let cwd_base = if template.cwd.starts_with(&template.plugin_data) {
         &template.plugin_data
     } else {
@@ -419,13 +468,44 @@ pub(crate) fn build_command(
                             format!("cannot resolve MCP plugin root: {error}"),
                         )
                     })?;
-            let canonical_exe = super::confinement::canonicalize_allowing_absent_tail(path)
-                .map_err(|error| {
-                    RuntimeFailure::new(
-                        RuntimeStage::Spawn,
-                        format!("cannot resolve MCP executable path: {error}"),
-                    )
-                })?;
+            #[cfg(target_os = "windows")]
+            let candidate_path = {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if is_forbidden_windows_shell_or_script(name) {
+                        return Err(RuntimeFailure::new(
+                            RuntimeStage::Spawn,
+                            "MCP server executable cannot invoke a Windows shell or script shim",
+                        ));
+                    }
+                }
+                if !path.exists()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+                {
+                    let with_exe = PathBuf::from(format!("{}.exe", path.to_string_lossy()));
+                    if with_exe.exists() {
+                        with_exe
+                    } else {
+                        path.clone()
+                    }
+                } else {
+                    path.clone()
+                }
+            };
+            #[cfg(not(target_os = "windows"))]
+            let candidate_path = path.clone();
+
+            let canonical_exe = super::confinement::canonicalize_allowing_absent_tail(
+                &candidate_path,
+            )
+            .map_err(|error| {
+                RuntimeFailure::new(
+                    RuntimeStage::Spawn,
+                    format!("cannot resolve MCP executable path: {error}"),
+                )
+            })?;
             if !canonical_exe.starts_with(&canonical_root) {
                 return Err(RuntimeFailure::new(
                     RuntimeStage::Spawn,
@@ -438,11 +518,24 @@ pub(crate) fn build_command(
             resolve_fixed_executable(name, environment.executable_search_directories())?
         }
     };
-    let mut command = tokio::process::Command::new(executable);
+    Ok(ResolvedLaunch {
+        executable,
+        cwd: canonical_cwd,
+    })
+}
+
+#[cfg_attr(all(target_os = "windows", not(test)), allow(dead_code))]
+pub(crate) fn build_command(
+    template: &LaunchTemplate,
+    environment: &LaunchEnvironment,
+) -> Result<tokio::process::Command, RuntimeFailure> {
+    let plan = resolve_launch_plan(template, environment)?;
+    let mut command = tokio::process::Command::new(&plan.executable);
     command.args(&template.args);
-    command.current_dir(&canonical_cwd);
+    command.current_dir(&plan.cwd);
     command.env_clear();
     command.envs(environment.iter());
+    #[cfg(not(target_os = "windows"))]
     super::confinement::apply(&mut command, &template.plugin_root, &template.plugin_data).map_err(
         |error| {
             RuntimeFailure::new(
@@ -454,22 +547,119 @@ pub(crate) fn build_command(
     Ok(command)
 }
 
+#[cfg(target_os = "windows")]
+pub(super) struct WindowsConfinedTransport {
+    child: super::confinement::windows::WindowsConfinedChild,
+    transport:
+        rmcp::transport::async_rw::AsyncRwTransport<RoleClient, tokio::fs::File, tokio::fs::File>,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsConfinedTransport {
+    pub(super) fn new(
+        child: super::confinement::windows::WindowsConfinedChild,
+        stdout: tokio::fs::File,
+        stdin: tokio::fs::File,
+    ) -> Self {
+        Self {
+            child,
+            transport: rmcp::transport::async_rw::AsyncRwTransport::new_client(stdout, stdin),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsConfinedTransport {
+    fn drop(&mut self) {
+        self.child.terminate_tree();
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl rmcp::transport::Transport<RoleClient> for WindowsConfinedTransport {
+    type Error = std::io::Error;
+
+    fn send(
+        &mut self,
+        item: rmcp::service::TxJsonRpcMessage<RoleClient>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
+        self.transport.send(item)
+    }
+
+    fn receive(
+        &mut self,
+    ) -> impl Future<Output = Option<rmcp::service::RxJsonRpcMessage<RoleClient>>> + Send {
+        self.transport.receive()
+    }
+
+    fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        async move {
+            let result = self.transport.close().await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                match self.child.wait_timeout(Duration::ZERO) {
+                    Ok(Some(_)) => break,
+                    Ok(None) if tokio::time::Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    _ => {
+                        self.child.terminate_tree();
+                        break;
+                    }
+                }
+            }
+            result
+        }
+    }
+}
+
 pub(crate) fn resolve_fixed_executable(
     name: &str,
     directories: &[PathBuf],
 ) -> Result<PathBuf, RuntimeFailure> {
-    for directory in directories {
-        let candidate = directory.join(name);
-        if is_executable_file(&candidate) {
-            return Ok(candidate);
+    #[cfg(windows)]
+    {
+        if is_forbidden_windows_shell_or_script(name) {
+            return Err(RuntimeFailure::new(
+                RuntimeStage::Spawn,
+                format!(
+                    "Papyrus cannot run “{name}” directly; specify the underlying .exe program instead."
+                ),
+            ));
         }
+        let exe_name = if name.to_ascii_lowercase().ends_with(".exe") {
+            name.to_string()
+        } else {
+            format!("{name}.exe")
+        };
+        for directory in directories {
+            let candidate = directory.join(&exe_name);
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
+        return Err(RuntimeFailure::new(
+            RuntimeStage::Spawn,
+            format!(
+                "Papyrus could not find the “{name}” program required by this plugin. Install it in a supported location (for example %USERPROFILE%\\.local\\bin or Program Files), then try again."
+            ),
+        ));
     }
-    Err(RuntimeFailure::new(
-        RuntimeStage::Spawn,
-        format!(
-            "Papyrus could not find the “{name}” program required by this plugin. Install it in a supported location (for example ~/.local/bin, /opt/homebrew/bin, or /usr/local/bin), then try again."
-        ),
-    ))
+    #[cfg(not(windows))]
+    {
+        for directory in directories {
+            let candidate = directory.join(name);
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
+        Err(RuntimeFailure::new(
+            RuntimeStage::Spawn,
+            format!(
+                "Papyrus could not find the “{name}” program required by this plugin. Install it in a supported location (for example ~/.local/bin, /opt/homebrew/bin, or /usr/local/bin), then try again."
+            ),
+        ))
+    }
 }
 
 fn is_executable_file(path: &std::path::Path) -> bool {
@@ -508,6 +698,15 @@ pub(crate) fn create_private_directories(
                 crate::library_fs::Permissions::from_mode(0o700),
             )
             .map_err(|error| {
+                RuntimeFailure::new(
+                    RuntimeStage::Spawn,
+                    format!("cannot protect private MCP data directory: {error}"),
+                )
+            })?;
+        }
+        #[cfg(windows)]
+        {
+            crate::private_fs::owner_only_directory(directory).map_err(|error| {
                 RuntimeFailure::new(
                     RuntimeStage::Spawn,
                     format!("cannot protect private MCP data directory: {error}"),
@@ -610,16 +809,16 @@ mod tests {
         let bin_real = plugin_root.join("bin").join("server");
         std::fs::write(&bin_real, b"#!/bin/sh\n").unwrap();
 
-        // Valid subdirectory inside plugin_data passes canonical containment;
-        // on macOS Seatbelt confinement succeeds, while on other platforms
-        // confinement::apply intentionally refuses as unsupported (issue #1165).
+        // Valid subdirectory inside plugin_data passes canonical containment
+        // and confinement on both macOS (Seatbelt) and Windows (AppContainer);
+        // other platforms refuse confinement as unsupported.
         let (tpl_ok, env_ok) = make_env(
             plugin_data.join("valid-subdir"),
             ExecutableToken::PluginRelative(bin_real.clone()),
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         assert!(build_command(&tpl_ok, &env_ok).is_ok());
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let err = build_command(&tpl_ok, &env_ok).unwrap_err();
             assert!(
@@ -656,6 +855,55 @@ mod tests {
             assert!(
                 build_command(&tpl_bad_bin, &env_bad_bin).is_err(),
                 "symlinked PluginRelative executable escaping plugin_root must be refused"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+            let escaping_cwd = plugin_data.join("escape-cwd");
+            match std::os::windows::fs::symlink_dir(&outside, &escaping_cwd) {
+                Ok(()) => {
+                    let (tpl_bad_cwd, env_bad_cwd) = make_env(
+                        escaping_cwd,
+                        ExecutableToken::PluginRelative(bin_real.clone()),
+                    );
+                    assert!(
+                        build_command(&tpl_bad_cwd, &env_bad_cwd).is_err(),
+                        "symlinked cwd escaping plugin_data must be refused"
+                    );
+                }
+                Err(error) if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {}
+                Err(error) => panic!("unexpected Windows symlink_dir error: {error}"),
+            }
+
+            let outside_bin = outside.join("evil-bin.exe");
+            std::fs::write(&outside_bin, b"MZ").unwrap();
+            let escaping_bin = plugin_root.join("bin").join("escape-bin.exe");
+            match std::os::windows::fs::symlink_file(&outside_bin, &escaping_bin) {
+                Ok(()) => {
+                    let (tpl_bad_bin, env_bad_bin) = make_env(
+                        plugin_data.join("valid-subdir"),
+                        ExecutableToken::PluginRelative(escaping_bin),
+                    );
+                    assert!(
+                        build_command(&tpl_bad_bin, &env_bad_bin).is_err(),
+                        "symlinked PluginRelative executable escaping plugin_root must be refused"
+                    );
+                }
+                Err(error) if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {}
+                Err(error) => panic!("unexpected Windows symlink_file error: {error}"),
+            }
+
+            let shim_bin = plugin_root.join("bin").join("shim.cmd");
+            std::fs::write(&shim_bin, b"@echo off\r\n").unwrap();
+            let (tpl_shim, env_shim) = make_env(
+                plugin_data.join("valid-subdir"),
+                ExecutableToken::PluginRelative(shim_bin),
+            );
+            assert!(
+                build_command(&tpl_shim, &env_shim).is_err(),
+                "shell shim PluginRelative executable must be refused on Windows"
             );
         }
     }

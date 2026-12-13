@@ -19,15 +19,23 @@ impl StyleWorkspaceStore {
         default_choice: Option<&crate::model_selection::ModelChoice>,
     ) -> Result<Envelope<Value>, StyleWorkspaceError> {
         let _guard = self.lock.lock().expect("workspace admission");
+        let snapshot = self.open_content_unlocked(catalogue, default_choice)?;
+        Ok(Envelope::ok(
+            Some(request),
+            snapshot.workspace.revision,
+            Self::project_content(&snapshot)?,
+        ))
+    }
+
+    pub(super) fn open_content_unlocked(
+        &self,
+        catalogue: &DesignCatalog,
+        default_choice: Option<&crate::model_selection::ModelChoice>,
+    ) -> Result<Snapshot, StyleWorkspaceError> {
         if let Some(snapshot) = self.load_active_raw()? {
             let snapshot = self.reconcile_publication(snapshot)?;
             let snapshot = self.admit_initial_shipment(snapshot, catalogue)?;
-            let snapshot = self.reconcile_shipment(snapshot, catalogue)?;
-            return Ok(Envelope::ok(
-                Some(request),
-                snapshot.workspace.revision,
-                Self::project_content(&snapshot)?,
-            ));
+            return self.reconcile_shipment(snapshot, catalogue);
         }
         let mut snapshot = self.create_empty_with_default(default_choice)?;
         let example = DEFAULT_SAMPLE_HTML
@@ -50,10 +58,8 @@ impl StyleWorkspaceStore {
             BTreeMap::new(),
             provenance,
         )?);
-        snapshot = self.admit_initial_shipment(snapshot, catalogue)?;
-        let revision = snapshot.workspace.revision;
-        let result = Envelope::ok(Some(request), revision, Self::project_content(&snapshot)?);
-        Ok(result)
+        let snapshot = self.admit_initial_shipment(snapshot, catalogue)?;
+        Ok(snapshot)
     }
 }
 #[cfg(test)]

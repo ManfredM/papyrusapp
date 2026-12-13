@@ -2132,6 +2132,10 @@ window.PapyrusApp = {
   const identityPeopleCache = new Map();
   let identityPeopleGeneration = 0;
   let identityPeopleRequestSeq = 0;
+  // Issue #2326 (REQ-PAP-396 / DET-PAP-396): cached default style projections
+  // per live identity, refreshed whenever Identity settings opens or updates.
+  const identityDefaultStyleCache = new Map();
+  const identityDefaultStyleSeq = new Map();
   let retiredIdentityProfiles = [];
   let selectedIdentityFingerprint = null;
   let peopleCreatingIdentity = false;
@@ -2930,6 +2934,39 @@ window.PapyrusApp = {
   }
 
   // REQ-PAP-396 / DET-PAP-396: Identity settings for the identity People shows.
+  async function loadIdentityDefaultStyle(fingerprint) {
+    if (!fingerprint) return;
+    const prior = identityDefaultStyleCache.get(fingerprint);
+    identityDefaultStyleCache.set(fingerprint, {
+      defaultStyle: prior?.defaultStyle || '',
+      explicit: Boolean(prior?.explicit),
+      styles: Array.isArray(prior?.styles) ? prior.styles : [],
+      loading: true,
+    });
+    const seq = (identityDefaultStyleSeq.get(fingerprint) || 0) + 1;
+    identityDefaultStyleSeq.set(fingerprint, seq);
+    try {
+      const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style');
+      if (identityDefaultStyleSeq.get(fingerprint) !== seq) return;
+      identityDefaultStyleCache.set(fingerprint, {
+        defaultStyle: data?.default_style || '',
+        explicit: Boolean(data?.explicit),
+        styles: Array.isArray(data?.styles) ? data.styles : [],
+        loading: false,
+      });
+      if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
+        renderIdentitySettings();
+      }
+    } catch (error) {
+      if (identityDefaultStyleSeq.get(fingerprint) !== seq) return;
+      identityDefaultStyleCache.set(fingerprint, prior
+        ? { ...prior, loading: false }
+        : { defaultStyle: '', explicit: false, styles: [], loading: false });
+      if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
+        identityMessage(error.message, 'error');
+      }
+    }
+  }
   function identitySettingsActions() {
     return {
       async 'rename-identity'({ dataset, name }) {
@@ -2937,6 +2974,45 @@ window.PapyrusApp = {
         await Promise.all([refreshIdentities(), refreshPeers()]);
       },
       finishRename({ reason }) { if (reason !== 'saved') renderIdentitySettings(); },
+      async 'set-default-style'({ value, dataset, control }) {
+        const fingerprint = dataset.identityFingerprint;
+        if (!fingerprint || !value) return;
+        const seq = (identityDefaultStyleSeq.get(fingerprint) || 0) + 1;
+        identityDefaultStyleSeq.set(fingerprint, seq);
+        if (control) {
+          control.disabled = true;
+          control._cselect?.refresh?.();
+        }
+        try {
+          const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style', {
+            method: 'PUT',
+            body: JSON.stringify({ style: value }),
+          });
+          if (identityDefaultStyleSeq.get(fingerprint) === seq) {
+            identityDefaultStyleCache.set(fingerprint, {
+              defaultStyle: data?.default_style || value,
+              explicit: Boolean(data?.explicit),
+              styles: Array.isArray(data?.styles) ? data.styles : [],
+              loading: false,
+            });
+          }
+          if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
+            peopleFeedback = null;
+            renderIdentitySettings();
+          }
+          if (isActiveIdentityFingerprint(fingerprint)
+            && typeof updateHeader === 'function'
+            && typeof designSelectOptions === 'function') {
+            const retained = typeof currentDesignSelection === 'function' ? currentDesignSelection() : null;
+            const catalogue = await api('/designs');
+            if (isActiveIdentityFingerprint(fingerprint)) {
+              updateHeader({ designSelect: { options: designSelectOptions(catalogue, retained) } });
+            }
+          }
+        } catch (error) {
+          identityMessage(error.message, 'error');
+        }
+      },
       async 'toggle-reception'({ checked, dataset, control }) {
         control.disabled = true;
         try {
@@ -2968,6 +3044,7 @@ window.PapyrusApp = {
     const profile = selectedIdentityProfile(identitySettingsFingerprint);
     if (!profile) { if (identitySettingsDialog?.open) identitySettingsDialog.close(); return null; }
     const identity = identityModel(profile);
+    const styleState = identity.retired ? null : identityDefaultStyleCache.get(identity.fingerprint);
     const dialog = window.PapyrusDialogControllers.transition(identitySettingsDialog, {
       Signal,
       document,
@@ -2977,6 +3054,9 @@ window.PapyrusApp = {
       model: {
         closeLabel: t('action.close'),
         identity,
+        defaultStyle: styleState?.defaultStyle || '',
+        defaultStyles: styleState?.styles || [],
+        defaultStyleLoading: Boolean(!identity.retired && (!styleState || styleState.loading)),
         recoveryCode: peopleRecoveryFingerprint === identity.fingerprint ? peopleRecoveryCode : '',
         feedback: peopleFeedback,
         copy: { editName: t('inlineName.edit'), saveName: t('inlineName.save'), savingName: t('inlineName.saving'), cancelEditing: t('inlineName.cancel'), emptyError: t('inlineName.errorEmpty'), tooLongError: t('inlineName.errorTooLong') },
@@ -2992,9 +3072,11 @@ window.PapyrusApp = {
     return dialog;
   }
   function openIdentitySettings(fingerprint) {
-    if (!fingerprint || !selectedIdentityProfile(fingerprint)) return;
+    const profile = fingerprint ? selectedIdentityProfile(fingerprint) : null;
+    if (!profile) return;
     identitySettingsFingerprint = fingerprint;
     peopleFeedback = null;
+    if (profile.lifecycle !== 'retired') loadIdentityDefaultStyle(fingerprint);
     renderIdentitySettings(true);
   }
 
@@ -3037,6 +3119,12 @@ window.PapyrusApp = {
     const liveFingerprints = new Set(identityProfiles.map(profile => profile.fingerprint));
     for (const key of identityPeopleCache.keys()) {
       if (!liveFingerprints.has(key)) identityPeopleCache.delete(key);
+    }
+    for (const key of identityDefaultStyleCache.keys()) {
+      if (!liveFingerprints.has(key)) {
+        identityDefaultStyleCache.delete(key);
+        identityDefaultStyleSeq.delete(key);
+      }
     }
     retiredIdentityProfiles = (data.retired || []).map(profile => ({ ...profile, lifecycle: 'retired', active: false }));
     const active = identityProfiles.find(profile => profile.active);

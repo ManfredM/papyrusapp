@@ -3561,8 +3561,9 @@ async fn chat_with_tools_stream(
         state.identity_runtime(),
     );
     specs.extend(library.specs());
-    // REQ-PAP-430 / DET-PAP-440 (issue #1756): the script tool, only for a
-    // model it is enabled for (DD-207) and while the helper is present.
+    // REQ-PAP-430 / DET-PAP-440 (issue #1756, #2318): the script tool, offered
+    // to every tool-capable model while the helper is present, unless disabled
+    // by `PAPYRUS_SCRIPT_TOOL=0` (DD-207).
     let script_spec = crate::script_tool::offered_spec(&specs, &llm.name());
     crate::script_tool::log_offer(&llm.name(), script_spec.is_some());
     specs.extend(script_spec);

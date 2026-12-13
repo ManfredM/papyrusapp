@@ -327,9 +327,6 @@ fn ut_pap_252_configured_requires_nonempty_launch_data() {
 /// CONFORMANCE: REQ-PAP-220 / UT-PAP-244
 /// COUNTEREXAMPLE: the server inherits a provider/session canary, receives a
 /// sibling credential, loses exact visible-env precedence, or starts without a required key.
-// The search PATH of a local plugin server; Windows defers local plugin servers
-// (REQ-PAP-413, issue #1165).
-#[cfg(not(windows))]
 #[test]
 fn ut_pap_244_launch_environment_is_empty_parent_and_server_scoped() {
     let vault = MemoryVault::default();
@@ -338,27 +335,67 @@ fn ut_pap_244_launch_environment_is_empty_parent_and_server_scoped() {
     let sibling = CredentialIdentity::new(installation, "other", "github-api-key").unwrap();
     vault.set(&github, b"github-secret-value").unwrap();
     vault.set(&sibling, b"sibling-secret-value").unwrap();
+    let account_home = if cfg!(windows) {
+        PathBuf::from(r"C:\Users\account-home")
+    } else {
+        PathBuf::from("/account-home")
+    };
     let environment = build_launch_environment_for_account(
         &template(),
         installation,
         "github",
         &[descriptor("github", true), descriptor("other", true)],
         &vault,
-        Some(PathBuf::from("/account-home").as_path()),
+        Some(account_home.as_path()),
     )
     .unwrap();
+    #[cfg(not(windows))]
     assert_eq!(
         environment.get("PATH"),
         Some(
             "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:/account-home/.local/bin"
         )
     );
+    #[cfg(windows)]
+    {
+        let expected_local = account_home.join(".local").join("bin");
+        assert!(
+            environment
+                .executable_search_directories()
+                .contains(&expected_local),
+            "{:?}",
+            environment.executable_search_directories()
+        );
+        let server_root = PathBuf::from("/support/plugin-data/installation")
+            .join("servers")
+            .join("github");
+        assert_eq!(
+            environment.get("USERPROFILE"),
+            server_root.join("home").to_str()
+        );
+        assert_eq!(environment.get("TEMP"), server_root.join("tmp").to_str());
+        assert_eq!(environment.get("TMP"), server_root.join("tmp").to_str());
+        assert_eq!(
+            environment.get("APPDATA"),
+            server_root.join("config").to_str()
+        );
+        assert_eq!(
+            environment.get("LOCALAPPDATA"),
+            server_root.join("data").to_str()
+        );
+        assert!(environment.get("SYSTEMROOT").is_some_and(|v| !v.is_empty()));
+        assert!(environment
+            .get("SystemDrive")
+            .is_some_and(|v| v.ends_with(':')));
+        assert_eq!(environment.get("PATHEXT"), Some(".EXE"));
+    }
     assert_eq!(environment.get("LANG"), Some("en_US.UTF-8"));
     assert_eq!(environment.get("LC_ALL"), Some("en_US.UTF-8"));
-    assert_eq!(
-        environment.get("HOME"),
-        Some("/support/plugin-data/installation/servers/github/home")
-    );
+    let expected_home = PathBuf::from("/support/plugin-data/installation")
+        .join("servers")
+        .join("github")
+        .join("home");
+    assert_eq!(environment.get("HOME"), expected_home.to_str());
     assert_eq!(environment.get("VISIBLE"), Some("package-value"));
     assert_eq!(
         environment.get("GITHUB_API_KEY"),
@@ -506,10 +543,9 @@ fn ut_pap_244_launch_environment_is_empty_parent_and_server_scoped() {
 }
 
 /// CONFORMANCE: REQ-PAP-220 / UT-PAP-245
-/// COUNTEREXAMPLE: a standard bare command installed in the signed-in Unix
+/// COUNTEREXAMPLE: a standard bare command installed in the signed-in
 /// account's `.local/bin` is absent from Papyrus's resolver-owned search set,
 /// or package `env.PATH` replaces that resolver set.
-#[cfg(unix)]
 #[test]
 fn ut_pap_245_account_local_tools_are_in_the_isolated_search_set() {
     let account = tempfile::TempDir::new().unwrap();
@@ -523,7 +559,7 @@ fn ut_pap_245_account_local_tools_are_in_the_isolated_search_set() {
         Some(account.path()),
     )
     .unwrap();
-    let account_bin = account.path().join(".local/bin");
+    let account_bin = account.path().join(".local").join("bin");
     assert!(environment
         .executable_search_directories()
         .contains(&account_bin));

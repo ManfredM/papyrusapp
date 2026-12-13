@@ -579,6 +579,14 @@ pub(crate) fn reserved_environment_name(name: &str) -> bool {
             | "JAVA_TOOL_OPTIONS"
             | "JDK_JAVA_OPTIONS"
             | "IFS"
+            | "SYSTEMROOT"
+            | "SYSTEMDRIVE"
+            | "WINDIR"
+            | "COMSPEC"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "HOMEDRIVE"
+            | "HOMEPATH"
     ) || upper.starts_with("PAPYRUS_")
         || upper.starts_with("DYLD_")
         || upper.starts_with("LD_")
@@ -716,14 +724,22 @@ mod tests {
         ));
     }
 
-    // A local server's launch plan, joined with Unix separators; Windows defers
-    // local plugin servers (REQ-PAP-413, issue #1165).
-    #[cfg(not(windows))]
     /// CONFORMANCE: REQ-PAP-221 / UT-PAP-241
     /// COUNTEREXAMPLE: replacements recurse through an inserted root, expand
     /// an unknown placeholder, split argv, or allow command/cwd traversal.
     #[test]
     fn ut_pap_241_expansion_and_launch_plan_preserve_tokens_and_containment() {
+        let (root, data) = roots();
+        let root_text = if cfg!(windows) {
+            r"C:\tmp\plugin-${PLUGIN_DATA}"
+        } else {
+            "/tmp/plugin-${PLUGIN_DATA}"
+        };
+        let data_text = if cfg!(windows) {
+            r"C:\tmp\plugin-data"
+        } else {
+            "/tmp/plugin-data"
+        };
         let parsed = entries(parse(config(json!({
             "stdio": {
                 "type": "stdio",
@@ -759,16 +775,13 @@ mod tests {
         assert_eq!(plan.command, "./bin/server");
         assert_eq!(
             plan.executable,
-            ExecutableToken::PluginRelative(PathBuf::from("/tmp/plugin-${PLUGIN_DATA}/bin/server"))
+            ExecutableToken::PluginRelative(root.join("bin").join("server"))
         );
-        assert_eq!(
-            plan.args[0],
-            "/tmp/plugin-${PLUGIN_DATA}:/tmp/plugin-data:/tmp/plugin-${PLUGIN_DATA}"
-        );
+        assert_eq!(plan.args[0], format!("{root_text}:{data_text}:{root_text}"));
         assert_eq!(plan.args[1], "${UNKNOWN}");
         assert_eq!(plan.args[2], "one token with spaces");
-        assert_eq!(plan.env["CONFIG"], "before-/tmp/plugin-data-after");
-        assert_eq!(plan.cwd, PathBuf::from("/tmp/plugin-data/cache"));
+        assert_eq!(plan.env["CONFIG"], format!("before-{data_text}-after"));
+        assert_eq!(plan.cwd, data.join("cache"));
         for id in ["bad-command", "bad-cwd", "reserved"] {
             let entry = parsed.iter().find(|entry| entry.server_id == id).unwrap();
             assert!(matches!(entry.outcome, McpEntryOutcome::Invalid(_)));
@@ -867,6 +880,14 @@ mod tests {
             "PYTHONUSERBASE",
             "PYTHONINSPECT",
             "IFS",
+            "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "WINDIR",
+            "COMSPEC",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "HOMEDRIVE",
+            "HOMEPATH",
         ] {
             let parsed = entries(parse(config(json!({
                 "bad": {

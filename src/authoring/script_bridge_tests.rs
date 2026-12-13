@@ -73,10 +73,10 @@ async fn ut_pap_1102_offer_and_call_gates() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::env::remove_var(script_tool::OPT_IN_ENV);
-        let unset = script_tool::offered_spec(&all, "test/unqualified");
+        let unset = script_tool::offered_spec(&all, "test/any-model");
         std::env::set_var(script_tool::OPT_IN_ENV, "1");
-        let without_callable = script_tool::offered_spec(&none_callable, "test/unqualified");
-        let offered = script_tool::offered_spec(&all, "test/unqualified");
+        let without_callable = script_tool::offered_spec(&none_callable, "test/any-model");
+        let offered = script_tool::offered_spec(&all, "test/any-model");
         std::env::remove_var(script_tool::OPT_IN_ENV);
         assert!(unset.is_none());
         assert!(without_callable.is_none());

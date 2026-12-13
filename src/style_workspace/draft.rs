@@ -1337,6 +1337,179 @@ mod tests {
     }
 
     #[test]
+    fn ut_pap_598_default_style_view_and_set_by_key() {
+        // CONFORMANCE: REQ-PAP-313 / UT-PAP-598
+        // CONFORMANCE: REQ-PAP-396 / UT-PAP-598
+        // COUNTEREXAMPLE: reading an uninitialized profile writes disk, invalid
+        // input initializes a workspace, unsaved renames leak into the view,
+        // or setting a default style fails to unhide it or mutates content.
+        let dir = tempfile::tempdir().unwrap();
+        let catalogue = DesignCatalog::load(Path::new("designs")).unwrap();
+        let store = StyleWorkspaceStore::new(dir.path()).unwrap();
+        assert!(
+            !dir.path().join("style-workspaces").join("ACTIVE").exists(),
+            "no workspace yet"
+        );
+
+        let initial_view = store.default_style_view(&catalogue).unwrap();
+        assert!(!initial_view.explicit);
+        assert_eq!(initial_view.default_style, "plain");
+        assert!(!initial_view.styles.is_empty());
+        assert!(
+            !dir.path().join("style-workspaces").join("ACTIVE").exists(),
+            "default_style_view on uninitialized profile writes nothing"
+        );
+
+        assert!(matches!(
+            store.set_default_style_by_key(&catalogue, "not-a-style"),
+            Err(StyleWorkspaceError::InvalidInput(_))
+        ));
+        assert!(
+            !dir.path().join("style-workspaces").join("ACTIVE").exists(),
+            "invalid set_default_style_by_key on uninitialized profile writes nothing"
+        );
+
+        let initialized = store
+            .set_default_style_by_key(&catalogue, "pop-art")
+            .unwrap();
+        assert!(initialized.explicit);
+        assert!(initialized.default_style.starts_with("style-"));
+        assert_eq!(
+            initialized
+                .styles
+                .iter()
+                .filter(|entry| entry.is_default)
+                .count(),
+            1
+        );
+        let pop_entry = initialized
+            .styles
+            .iter()
+            .find(|entry| entry.label == "Electric Pop")
+            .unwrap();
+        assert_eq!(initialized.default_style, pop_entry.key);
+        let labels = initialized
+            .styles
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>();
+        let mut sorted_labels = labels.clone();
+        sorted_labels.sort_by_key(|label| label.to_lowercase());
+        assert_eq!(labels, sorted_labels);
+        assert!(dir.path().join("style-workspaces").join("ACTIVE").exists());
+
+        let opened = store.open_content(&catalogue, "reopen".into()).unwrap();
+        let data = opened.data.unwrap();
+        let workspace = data["id"].as_str().unwrap();
+        let pop_id = data["styles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|style| style["label"] == "Electric Pop")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let aurora_id = data["styles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|style| style["label"] == "Arctic Current")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(data["defaultStyleId"], pop_id);
+        assert!(!data["dirty"].as_bool().unwrap());
+
+        // Unsaved draft renames and unsaved new styles do not leak into default_style_view.
+        let renamed = store
+            .rename_content_style(
+                workspace,
+                "draft-rename".into(),
+                data["revision"].as_u64().unwrap(),
+                pop_id.clone(),
+                "Draft Pop Rename".into(),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        let rev_after_rename = renamed["revision"].as_u64().unwrap();
+        let mut with_unsaved = store.require(workspace).unwrap();
+        let edit: ContentEdit = serde_json::from_value(json!({
+            "expectedRevision": rev_after_rename,
+            "operations": [{"op":"createStyle","label":"Unsaved Only","localKey":"unsaved","copyFromStyleId":pop_id}]
+        }))
+        .unwrap();
+        let (candidate, changes) = with_unsaved
+            .draft
+            .as_ref()
+            .unwrap()
+            .content
+            .edited(rev_after_rename, &edit, None)
+            .unwrap();
+        let unsaved_id = changes.created_ids["unsaved"].clone();
+        let draft = with_unsaved.draft.as_mut().unwrap();
+        draft
+            .commit_turn(rev_after_rename, candidate, rev_after_rename)
+            .unwrap();
+        with_unsaved.workspace.revision = draft.revision;
+        let rev_after_unsaved = draft.revision;
+        store.commit(with_unsaved).unwrap();
+
+        let isolated = store.default_style_view(&catalogue).unwrap();
+        assert!(isolated
+            .styles
+            .iter()
+            .any(|entry| entry.label == "Electric Pop"));
+        assert!(!isolated
+            .styles
+            .iter()
+            .any(|entry| entry.label == "Draft Pop Rename"));
+        assert!(!isolated
+            .styles
+            .iter()
+            .any(|entry| entry.label == "Unsaved Only"));
+        assert!(matches!(
+            store.set_default_style_by_key(&catalogue, &format!("style-{unsaved_id}")),
+            Err(StyleWorkspaceError::InvalidInput(_))
+        ));
+
+        // Setting a hidden style unhides it in picker_catalogue / workspace projection.
+        store
+            .content_preferences(
+                workspace,
+                "hide-aurora".into(),
+                rev_after_unsaved,
+                ContentPreferenceChanges::new(None, None, Some((aurora_id.clone(), false)), None),
+            )
+            .unwrap();
+        let aurora_key = format!("style-{aurora_id}");
+        let selected_aurora = store
+            .set_default_style_by_key(&catalogue, &aurora_key)
+            .unwrap();
+        assert_eq!(selected_aurora.default_style, aurora_key);
+        let after = store.content_view(workspace).unwrap();
+        assert_eq!(after["defaultStyleId"], aurora_id);
+        assert!(after["styles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|style| style["id"] == aurora_id)
+            .unwrap()["pickerListed"]
+            .as_bool()
+            .unwrap());
+
+        let mut busy = store.require(workspace).unwrap();
+        busy.workspace.active_turn_id = Some("turn-busy".into());
+        store.commit(busy).unwrap();
+        assert!(matches!(
+            store.set_default_style_by_key(&catalogue, "plain"),
+            Err(StyleWorkspaceError::Busy)
+        ));
+    }
+
+    #[test]
     fn ut_pap_597_confirmed_reversible_style_deletion() {
         // CONFORMANCE: REQ-PAP-313 / UT-PAP-597
         // COUNTEREXAMPLE: an absent, stale, wrong-style or consumed token

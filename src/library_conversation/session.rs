@@ -651,19 +651,25 @@ impl LibrarySession {
                         self.runtime.store.clone_document_to(id, &css, &stage)?
                     } else {
                         let title = nonempty(args, "title")?;
-                        let design = args
-                            .get("design")
-                            .map(|_| nonempty(args, "design"))
-                            .transpose()?
-                            .unwrap_or(self.state.designs.default_design());
-                        css = self
-                            .state
-                            .designs
-                            .css(design)
+                        let catalogue = self
+                            .runtime
+                            .style_workspaces
+                            .published_catalogue_snapshot(&self.state.designs)
+                            .map_err(|e| invalid(e.to_string()))?;
+                        let design = match args.get("design") {
+                            Some(_) => nonempty(args, "design")?.to_string(),
+                            None => self
+                                .runtime
+                                .style_workspaces
+                                .default_design_key(&catalogue)
+                                .map_err(|e| invalid(e.to_string()))?,
+                        };
+                        css = catalogue
+                            .css(&design)
                             .map_err(|e| invalid(e.to_string()))?
                             .to_string();
                         let html = self.inflate(string(args, "html")?)?;
-                        let meta = stage.create(title, design, &css)?;
+                        let meta = stage.create(title, &design, &css)?;
                         stage.write_document(&meta, &html, &css)?;
                         meta
                     };

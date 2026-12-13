@@ -341,6 +341,53 @@ async fn set_identity_accept_requests(
     .into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdentityDefaultStyleRequest {
+    style: String,
+}
+
+/// GET /api/identities/{fingerprint}/default-style — read one established
+/// identity's saved styles and effective default style without switching or
+/// writing disk (REQ-PAP-396 / DET-PAP-396, issue #2326).
+async fn get_identity_default_style(
+    State(state): State<AppState>,
+    Path(fingerprint): Path<String>,
+) -> Result<Response, ApiError> {
+    let view = state
+        .identities
+        .default_style_view(&fingerprint, &state.designs)
+        .await?;
+    Ok(Json(json!({
+        "fingerprint": fingerprint,
+        "default_style": view.default_style,
+        "explicit": view.explicit,
+        "styles": view.styles,
+    }))
+    .into_response())
+}
+
+/// PUT /api/identities/{fingerprint}/default-style — persist one established
+/// identity's default style for new documents without switching the active
+/// identity (REQ-PAP-396 / DET-PAP-396, issue #2326).
+async fn set_identity_default_style(
+    State(state): State<AppState>,
+    Path(fingerprint): Path<String>,
+    Json(request): Json<IdentityDefaultStyleRequest>,
+) -> Result<Response, ApiError> {
+    let view = state
+        .identities
+        .set_default_style(&fingerprint, &state.designs, &request.style)
+        .await?;
+    Ok(Json(json!({
+        "fingerprint": fingerprint,
+        "default_style": view.default_style,
+        "explicit": view.explicit,
+        "styles": view.styles,
+    }))
+    .into_response())
+}
+
 /// Resolve the active profile's transport, which owns its consent store.
 fn active_p2p(state: &AppState) -> Result<Arc<crate::p2p::P2pNode>, ApiError> {
     state

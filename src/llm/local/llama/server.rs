@@ -894,6 +894,43 @@ pub fn map_step_usage(
 mod tests {
     use super::*;
 
+    static SAVED_READS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Serializes `PAPYRUS_SAVED_READS_DIR` reads and writes across parallel unit
+    /// tests and restores the prior value on drop (even on panic).
+    struct SavedReadsEnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl SavedReadsEnvGuard {
+        fn hold() -> Self {
+            let lock = SAVED_READS_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let previous = std::env::var_os("PAPYRUS_SAVED_READS_DIR");
+            Self {
+                _lock: lock,
+                previous,
+            }
+        }
+
+        fn set(path: &Path) -> Self {
+            let guard = Self::hold();
+            std::env::set_var("PAPYRUS_SAVED_READS_DIR", path);
+            guard
+        }
+    }
+
+    impl Drop for SavedReadsEnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(value) => std::env::set_var("PAPYRUS_SAVED_READS_DIR", value),
+                None => std::env::remove_var("PAPYRUS_SAVED_READS_DIR"),
+            }
+        }
+    }
+
     /// CONFORMANCE: REQ-PAP-426 / UT-PAP-1069
     /// COUNTEREXAMPLE: the reused count is dropped, enters `cached`, or a
     /// malformed count unmeasures the call.
@@ -995,6 +1032,7 @@ mod tests {
     /// .app while leaving Papyrus-llama unsigned.
     #[test]
     fn ut_pap_304_supervisor_loopback_and_death() {
+        let _saved_reads_env = SavedReadsEnvGuard::hold();
         let exe = std::env::current_exe().unwrap();
         let model = PathBuf::from("model.gguf");
         let plan = SpawnPlan::new(exe, model, None).expect("loopback plan");
@@ -1264,6 +1302,7 @@ mod tests {
         // slots and the default micro-batch (155 GB), or Gemma inherits
         // Inkling's 8-bit cache.
         use crate::llm::gguf_pin::GgufPin;
+        let _saved_reads_env = SavedReadsEnvGuard::hold();
         let plan = |runtime, pin: &GgufPin| {
             SpawnPlan::for_pin(
                 runtime,
@@ -1768,7 +1807,7 @@ http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
         use crate::llm::gguf_pin::GgufPin;
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("saved-reads");
-        std::env::set_var("PAPYRUS_SAVED_READS_DIR", &folder);
+        let _saved_reads_env = SavedReadsEnvGuard::set(&folder);
         let plan = |runtime| {
             SpawnPlan::for_pin(
                 runtime,
@@ -1800,7 +1839,7 @@ http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
             prism.args
         );
         assert!(prism.saved_reads.is_none());
-        std::env::remove_var("PAPYRUS_SAVED_READS_DIR");
+        drop(_saved_reads_env);
 
         let inkling = GgufPin::for_model("ggml-org/Inkling-2-Mini-GGUF").unwrap();
         let ub = |bytes: u64| {

@@ -2,6 +2,134 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IdentityDefaultStyleOption {
+    pub key: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IdentityDefaultStyleView {
+    pub default_style: String,
+    pub explicit: bool,
+    pub styles: Vec<IdentityDefaultStyleOption>,
+}
+
+/// Read-only default-style projection from the shipped catalogue for an
+/// uninitialized identity profile (zero filesystem writes).
+pub fn shipped_default_style_view(shipped: &DesignCatalog) -> IdentityDefaultStyleView {
+    let default_style = shipped.default_design().to_owned();
+    let mut styles = shipped
+        .list()
+        .into_iter()
+        .map(|entry| IdentityDefaultStyleOption {
+            is_default: entry.name == default_style,
+            key: entry.name,
+            label: entry.label,
+        })
+        .collect::<Vec<_>>();
+    styles.sort_by(|left, right| {
+        left.label
+            .to_lowercase()
+            .cmp(&right.label.to_lowercase())
+            .then_with(|| left.key.cmp(&right.key))
+    });
+    IdentityDefaultStyleView {
+        default_style,
+        explicit: false,
+        styles,
+    }
+}
+
+fn project_default_style_view(
+    snapshot: &Snapshot,
+    shipped: &DesignCatalog,
+) -> Result<IdentityDefaultStyleView, StyleWorkspaceError> {
+    let draft = snapshot
+        .draft
+        .as_ref()
+        .ok_or(StyleWorkspaceError::NotFound)?;
+    let eligible_ids: BTreeSet<&str> = draft
+        .content
+        .styles
+        .keys()
+        .filter(|id| draft.published_versions.contains_key(*id))
+        .map(String::as_str)
+        .collect();
+    let mut entries = eligible_ids
+        .iter()
+        .map(|id| {
+            let style = draft.baseline.styles.get(*id).ok_or_else(|| {
+                StyleWorkspaceError::Corrupt("saved default style baseline is missing".into())
+            })?;
+            Ok((style.catalogue_key.clone(), style.label.clone()))
+        })
+        .collect::<Result<Vec<_>, StyleWorkspaceError>>()?;
+
+    let (default_style, explicit) = if let Some(style_id) =
+        snapshot.workspace.default_style_id.as_ref()
+    {
+        if !draft.published_versions.contains_key(style_id) {
+            return Err(StyleWorkspaceError::Corrupt(
+                "default style has no published version".into(),
+            ));
+        }
+        let style = draft
+            .baseline
+            .styles
+            .get(style_id)
+            .filter(|_| draft.content.styles.contains_key(style_id))
+            .ok_or_else(|| StyleWorkspaceError::Corrupt("default style is missing".into()))?;
+        (style.catalogue_key.clone(), true)
+    } else {
+        let bindings =
+            crate::style_workspace::builtins::shipped_catalogue_bindings(&draft.source_provenance)?;
+        let shipped_default = shipped.default_design();
+        let counterpart = bindings
+            .into_iter()
+            .find(|(local_id, shipped_key)| {
+                shipped_key == shipped_default && eligible_ids.contains(local_id.as_str())
+            })
+            .and_then(|(local_id, _)| draft.baseline.styles.get(&local_id))
+            .map(|style| style.catalogue_key.clone());
+        if let Some(key) = counterpart {
+            (key, false)
+        } else {
+            let fallback_label = shipped
+                .list()
+                .into_iter()
+                .find(|entry| entry.name == shipped_default)
+                .map(|entry| entry.label)
+                .unwrap_or_else(|| shipped_default.to_owned());
+            if !entries.iter().any(|(key, _)| key == shipped_default) {
+                entries.push((shipped_default.to_owned(), fallback_label));
+            }
+            (shipped_default.to_owned(), false)
+        }
+    };
+
+    let mut styles = entries
+        .into_iter()
+        .map(|(key, label)| IdentityDefaultStyleOption {
+            is_default: key == default_style,
+            key,
+            label,
+        })
+        .collect::<Vec<_>>();
+    styles.sort_by(|left, right| {
+        left.label
+            .to_lowercase()
+            .cmp(&right.label.to_lowercase())
+            .then_with(|| left.key.cmp(&right.key))
+    });
+    Ok(IdentityDefaultStyleView {
+        default_style,
+        explicit,
+        styles,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
@@ -339,6 +467,117 @@ impl StyleWorkspaceStore {
             .css(&key)
             .map_err(|error| StyleWorkspaceError::Corrupt(error.to_string()))?;
         Ok(key)
+    }
+
+    /// Read the identity's saved styles and effective default style without mutating disk.
+    /// REQ-PAP-396 / REQ-PAP-313 / DET-PAP-308 (issue #2326).
+    pub fn default_style_view(
+        &self,
+        shipped: &DesignCatalog,
+    ) -> Result<IdentityDefaultStyleView, StyleWorkspaceError> {
+        let _guard = self.lock.lock().expect("workspace default style view");
+        let Some(snapshot) = self.load_active()? else {
+            return Ok(shipped_default_style_view(shipped));
+        };
+        project_default_style_view(&snapshot, shipped)
+    }
+
+    /// Select an identity's default style by catalogue key (local or shipped alias),
+    /// initializing the canonical workspace once if needed.
+    /// REQ-PAP-396 / REQ-PAP-313 / DET-PAP-308 (issue #2326).
+    pub fn set_default_style_by_key(
+        &self,
+        shipped: &DesignCatalog,
+        style_key: &str,
+    ) -> Result<IdentityDefaultStyleView, StyleWorkspaceError> {
+        let style_key = style_key.trim();
+        if style_key.is_empty() {
+            return Err(StyleWorkspaceError::InvalidInput(
+                "style key is required".into(),
+            ));
+        }
+        let _guard = self.lock.lock().expect("workspace set default style");
+        let mut snapshot = match self.load_active()? {
+            Some(snapshot) => snapshot,
+            None => {
+                if !shipped.list().iter().any(|entry| entry.name == style_key) {
+                    return Err(StyleWorkspaceError::InvalidInput("unknown style".into()));
+                }
+                self.open_content_unlocked(shipped, None)?
+            }
+        };
+        if snapshot.workspace.active_turn_id.is_some() {
+            return Err(StyleWorkspaceError::Busy);
+        }
+        let draft = snapshot
+            .draft
+            .as_ref()
+            .ok_or(StyleWorkspaceError::NotFound)?;
+        let eligible_ids: BTreeSet<&str> = draft
+            .content
+            .styles
+            .keys()
+            .filter(|id| draft.published_versions.contains_key(*id))
+            .map(String::as_str)
+            .collect();
+        let shipped_bindings =
+            crate::style_workspace::builtins::shipped_catalogue_bindings(&draft.source_provenance)?;
+        let target_id = eligible_ids
+            .iter()
+            .copied()
+            .find(|id| {
+                draft
+                    .baseline
+                    .styles
+                    .get(*id)
+                    .is_some_and(|style| style.catalogue_key == style_key)
+            })
+            .or_else(|| {
+                shipped_bindings
+                    .iter()
+                    .find(|(local_id, shipped_key)| {
+                        shipped_key == style_key && eligible_ids.contains(local_id.as_str())
+                    })
+                    .map(|(local_id, _)| local_id.as_str())
+            })
+            .map(str::to_owned);
+        let Some(target_id) = target_id else {
+            if style_key == shipped.default_design()
+                && snapshot.workspace.default_style_id.is_none()
+            {
+                return project_default_style_view(&snapshot, shipped);
+            }
+            return Err(StyleWorkspaceError::InvalidInput(
+                "unknown or unsaved style".into(),
+            ));
+        };
+        let mut default_keys =
+            crate::style_workspace::builtins::shipped_catalogue_keys_for_local_style(
+                &draft.source_provenance,
+                &target_id,
+            )?;
+        if let Some(style) = draft.baseline.styles.get(&target_id) {
+            default_keys.insert(style.catalogue_key.clone());
+        }
+        let already_default = snapshot.workspace.default_style_id.as_deref() == Some(&target_id)
+            && default_keys.iter().all(|key| {
+                !snapshot
+                    .workspace
+                    .picker_excluded_catalogue_keys
+                    .contains(key)
+            });
+        if already_default {
+            return project_default_style_view(&snapshot, shipped);
+        }
+        snapshot.workspace.default_style_id = Some(target_id);
+        for key in default_keys {
+            snapshot
+                .workspace
+                .picker_excluded_catalogue_keys
+                .remove(&key);
+        }
+        self.commit(snapshot.clone())?;
+        project_default_style_view(&snapshot, shipped)
     }
 
     pub fn picker_catalogue(&self, shipped: &DesignCatalog) -> Result<Value, StyleWorkspaceError> {

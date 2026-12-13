@@ -595,15 +595,26 @@ async fn ut_pap_245_withdrawal_generation_probe_and_bounds_are_exact() {
 }
 
 /// CONFORMANCE: REQ-PAP-222 / UT-PAP-245
+/// CONFORMANCE: REQ-PAP-413 / UT-PAP-245
 /// COUNTEREXAMPLE: production command construction retains a parent variable,
 /// invokes a shell, splits argv, skips private modes, or loses authoritative roots.
-// Starts a local plugin server; Windows defers local plugin servers
-// (REQ-PAP-413, issue #1165).
-#[cfg(not(windows))]
 #[test]
 fn ut_pap_245_production_command_is_env_clear_token_exact_and_private() {
     let data = tempfile::TempDir::new().unwrap();
-    let template = template(data.path().join("plugin"));
+    let plugin_root = data.path().join("root");
+    let plugin_cwd = plugin_root.join("cwd");
+    std::fs::create_dir_all(plugin_root.join("bin")).unwrap();
+    std::fs::create_dir_all(&plugin_cwd).unwrap();
+    let exe_path = if cfg!(windows) {
+        plugin_root.join("bin").join("echo.exe")
+    } else {
+        plugin_root.join("bin").join("echo")
+    };
+    std::fs::write(&exe_path, b"MZ-or-elf").unwrap();
+    let mut template = template(data.path().join("plugin"));
+    template.plugin_root = plugin_root.clone();
+    template.cwd = plugin_cwd.clone();
+    template.executable = ExecutableToken::PluginRelative(exe_path.clone());
     let environment = build_launch_environment(
         &template,
         "0123456789abcdef0123456789abcdef",
@@ -627,9 +638,22 @@ fn ut_pap_245_production_command_is_env_clear_token_exact_and_private() {
             );
         }
     }
+    #[cfg(windows)]
+    {
+        for directory in environment.private_directories() {
+            assert!(
+                crate::private_fs::is_owner_only(directory).unwrap(),
+                "{}",
+                directory.display()
+            );
+        }
+    }
     let command = build_command(&template, &environment).unwrap();
     let command = command.as_std();
-    assert_eq!(command.get_program().to_string_lossy(), "/bin/echo");
+    assert_eq!(
+        command.get_program(),
+        exe_path.canonicalize().unwrap().as_os_str()
+    );
     assert_eq!(
         command
             .get_args()
@@ -639,7 +663,7 @@ fn ut_pap_245_production_command_is_env_clear_token_exact_and_private() {
     );
     assert_eq!(
         command.get_current_dir().unwrap(),
-        std::fs::canonicalize("/tmp").unwrap()
+        plugin_cwd.canonicalize().unwrap()
     );
     let projected: BTreeMap<_, _> = command
         .get_envs()
@@ -657,28 +681,59 @@ fn ut_pap_245_production_command_is_env_clear_token_exact_and_private() {
     for forbidden in ["PAPYRUS_OPENAI_API_KEY", "SHELL", "SSH_AUTH_SOCK"] {
         assert!(!projected.contains_key(forbidden));
     }
-    assert_eq!(projected["PLUGIN_ROOT"].as_deref(), Some("/"));
+    assert_eq!(
+        projected["PLUGIN_ROOT"].as_deref(),
+        Some(plugin_root.to_str().unwrap())
+    );
     assert_eq!(
         projected["PLUGIN_DATA"].as_deref(),
         Some(template.plugin_data.to_str().unwrap())
     );
+    #[cfg(windows)]
+    {
+        assert!(projected.contains_key("USERPROFILE"));
+        assert!(projected.contains_key("TEMP"));
+        assert!(projected.contains_key("TMP"));
+        assert!(projected.contains_key("APPDATA"));
+        assert!(projected.contains_key("LOCALAPPDATA"));
+        assert!(projected.contains_key("SYSTEMROOT"));
+        assert_eq!(projected["PATHEXT"].as_deref(), Some(".EXE"));
+    }
 }
 
 /// CONFORMANCE: REQ-PAP-220 / UT-PAP-245
 /// COUNTEREXAMPLE: `uv` exists only in the account's conventional local bin
-/// but Papyrus reports internal `bare executable` / `fixed PATH` terminology.
-#[cfg(unix)]
+/// but Papyrus reports internal `bare executable` / `fixed PATH` terminology,
+/// or Windows executes a `.cmd`/`.bat` shim or `cmd.exe`.
 #[test]
 fn ut_pap_245_resolves_account_local_programs_and_explains_missing_ones() {
-    use std::os::unix::fs::PermissionsExt;
-
     let account = tempfile::TempDir::new().unwrap();
-    let bin = account.path().join(".local/bin");
+    let bin = account.path().join(".local").join("bin");
     crate::library_fs::create_dir_all(&bin).unwrap();
-    let uv = bin.join("uv");
-    crate::library_fs::write(&uv, b"#!/bin/sh\nexit 0\n").unwrap();
-    crate::library_fs::set_permissions(&uv, crate::library_fs::Permissions::from_mode(0o700))
-        .unwrap();
+    let uv = if cfg!(windows) {
+        let path = bin.join("uv.exe");
+        crate::library_fs::write(&path, b"MZ").unwrap();
+        let bad_cmd = bin.join("evil.cmd");
+        crate::library_fs::write(&bad_cmd, b"@echo off\r\n").unwrap();
+        let bad_bat = bin.join("evil.bat");
+        crate::library_fs::write(&bad_bat, b"@echo off\r\n").unwrap();
+        path
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = bin.join("uv");
+            crate::library_fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+            crate::library_fs::set_permissions(
+                &path,
+                crate::library_fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+            path
+        }
+        #[cfg(not(unix))]
+        unreachable!()
+    };
 
     let launch = template(account.path().join("plugin-data"));
     let environment = build_launch_environment_for_account(
@@ -694,6 +749,25 @@ fn ut_pap_245_resolves_account_local_programs_and_explains_missing_ones() {
         resolve_fixed_executable("uv", environment.executable_search_directories()).unwrap(),
         uv
     );
+
+    #[cfg(windows)]
+    {
+        assert!(
+            resolve_fixed_executable("evil.cmd", environment.executable_search_directories())
+                .is_err()
+        );
+        assert!(
+            resolve_fixed_executable("evil.bat", environment.executable_search_directories())
+                .is_err()
+        );
+        assert!(
+            resolve_fixed_executable("cmd", environment.executable_search_directories()).is_err()
+        );
+        assert!(
+            resolve_fixed_executable("cmd.exe", environment.executable_search_directories())
+                .is_err()
+        );
+    }
 
     let mut reserved_launch = launch.clone();
     reserved_launch.env.insert(
@@ -718,12 +792,82 @@ fn ut_pap_245_resolves_account_local_programs_and_explains_missing_ones() {
     )
     .unwrap_err();
     assert_eq!(failure.stage, RuntimeStage::Spawn);
-    assert_eq!(
-        failure.message,
-        "Papyrus could not find the “missing-springer-program” program required by this plugin. Install it in a supported location (for example ~/.local/bin, /opt/homebrew/bin, or /usr/local/bin), then try again."
-    );
+    if cfg!(windows) {
+        assert_eq!(
+            failure.message,
+            "Papyrus could not find the “missing-springer-program” program required by this plugin. Install it in a supported location (for example %USERPROFILE%\\.local\\bin or Program Files), then try again."
+        );
+    } else {
+        assert_eq!(
+            failure.message,
+            "Papyrus could not find the “missing-springer-program” program required by this plugin. Install it in a supported location (for example ~/.local/bin, /opt/homebrew/bin, or /usr/local/bin), then try again."
+        );
+    }
     assert!(!failure.message.contains("bare executable"));
     assert!(!failure.message.contains("fixed PATH"));
+}
+
+/// CONFORMANCE: REQ-PAP-221 / UT-PAP-241
+/// COUNTEREXAMPLE: Windows AppContainer profile naming keeps `\\?\` or case
+/// differences, MSVC command-line quoting drops spaces/quotes/backslashes, or
+/// the Unicode environment block is unsorted or lacks double-NUL termination.
+#[test]
+fn ut_pap_241_windows_confinement_encoding_helpers_are_exact() {
+    assert_eq!(
+        confinement::strip_windows_verbatim_prefix(std::path::Path::new(
+            r"\\?\C:\Users\Ada\AppData\Local"
+        )),
+        std::path::PathBuf::from(r"C:\Users\Ada\AppData\Local")
+    );
+    assert_eq!(
+        confinement::strip_windows_verbatim_prefix(std::path::Path::new(
+            r"\\?\UNC\server\share\dir"
+        )),
+        std::path::PathBuf::from(r"\\?\UNC\server\share\dir")
+    );
+
+    let p1 = confinement::windows_appcontainer_profile_name(std::path::Path::new(
+        r"\\?\C:\Users\Ada\PluginData",
+    ));
+    let p2 = confinement::windows_appcontainer_profile_name(std::path::Path::new(
+        r"c:\users\ada\plugindata",
+    ));
+    let p3 = confinement::windows_appcontainer_profile_name(std::path::Path::new(
+        r"c:\users\ada\otherdata",
+    ));
+    assert_eq!(p1, p2);
+    assert_ne!(p1, p3);
+    assert!(p1.starts_with("Papyrus.Mcp."));
+    assert_eq!(p1.len(), 44);
+
+    let cmd_u16 = confinement::encode_windows_command_line(
+        std::ffi::OsStr::new(r"C:\Program Files\Python\python.exe"),
+        &[
+            std::ffi::OsString::from(""),
+            std::ffi::OsString::from("simple"),
+            std::ffi::OsString::from("two words"),
+            std::ffi::OsString::from(r#"a"b\"#),
+            std::ffi::OsString::from(r"trail\"),
+        ],
+    );
+    assert_eq!(cmd_u16.last(), Some(&0));
+    let cmd = String::from_utf16(&cmd_u16[..cmd_u16.len() - 1]).unwrap();
+    assert_eq!(
+        cmd,
+        r#""C:\Program Files\Python\python.exe" "" simple "two words" "a\"b\\" trail\"#
+    );
+
+    let empty_env = confinement::encode_windows_environment_block(&[]);
+    assert_eq!(empty_env, vec![0, 0]);
+
+    let env_u16 = confinement::encode_windows_environment_block(&[
+        ("zeta", "1"),
+        ("Alpha", "2"),
+        ("beta", "three"),
+    ]);
+    assert_eq!(env_u16.last(), Some(&0));
+    let env_str = String::from_utf16(&env_u16[..env_u16.len() - 1]).unwrap();
+    assert_eq!(env_str, "Alpha=2\0beta=three\0zeta=1\0");
 }
 
 /// CONFORMANCE: REQ-PAP-222 / UT-PAP-825

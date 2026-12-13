@@ -37,6 +37,64 @@
         setting: true,
       }], null, { appearance: "flush" }));
     } else {
+      const defaultStyleTitle = copy.defaultStyleTitle || "Default style for new documents";
+      const styles = Array.isArray(model.defaultStyles) ? model.defaultStyles : [];
+      const selectedStyle = styles.some((entry) => entry && entry.key === model.defaultStyle)
+        ? model.defaultStyle
+        : (styles[0] && styles[0].key) || model.defaultStyle || "";
+      const styleLoading = Boolean(model.defaultStyleLoading);
+      const styleDisabled = busy || styleLoading || styles.length === 0;
+      const styleOptions = styles.length
+        ? styles.map((entry) => ui.Signal.node("option", {
+            document: ui.document,
+            text: entry.label || entry.key,
+            attributes: entry.key === selectedStyle
+              ? { value: entry.key, selected: "selected" }
+              : { value: entry.key },
+          }))
+        : [ui.Signal.node("option", {
+            document: ui.document,
+            text: styleLoading ? (copy.defaultStyleLoading || "Loading styles…") : "—",
+            attributes: { value: "", selected: "selected" },
+          })];
+      const styleSelect = ui.Signal.field({
+        document: ui.document,
+        tagName: "select",
+        label: defaultStyleTitle,
+        value: selectedStyle,
+        disabled: styleDisabled,
+        attributes: {
+          id: "identity-default-style-select",
+          "aria-label": defaultStyleTitle,
+          "data-dialog-action": "set-default-style",
+          ...fingerprintAttribute,
+        },
+        content: styleOptions,
+      });
+      if (styles.length > 0) styleSelect.value = selectedStyle;
+      const styleControlHost = ui.Signal.node("div", {
+        document: ui.document,
+        attributes: { "data-identity-default-style-control": "" },
+        content: [styleSelect],
+      });
+      root.PapyrusSelect?.enhanceSelect?.(styleSelect, {
+        document: ui.document,
+        Signal: ui.Signal,
+        underline: true,
+        emphasis: "regular",
+      });
+      const styleTrigger = styleControlHost.querySelector?.(".cselect-trigger");
+      if (styleTrigger) {
+        styleTrigger.id = "identity-default-style-trigger";
+        styleTrigger.setAttribute("aria-label", defaultStyleTitle);
+      }
+      content.push(ui.recordSection(copy.documentsSection || "Documents", [{
+        id: "identity-default-style",
+        title: defaultStyleTitle,
+        detail: copy.defaultStyleSupporting || "Used when you create a new document with this identity. Existing documents keep their current style.",
+        content: styleControlHost,
+        setting: true,
+      }], null, { appearance: "flush" }));
       const receiving = [];
       // REQ-PAP-141 / DET-PAP-203: the identity in use always receives, but it
       // still sets its preference for the next time another identity is in use.

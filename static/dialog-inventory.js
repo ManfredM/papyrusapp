@@ -535,7 +535,7 @@
     "latestCompositionOwner": "renderIdentitySettings",
     "context": "Opened from Identity settings in the People workspace for the identity People shows (issue #1481).",
     "summaries": {
-      "1": "Receiving, Safekeeping and Remove as List sections, then the facts. The identity in use cannot be retired; only a retired identity can be deleted."
+      "1": "Documents, Receiving, Safekeeping and Remove as List sections, then the facts. The identity in use cannot be retired; only a retired identity can be deleted."
     }
   },
   {

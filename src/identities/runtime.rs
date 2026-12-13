@@ -202,6 +202,7 @@ impl IdentityRegistry {
             )])),
             document_activity: Mutex::new(HashMap::new()),
             companion_write_targets: Mutex::new(HashMap::new()),
+            profile_style_workspaces: Mutex::new(HashMap::new()),
             entry_token_nonce: random_token()?,
             entry_tokens: Mutex::new(HashMap::new()),
             document_changed_hook: RwLock::new(None),

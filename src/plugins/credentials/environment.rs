@@ -16,6 +16,7 @@ use super::{
     vault::{encode_account_component, CredentialIdentity, CredentialVault},
 };
 
+#[cfg(not(windows))]
 const SYSTEM_EXECUTABLE_DIRECTORIES: [&str; 6] = [
     "/usr/local/bin",
     "/opt/homebrew/bin",
@@ -134,6 +135,19 @@ pub(crate) fn build_launch_environment_for_account(
     insert_path(&mut variables, "XDG_CONFIG_HOME", &private_directories[3])?;
     insert_path(&mut variables, "XDG_CACHE_HOME", &private_directories[4])?;
     insert_path(&mut variables, "XDG_DATA_HOME", &private_directories[5])?;
+    #[cfg(windows)]
+    {
+        let system_root = windows_system_root();
+        let system_drive = windows_drive_prefix(&system_root);
+        insert_path(&mut variables, "USERPROFILE", &private_directories[1])?;
+        insert_path(&mut variables, "TEMP", &private_directories[2])?;
+        insert_path(&mut variables, "TMP", &private_directories[2])?;
+        insert_path(&mut variables, "APPDATA", &private_directories[3])?;
+        insert_path(&mut variables, "LOCALAPPDATA", &private_directories[5])?;
+        insert_path(&mut variables, "SYSTEMROOT", &system_root)?;
+        insert(&mut variables, "SystemDrive", &system_drive);
+        insert(&mut variables, "PATHEXT", ".EXE");
+    }
 
     for (name, value) in &template.env {
         if crate::plugins::mcp::reserved_environment_name(name) {
@@ -255,6 +269,7 @@ pub(crate) fn build_launch_environment_for_account(
     })
 }
 
+#[cfg(not(windows))]
 fn executable_search_directories(account_home: Option<&Path>) -> Vec<PathBuf> {
     let mut directories = SYSTEM_EXECUTABLE_DIRECTORIES
         .iter()
@@ -267,6 +282,132 @@ fn executable_search_directories(account_home: Option<&Path>) -> Vec<PathBuf> {
         }
     }
     directories
+}
+
+#[cfg(windows)]
+fn executable_search_directories(account_home: Option<&Path>) -> Vec<PathBuf> {
+    fn push_unique(directories: &mut Vec<PathBuf>, path: PathBuf) {
+        if !directories.iter().any(|existing| {
+            existing
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&path.to_string_lossy())
+        }) {
+            directories.push(path);
+        }
+    }
+
+    fn push_python_dirs(directories: &mut Vec<PathBuf>, parent: &Path) {
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            return;
+        };
+        let mut versions: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.to_ascii_lowercase().starts_with("python3")
+                    && entry.file_type().is_ok_and(|ft| ft.is_dir())
+                {
+                    Some((name, entry.path()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        versions.sort_by(|left, right| right.0.cmp(&left.0));
+        for (_, path) in versions {
+            push_unique(directories, path);
+        }
+    }
+
+    let system_root = windows_system_root();
+    let system_drive = windows_drive_root(&system_root);
+    let mut directories = Vec::new();
+    push_unique(&mut directories, system_root.join("System32"));
+    push_unique(
+        &mut directories,
+        system_drive.join("Program Files").join("nodejs"),
+    );
+    push_unique(
+        &mut directories,
+        system_drive
+            .join("Program Files")
+            .join("Git")
+            .join("usr")
+            .join("bin"),
+    );
+    push_python_dirs(&mut directories, &system_drive.join("Program Files"));
+    if let Some(home) = account_home {
+        push_unique(&mut directories, home.join(".local").join("bin"));
+        push_unique(&mut directories, home.join(".cargo").join("bin"));
+        push_unique(
+            &mut directories,
+            home.join("AppData")
+                .join("Local")
+                .join("Programs")
+                .join("nodejs"),
+        );
+        push_unique(
+            &mut directories,
+            home.join("AppData")
+                .join("Local")
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links"),
+        );
+        push_unique(
+            &mut directories,
+            home.join("AppData")
+                .join("Local")
+                .join("Programs")
+                .join("Python")
+                .join("Launcher"),
+        );
+        push_python_dirs(
+            &mut directories,
+            &home
+                .join("AppData")
+                .join("Local")
+                .join("Programs")
+                .join("Python"),
+        );
+    }
+    directories
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_system_root() -> PathBuf {
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+
+    let mut buffer = vec![0u16; 260];
+    // SAFETY: `buffer` is writable up to `buffer.len()` UTF-16 units.
+    let len = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if len > buffer.len() as u32 {
+        buffer.resize(len as usize, 0);
+        // SAFETY: `buffer` now holds `len` UTF-16 units.
+        let len2 = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+        if len2 > 0 && len2 <= buffer.len() as u32 {
+            return PathBuf::from(String::from_utf16_lossy(&buffer[..len2 as usize]));
+        }
+    } else if len > 0 {
+        return PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize]));
+    }
+    PathBuf::from(r"C:\Windows")
+}
+
+#[cfg(windows)]
+fn windows_drive_prefix(system_root: &Path) -> String {
+    let text = system_root.to_string_lossy();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        format!("{}:", bytes[0] as char)
+    } else {
+        "C:".to_string()
+    }
+}
+
+#[cfg(windows)]
+fn windows_drive_root(system_root: &Path) -> PathBuf {
+    PathBuf::from(format!("{}\\", windows_drive_prefix(system_root)))
 }
 
 fn join_search_path(directories: &[PathBuf]) -> Result<String, EnvironmentError> {
@@ -321,7 +462,37 @@ fn account_home_directory() -> Option<PathBuf> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn account_home_directory() -> Option<PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath};
+
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `SHGetKnownFolderPath` writes a NUL-terminated UTF-16 pointer into `raw`
+    // allocated with CoTaskMemAlloc; it is freed with CoTaskMemFree below.
+    let status =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_Profile, 0, std::ptr::null_mut(), &mut raw) };
+    let path = if status >= 0 && !raw.is_null() {
+        let length = (0..)
+            .take_while(|&index| unsafe { *raw.add(index) } != 0)
+            .count();
+        // SAFETY: `length` non-NUL UTF-16 units precede the terminator.
+        let units = unsafe { std::slice::from_raw_parts(raw, length) };
+        String::from_utf16(units)
+            .ok()
+            .filter(|text| !text.is_empty())
+            .map(PathBuf::from)
+    } else {
+        None
+    };
+    if !raw.is_null() {
+        // SAFETY: `raw` came from `SHGetKnownFolderPath`.
+        unsafe { CoTaskMemFree(raw.cast()) };
+    }
+    path
+}
+
+#[cfg(not(any(unix, windows)))]
 fn account_home_directory() -> Option<PathBuf> {
     None
 }

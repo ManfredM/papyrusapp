@@ -34,10 +34,11 @@ pub const fn protected_storage_available() -> bool {
     !cfg!(target_os = "windows")
 }
 
-/// The first Windows release defers local plugin servers (REQ-PAP-413,
-/// issue #1165); servers that connect over the internet are unaffected.
+/// Local plugin servers run under platform confinement (Seatbelt on macOS,
+/// AppContainer + Job object on Windows, issue #1165); platforms without
+/// confinement keep local plugin servers unavailable (REQ-PAP-413).
 pub const fn local_plugin_servers_available() -> bool {
-    !cfg!(target_os = "windows")
+    cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
 /// Stage 1 of Windows offers company models only (REQ-PAP-255).

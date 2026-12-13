@@ -48,6 +48,9 @@ impl ContentPreferenceChanges {
 }
 
 pub use previews::{Destination, PreviewOrigin, RegisterPreview, SelectPreview};
+pub use publication::{
+    shipped_default_style_view, IdentityDefaultStyleOption, IdentityDefaultStyleView,
+};
 pub(super) fn validate_content_source(
     source: &super::StyleSource,
 ) -> Result<(), StyleWorkspaceError> {

@@ -2866,3 +2866,71 @@ async fn ut_pap_1151_cross_folder_selected_working_set_binds_inspects_and_mutate
         .unwrap();
     assert!(failed_unsel, "{read_unsel}");
 }
+
+#[tokio::test]
+async fn ut_pap_654_create_library_document_uses_identity_default_style() {
+    // CONFORMANCE: REQ-PAP-313 / UT-PAP-598
+    // CONFORMANCE: REQ-PAP-356 / UT-PAP-654
+    // COUNTEREXAMPLE: create_library_document omitting design ignores the
+    // identity's configured default style and hardcodes shipped plain.
+    let (_dir, state) = environment().await;
+    let runtime = state.identities.current();
+    let default_view = runtime
+        .style_workspaces
+        .set_default_style_by_key(&state.designs, "pop-art")
+        .unwrap();
+    assert!(default_view.default_style.starts_with("style-"));
+    let published = runtime
+        .style_workspaces
+        .published_catalogue(&state.designs)
+        .unwrap();
+    let expected_css = published
+        .css(&default_view.default_style)
+        .unwrap()
+        .to_owned();
+
+    let view = runtime.library_conversation.open().unwrap();
+    let session = runtime
+        .library_conversation
+        .begin(state.clone(), &view.id, view.binding_generation)
+        .unwrap();
+
+    let created = call(
+        &session,
+        "create_library_document",
+        json!({
+            "operation_key": "create-default-style",
+            "identity_ref": runtime.fingerprint,
+            "title": "Uses Identity Default",
+            "html": "<h1>Styled</h1>",
+            "folder_id": null
+        }),
+    )
+    .await;
+    assert_eq!(created["status"], "applied", "{created}");
+    let doc_id = created["created_id"].as_str().unwrap();
+    let meta = runtime.store.read_meta(doc_id).unwrap();
+    assert_eq!(meta.design, default_view.default_style);
+    let standalone = runtime.store.standalone_html(doc_id).unwrap();
+    assert!(standalone.contains(&expected_css));
+
+    let explicit = call(
+        &session,
+        "create_library_document",
+        json!({
+            "operation_key": "create-explicit-style",
+            "identity_ref": runtime.fingerprint,
+            "title": "Uses Explicit Style",
+            "html": "<h1>Plain</h1>",
+            "design": "plain",
+            "folder_id": null
+        }),
+    )
+    .await;
+    assert_eq!(explicit["status"], "applied", "{explicit}");
+    let explicit_id = explicit["created_id"].as_str().unwrap();
+    assert_eq!(
+        runtime.store.read_meta(explicit_id).unwrap().design,
+        "plain"
+    );
+}

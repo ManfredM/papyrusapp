@@ -483,6 +483,7 @@ async fn ut_pap_651_gemini_floor_preserves_prepared_notes_and_blocks_future_disp
             provider: "gemini".into(),
             model: raw.into(),
             url: base.clone(),
+            inference_geo: None,
             api_key_env: Some("PAPYRUS_TEST_971_FLOOR_KEY".into()),
             api_key: Some("synthetic".into()),
             web_search: false,

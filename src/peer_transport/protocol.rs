@@ -6,9 +6,15 @@ use super::reception::ReceivedArtifact;
 
 pub const ALPN: &[u8] = b"papyrus/artifact/1";
 pub const PROTOCOL: &str = "papyrus/artifact/1";
+/// Direct consented peer channel for E2E `Share_P2P` grant offers and
+/// best-effort revocation notices (REQ-PAP-463, DET-PAP-487, issue #2336).
+pub const KEY_LEASE_ALPN: &[u8] = b"papyrus/key-lease/1";
+pub const MAX_KEY_LEASE_BYTES: usize = 32 * 1024;
 pub const INTRODUCTION_VERSION: u8 = 1;
 pub const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_ACK_BYTES: usize = 4096;
+pub(crate) const MAX_CONNECT_ACK_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_KEY_LEASE_ACK_BYTES: usize = 16 * 1024;
 
 /// The two consent-establishing exchanges, kept on their own ALPN so their
 /// admission rules, bounds, and failure modes are independent of transport
@@ -81,6 +87,8 @@ pub(crate) struct ReviewAck {
 pub(crate) enum ConnectRequest {
     Redeem {
         token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        xwing_attestation: Option<crate::ledger::identity::XWingKeyAttestation>,
     },
     Request {
         endpoint: String,
@@ -92,6 +100,8 @@ pub(crate) enum ConnectRequest {
         acceptor: String,
         name: String,
         paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        xwing_attestation: Option<crate::ledger::identity::XWingKeyAttestation>,
     },
 }
 
@@ -102,6 +112,24 @@ pub(crate) struct ConnectAck {
     /// from refusal and nothing else — the accept-requests switch's state is
     /// not observable from outside.
     pub(crate) detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) xwing_attestation: Option<crate::ledger::identity::XWingKeyAttestation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KeyLeasePeerMessage {
+    Offer { grant_token: String },
+    Revoked { lease_id: String, revoked_ms: u64 },
+    PubKeyRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyLeasePeerAck {
+    pub ok: bool,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xwing_attestation: Option<crate::ledger::identity::XWingKeyAttestation>,
 }
 
 pub(crate) fn encode_frame(artifact: &[u8]) -> Vec<u8> {

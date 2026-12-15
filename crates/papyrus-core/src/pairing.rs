@@ -296,6 +296,47 @@ pub fn seal_pairing_v2_with_encapsulation(
     .map_err(|e| PairingCryptoError::Crypto(format!("serialize PairingEnvelopeV2: {e}")))
 }
 
+/// Decapsulate an ephemeral `X25519` + `ML-KEM-768` ciphertext with a 96-byte requester seed,
+/// returning `(requester_pub_bytes, approver_pub_bytes, shared_secret)`.
+pub fn decapsulate_requester_key(
+    seed: &[u8; REQUESTER_SEED_BYTES],
+    epk_bytes: [u8; X25519_PK_BYTES],
+    kem_ct_bytes: [u8; MLKEM768_CT_BYTES],
+) -> Result<
+    (
+        [u8; HYBRID_REQUESTER_PK_BYTES],
+        [u8; HYBRID_APPROVER_PK_BYTES],
+        Zeroizing<[u8; HYBRID_SHARED_SECRET_BYTES]>,
+    ),
+    PairingCryptoError,
+> {
+    let mut x25519_sk = Zeroizing::new([0u8; 32]);
+    x25519_sk.copy_from_slice(&seed[..32]);
+    let shared_x25519 = Zeroizing::new(x25519_shared(&x25519_sk, &epk_bytes)?);
+
+    let mut mlkem_seed_arr = Zeroizing::new([0u8; 64]);
+    mlkem_seed_arr.copy_from_slice(&seed[32..96]);
+    let dk = DecapsulationKey::<MlKem768>::from_seed(Seed::from(*mlkem_seed_arr));
+    let kem_ct_arr = Ciphertext::<MlKem768>::from(kem_ct_bytes);
+    let shared_mlkem = dk.decapsulate(&kem_ct_arr);
+
+    let req_x25519_pk = MontgomeryPoint::mul_base_clamped(*x25519_sk).to_bytes();
+    let req_ek_bytes = dk.encapsulation_key().to_bytes();
+    let mut req_pub_bytes = [0u8; HYBRID_REQUESTER_PK_BYTES];
+    req_pub_bytes[..X25519_PK_BYTES].copy_from_slice(&req_x25519_pk);
+    req_pub_bytes[X25519_PK_BYTES..].copy_from_slice(req_ek_bytes.as_slice());
+
+    let mut approver_pub_bytes = [0u8; HYBRID_APPROVER_PK_BYTES];
+    approver_pub_bytes[..X25519_PK_BYTES].copy_from_slice(&epk_bytes);
+    approver_pub_bytes[X25519_PK_BYTES..].copy_from_slice(&kem_ct_bytes);
+
+    let mut combined_ss = Zeroizing::new([0u8; HYBRID_SHARED_SECRET_BYTES]);
+    combined_ss[..32].copy_from_slice(&*shared_x25519);
+    combined_ss[32..].copy_from_slice(shared_mlkem.as_slice());
+
+    Ok((req_pub_bytes, approver_pub_bytes, combined_ss))
+}
+
 pub fn open_pairing_v2(
     seed: &[u8; REQUESTER_SEED_BYTES],
     pair_id: &str,
@@ -332,9 +373,8 @@ pub fn open_pairing_v2(
         ));
     }
 
-    let mut approver_pub_bytes = [0u8; HYBRID_APPROVER_PK_BYTES];
-    approver_pub_bytes[..X25519_PK_BYTES].copy_from_slice(&epk_bytes);
-    approver_pub_bytes[X25519_PK_BYTES..].copy_from_slice(&kem_ct_bytes);
+    let (req_pub_bytes, approver_pub_bytes, combined_ss) =
+        decapsulate_requester_key(seed, epk_bytes, kem_ct_bytes)?;
     let expected_approver_bytes = decode_b64u_exact::<HYBRID_APPROVER_PK_BYTES>(
         expected_approver_pub_b64u,
         "approver_public_key",
@@ -344,26 +384,6 @@ pub fn open_pairing_v2(
             "Approver pairing key mismatch on v2 envelope.".into(),
         ));
     }
-
-    let mut x25519_sk = Zeroizing::new([0u8; 32]);
-    x25519_sk.copy_from_slice(&seed[..32]);
-    let shared_x25519 = Zeroizing::new(x25519_shared(&x25519_sk, &epk_bytes)?);
-
-    let mut mlkem_seed_arr = Zeroizing::new([0u8; 64]);
-    mlkem_seed_arr.copy_from_slice(&seed[32..96]);
-    let dk = DecapsulationKey::<MlKem768>::from_seed(Seed::from(*mlkem_seed_arr));
-    let kem_ct_arr = Ciphertext::<MlKem768>::from(kem_ct_bytes);
-    let shared_mlkem = dk.decapsulate(&kem_ct_arr);
-
-    let req_x25519_pk = MontgomeryPoint::mul_base_clamped(*x25519_sk).to_bytes();
-    let req_ek_bytes = dk.encapsulation_key().to_bytes();
-    let mut req_pub_bytes = [0u8; HYBRID_REQUESTER_PK_BYTES];
-    req_pub_bytes[..X25519_PK_BYTES].copy_from_slice(&req_x25519_pk);
-    req_pub_bytes[X25519_PK_BYTES..].copy_from_slice(req_ek_bytes.as_slice());
-
-    let mut combined_ss = Zeroizing::new([0u8; HYBRID_SHARED_SECRET_BYTES]);
-    combined_ss[..32].copy_from_slice(&*shared_x25519);
-    combined_ss[32..].copy_from_slice(shared_mlkem.as_slice());
 
     let aes_key =
         derive_pairing_aes_key_v2(&combined_ss, pair_id, &req_pub_bytes, &approver_pub_bytes)?;

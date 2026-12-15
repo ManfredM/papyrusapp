@@ -53,7 +53,7 @@ pub fn require_mutable_credentials() -> Result<(), String> {
     }
 }
 
-fn synthetic_test_account(name: &str) -> bool {
+pub(crate) fn synthetic_test_account(name: &str) -> bool {
     name.starts_with("PAPYRUS_TEST_")
         || name
             .strip_prefix("PAPYRUS_ST")

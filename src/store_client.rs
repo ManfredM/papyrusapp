@@ -192,14 +192,17 @@ fn record_key_part(key: &str) -> StoreResult<&str> {
 
 /// The one Store client the local Store routes use (issue #1697), installed at
 /// startup beside the Vault's.
-static SHARED: std::sync::OnceLock<StoreClient> = std::sync::OnceLock::new();
+static SHARED: std::sync::RwLock<Option<StoreClient>> = std::sync::RwLock::new(None);
 
 pub fn install_shared(client: StoreClient) {
-    let _ = SHARED.set(client);
+    *SHARED.write().expect("shared store client lock poisoned") = Some(client);
 }
 
 pub fn shared() -> Option<StoreClient> {
-    SHARED.get().cloned()
+    SHARED
+        .read()
+        .expect("shared store client lock poisoned")
+        .clone()
 }
 
 /// What an identity may do at the Store (DET-PAP-420).
@@ -212,6 +215,8 @@ pub struct DropAiLeaseSpec {
     pub max_turns: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_geo: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -252,6 +257,137 @@ pub struct RemoteDropInfo {
     pub ai_max_turns: u32,
     #[serde(default)]
     pub ai_turns_used: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CreateKeyLeaseRequest {
+    pub lease_id: String,
+    pub borrower_fingerprint: String,
+    pub provider: String,
+    pub endpoint: String,
+    pub custom_endpoint: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_geo: Option<String>,
+    pub allowed_models: Vec<String>,
+    pub share_cloud_b64: String,
+    pub max_turns: u32,
+    pub allow_web_search: bool,
+    pub allow_file_uploads: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    pub lender_name: String,
+    pub expires_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TopUpKeyLeaseRequest {
+    #[serde(default)]
+    pub add_turns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Default)]
+pub struct RevokeAllKeyLeasesRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borrower_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct RevokeAllKeyLeasesResponse {
+    pub revoked_count: u64,
+    #[serde(default)]
+    pub lease_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct RemoteKeyLeaseInfo {
+    pub lease_id: String,
+    pub lender_fingerprint: String,
+    pub borrower_fingerprint: String,
+    #[serde(default)]
+    pub lender_name: String,
+    pub status: String,
+    pub provider: String,
+    pub endpoint: String,
+    #[serde(default)]
+    pub custom_endpoint: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_geo: Option<String>,
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
+    #[serde(default)]
+    pub max_turns: u32,
+    #[serde(default)]
+    pub turns_used: u32,
+    #[serde(default)]
+    pub turns_remaining: u32,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub allow_web_search: bool,
+    #[serde(default)]
+    pub allow_file_uploads: bool,
+    #[serde(default)]
+    pub max_output_tokens: u32,
+    #[serde(default)]
+    pub created_ms: u64,
+    #[serde(default)]
+    pub expires_ms: u64,
+    #[serde(default)]
+    pub last_used_ms: Option<u64>,
+    #[serde(default)]
+    pub revoked_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct KeyLeaseSessionResponse {
+    pub lease_token: String,
+    pub expires_ms: u64,
+    pub status: String,
+    pub turns_used: u32,
+    pub max_turns: u32,
+    pub turns_remaining: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct KeyLeaseCheckoutResponse {
+    pub lease_id: String,
+    pub turn_seq: u32,
+    pub share_cloud_b64: String,
+    pub usage_report_token: String,
+    pub turns_used: u32,
+    pub turns_remaining: u32,
+    pub max_turns: u32,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct KeyLeaseUsageRequest {
+    pub turn_seq: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct KeyLeaseUsageResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub idempotent: bool,
+    pub lease_id: String,
+    pub turn_seq: u32,
+    pub turns_used: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub status: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -587,6 +723,10 @@ impl StoreClient {
 
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+
+    pub fn test_key(&self) -> Option<&str> {
+        self.test_key.as_deref()
     }
 
     /// The secret-store account of a device token: `<origin> <fingerprint>`.
@@ -1801,6 +1941,216 @@ impl StoreClient {
         )
         .await?;
         Ok(())
+    }
+
+    // ---- Peer AI API Key Leases (REQ-PAP-462 / REQ-PAP-463, issue #2336) --
+
+    pub async fn create_key_lease(
+        &self,
+        fingerprint: &str,
+        request: &CreateKeyLeaseRequest,
+    ) -> StoreResult<RemoteKeyLeaseInfo> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .post(self.url("/v1/key-leases"))
+                .bearer_auth(&token)
+                .json(request),
+        )
+        .await
+    }
+
+    pub async fn list_key_leases(&self, fingerprint: &str) -> StoreResult<Vec<RemoteKeyLeaseInfo>> {
+        #[derive(Deserialize)]
+        struct LeasesList {
+            leases: Vec<RemoteKeyLeaseInfo>,
+        }
+        let token = self.token(fingerprint)?;
+        let list: LeasesList = self
+            .retry_read(|| async {
+                self.json(
+                    self.http
+                        .get(self.url("/v1/key-leases"))
+                        .bearer_auth(&token),
+                )
+                .await
+            })
+            .await?;
+        Ok(list.leases)
+    }
+
+    pub async fn list_received_key_leases(
+        &self,
+        fingerprint: &str,
+    ) -> StoreResult<Vec<RemoteKeyLeaseInfo>> {
+        #[derive(Deserialize)]
+        struct LeasesList {
+            leases: Vec<RemoteKeyLeaseInfo>,
+        }
+        let token = self.token(fingerprint)?;
+        let list: LeasesList = self
+            .retry_read(|| async {
+                self.json(
+                    self.http
+                        .get(self.url("/v1/key-leases/received"))
+                        .bearer_auth(&token),
+                )
+                .await
+            })
+            .await?;
+        Ok(list.leases)
+    }
+
+    pub async fn revoke_key_lease(
+        &self,
+        fingerprint: &str,
+        lease_id: &str,
+    ) -> StoreResult<RemoteKeyLeaseInfo> {
+        let id = path_part(lease_id)?;
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .post(self.url(&format!("/v1/key-leases/{id}/revoke")))
+                .bearer_auth(&token),
+        )
+        .await
+    }
+
+    pub async fn revoke_all_key_leases(
+        &self,
+        fingerprint: &str,
+        request: &RevokeAllKeyLeasesRequest,
+    ) -> StoreResult<RevokeAllKeyLeasesResponse> {
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .post(self.url("/v1/key-leases/revoke-all"))
+                .bearer_auth(&token)
+                .json(request),
+        )
+        .await
+    }
+
+    pub async fn top_up_key_lease(
+        &self,
+        fingerprint: &str,
+        lease_id: &str,
+        request: &TopUpKeyLeaseRequest,
+    ) -> StoreResult<RemoteKeyLeaseInfo> {
+        let id = path_part(lease_id)?;
+        let token = self.token(fingerprint)?;
+        self.json(
+            self.http
+                .post(self.url(&format!("/v1/key-leases/{id}/top-up")))
+                .bearer_auth(&token)
+                .json(request),
+        )
+        .await
+    }
+
+    pub async fn delete_key_lease(&self, fingerprint: &str, lease_id: &str) -> StoreResult<()> {
+        let id = path_part(lease_id)?;
+        let token = self.token(fingerprint)?;
+        self.send(
+            self.http
+                .delete(self.url(&format!("/v1/key-leases/{id}")))
+                .bearer_auth(&token),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn key_lease_info(&self, lease_id: &str) -> StoreResult<RemoteKeyLeaseInfo> {
+        let id = path_part(lease_id)?;
+        self.retry_read(|| async {
+            self.json(
+                self.http
+                    .get(self.url(&format!("/v1/key-leases/{id}/info"))),
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn key_lease_session(
+        &self,
+        identity: &NodeIdentity,
+        lease_id: &str,
+    ) -> StoreResult<KeyLeaseSessionResponse> {
+        #[derive(Deserialize)]
+        struct Challenge {
+            challenge_id: String,
+            code: String,
+        }
+        let id = path_part(lease_id)?;
+        let borrower_fp = identity.fingerprint();
+        let challenge: Challenge = self
+            .json(
+                self.http
+                    .post(self.url(&format!("/v1/key-leases/{id}/challenge")))
+                    .json(&json!({ "borrower_fingerprint": borrower_fp })),
+            )
+            .await?;
+        let pq_public_key_b64 = URL_SAFE_NO_PAD.encode(identity.ml_dsa_65_public_key_bytes());
+        let message = format!(
+            "papyrus-key-lease-session-v1\n{}\n{}\n{}\n{}\n{}\n{}",
+            self.origin, id, borrower_fp, challenge.challenge_id, challenge.code, pq_public_key_b64
+        );
+        let signature = identity.sign(message.as_bytes());
+        let (_, pq_sig_hex) = identity
+            .sign_pq(
+                ProofSuite::HybridMlDsa65,
+                message.as_bytes(),
+                b"papyrus-key-lease-session-v1",
+            )
+            .map_err(|error| StoreError::new("signing_failed", error.to_string()))?;
+        let pq_sig_bytes = papyrus_proof::hex_decode(&pq_sig_hex)
+            .map_err(|error| StoreError::new("signing_failed", error.to_string()))?;
+        let pq_signature_b64 = URL_SAFE_NO_PAD.encode(pq_sig_bytes);
+        self.json(
+            self.http
+                .post(self.url(&format!("/v1/key-leases/{id}/session")))
+                .json(&json!({
+                    "challenge_id": challenge.challenge_id,
+                    "borrower_fingerprint": borrower_fp,
+                    "public_key": URL_SAFE_NO_PAD.encode(identity.public_key().as_bytes()),
+                    "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+                    "alg": HYBRID_PQ_ALG,
+                    "pq_public_key": pq_public_key_b64,
+                    "pq_signature": pq_signature_b64,
+                })),
+        )
+        .await
+    }
+
+    pub async fn key_lease_checkout(
+        &self,
+        lease_id: &str,
+        lease_token: &str,
+    ) -> StoreResult<KeyLeaseCheckoutResponse> {
+        let id = path_part(lease_id)?;
+        self.json(
+            self.http
+                .post(self.url(&format!("/v1/key-leases/{id}/checkout")))
+                .bearer_auth(lease_token),
+        )
+        .await
+    }
+
+    pub async fn key_lease_report_usage(
+        &self,
+        lease_id: &str,
+        usage_report_token: &str,
+        request: &KeyLeaseUsageRequest,
+    ) -> StoreResult<KeyLeaseUsageResponse> {
+        let id = path_part(lease_id)?;
+        self.json(
+            self.http
+                .post(self.url(&format!("/v1/key-leases/{id}/usage")))
+                .bearer_auth(usage_report_token)
+                .json(request),
+        )
+        .await
     }
 }
 

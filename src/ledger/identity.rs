@@ -13,11 +13,16 @@ use aes_gcm::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use papyrus_core::key_lease_crypto::{
+    derive_identity_xwing_public_key, derive_identity_xwing_seed, KEY_LEASE_XWING_SEED_BYTES,
+};
+use papyrus_core::pairing::is_hybrid_requester_public_key_b64u;
 use papyrus_proof::{
-    derive_ml_dsa_65_signing_key, derive_slh_dsa_sha2_128s_verifying_key_bytes, hex_encode,
-    hybrid_sign_bytes, ml_dsa_65_verifying_key_bytes_for, pq_key_fingerprint,
-    sign_ml_dsa_65_with_key, sign_pq_payload, IdentityKeyAttestation, MlDsa65SigningKey,
-    ProofSuite, IDENTITY_KEY_BINDING_CONTEXT,
+    derive_ml_dsa_65_signing_key, derive_slh_dsa_sha2_128s_verifying_key_bytes, hex_decode,
+    hex_encode, hybrid_sign_bytes, ml_dsa_65_verifying_key_bytes_for, pq_key_fingerprint,
+    sign_ml_dsa_65_with_key, sign_pq_payload, verify_pq_payload, IdentityKeyAttestation,
+    MlDsa65SigningKey, ProofSuite, IDENTITY_KEY_BINDING_CONTEXT, ML_DSA_65_PK_BYTES,
+    ML_DSA_65_SIG_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -320,9 +325,145 @@ impl NodeIdentity {
         self.signing_key.to_bytes()
     }
 
+    pub fn xwing_seed(&self) -> Zeroizing<[u8; KEY_LEASE_XWING_SEED_BYTES]> {
+        derive_identity_xwing_seed(&self.signing_key.to_bytes())
+    }
+
+    pub fn xwing_public_key_b64u(&self) -> Result<String, IdentityError> {
+        derive_identity_xwing_public_key(&self.signing_key.to_bytes())
+            .map_err(|e| IdentityError::Crypto(e.to_string()))
+    }
+
+    pub fn xwing_key_attestation(&self) -> Result<XWingKeyAttestation, IdentityError> {
+        let fingerprint = self.fingerprint();
+        let xwing_public_key_b64u = self.xwing_public_key_b64u()?;
+        let pq_pk_bytes = self.ml_dsa_65_public_key_bytes();
+        let pq_public_key_b64u = URL_SAFE_NO_PAD.encode(&pq_pk_bytes);
+        let msg =
+            xwing_attestation_message_v1(&fingerprint, &xwing_public_key_b64u, &pq_public_key_b64u);
+        let ed_sig = self.sign(msg.as_bytes());
+        let pq_sig = sign_ml_dsa_65_with_key(
+            &self.ml_dsa_signing_key,
+            msg.as_bytes(),
+            PEER_XWING_KEY_CTX_V1,
+        )
+        .map_err(|e| IdentityError::Crypto(e.to_string()))?;
+        Ok(XWingKeyAttestation {
+            fingerprint,
+            xwing_public_key_b64u,
+            alg: PEER_XWING_KEY_ALG_V1.to_string(),
+            ed25519_signature_b64u: URL_SAFE_NO_PAD.encode(ed_sig.to_bytes()),
+            pq_public_key_b64u,
+            pq_signature_b64u: URL_SAFE_NO_PAD.encode(pq_sig),
+        })
+    }
+
     pub fn key_path(&self) -> &Path {
         &self.path
     }
+}
+
+/// Domain separation and dual-signature algorithm for attested peer hybrid
+/// `X-Wing` (`X25519` + `ML-KEM-768`) public keys (REQ-PAP-463, issue #2340).
+pub const PEER_XWING_KEY_CTX_V1: &[u8] = b"papyrus-peer-xwing-key-v1";
+pub const PEER_XWING_KEY_ALG_V1: &str = "ed25519+ml-dsa-65";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct XWingKeyAttestation {
+    pub fingerprint: String,
+    pub xwing_public_key_b64u: String,
+    pub alg: String,
+    pub ed25519_signature_b64u: String,
+    pub pq_public_key_b64u: String,
+    pub pq_signature_b64u: String,
+}
+
+pub fn xwing_attestation_message_v1(
+    fingerprint: &str,
+    xwing_public_key_b64u: &str,
+    pq_public_key_b64u: &str,
+) -> String {
+    format!(
+        "papyrus-peer-xwing-key-v1\n{}\n{}\n{}",
+        fingerprint.trim().to_ascii_lowercase(),
+        xwing_public_key_b64u.trim(),
+        pq_public_key_b64u.trim()
+    )
+}
+
+/// Verify a peer's `XWingKeyAttestation` against `expected_fingerprint` under
+/// both `Ed25519` and `ML-DSA-65`, returning the validated hybrid public key.
+pub fn verify_xwing_key_attestation(
+    expected_fingerprint: &str,
+    att: &XWingKeyAttestation,
+) -> Result<String, IdentityError> {
+    if att.alg != PEER_XWING_KEY_ALG_V1 {
+        return Err(IdentityError::Crypto(
+            "unsupported X-Wing attestation algorithm".into(),
+        ));
+    }
+    let fp_norm = expected_fingerprint.trim().to_ascii_lowercase();
+    if !att.fingerprint.trim().eq_ignore_ascii_case(&fp_norm) {
+        return Err(IdentityError::Crypto(
+            "X-Wing attestation fingerprint mismatch".into(),
+        ));
+    }
+    let ed_pk_bytes = hex_decode(&fp_norm)
+        .map_err(|_| IdentityError::Crypto("invalid peer fingerprint hex".into()))?;
+    let ed_pk_arr: [u8; 32] = ed_pk_bytes
+        .try_into()
+        .map_err(|_| IdentityError::Crypto("peer fingerprint must be 32 bytes".into()))?;
+    let vk = VerifyingKey::from_bytes(&ed_pk_arr)
+        .map_err(|_| IdentityError::Crypto("invalid peer Ed25519 public key".into()))?;
+    if !is_hybrid_requester_public_key_b64u(&att.xwing_public_key_b64u) {
+        return Err(IdentityError::Crypto(
+            "invalid hybrid X-Wing public key encoding".into(),
+        ));
+    }
+    let ed_sig_vec = URL_SAFE_NO_PAD
+        .decode(att.ed25519_signature_b64u.trim())
+        .map_err(|_| IdentityError::Crypto("invalid Ed25519 attestation signature".into()))?;
+    let ed_sig_arr: [u8; 64] = ed_sig_vec
+        .try_into()
+        .map_err(|_| IdentityError::Crypto("Ed25519 signature must be 64 bytes".into()))?;
+    let ed_sig = Signature::from_bytes(&ed_sig_arr);
+    let pq_pk_bytes = URL_SAFE_NO_PAD
+        .decode(att.pq_public_key_b64u.trim())
+        .map_err(|_| IdentityError::Crypto("invalid ML-DSA-65 attestation key".into()))?;
+    if pq_pk_bytes.len() != ML_DSA_65_PK_BYTES {
+        return Err(IdentityError::Crypto(
+            "invalid ML-DSA-65 public key length".into(),
+        ));
+    }
+    let pq_sig_bytes = URL_SAFE_NO_PAD
+        .decode(att.pq_signature_b64u.trim())
+        .map_err(|_| IdentityError::Crypto("invalid ML-DSA-65 attestation signature".into()))?;
+    if pq_sig_bytes.len() != ML_DSA_65_SIG_BYTES {
+        return Err(IdentityError::Crypto(
+            "invalid ML-DSA-65 signature length".into(),
+        ));
+    }
+    let msg = xwing_attestation_message_v1(
+        &fp_norm,
+        &att.xwing_public_key_b64u,
+        &att.pq_public_key_b64u,
+    );
+    vk.verify_strict(msg.as_bytes(), &ed_sig).map_err(|_| {
+        IdentityError::Crypto("Ed25519 signature invalid on X-Wing key attestation".into())
+    })?;
+    if !verify_pq_payload(
+        ProofSuite::HybridMlDsa65,
+        &pq_pk_bytes,
+        msg.as_bytes(),
+        PEER_XWING_KEY_CTX_V1,
+        &pq_sig_bytes,
+    ) {
+        return Err(IdentityError::Crypto(
+            "ML-DSA-65 signature invalid on X-Wing key attestation".into(),
+        ));
+    }
+    Ok(att.xwing_public_key_b64u.trim().to_string())
 }
 
 /// Decrypt and authenticate a recovery envelope without touching the
@@ -837,5 +978,18 @@ mod tests {
             .unwrap();
         assert_eq!(att_slh2.pq_author, att_slh.pq_author);
         assert!(att_slh2.verify().is_ok());
+
+        // CONFORMANCE: REQ-PAP-463 / UT-PAP-1238
+        // COUNTEREXAMPLE: wrong fingerprint or tampered X-Wing / PQ signature verifies.
+        let xwing_att = id.xwing_key_attestation().unwrap();
+        let xwing_pk = verify_xwing_key_attestation(&id.fingerprint(), &xwing_att).unwrap();
+        assert_eq!(xwing_pk, restored.xwing_public_key_b64u().unwrap());
+        let mut wrong_fp = xwing_att.clone();
+        wrong_fp.fingerprint = "0".repeat(64);
+        assert!(verify_xwing_key_attestation(&id.fingerprint(), &wrong_fp).is_err());
+        let mut tampered_key = xwing_att.clone();
+        tampered_key.xwing_public_key_b64u =
+            format!("A{}", &tampered_key.xwing_public_key_b64u[1..]);
+        assert!(verify_xwing_key_attestation(&id.fingerprint(), &tampered_key).is_err());
     }
 }

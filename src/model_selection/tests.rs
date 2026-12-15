@@ -123,6 +123,7 @@ fn config_row(provider: &str, model: &str) -> LlmConfig {
         provider: provider.into(),
         model: model.into(),
         url: "http://127.0.0.1:9".into(),
+        inference_geo: None,
         api_key_env: None,
         api_key: None,
         web_search: false,
@@ -1188,6 +1189,7 @@ async fn ut_pap_650_unconfigured_ollama_cloud_hidden_from_listing() {
         provider: "ollama-cloud".into(),
         model: "gpt-oss:120b".into(),
         url: "https://ollama.com".into(),
+        inference_geo: None,
         api_key_env: Some("PAPYRUS_TEST_UNCONFIGURED_OLLAMA_CLOUD_KEY".into()),
         api_key: None,
         web_search: false,
@@ -1244,4 +1246,133 @@ async fn ut_pap_650_unconfigured_ollama_cloud_hidden_from_listing() {
     assert_eq!(populated.providers.len(), 1);
     assert_eq!(populated.providers[0].provider, "ollama-cloud");
     assert_eq!(populated.providers[0].models.len(), 1);
+}
+
+// CONFORMANCE: REQ-PAP-463 / UT-PAP-1239
+// COUNTEREXAMPLE: a lent model reports local: true, leaks across identities,
+// or silently substitutes another provider/model when exhausted or revoked.
+#[tokio::test]
+async fn ut_pap_1239_lent_model_selection_isolation_and_provenance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let alice = Arc::new(
+        crate::ledger::identity::NodeIdentity::load_or_generate(
+            &tmp.path().join("alice").join("identity.key"),
+        )
+        .unwrap(),
+    );
+    let bob = Arc::new(
+        crate::ledger::identity::NodeIdentity::load_or_generate(
+            &tmp.path().join("bob").join("identity.key"),
+        )
+        .unwrap(),
+    );
+    let alice_store = Arc::new(crate::key_leases::KeyLeaseStore::open(
+        &tmp.path().join("alice"),
+    ));
+    let bob_store = Arc::new(crate::key_leases::KeyLeaseStore::open(
+        &tmp.path().join("bob"),
+    ));
+    let prefs = UiPreferenceStore::open(tmp.path());
+
+    assert_eq!(
+        crate::config::serving_origin("lent"),
+        Some(crate::config::Origin {
+            display: "Lent by peer",
+            local: false,
+        })
+    );
+    assert_eq!(
+        providers::provider_group("lent"),
+        providers::ProviderGroupInfo {
+            id: std::borrow::Cow::Borrowed("lent"),
+            name: std::borrow::Cow::Borrowed("Lent by peers"),
+            runs: "online",
+        }
+    );
+
+    let active_lease = crate::key_leases::BorrowedKeyLease {
+        lease_id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+        lender_fingerprint: "11".repeat(32),
+        lender_name: "Dr. Lender".into(),
+        borrower_fingerprint: alice.fingerprint(),
+        provider: "xai".into(),
+        endpoint: "https://eu-west-1.api.x.ai/v1/chat/completions".into(),
+        endpoint_host: "eu-west-1.api.x.ai".into(),
+        custom_endpoint: false,
+        inference_geo: None,
+        allowed_models: vec!["grok-3".into()],
+        max_turns: 4,
+        turns_used: 1,
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        allow_web_search: true,
+        allow_file_uploads: false,
+        max_output_tokens: None,
+        status: crate::key_leases::KeyLeaseStatus::Active,
+        accepted_at_ms: crate::key_leases::now_ms(),
+        expires_ms: crate::key_leases::now_ms() + 600_000,
+        store_origin: "https://store.papyrusapp.net".into(),
+        disclosure_acknowledged: true,
+        share_p2p: Some(crate::key_leases::ShareP2p {
+            iv_b64: "AAAAAAAAAAAAAAAA".into(),
+            ct_b64: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+        }),
+        received_via_p2p: false,
+    };
+    let revoked_lease = crate::key_leases::BorrowedKeyLease {
+        lease_id: "BBBBBBBBBBBBBBBBBBBBBB".into(),
+        allowed_models: vec!["gpt-5.4".into()],
+        status: crate::key_leases::KeyLeaseStatus::Revoked,
+        ..active_lease.clone()
+    };
+
+    let registry = Arc::new(ModelRegistry::fixed(vec![]));
+    registry.sync_borrowed_leases(
+        &[active_lease.clone(), revoked_lease],
+        alice.clone(),
+        alice_store,
+        None,
+    );
+
+    let list = listing(&registry, &prefs, Function::Writing);
+    let lent_group = list
+        .providers
+        .iter()
+        .find(|p| p.provider == "lent")
+        .expect("lent group present");
+    assert_eq!(lent_group.name, "Lent by peers");
+    assert_eq!(lent_group.runs, "online");
+    assert_eq!(lent_group.models.len(), 2);
+    assert_eq!(lent_group.models[0].status, functions::RowStatus::Ready);
+    assert!(lent_group.models[0].label.contains("Lent by Dr. Lender"));
+    assert!(lent_group.models[0].label.contains("3/4 turns"));
+    assert!(lent_group.models[0]
+        .description
+        .as_deref()
+        .is_some_and(|d| d.contains("eu-west-1.api.x.ai") && d.contains("Europe (EU)")));
+    assert!(lent_group.models[0].capabilities.web_search);
+    assert_eq!(
+        lent_group.models[1].status,
+        functions::RowStatus::Unavailable
+    );
+
+    // Active lent choice prepares cleanly; revoked lent choice refuses without substitution.
+    let active_choice =
+        ModelChoice::with_model(ModelRef::parse("lent/AAAAAAAAAAAAAAAAAAAAAA:grok-3").unwrap());
+    assert!(resolve::prepare_choice(&registry, Function::Writing, &active_choice).is_ok());
+
+    let revoked_choice =
+        ModelChoice::with_model(ModelRef::parse("lent/BBBBBBBBBBBBBBBBBBBBBB:gpt-5.4").unwrap());
+    let err = match resolve::prepare_choice(&registry, Function::Writing, &revoked_choice) {
+        Ok(_) => panic!("revoked choice must fail"),
+        Err(err) => err,
+    };
+    assert!(err.reason.contains("Revoked"));
+
+    // Identity switch clears Alice's lent entries when Bob has none.
+    registry.sync_borrowed_leases(&[], bob, bob_store, None);
+    let bob_list = listing(&registry, &prefs, Function::Writing);
+    assert!(bob_list.providers.iter().all(|p| p.provider != "lent"));
+    assert!(resolve::prepare_choice(&registry, Function::Writing, &active_choice).is_err());
 }

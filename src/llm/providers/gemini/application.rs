@@ -141,7 +141,9 @@ impl ProviderPolicy for Policy {
             | ContextAction::DeleteRetiredProfile(profile) => {
                 release_profile(host, profile).await?
             }
-            ContextAction::Credential(_) | ContextAction::ReleaseAll => {
+            ContextAction::Credential(_)
+            | ContextAction::EndpointChange
+            | ContextAction::ReleaseAll => {
                 for profile in host.profiles(true)? {
                     release_profile(host, &profile).await?;
                 }

@@ -5,7 +5,7 @@
   else root.PapyrusCompanionSettings = api;
 })(typeof globalThis === 'undefined' ? this : globalThis, function () {
   'use strict';
-  const routes = Object.freeze(['models', 'preparation', 'usage', 'store', 'providers', 'api', 'plugins', 'connectivity', 'storage', 'vault', 'tools', 'ambient', 'appearance', 'language', 'introduction', 'licenses']);
+  const routes = Object.freeze(['models', 'shared-ai', 'preparation', 'usage', 'store', 'providers', 'api', 'plugins', 'connectivity', 'storage', 'vault', 'tools', 'ambient', 'appearance', 'language', 'introduction', 'licenses']);
   function create({ api, render, now = () => Date.now(), schedule = setTimeout, cancel = clearTimeout, copy = {} }) {
     let state = { page: 'api', started: false, devices: [], pairing: null, busy: false, feedback: null, usage: null, tools: null, speech: null, speechError: null };
     let visible = false, epoch = 0, timer = null, tail = Promise.resolve(), rendered = null;

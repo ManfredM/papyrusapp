@@ -4,6 +4,7 @@
 pub mod blob_store;
 pub mod capabilities;
 pub mod drops;
+pub mod key_lease_crypto;
 pub mod pairing;
 pub mod search;
 pub mod stores;

@@ -31,6 +31,7 @@ pub mod illustrations;
 pub mod image_drop;
 pub mod inline_edit;
 pub(crate) mod javascript_state;
+pub mod key_leases;
 pub mod ledger;
 pub mod library_conversation;
 pub mod library_folders;

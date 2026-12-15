@@ -1008,6 +1008,7 @@ async fn ut_pap_991_gemini_4_floor_and_hydrogen_classifier() {
         provider: "gemini".into(),
         model: model.into(),
         url: "http://127.0.0.1:9".into(),
+        inference_geo: None,
         api_key_env: None,
         api_key: Some("synthetic".into()),
         web_search: false,

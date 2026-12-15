@@ -10,7 +10,7 @@ use std::{
 const FILE: &str = "ui-preferences.json";
 const MAX_VALUE: usize = 262_144;
 const MAX_TOTAL: usize = 4_194_304;
-const GLOBAL_KEYS: [&str; 12] = [
+const GLOBAL_KEYS: [&str; 13] = [
     crate::ambient::settings::TIMING_KEY,
     crate::ambient::settings::DIARIZATION_KEY,
     crate::ambient::settings::INSTRUCTIONS_KEY,
@@ -23,6 +23,8 @@ const GLOBAL_KEYS: [&str; 12] = [
     "papyrus-library-workspace",
     // REQ-PAP-025 (issue #1361): the providers whose web search is off.
     crate::llm::web_search::PREFERENCE_KEY,
+    // REQ-PAP-465 (issue #2335): per-provider cloud endpoint regions.
+    crate::llm::endpoints::PREFERENCE_KEY,
     // REQ-PAP-388 (issue #1485): consent to web fonts in documents.
     crate::web_fonts::PREFERENCE_KEY,
     // REQ-PAP-164 / SYS-PAP-087 (issue #2159): active speech recognition model.
@@ -85,6 +87,9 @@ impl UiPreferenceStore {
         if key == crate::llm::web_search::PREFERENCE_KEY {
             crate::llm::web_search::parse(value.as_deref())?;
         }
+        if key == crate::llm::endpoints::PREFERENCE_KEY {
+            crate::llm::endpoints::parse(value.as_deref())?;
+        }
         if key == crate::web_fonts::PREFERENCE_KEY {
             crate::web_fonts::parse(value.as_deref())?;
         }
@@ -126,6 +131,7 @@ mod tests {
         let plain = GLOBAL_KEYS.iter().copied().filter(|k| {
             !k.starts_with("ambient.")
                     && *k != crate::llm::web_search::PREFERENCE_KEY
+                    && *k != crate::llm::endpoints::PREFERENCE_KEY
                     // UT-PAP-913 covers the web-font consent value.
                     && *k != crate::web_fonts::PREFERENCE_KEY
                     // UT-PAP-701 below covers validated speech.model values.

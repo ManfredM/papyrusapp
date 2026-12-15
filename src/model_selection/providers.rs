@@ -51,6 +51,11 @@ pub fn provider_group(provider: &str) -> ProviderGroupInfo {
             name: Cow::Borrowed("Ollama Cloud"),
             runs: "online",
         },
+        "lent" => ProviderGroupInfo {
+            id: Cow::Borrowed("lent"),
+            name: Cow::Borrowed("Lent by peers"),
+            runs: "online",
+        },
         "mistralrs" | "prism" | "papyrus" => ProviderGroupInfo {
             id: Cow::Borrowed("papyrus"),
             name: Cow::Borrowed("Papyrus local"),

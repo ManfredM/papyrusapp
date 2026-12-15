@@ -152,6 +152,7 @@ mod tests {
             provider: "xai".into(),
             model: "grok-5.0".into(),
             url: base,
+            inference_geo: None,
             api_key_env: Some("PAPYRUS_TEST_996_KEY".into()),
             api_key: None,
             web_search: false,

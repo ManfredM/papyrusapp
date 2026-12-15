@@ -411,6 +411,7 @@ pub(super) mod integration_tests {
             provider: "ollama-cloud".into(),
             model: model.into(),
             url,
+            inference_geo: None,
             api_key_env: Some("PAPYRUS_TEST_957_CLOUD_KEY".into()),
             api_key: None,
             web_search: false,

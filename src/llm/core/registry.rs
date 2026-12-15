@@ -86,6 +86,7 @@ pub fn client_from_config(cfg: &crate::config::LlmConfig) -> Result<Arc<dyn LlmC
                     .ok_or_else(|| "Anthropic API key is unavailable".to_string())?,
                 web_search,
             )
+            .with_inference_geo(cfg.inference_geo.clone())
             .with_fixed_model(&cfg.model),
         ),
         "moonshot" => Arc::new(

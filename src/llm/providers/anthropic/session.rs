@@ -8,6 +8,7 @@ mod tests {
         AnthropicClient {
             session: None,
             base_url: "https://fixture.invalid".into(),
+            inference_geo: None,
             api_key: "secret-test".into(),
             model: "fixture-model".into(),
             effort: None,
@@ -512,7 +513,10 @@ impl Session {
         let path = document_path(scope);
         let history_digest = digest(history)?;
         let account = crate::ledger::content_hash(client.api_key.as_bytes());
-        let endpoint = client.base_url.trim_end_matches('/').to_owned();
+        let endpoint = match client.inference_geo.as_deref() {
+            Some(geo) => format!("{}#geo={geo}", client.base_url.trim_end_matches('/')),
+            None => client.base_url.trim_end_matches('/').to_owned(),
+        };
         let old: Option<Saved> = match crate::library_fs::read(&path) {
             Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(error)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -634,5 +638,72 @@ impl Session {
         saved.history_digest = digest(history)?;
         saved.incomplete = false;
         write(&self.path, &saved)
+    }
+}
+
+#[cfg(test)]
+mod endpoint_binding_tests {
+    use super::*;
+    use crate::llm::{ConversationScope, ToolMessage};
+
+    #[test]
+    fn ut_pap_1241_anthropic_session_binds_inference_geo() {
+        // CONFORMANCE: REQ-PAP-465 / UT-PAP-1241
+        // COUNTEREXAMPLE: switching Anthropic between Global and US reuses
+        // the saved session journal across incompatible inference geographies.
+        let dir = tempfile::tempdir().unwrap();
+        let scope = ConversationScope {
+            profile_dir: dir.path(),
+            document_id: "doc-geo",
+        };
+        let global = AnthropicClient {
+            session: None,
+            base_url: "https://fixture.invalid".into(),
+            inference_geo: None,
+            api_key: "secret-test".into(),
+            model: "claude-sonnet-4-6".into(),
+            effort: None,
+            max_tokens: 4096,
+            adaptive_thinking: true,
+            web_search: false,
+            http: super::super::http_client(),
+        };
+        let history = vec![
+            ToolMessage::User("hello".into()),
+            ToolMessage::Assistant("hi".into()),
+        ];
+        let s1 = Session::bind(&global, scope, &history).unwrap();
+        let mut body = json!({"system":[],"tools":[],"messages":[]});
+        s1.prepend(&mut body).unwrap();
+        s1.record(
+            &body,
+            vec![
+                json!({"type":"thinking","thinking":"t","signature":"sig-global"}),
+                json!({"type":"text","text":"hi"}),
+            ],
+            true,
+        )
+        .unwrap();
+        s1.finish(&history).unwrap();
+
+        let saved_global: Saved =
+            serde_json::from_slice(&crate::library_fs::read(document_path(scope)).unwrap())
+                .unwrap();
+        assert_eq!(saved_global.endpoint, "https://fixture.invalid");
+
+        let us = AnthropicClient {
+            inference_geo: Some("us".into()),
+            ..global
+        };
+        let s2 = Session::bind(&us, scope, &history).unwrap();
+        assert_ne!(s2.saved.lock().unwrap().endpoint, saved_global.endpoint);
+        assert_eq!(
+            s2.saved.lock().unwrap().endpoint,
+            "https://fixture.invalid#geo=us"
+        );
+        // The incompatible Global thinking block must not carry into US replay.
+        assert!(!serde_json::to_string(&s2.prefix)
+            .unwrap()
+            .contains("sig-global"));
     }
 }

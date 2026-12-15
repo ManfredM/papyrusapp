@@ -46,7 +46,9 @@ impl ProviderPolicy for Policy {
                 })?
             }
             ContextAction::DeleteRetiredProfile(profile) => release_profile(host, profile).await?,
-            ContextAction::Credential(_) | ContextAction::ReleaseAll => release_all(host).await?,
+            ContextAction::Credential(_)
+            | ContextAction::EndpointChange
+            | ContextAction::ReleaseAll => release_all(host).await?,
             ContextAction::Resume => unreachable!(),
         }
         Ok(Box::new(guard))

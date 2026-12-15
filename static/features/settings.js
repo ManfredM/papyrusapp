@@ -782,9 +782,12 @@
       vaultUnreadable: t('settings.vaultUnreadable'),
       vaultUpToDate: t('settings.vaultUpToDate'),
       vaultWarning: t('settings.vaultWarning'),
-      providersGroup: t('settings.providersGroup'),
+      providerShowInMenus: t('settings.providerShowInMenus'),
       webSearchGroup: t('settings.webSearchGroup'),
-      webSearchHelp: t('settings.webSearchHelp'),
+      providerWebSearchHelp: t('settings.providerWebSearchHelp'),
+      endpointsRegionField: t('settings.endpointsRegionField'),
+      providerEndpointHelp: t('settings.providerEndpointHelp'),
+      sharedAi: t('settings.sharedAi'),
       defaultModelTitle: t('settings.defaultModelTitle'),
       preparationEnabledRow: t('preparation.enabledRow'),
       preparationStatusTitle: t('preparation.statusTitle'),
@@ -934,6 +937,10 @@
       },
       'set-provider-web-search': async ({ dataset, checked }) => {
         try { await setProviderWebSearch(dataset.webSearchProvider, checked); render(controller.snapshot()); }
+        catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.providerSaveFailed } }); }
+      },
+      'set-provider-endpoint': async ({ dataset, value }) => {
+        try { await setProviderEndpoint(dataset.endpointProvider, value); render(controller.snapshot()); }
         catch (_) { render({ ...controller.snapshot(), feedback: { kind: 'error', text: copy.providerSaveFailed } }); }
       },
       'open-model-card': ({ dataset }) => {

@@ -7,22 +7,42 @@ export const MAX_FETCH_BYTES = 5 * 1024 * 1024;
 export const MAX_MODEL_REQUEST_BYTES = 10 * 1024 * 1024;
 export const MAX_REDIRECTS = 3;
 
+const OPENAI_ALLOWED_ENDPOINTS = new Set(["POST /v1/chat/completions", "POST /v1/responses", "GET /v1/models"]);
+const XAI_ALLOWED_ENDPOINTS = new Set(["POST /v1/chat/completions", "GET /v1/language-models", "GET /v1/models"]);
+const MOONSHOT_ALLOWED_ENDPOINTS = new Set(["POST /v1/chat/completions", "GET /v1/models"]);
+
 export const ALLOWED_MODEL_ORIGINS = new Set([
   "https://api.openai.com",
+  "https://us.api.openai.com",
+  "https://eu.api.openai.com",
+  "https://au.api.openai.com",
+  "https://in.api.openai.com",
+  "https://jp.api.openai.com",
   "https://api.anthropic.com",
   "https://generativelanguage.googleapis.com",
   "https://api.x.ai",
+  "https://us.api.x.ai",
+  "https://eu-west-1.api.x.ai",
   "https://api.moonshot.ai",
+  "https://api.moonshot.cn",
   "https://api.deepseek.com",
   "https://ollama.com",
 ]);
 
 const ALLOWED_MODEL_ENDPOINTS = new Map([
-  ["https://api.openai.com", new Set(["POST /v1/chat/completions", "POST /v1/responses", "GET /v1/models"])],
+  ["https://api.openai.com", OPENAI_ALLOWED_ENDPOINTS],
+  ["https://us.api.openai.com", OPENAI_ALLOWED_ENDPOINTS],
+  ["https://eu.api.openai.com", OPENAI_ALLOWED_ENDPOINTS],
+  ["https://au.api.openai.com", OPENAI_ALLOWED_ENDPOINTS],
+  ["https://in.api.openai.com", OPENAI_ALLOWED_ENDPOINTS],
+  ["https://jp.api.openai.com", OPENAI_ALLOWED_ENDPOINTS],
   ["https://api.anthropic.com", new Set(["POST /v1/messages", "GET /v1/models"])],
   ["https://generativelanguage.googleapis.com", new Set(["POST /v1beta/openai/chat/completions", "GET /v1beta/models"])],
-  ["https://api.x.ai", new Set(["POST /v1/chat/completions", "GET /v1/language-models", "GET /v1/models"])],
-  ["https://api.moonshot.ai", new Set(["POST /v1/chat/completions", "GET /v1/models"])],
+  ["https://api.x.ai", XAI_ALLOWED_ENDPOINTS],
+  ["https://us.api.x.ai", XAI_ALLOWED_ENDPOINTS],
+  ["https://eu-west-1.api.x.ai", XAI_ALLOWED_ENDPOINTS],
+  ["https://api.moonshot.ai", MOONSHOT_ALLOWED_ENDPOINTS],
+  ["https://api.moonshot.cn", MOONSHOT_ALLOWED_ENDPOINTS],
   ["https://api.deepseek.com", new Set(["POST /chat/completions", "POST /v1/chat/completions", "GET /models", "GET /v1/models"])],
   ["https://ollama.com", new Set(["POST /v1/chat/completions", "GET /api/tags"])],
 ]);

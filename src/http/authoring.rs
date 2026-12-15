@@ -1157,7 +1157,11 @@ async fn run_helper_fill(
         .as_ref()
         .map(|caps| caps.provider.as_str())
         .unwrap_or("");
-    let destination = llm.name();
+    let destination = crate::llm::endpoints::upload_destination(
+        &llm.name(),
+        provider,
+        &state.identities.ui_preferences,
+    );
     let browser = file_upload.as_ref().filter(|capability| {
         native_website_browser && capability.mime_types.iter().any(|mime| mime == "image/png")
     });
@@ -1481,7 +1485,11 @@ async fn run_compose(
             return;
         }
     };
-    let destination = llm.name();
+    let destination = crate::llm::endpoints::upload_destination(
+        &llm.name(),
+        &provider,
+        &state.identities.ui_preferences,
+    );
     let browser = file_upload.as_ref().filter(|capability| {
         native_website_browser && capability.mime_types.iter().any(|mime| mime == "image/png")
     });
@@ -3930,7 +3938,11 @@ async fn chat_with_tools_stream(
         state.helpers.set_research_context(&document_id, adapter.as_ref().map(|a| format!("{}\n{}\n{}", a.instructions(), a.context(), source_prompt)).unwrap_or_else(|| source_prompt.clone()), &specs);
         Some(coordination)
         } else { None };
-        let destination = llm.name();
+        let destination = crate::llm::endpoints::upload_destination(
+            &llm.name(),
+            &provider,
+            &state.identities.ui_preferences,
+        );
         // Bind only the main authoring client. The helper hook above retains
         // its own unbound client and cannot inherit this conversation's state.
         let conversation_context = match llm.bind_conversation(

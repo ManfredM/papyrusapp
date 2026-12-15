@@ -788,6 +788,7 @@ async fn select_identity(
     Path(fingerprint): Path<String>,
 ) -> Result<Response, ApiError> {
     let runtime = state.identities.select(&fingerprint).await?;
+    sync_active_borrowed_leases(&state);
     Ok(Json(json!({
         "active_fingerprint": runtime.fingerprint,
         "refresh_required": true,

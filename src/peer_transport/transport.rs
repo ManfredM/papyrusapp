@@ -11,16 +11,22 @@ use std::time::Duration;
 use iroh::{endpoint::presets, Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
 
 use crate::consent::{Admission, ConsentOrigin, ConsentStore, SignedInvitation};
-use crate::ledger::identity::NodeIdentity;
+use crate::key_leases::{
+    allow_loopback_endpoint_for_tests, now_ms, unseal_grant_for_identity, BorrowedKeyLease,
+    KeyLeaseStatus, KeyLeaseStore,
+};
+use crate::ledger::identity::{verify_xwing_key_attestation, NodeIdentity, XWingKeyAttestation};
 use crate::ledger::PeerIntroduction;
 use crate::p2p::{OutboundEvidence, PeerStore, ReceivedArtifact};
 use crate::reviews::{ReviewStore, MAX_REVIEW_BYTES, REVIEW_ALPN};
 
 use super::node::{ArrivalNotify, P2pNode};
 use super::protocol::{
-    decode_frame, encode_frame, Ack, ConnectAck, ConnectRequest, P2pError, ReviewAck, ALPN,
-    CONNECT_ALPN, INTRODUCTION_VERSION, MAX_ACK_BYTES, MAX_ARTIFACT_BYTES, MAX_CONNECT_BYTES,
-    PROTOCOL, REFUSED_CODE, REFUSED_DETAIL, REFUSED_REASON,
+    decode_frame, encode_frame, Ack, ConnectAck, ConnectRequest, KeyLeasePeerAck,
+    KeyLeasePeerMessage, P2pError, ReviewAck, ALPN, CONNECT_ALPN, INTRODUCTION_VERSION,
+    KEY_LEASE_ALPN, MAX_ACK_BYTES, MAX_ARTIFACT_BYTES, MAX_CONNECT_ACK_BYTES, MAX_CONNECT_BYTES,
+    MAX_KEY_LEASE_ACK_BYTES, MAX_KEY_LEASE_BYTES, PROTOCOL, REFUSED_CODE, REFUSED_DETAIL,
+    REFUSED_REASON,
 };
 
 /// Maximum concurrent inbound P2P connection tasks (issue #2013).
@@ -187,6 +193,7 @@ impl P2pNode {
                 ALPN.to_vec(),
                 REVIEW_ALPN.to_vec(),
                 CONNECT_ALPN.to_vec(),
+                KEY_LEASE_ALPN.to_vec(),
             ])
             .bind()
             .await
@@ -198,6 +205,11 @@ impl P2pNode {
         if !defer_readiness {
             let _ = wait_for_addressable(&endpoint, wait_relay).await;
         }
+        let xwing_attestation = Arc::new(
+            identity
+                .xwing_key_attestation()
+                .map_err(|e| P2pError::Invalid(e.to_string()))?,
+        );
         let node = Self {
             endpoint,
             wait_relay,
@@ -207,6 +219,9 @@ impl P2pNode {
                 .map_err(|error| P2pError::Invalid(error.to_string()))?,
             consent: ConsentStore::new(data_dir.to_path_buf())
                 .map_err(|error| P2pError::Invalid(error.to_string()))?,
+            key_leases: Arc::new(KeyLeaseStore::open(data_dir)),
+            identity_seed: Arc::new(zeroize::Zeroizing::new(identity.secret_seed())),
+            xwing_attestation,
             accept_requests: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             notify,
         };
@@ -278,6 +293,9 @@ impl P2pNode {
         let store = self.store.clone();
         let reviews = self.reviews.clone();
         let consent = self.consent.clone();
+        let key_leases = self.key_leases.clone();
+        let identity_seed = self.identity_seed.clone();
+        let xwing_attestation = self.xwing_attestation.clone();
         let accept_requests = self.accept_requests.clone();
         let notify = self.notify.clone();
         let local_identity = self.endpoint.id().to_string();
@@ -291,6 +309,9 @@ impl P2pNode {
                 let store = store.clone();
                 let reviews = reviews.clone();
                 let consent = consent.clone();
+                let key_leases = key_leases.clone();
+                let identity_seed = identity_seed.clone();
+                let xwing_attestation = xwing_attestation.clone();
                 let accept_requests = accept_requests.clone();
                 let notify = notify.clone();
                 let local_identity = local_identity.clone();
@@ -348,6 +369,7 @@ impl P2pNode {
                                 &local_identity,
                                 &remote.to_string(),
                                 accept_requests.load(std::sync::atomic::Ordering::SeqCst),
+                                Some(&xwing_attestation),
                             )
                             .await;
                             return;
@@ -422,6 +444,47 @@ impl P2pNode {
                         let _ = send.finish();
                         let _ = send.stopped().await;
                         connection.close(0u32.into(), b"review acknowledged");
+                    } else if alpn == KEY_LEASE_ALPN {
+                        let result = match recv.read_to_end(MAX_KEY_LEASE_BYTES + 1).await {
+                            Ok(bytes) if bytes.len() <= MAX_KEY_LEASE_BYTES => {
+                                handle_key_lease_message(
+                                    &bytes,
+                                    &remote.to_string(),
+                                    &local_identity,
+                                    &identity_seed,
+                                    &xwing_attestation,
+                                    &store,
+                                    &key_leases,
+                                )
+                            }
+                            Ok(_) => Err(P2pError::Invalid(
+                                "key lease message exceeds 32 KiB limit".into(),
+                            )),
+                            Err(error) => Err(P2pError::Network(error.to_string())),
+                        };
+                        if result.is_ok() {
+                            if let Some(notify) = notify.as_ref() {
+                                notify();
+                            }
+                        }
+                        let ack = match result {
+                            Ok((detail, ack_attestation)) => KeyLeasePeerAck {
+                                ok: true,
+                                detail,
+                                xwing_attestation: ack_attestation,
+                            },
+                            Err(error) => KeyLeasePeerAck {
+                                ok: false,
+                                detail: error.to_string(),
+                                xwing_attestation: None,
+                            },
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&ack) {
+                            let _ = send.write_all(&bytes).await;
+                        }
+                        let _ = send.finish();
+                        let _ = send.stopped().await;
+                        connection.close(0u32.into(), b"key lease acknowledged");
                     }
                 });
             }
@@ -477,7 +540,7 @@ impl P2pNode {
         send.finish()
             .map_err(|e| P2pError::Network(e.to_string()))?;
         let response = recv
-            .read_to_end(MAX_ACK_BYTES)
+            .read_to_end(MAX_CONNECT_ACK_BYTES)
             .await
             .map_err(|e| P2pError::Network(e.to_string()))?;
         connection.close(0u32.into(), b"artifact delivered");
@@ -548,6 +611,82 @@ impl P2pNode {
             .ok_or_else(|| P2pError::Invalid("peer acknowledgement omitted review id".into()))
     }
 
+    /// Best-effort direct E2E delivery of `KeyLeasePeerMessage` (`Offer` carrying
+    /// sealed `Share_P2P` or `Revoked` notice) over consented `KEY_LEASE_ALPN`.
+    pub async fn send_key_lease_message(
+        &self,
+        peer_identity: &str,
+        message: &KeyLeasePeerMessage,
+    ) -> Result<KeyLeasePeerAck, P2pError> {
+        let peer = self.store.peer(peer_identity)?;
+        let addr = addr_from_endpoint_and_paths(&peer.endpoint, &peer.paths, false)?;
+        self.send_key_lease_to_addr(addr, message).await
+    }
+
+    #[doc(hidden)]
+    pub async fn send_key_lease_to_addr(
+        &self,
+        addr: EndpointAddr,
+        message: &KeyLeasePeerMessage,
+    ) -> Result<KeyLeasePeerAck, P2pError> {
+        let payload = serde_json::to_vec(message)?;
+        if payload.len() > MAX_KEY_LEASE_BYTES {
+            return Err(P2pError::Invalid(
+                "key lease message exceeds 32 KiB limit".into(),
+            ));
+        }
+        let addr = with_test_relay(addr);
+        validate_endpoint_relays(&addr).await?;
+        let endpoint = self.endpoint.clone();
+        let fut = async move {
+            let connection = endpoint
+                .connect(addr, KEY_LEASE_ALPN)
+                .await
+                .map_err(|error| P2pError::Network(error.to_string()))?;
+            let (mut send, mut recv) = connection
+                .open_bi()
+                .await
+                .map_err(|error| P2pError::Network(error.to_string()))?;
+            send.write_all(&payload)
+                .await
+                .map_err(|error| P2pError::Network(error.to_string()))?;
+            send.finish()
+                .map_err(|error| P2pError::Network(error.to_string()))?;
+            let response = recv
+                .read_to_end(MAX_KEY_LEASE_ACK_BYTES)
+                .await
+                .map_err(|error| P2pError::Network(error.to_string()))?;
+            connection.close(0u32.into(), b"key lease delivered");
+            let ack: KeyLeasePeerAck = serde_json::from_slice(&response)?;
+            if !ack.ok {
+                return Err(P2pError::Invalid(ack.detail));
+            }
+            Ok(ack)
+        };
+        tokio::time::timeout(Duration::from_secs(3), fut)
+            .await
+            .map_err(|_| P2pError::Network("peer key-lease delivery timed out".into()))?
+    }
+
+    /// Query a consented peer over `KEY_LEASE_ALPN` for their dual-signed
+    /// hybrid post-quantum `X-Wing` public key and persist it locally.
+    pub async fn fetch_peer_xwing_public_key(
+        &self,
+        peer_identity: &str,
+    ) -> Result<String, P2pError> {
+        let ack = self
+            .send_key_lease_message(peer_identity, &KeyLeasePeerMessage::PubKeyRequest)
+            .await?;
+        let att = ack.xwing_attestation.ok_or_else(|| {
+            P2pError::Invalid("peer response omitted hybrid X-Wing key attestation".into())
+        })?;
+        let pk = verify_xwing_key_attestation(peer_identity, &att)
+            .map_err(|e| P2pError::Invalid(e.to_string()))?;
+        self.store
+            .record_peer_xwing_public_key(peer_identity, &pk)?;
+        Ok(pk)
+    }
+
     /// Present an invitation the peer issued to us (DET-PAP-121). Always an
     /// explicit user action; never performed automatically.
     /// Use an invitation somebody gave *me*. `reciprocate` opens the return
@@ -600,29 +739,30 @@ impl P2pNode {
         // An invitation that did not work is the user's own business, so unlike
         // the knock this refusal is reported (DET-PAP-141).
         let ack = self
-            .send_connect(addr.clone(), &ConnectRequest::Redeem { token: encoded })
+            .send_connect(
+                addr.clone(),
+                &ConnectRequest::Redeem {
+                    token: encoded,
+                    xwing_attestation: Some((*self.xwing_attestation).clone()),
+                },
+            )
             .await?;
         if !ack.ok {
             return Err(P2pError::Invalid(ack.detail));
         }
-        // Symmetry from the other side: having been let in, record the issuer
-        // as somewhere to send. The invitation carries their endpoint, and the
-        // name the issuer uses for themselves — a starting point the user can
-        // rename at any time, never a verified claim about who they are.
-        //
-        // DET-PAP-137: the same write records *why* this is a destination that
-        // works. `send_connect` returned Ok, and it does so only after the
-        // issuing node redeemed the token and granted consent — so the
-        // redemption's success is direct evidence that we are admitted, and it
-        // was previously being thrown away. Not conditional on `reciprocate`,
-        // which governs the **return** direction and says nothing about this
-        // one.
         self.store.connect_peer_named(
             &token.payload.issuer,
             &token.payload.endpoint,
             &crate::consent::usable_suggested_name(&token.payload.display_name),
             OutboundEvidence::Admitted,
         )?;
+        if let Some(att) = ack.xwing_attestation {
+            if let Ok(pk) = verify_xwing_key_attestation(&token.payload.issuer, &att) {
+                let _ = self
+                    .store
+                    .record_peer_xwing_public_key(&token.payload.issuer, &pk);
+            }
+        }
         let _ = self
             .store
             .record_peer_paths(&token.payload.issuer, &token.payload.paths);
@@ -633,6 +773,7 @@ impl P2pNode {
             acceptor: self.endpoint_id(),
             name: crate::consent::usable_suggested_name(acceptor_name),
             paths: self.invitation_paths(),
+            xwing_attestation: Some((*self.xwing_attestation).clone()),
         };
         let sender = self.clone();
         let receipt_addr = addr.clone();
@@ -770,7 +911,7 @@ impl P2pNode {
         send.finish()
             .map_err(|e| P2pError::Network(e.to_string()))?;
         let response = recv
-            .read_to_end(MAX_ACK_BYTES)
+            .read_to_end(MAX_CONNECT_ACK_BYTES)
             .await
             .map_err(|e| P2pError::Network(e.to_string()))?;
         connection.close(0u32.into(), b"connection message delivered");
@@ -1018,6 +1159,102 @@ fn refuse(connection: &iroh::endpoint::Connection) {
     connection.close(REFUSED_CODE.into(), REFUSED_REASON);
 }
 
+fn handle_key_lease_message(
+    bytes: &[u8],
+    remote_id: &str,
+    local_identity: &str,
+    identity_seed: &[u8; 32],
+    local_xwing_attestation: &XWingKeyAttestation,
+    peer_store: &PeerStore,
+    key_leases: &KeyLeaseStore,
+) -> Result<(String, Option<XWingKeyAttestation>), P2pError> {
+    let msg: KeyLeasePeerMessage = serde_json::from_slice(bytes)?;
+    match msg {
+        KeyLeasePeerMessage::PubKeyRequest => {
+            Ok(("ok".into(), Some(local_xwing_attestation.clone())))
+        }
+        KeyLeasePeerMessage::Offer { grant_token } => {
+            let (payload, share_p2p) = unseal_grant_for_identity(
+                &grant_token,
+                identity_seed,
+                local_identity,
+                allow_loopback_endpoint_for_tests(),
+            )
+            .map_err(|e| P2pError::Invalid(e.to_string()))?;
+            if !payload.lender_fingerprint.eq_ignore_ascii_case(remote_id) {
+                return Err(P2pError::Invalid(
+                    "key lease sender fingerprint does not match authenticated peer".into(),
+                ));
+            }
+            let lender_label = peer_store
+                .peer(remote_id)
+                .ok()
+                .map(|p| p.label)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(payload.lender_name);
+            let host = reqwest::Url::parse(&payload.endpoint)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default();
+            let record = BorrowedKeyLease {
+                lease_id: payload.lease_id,
+                lender_fingerprint: payload.lender_fingerprint,
+                lender_name: lender_label,
+                borrower_fingerprint: local_identity.to_string(),
+                provider: payload.provider,
+                endpoint: payload.endpoint,
+                endpoint_host: host,
+                custom_endpoint: payload.custom_endpoint,
+                inference_geo: payload.inference_geo,
+                allowed_models: payload.allowed_models,
+                max_turns: payload.max_turns,
+                turns_used: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                allow_web_search: payload.allow_web_search,
+                allow_file_uploads: payload.allow_file_uploads,
+                max_output_tokens: payload.max_output_tokens,
+                status: KeyLeaseStatus::Active,
+                accepted_at_ms: now_ms(),
+                expires_ms: payload.expires_ms,
+                store_origin: payload.store_origin,
+                disclosure_acknowledged: false,
+                share_p2p: Some(share_p2p),
+                received_via_p2p: true,
+            };
+            key_leases
+                .upsert_pending_p2p_offer(record)
+                .map_err(|e| P2pError::Invalid(e.to_string()))?;
+            Ok(("lent key offer stored".into(), None))
+        }
+        KeyLeasePeerMessage::Revoked {
+            lease_id,
+            revoked_ms: _,
+        } => {
+            if let Some(existing) = key_leases
+                .get_borrowed(&lease_id)
+                .map_err(|e| P2pError::Invalid(e.to_string()))?
+            {
+                if existing.lender_fingerprint.eq_ignore_ascii_case(remote_id) {
+                    key_leases
+                        .set_borrowed_status(&lease_id, KeyLeaseStatus::Revoked)
+                        .map_err(|e| P2pError::Invalid(e.to_string()))?;
+                }
+            }
+            Ok(("lent key revocation applied".into(), None))
+        }
+    }
+}
+
+struct ConnectHandlerContext<'a> {
+    consent: &'a ConsentStore,
+    store: &'a PeerStore,
+    local_identity: &'a str,
+    accept_requests: bool,
+    local_xwing_attestation: Option<&'a XWingKeyAttestation>,
+}
+
 /// The connection-control handler (DET-PAP-121). Reached only from the gate,
 /// for an identity that is not blocked.
 async fn handle_connect(
@@ -1027,32 +1264,28 @@ async fn handle_connect(
     local_identity: &str,
     remote: &str,
     accept_requests: bool,
+    local_xwing_attestation: Option<&XWingKeyAttestation>,
 ) {
-    handle_connect_with_timeout(
-        connection,
+    let ctx = ConnectHandlerContext {
         consent,
         store,
         local_identity,
-        remote,
         accept_requests,
-        CONNECT_REQUEST_TIMEOUT,
-    )
-    .await;
+        local_xwing_attestation,
+    };
+    handle_connect_with_timeout(connection, remote, CONNECT_REQUEST_TIMEOUT, &ctx).await;
 }
 
 async fn handle_connect_with_timeout(
     connection: iroh::endpoint::Connection,
-    consent: &ConsentStore,
-    store: &PeerStore,
-    local_identity: &str,
     remote: &str,
-    accept_requests: bool,
     request_timeout: Duration,
+    ctx: &ConnectHandlerContext<'_>,
 ) {
     // Blocked identities reach here so their refusal is the handler's constant
     // acknowledgement rather than a transport close (they would otherwise be
     // distinguishable). Fail closed if blocklist storage cannot be read (issue #2013).
-    let blocked = match store.is_blocked_checked(remote) {
+    let blocked = match ctx.store.is_blocked_checked(remote) {
         Ok(blocked) => blocked,
         Err(error) => {
             eprintln!("[papyrus] p2p blocklist check failed for {remote}: {error}; failing closed");
@@ -1072,9 +1305,13 @@ async fn handle_connect_with_timeout(
         Ok(Ok(bytes)) if bytes.len() <= MAX_CONNECT_BYTES => {
             match serde_json::from_slice::<ConnectRequest>(&bytes) {
                 Ok(_) if blocked => false,
-                Ok(ConnectRequest::Redeem { token }) => SignedInvitation::decode(&token)
+                Ok(ConnectRequest::Redeem {
+                    token,
+                    xwing_attestation,
+                }) => SignedInvitation::decode(&token)
                     .and_then(|token| {
-                        consent.redeem_invitation(local_identity, &token, remote, blocked)
+                        ctx.consent
+                            .redeem_invitation(ctx.local_identity, &token, remote, blocked)
                     })
                     .map(|()| {
                         // A connection is mutual: the person just let in also
@@ -1082,19 +1319,26 @@ async fn handle_connect_with_timeout(
                         // needs no second introduction (REQ-PAP-067). Unnamed,
                         // so the user can name them; a failure to record the
                         // outbound side never revokes the consent just granted.
-                        let _ = store.connect_peer(remote, remote);
+                        let _ = ctx.store.connect_peer(remote, remote);
                         // The live Redeem connection already has the acceptor's
                         // dialable paths. Record them now so later send does
                         // not wait on the best-effort Accepted receipt (#524).
-                        let _ =
-                            store.record_peer_paths(remote, &encode_connection_paths(&connection));
+                        let _ = ctx
+                            .store
+                            .record_peer_paths(remote, &encode_connection_paths(&connection));
+                        if let Some(att) = xwing_attestation {
+                            if let Ok(pk) = verify_xwing_key_attestation(remote, &att) {
+                                let _ = ctx.store.record_peer_xwing_public_key(remote, &pk);
+                            }
+                        }
                     })
                     .is_ok(),
                 // The switch is consulted here rather than cached, so turning
                 // it on or off takes effect on the next connection.
                 Ok(ConnectRequest::Request { endpoint, note }) => {
-                    accept_requests
-                        && consent
+                    ctx.accept_requests
+                        && ctx
+                            .consent
                             .submit_request(remote, &endpoint, &note, blocked)
                             .is_ok()
                 }
@@ -1103,11 +1347,13 @@ async fn handle_connect_with_timeout(
                     acceptor: _,
                     name,
                     paths,
+                    xwing_attestation,
                 }) => {
                     // Receipt records evidence and dialable paths at most once
                     // while inbound consent remains active (DD-147 / issue #1856).
                     // Unknown, replayed, or mismatched receipts stay silent.
-                    let known = consent
+                    let known = ctx
+                        .consent
                         .consume_accepted_receipt(&invitation_id, remote)
                         .unwrap_or(false);
                     if !known {
@@ -1115,19 +1361,25 @@ async fn handle_connect_with_timeout(
                     } else {
                         // REQ-PAP-149: a remote suggestion is not permission
                         // to replace a name this user has already assigned.
-                        let suggested = store
+                        let suggested = ctx
+                            .store
                             .peer(remote)
                             .ok()
                             .filter(|peer| !peer.label.trim().is_empty())
                             .map(|peer| peer.label)
                             .unwrap_or_else(|| crate::consent::usable_suggested_name(&name));
-                        let _ = store.connect_peer_named(
+                        let _ = ctx.store.connect_peer_named(
                             remote,
                             remote,
                             &suggested,
                             OutboundEvidence::Admitted,
                         );
-                        let _ = store.record_peer_paths(remote, &paths);
+                        let _ = ctx.store.record_peer_paths(remote, &paths);
+                        if let Some(att) = xwing_attestation {
+                            if let Ok(pk) = verify_xwing_key_attestation(remote, &att) {
+                                let _ = ctx.store.record_peer_xwing_public_key(remote, &pk);
+                            }
+                        }
                         true
                     }
                 }
@@ -1142,6 +1394,11 @@ async fn handle_connect_with_timeout(
             "accepted".into()
         } else {
             REFUSED_DETAIL.into()
+        },
+        xwing_attestation: if ok {
+            ctx.local_xwing_attestation.cloned()
+        } else {
+            None
         },
     };
     if let Ok(bytes) = serde_json::to_vec(&ack) {
@@ -1273,16 +1530,14 @@ mod test_relay_tests {
             let incoming = srv_ep.accept().await.unwrap();
             let conn = incoming.accept().unwrap().await.unwrap();
             let remote = conn.remote_id().to_string();
-            handle_connect_with_timeout(
-                conn,
-                &consent,
-                &store,
-                "local-id",
-                &remote,
-                false,
-                Duration::from_millis(120),
-            )
-            .await;
+            let ctx = ConnectHandlerContext {
+                consent: &consent,
+                store: &store,
+                local_identity: "local-id",
+                accept_requests: false,
+                local_xwing_attestation: None,
+            };
+            handle_connect_with_timeout(conn, &remote, Duration::from_millis(120), &ctx).await;
         });
         let cli_conn = cli_ep.connect(srv_addr, CONNECT_ALPN).await.unwrap();
         let (_send, _recv) = cli_conn.open_bi().await.unwrap();
@@ -1442,5 +1697,144 @@ mod test_relay_tests {
         classical_ep.close().await;
         node_cli.endpoint.close().await;
         node_srv.endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn it_pap_421_key_lease_alpn_consented_delivery_and_revocation() {
+        // CONFORMANCE: REQ-PAP-463 / IT-PAP-421
+        // COUNTEREXAMPLE: KEY_LEASE_ALPN admits unconsented peers, fails to unseal
+        // Offer into a pending borrowed lease, or fails to wipe Share_P2P on Revoked.
+        let dir_lender = tempfile::TempDir::new().unwrap();
+        let dir_borrower = tempfile::TempDir::new().unwrap();
+        let dir_stranger = tempfile::TempDir::new().unwrap();
+        let id_lender =
+            NodeIdentity::load_or_generate(&dir_lender.path().join("node.key")).unwrap();
+        let id_borrower =
+            NodeIdentity::load_or_generate(&dir_borrower.path().join("node.key")).unwrap();
+        let id_stranger =
+            NodeIdentity::load_or_generate(&dir_stranger.path().join("node.key")).unwrap();
+
+        let lender = P2pNode::bind_local(&id_lender, dir_lender.path())
+            .await
+            .unwrap();
+        let borrower = P2pNode::bind_local(&id_borrower, dir_borrower.path())
+            .await
+            .unwrap();
+        let stranger = P2pNode::bind_local(&id_stranger, dir_stranger.path())
+            .await
+            .unwrap();
+
+        // Consented invitation between borrower (issuer) and lender (redeemer).
+        let inv = borrower
+            .consent()
+            .issue_invitation(
+                &id_borrower,
+                &borrower.endpoint_id(),
+                7,
+                "Bob Borrower",
+                &[format!(
+                    "ip:{}",
+                    borrower.endpoint.addr().ip_addrs().next().unwrap()
+                )],
+            )
+            .unwrap();
+        lender
+            .redeem_invitation_to_addr(borrower.endpoint.addr(), &inv, false)
+            .await
+            .unwrap();
+        borrower
+            .store()
+            .connect_peer(&lender.endpoint_id(), "Alice Lender")
+            .unwrap();
+
+        // Invitation exchange already stored Bob's attested X-Wing key, and PubKeyRequest
+        // also verifies & fetches it on demand over consented KEY_LEASE_ALPN.
+        let expected_bob_xwing = id_borrower.xwing_public_key_b64u().unwrap();
+        assert_eq!(
+            lender
+                .store()
+                .peer(&id_borrower.fingerprint())
+                .unwrap()
+                .xwing_public_key_b64u
+                .as_deref(),
+            Some(expected_bob_xwing.as_str())
+        );
+        let fetched_pk = lender
+            .fetch_peer_xwing_public_key(&id_borrower.fingerprint())
+            .await
+            .unwrap();
+        assert_eq!(fetched_pk, expected_bob_xwing);
+
+        let lease_id = crate::key_leases::new_lease_id().unwrap();
+        let created = crate::key_leases::create_split_and_sealed_grant(
+            &id_lender,
+            &lease_id,
+            "Alice Lender",
+            &id_borrower.fingerprint(),
+            &fetched_pk,
+            "openai",
+            "https://api.openai.com/v1/chat/completions",
+            false,
+            None,
+            vec!["gpt-5.4".into()],
+            3,
+            false,
+            false,
+            None,
+            crate::key_leases::now_ms() + 600_000,
+            "https://store.papyrusapp.net",
+            "sk-p2p-secret-key",
+        )
+        .unwrap();
+
+        // Unconsented stranger is refused before reading any payload.
+        let stranger_res = stranger
+            .send_key_lease_to_addr(
+                borrower.endpoint.addr(),
+                &KeyLeasePeerMessage::Offer {
+                    grant_token: created.grant_token.clone(),
+                },
+            )
+            .await;
+        assert!(stranger_res.is_err());
+
+        // Consented lender delivers Offer -> borrower stores pending unacknowledged record + Share_P2P.
+        let ack = lender
+            .send_key_lease_to_addr(
+                borrower.endpoint.addr(),
+                &KeyLeasePeerMessage::Offer {
+                    grant_token: created.grant_token.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(ack.ok);
+
+        let borrower_store = KeyLeaseStore::open(dir_borrower.path());
+        let stored = borrower_store.get_borrowed(&lease_id).unwrap().unwrap();
+        assert!(!stored.disclosure_acknowledged);
+        assert!(stored.received_via_p2p);
+        assert!(stored.share_p2p.is_some());
+
+        // Lender sends Revoked -> borrower status flips to Revoked and Share_P2P is wiped.
+        let rev_ack = lender
+            .send_key_lease_to_addr(
+                borrower.endpoint.addr(),
+                &KeyLeasePeerMessage::Revoked {
+                    lease_id: lease_id.clone(),
+                    revoked_ms: crate::key_leases::now_ms(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(rev_ack.ok);
+
+        let after_rev = borrower_store.get_borrowed(&lease_id).unwrap().unwrap();
+        assert_eq!(after_rev.status, KeyLeaseStatus::Revoked);
+        assert!(after_rev.share_p2p.is_none());
+
+        stranger.endpoint.close().await;
+        borrower.endpoint.close().await;
+        lender.endpoint.close().await;
     }
 }

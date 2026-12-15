@@ -56,6 +56,7 @@ pub enum ContextAction {
     RetireProfile(PathBuf),
     DeleteRetiredProfile(PathBuf),
     Credential(CredentialMutation),
+    EndpointChange,
     ReleaseAll,
     Resume,
 }

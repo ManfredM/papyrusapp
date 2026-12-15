@@ -15,6 +15,7 @@
     Object.freeze({ id: 'deepseek', name: 'DeepSeek', runs: 'online', routed: false }),
     Object.freeze({ id: 'moonshot', name: 'Moonshot', runs: 'online', routed: false }),
     Object.freeze({ id: 'ollama-cloud', name: 'Ollama Cloud', runs: 'online', routed: false }),
+    Object.freeze({ id: 'lent', name: 'Lent by peers', runs: 'online', routed: false }),
     Object.freeze({ id: 'papyrus', name: 'Papyrus local', runs: 'this_computer', routed: false, members: Object.freeze(['mistralrs', 'prism', 'papyrus']) }),
   ]);
 

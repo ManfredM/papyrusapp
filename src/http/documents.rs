@@ -2645,6 +2645,41 @@ async fn put_ui_preference(
     Json(preference): Json<UiPreference>,
 ) -> Result<Json<UiPreference>, ApiError> {
     let store = &state.identities.ui_preferences;
+    if preference.key == crate::llm::endpoints::PREFERENCE_KEY {
+        let next = crate::llm::endpoints::parse(preference.value.as_deref())
+            .map_err(ApiError::BadRequest)?;
+        let prev = crate::llm::endpoints::selected_map(store);
+        let mut providers = std::collections::BTreeSet::new();
+        providers.extend(prev.keys().cloned());
+        providers.extend(next.keys().cloned());
+        let changed: Vec<String> = providers
+            .into_iter()
+            .filter(|provider| prev.get(provider) != next.get(provider))
+            .collect();
+        let mut guards = Vec::with_capacity(changed.len());
+        let host = state.provider_host();
+        for provider in &changed {
+            let guard = crate::provider_runtime::prepare_cleanup(
+                &host,
+                &crate::provider_runtime::ContextAction::EndpointChange,
+                Some(provider),
+            )
+            .await
+            .map_err(ApiError::BadRequest)?;
+            guards.push(guard);
+        }
+        store
+            .set(&preference.key, preference.value.clone())
+            .map_err(ApiError::BadRequest)?;
+        state
+            .models
+            .set_provider_endpoints(next)
+            .map_err(ApiError::BadRequest)?;
+        for mut guard in guards {
+            guard.finish().map_err(ApiError::BadRequest)?;
+        }
+        return Ok(Json(preference));
+    }
     store
         .set(&preference.key, preference.value.clone())
         .map_err(ApiError::BadRequest)?;

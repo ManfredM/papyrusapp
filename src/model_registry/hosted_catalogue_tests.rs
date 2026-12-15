@@ -682,6 +682,7 @@ fn config(provider: &str, url: String) -> LlmConfig {
         provider: provider.into(),
         model: identity(provider, "original"),
         url,
+        inference_geo: None,
         api_key_env: Some("PAPYRUS_TEST_971_KEY".into()),
         api_key: None,
         web_search: true,

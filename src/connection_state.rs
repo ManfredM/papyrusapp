@@ -96,6 +96,7 @@ mod tests {
             asked_at: asked_at.map(str::to_string),
             paths: Vec::new(),
             send_suspended: false,
+            xwing_public_key_b64u: None,
         }
     }
 

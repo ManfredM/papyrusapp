@@ -64,6 +64,10 @@ pub struct PeerInfo {
     /// reads it. Default false so older `peers.json` rows stay sendable.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub send_suspended: bool,
+    /// REQ-PAP-463 (issue #2340): peer's attested hybrid post-quantum `X-Wing`
+    /// (`X25519` + `ML-KEM-768`) encryption public key (1,216 bytes, base64url).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xwing_public_key_b64u: Option<String>,
 }
 
 /// DET-PAP-137: what a registry write records about the outbound direction.
@@ -242,6 +246,7 @@ impl PeerStore {
         };
         let paths = existing.map(|p| p.paths.clone()).unwrap_or_default();
         let send_suspended = existing.map(|p| p.send_suspended).unwrap_or(false);
+        let xwing_public_key_b64u = existing.and_then(|p| p.xwing_public_key_b64u.clone());
         let peer = PeerInfo {
             identity: identity.to_string(),
             endpoint: endpoint.to_string(),
@@ -252,6 +257,7 @@ impl PeerStore {
             asked_at,
             paths,
             send_suspended,
+            xwing_public_key_b64u,
         };
         peers.insert(identity.to_string(), peer.clone());
         write_json_atomic(&self.peers_path(), &peers)?;
@@ -463,6 +469,33 @@ impl PeerStore {
             return Ok(());
         };
         peer.last_seen = crate::store::now_rfc3339();
+        write_json_atomic(&self.peers_path(), &peers)
+    }
+
+    /// Persist a peer's verified hybrid `X-Wing` encryption public key
+    /// (`REQ-PAP-463`, issue #2340).
+    pub fn record_peer_xwing_public_key(
+        &self,
+        identity: &str,
+        xwing_public_key_b64u: &str,
+    ) -> Result<(), P2pError> {
+        validate_fingerprint(identity)?;
+        let trimmed = xwing_public_key_b64u.trim();
+        if !papyrus_core::pairing::is_hybrid_requester_public_key_b64u(trimmed) {
+            return Err(P2pError::Invalid(
+                "invalid hybrid X-Wing public key encoding".into(),
+            ));
+        }
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| P2pError::Invalid("peer store lock poisoned".into()))?;
+        let mut peers = read_peers_canonical(&self.peers_path())?;
+        let key = identity.to_ascii_lowercase();
+        let Some(peer) = peers.get_mut(key.as_str()) else {
+            return Ok(());
+        };
+        peer.xwing_public_key_b64u = Some(trimmed.to_string());
         write_json_atomic(&self.peers_path(), &peers)
     }
 }

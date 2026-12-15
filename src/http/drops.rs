@@ -314,10 +314,12 @@ fn resolve_ai_lease(
             .into_response())
     })?;
 
+    let (regional_endpoint, inference_geo) =
+        crate::llm::endpoints::drop_lease_endpoint(provider, &state.identities.ui_preferences);
     let endpoint = if cfg!(any(test, debug_assertions, feature = "development-build")) {
-        ai.endpoint.clone()
+        ai.endpoint.clone().or(regional_endpoint)
     } else {
-        None
+        regional_endpoint
     };
 
     Ok((
@@ -334,6 +336,7 @@ fn resolve_ai_lease(
             api_key,
             max_turns: ai.max_turns,
             endpoint,
+            inference_geo,
         }),
     ))
 }

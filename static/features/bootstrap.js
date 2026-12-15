@@ -256,13 +256,59 @@
   // REQ-PAP-025 (issue #1361): providers with their own web search, and those
   // the author switched off. The server holds the list and applies it per turn.
   const webSearchProviders = ['openai', 'anthropic', 'gemini', 'xai'];
+  // REQ-PAP-465 (issue #2335): multi-region cloud providers and their verified official options.
+  const providerEndpointCatalog = {
+    openai: [
+      { id: 'global', labelKey: 'settings.endpointGlobal' },
+      { id: 'us', labelKey: 'settings.endpointUs' },
+      { id: 'eu', labelKey: 'settings.endpointEu' },
+      { id: 'au', labelKey: 'settings.endpointAu' },
+      { id: 'in', labelKey: 'settings.endpointIn' },
+      { id: 'jp', labelKey: 'settings.endpointJp' },
+    ],
+    xai: [
+      { id: 'global', labelKey: 'settings.endpointGlobal' },
+      { id: 'us', labelKey: 'settings.endpointUs' },
+      { id: 'eu', labelKey: 'settings.endpointEuRegion' },
+    ],
+    anthropic: [
+      { id: 'global', labelKey: 'settings.endpointGlobal' },
+      { id: 'us', labelKey: 'settings.endpointUs' },
+    ],
+    moonshot: [
+      { id: 'global', labelKey: 'settings.endpointGlobal' },
+      { id: 'cn', labelKey: 'settings.endpointCn' },
+    ],
+  };
   function webSearchOff() {
     try { const off = JSON.parse(preferences.get('papyrus-web-search-off') || '[]'); return Array.isArray(off) ? off : []; }
     catch (_) { return []; }
   }
+  function providerEndpoints() {
+    try {
+      const raw = JSON.parse(preferences.get('papyrus-provider-endpoints') || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch (_) {
+      return {};
+    }
+  }
   function providersWithWebSearch(providers) {
     const off = webSearchOff();
-    return providers.map(provider => ({ ...provider, webSearch: webSearchProviders.includes(provider.id) ? { enabled: !off.includes(provider.id) } : null }));
+    const endpoints = providerEndpoints();
+    return providers.map(provider => {
+      const catalog = Object.prototype.hasOwnProperty.call(providerEndpointCatalog, provider.id)
+        ? providerEndpointCatalog[provider.id]
+        : null;
+      const endpoint = catalog ? {
+        selected: catalog.some(opt => opt.id === endpoints[provider.id]) ? endpoints[provider.id] : 'global',
+        options: catalog.map(opt => ({ id: opt.id, label: t(opt.labelKey) })),
+      } : null;
+      return {
+        ...provider,
+        webSearch: webSearchProviders.includes(provider.id) ? { enabled: !off.includes(provider.id) } : null,
+        endpoint,
+      };
+    });
   }
   function modelProvidersSnapshot() {
     const labels = { openai: 'OpenAI', anthropic: 'Anthropic', xai: 'xAI', gemini: 'Google Gemini', moonshot: 'Moonshot', deepseek: 'DeepSeek', 'ollama-cloud': 'Ollama Cloud', local: t('settings.nativeModels'), ollama: 'Ollama' };
@@ -290,6 +336,22 @@
     if (!enabled) off.push(provider);
     await preferences.save('papyrus-web-search-off', off.length ? JSON.stringify(off) : null);
     await loadModels();
+  }
+  async function setProviderEndpoint(provider, region) {
+    const catalog = Object.prototype.hasOwnProperty.call(providerEndpointCatalog, provider)
+      ? providerEndpointCatalog[provider]
+      : null;
+    if (!catalog || !catalog.some(opt => opt.id === region)) {
+      throw new Error(t('settings.providerSaveFailed'));
+    }
+    const next = { ...providerEndpoints() };
+    if (region === 'global') delete next[provider];
+    else next[provider] = region;
+    await preferences.save('papyrus-provider-endpoints', Object.keys(next).length ? JSON.stringify(next) : null);
+    await loadModels();
+    if (typeof renderChat === 'function') renderChat();
+    if (typeof renderSources === 'function') renderSources();
+    if (typeof refreshModelSubmissionAvailability === 'function') refreshModelSubmissionAvailability();
   }
   function cloudModelsSnapshot() {
     return modelCatalogue.filter(model => model.offered !== false && model.provider === 'ollama-cloud').map(model => ({
@@ -763,7 +825,7 @@
         }
       } else if (settingsPages.isOpen?.('models') && !hasOpenMenu()) {
         settingsPages.rerender?.('models');
-      } else if (settingsPages.isOpen?.('providers')) {
+      } else if (settingsPages.isOpen?.('providers') && !hasOpenMenu()) {
         settingsPages.rerender?.('providers');
       }
     }

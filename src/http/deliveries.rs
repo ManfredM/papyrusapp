@@ -22,7 +22,7 @@ pub fn start_delivery_pumps(state: &AppState) {
     }
 }
 
-fn spawn_delivery_pump(state: &AppState, fingerprint: &str) {
+pub(crate) fn spawn_delivery_pump(state: &AppState, fingerprint: &str) {
     if !state.identities.claim_delivery_pump(fingerprint) {
         state
             .identities
@@ -217,6 +217,63 @@ async fn execute_delivery(
         {
             Ok(()) => ExecuteOutcome::Delivered { detail: None },
             Err(error) => error,
+        },
+        DeliveryPayload::KeyLeaseOffer {
+            lease_id,
+            grant_token,
+        } => {
+            if grant_token.trim().is_empty() {
+                return ExecuteOutcome::Fatal {
+                    detail: "Lent key offer is missing its grant token.".into(),
+                };
+            }
+            let active = runtime
+                .key_leases
+                .list_lent()
+                .ok()
+                .and_then(|list| list.into_iter().find(|l| &l.lease_id == lease_id))
+                .is_some_and(|l| {
+                    l.status == crate::key_leases::KeyLeaseStatus::Active
+                        && l.expires_ms > crate::key_leases::now_ms()
+                });
+            if !active {
+                return ExecuteOutcome::Fatal {
+                    detail: "Lent key is no longer active.".into(),
+                };
+            }
+            match p2p
+                .send_key_lease_message(
+                    &job.peer,
+                    &crate::peer_transport::protocol::KeyLeasePeerMessage::Offer {
+                        grant_token: grant_token.clone(),
+                    },
+                )
+                .await
+            {
+                Ok(_) => {
+                    let _ = runtime
+                        .key_leases
+                        .set_lent_delivery_status(lease_id, "delivered_p2p");
+                    ExecuteOutcome::Delivered { detail: None }
+                }
+                Err(error) => map_p2p(error),
+            }
+        }
+        DeliveryPayload::KeyLeaseRevoke {
+            lease_id,
+            revoked_ms,
+        } => match p2p
+            .send_key_lease_message(
+                &job.peer,
+                &crate::peer_transport::protocol::KeyLeasePeerMessage::Revoked {
+                    lease_id: lease_id.clone(),
+                    revoked_ms: *revoked_ms,
+                },
+            )
+            .await
+        {
+            Ok(_) => ExecuteOutcome::Delivered { detail: None },
+            Err(error) => map_p2p(error),
         },
     }
 }

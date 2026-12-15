@@ -1516,6 +1516,7 @@ fn ut_pap_651_gemini_floor_preserves_config_and_gates_fixed_clients() {
                         provider: "gemini".into(),
                         model: id.clone(),
                         url: "http://127.0.0.1:1".into(),
+                        inference_geo: None,
                         api_key_env: Some("PAPYRUS_TEST_971_FLOOR_KEY".into()),
                         api_key: Some("synthetic".into()),
                         web_search: true,

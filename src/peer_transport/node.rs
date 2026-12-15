@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use iroh::Endpoint;
+use zeroize::Zeroizing;
 
 use crate::consent::ConsentStore;
+use crate::key_leases::KeyLeaseStore;
 use crate::p2p::PeerStore;
 use crate::reviews::ReviewStore;
 
@@ -22,6 +24,9 @@ pub struct P2pNode {
     pub(crate) store: PeerStore,
     pub(crate) reviews: ReviewStore,
     pub(crate) consent: ConsentStore,
+    pub(crate) key_leases: Arc<KeyLeaseStore>,
+    pub(crate) identity_seed: Arc<Zeroizing<[u8; 32]>>,
+    pub(crate) xwing_attestation: Arc<crate::ledger::identity::XWingKeyAttestation>,
     /// Read per connection, never cached at bind time, so the toggle takes
     /// effect without a restart (DET-PAP-122).
     pub(crate) accept_requests: Arc<std::sync::atomic::AtomicBool>,

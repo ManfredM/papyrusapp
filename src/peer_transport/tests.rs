@@ -1139,6 +1139,7 @@ async fn ut_pap_147_control_channel_is_bounded_and_reveals_nothing() {
             a.endpoint_addr(),
             &ConnectRequest::Redeem {
                 token: "not-an-invitation".into(),
+                xwing_attestation: None,
             },
         )
         .await
@@ -1187,6 +1188,7 @@ async fn ut_pap_147_control_channel_is_bounded_and_reveals_nothing() {
             a.endpoint_addr(),
             &ConnectRequest::Redeem {
                 token: "!!!not-base64!!!".into(),
+                xwing_attestation: None,
             },
         )
         .await
@@ -1547,6 +1549,7 @@ async fn it_pap_141_accept_records_paths_and_grants_nothing() {
         acceptor: b.endpoint_id(),
         name: "Forged".into(),
         paths: b.invitation_paths(),
+        xwing_attestation: None,
     };
     let _ = b.send_connect(a.endpoint_addr(), &mismatched).await;
     assert_eq!(
@@ -1923,6 +1926,7 @@ async fn ut_pap_147_corrupt_blocklist_fails_closed() {
             a.endpoint_addr(),
             &ConnectRequest::Redeem {
                 token: invitation.encode().unwrap(),
+                xwing_attestation: None,
             },
         )
         .await
@@ -1964,9 +1968,12 @@ async fn ut_pap_1223_hybrid_v3_invitation_redeems_within_connect_cap() {
         encoded.len()
     );
     assert!(
-        serde_json::to_vec(&ConnectRequest::Redeem { token: encoded })
-            .unwrap()
-            .len()
+        serde_json::to_vec(&ConnectRequest::Redeem {
+            token: encoded,
+            xwing_attestation: Some(b_id.xwing_key_attestation().unwrap()),
+        })
+        .unwrap()
+        .len()
             <= MAX_CONNECT_BYTES
     );
 

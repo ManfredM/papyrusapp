@@ -79,6 +79,7 @@
     const text = (key, fallback) => copy[key] || fallback;
     const pages = [
       { key: 'models', title: text('models', 'AI defaults'), scope: 'current' },
+      { key: 'shared-ai', title: text('sharedAi', 'Shared AI keys'), scope: 'current' },
       { key: 'preparation', title: text('preparation', 'Library preparation'), scope: 'current' },
       { key: 'usage', title: text('usage', 'Usage'), scope: 'current' },
       { key: 'providers', title: text('providers', 'Model providers'), scope: 'all' },
@@ -421,27 +422,578 @@
           attributes: { 'data-dialog-record': 'provider-credential', 'data-provider-key': key },
         });
       }), { title: keyCopy.empty || 'No providers', supporting: keyCopy.emptySupporting || 'No AI provider credentials are available.' }));
+    } else if (page === 'shared-ai') {
+      const kl = model.keyLeases || {};
+      const klCopy = kl.copy || {};
+      const klText = (k, fallback) => klCopy[k] || text(k, fallback);
+      pageLead = klText('keyLeasePageLead', 'Share AI access with connected peers for this identity without exposing your raw API key.');
+      if (!model.keyLeases) {
+        detail = ui.Signal.node('p', { document: ui.document, text: text('toolsLoading', 'Loading settings…'), attributes: { role: 'status' } });
+      } else {
+        const busy = Boolean(kl.busy);
+        const lent = Array.isArray(kl.lent) ? kl.lent : [];
+        const perBorrowerTotals = Array.isArray(kl.perBorrowerTotals) ? kl.perBorrowerTotals : [];
+        const borrowed = Array.isArray(kl.borrowed) ? kl.borrowed : [];
+        const pendingBorrowed = Array.isArray(kl.pendingBorrowed) ? kl.pendingBorrowed : [];
+        const form = kl.form || {};
+        const peers = Array.isArray(kl.eligiblePeers) ? kl.eligiblePeers : [];
+        const rawProviders = Array.isArray(kl.eligibleProviders) ? kl.eligibleProviders : [];
+        const normalizedProviders = rawProviders.map(p => ({
+          id: p.id || p.provider,
+          label: p.label || p.provider || p.id,
+          defaultRegion: p.defaultRegion ?? p.default_region ?? 'global',
+          defaultInferenceGeo: p.defaultInferenceGeo ?? p.default_inference_geo ?? null,
+          endpointOptions: Array.isArray(p.endpointOptions) ? p.endpointOptions : (Array.isArray(p.endpoint_options) ? p.endpoint_options : []),
+        })).filter(p => p.id);
+        const lendableProviders = normalizedProviders.length
+          ? normalizedProviders
+          : [{ id: 'openai-compatible', label: 'Custom OpenAI-compatible' }];
+        const storeErrorText = typeof kl.storeError === 'string'
+          ? kl.storeError
+          : (kl.storeError && (kl.storeError.message || kl.storeError.code)) ? String(kl.storeError.message || kl.storeError.code) : '';
+        const statusMeta = (status) => status === 'active'
+          ? { text: klText('keyLeaseStatusActive', 'Active'), variant: 'success' }
+          : status === 'revoked'
+            ? { text: klText('keyLeaseStatusRevoked', 'Revoked'), variant: 'caution' }
+            : status === 'exhausted'
+              ? { text: klText('keyLeaseStatusExhausted', 'Exhausted'), variant: 'outline' }
+              : { text: klText('keyLeaseStatusExpired', 'Expired'), variant: 'outline' };
+        const enhanceControlSelect = (fieldWrap, selectId, ariaLabel) => {
+          const sel = fieldWrap.querySelector('select');
+          if (!sel || !root.PapyrusSelect?.enhanceSelect) return;
+          root.PapyrusSelect.enhanceSelect(sel, { document: ui.document, Signal: ui.Signal });
+          const trigger = fieldWrap.querySelector('.cselect-trigger');
+          if (trigger) {
+            trigger.id = selectId + '-trigger';
+            trigger.setAttribute('aria-label', ariaLabel);
+            const labelEl = fieldWrap.querySelector('label');
+            if (labelEl) labelEl.setAttribute('for', trigger.id);
+          }
+        };
+        const lentContent = [];
+        if (kl.busy) {
+          lentContent.push(ui.Signal.progress({
+            document: ui.document,
+            label: kl.busy,
+            attributes: { id: 'settings-key-lease-progress', 'data-key-lease-progress': '', 'aria-label': kl.busy },
+          }));
+        }
+        if (storeErrorText && !kl.storeConnected) {
+          lentContent.push(ui.notice({
+            id: 'settings-key-lease-store-notice',
+            title: klText('keyLeaseStoreRequiredTitle', 'Connect to the Papyrus Store first'),
+            detail: storeErrorText,
+            status: { text: klText('keyLeaseStoreRequiredStatus', 'Disconnected'), variant: 'caution' },
+          }));
+        }
+        if (kl.createdGrant) {
+          const deliveredViaP2p = kl.createdDeliveryStatus === 'delivered_p2p';
+          const queuedViaP2p = kl.createdDeliveryStatus === 'queued_p2p';
+          const grantField = kl.showCreatedToken
+            ? ui.field(klText('keyLeaseGrantLabel', 'Sealed offline grant token'), kl.createdGrant,
+                klText('keyLeaseGrantHelp', 'Delivered automatically over your peer connection, or send this sealed offline token (pklease2…).'),
+                { tagName: 'textarea', rows: 3, readOnly: true, attributes: { id: 'settings-key-lease-created-token', readonly: 'readonly', 'data-key-lease-created-token': '' } })
+            : null;
+          lentContent.push(ui.notice({
+            id: 'settings-key-lease-created-grant',
+            title: klText('keyLeaseCreatedTitle', 'Lent key ready'),
+            detail: deliveredViaP2p
+              ? klText('keyLeaseCreatedDeliveredDetail', 'Delivered over your direct peer connection using 2-of-2 split-key wrapping. Prompts go directly from your peer to the AI provider.')
+              : queuedViaP2p
+                ? klText('keyLeaseCreatedQueuedDetail', 'Waiting for your peer to come online — Papyrus will deliver it automatically when they reconnect. Papyrus Store holds only the random 32-byte cloud share.')
+                : klText('keyLeaseCreatedDetail', 'Sealed offline grant ready. Papyrus Store holds only the random 32-byte cloud share and never sees your raw API key or prompts.'),
+            status: {
+              text: deliveredViaP2p
+                ? klText('keyLeaseDeliveredP2pTag', 'Delivered over peer connection')
+                : queuedViaP2p
+                  ? klText('keyLeaseQueuedP2pTag', 'Waiting for peer to come online')
+                  : klText('keyLeaseStatusActive', 'Active'),
+              variant: deliveredViaP2p ? 'success' : 'info',
+            },
+            content: grantField ? [grantField] : [],
+            actions: [
+              ui.action('key-lease-copy-grant', klText('keyLeaseCopyGrant', 'Copy offline token'), 'secondary', false, { id: 'settings-key-lease-copy-btn' }),
+              ui.action('key-lease-toggle-created-token', kl.showCreatedToken ? klText('keyLeaseHideOfflineToken', 'Hide token') : klText('keyLeaseShowOfflineToken', 'Show token'), 'quiet', false, { id: 'settings-key-lease-toggle-token-btn' }),
+              ui.action('key-lease-dismiss-grant', klText('keyLeaseDone', 'Done'), 'primary', false, { id: 'settings-key-lease-dismiss-grant-btn' }),
+            ],
+          }));
+        }
+        if (kl.formOpen) {
+          const formNodes = [];
+          formNodes.push(ui.notice({
+            id: 'settings-key-lease-custody-notice',
+            title: klText('keyLeaseCustodyTitle', 'Direct connection & split-key custody'),
+            detail: klText('keyLeaseCustodyDetail', 'Prompts travel directly from your peer’s computer to the AI provider — never through Papyrus servers. Your API key is split cryptographically into a peer share (unusable alone) and a random 32-byte cloud share held in EU Store. Revoking blocks future turns immediately while any running turn finishes; if trust is broken, rotate your key at the provider.'),
+            status: { text: klText('keyLeaseCustodyBadge', 'Zero prompt proxy'), variant: 'info' },
+          }));
+          const selectedPeer = form.borrower_fingerprint || (peers[0]?.fingerprint || '');
+          const peerLabel = klText('keyLeasePeerLabel', 'Peer');
+          const peerField = ui.field(peerLabel, selectedPeer,
+            peers.length ? klText('keyLeasePeerHelp', 'Only verified peers in People can receive a lent key.') : klText('keyLeaseNoPeers', 'Connect with a peer in People first.'),
+            {
+              tagName: 'select',
+              disabled: busy || !peers.length,
+              attributes: { id: 'settings-key-lease-peer', 'data-key-lease-field': 'borrower_fingerprint', 'data-dialog-action': 'key-lease-form-field' },
+              content: (peers.length ? peers : [{ fingerprint: '', name: klText('keyLeaseNoPeersOption', 'No connected peers') }]).map(p =>
+                ui.Signal.node('option', {
+                  document: ui.document,
+                  text: p.name || p.fingerprint,
+                  attributes: p.fingerprint === selectedPeer ? { value: p.fingerprint, selected: 'selected' } : { value: p.fingerprint },
+                })),
+            });
+          if (peerField.querySelector('select')) peerField.querySelector('select').value = selectedPeer;
+          enhanceControlSelect(peerField, 'settings-key-lease-peer', peerLabel);
+          formNodes.push(peerField);
+
+          const selectedProv = form.provider || (lendableProviders[0]?.id || 'openai');
+          const provLabel = klText('keyLeaseProviderLabel', 'AI provider');
+          const provField = ui.field(provLabel, selectedProv,
+            klText('keyLeaseProviderHelp', 'Built-in providers use your saved credential for that provider.'),
+            {
+              tagName: 'select',
+              disabled: busy,
+              attributes: { id: 'settings-key-lease-provider', 'data-key-lease-field': 'provider', 'data-dialog-action': 'key-lease-form-field' },
+              content: lendableProviders.map(p =>
+                ui.Signal.node('option', {
+                  document: ui.document,
+                  text: p.label,
+                  attributes: p.id === selectedProv ? { value: p.id, selected: 'selected' } : { value: p.id },
+                })),
+            });
+          if (provField.querySelector('select')) provField.querySelector('select').value = selectedProv;
+          enhanceControlSelect(provField, 'settings-key-lease-provider', provLabel);
+          formNodes.push(provField);
+
+          const selectedProvObj = lendableProviders.find(p => p.id === selectedProv) || null;
+          const regionOptions = Array.isArray(selectedProvObj?.endpointOptions) ? selectedProvObj.endpointOptions : [];
+          if (regionOptions.length > 1) {
+            const selectedRegion = form.region || selectedProvObj?.defaultRegion || regionOptions[0]?.id || 'global';
+            const regionLabel = klText('keyLeaseRegionLabel', 'Endpoint region');
+            const regionField = ui.field(regionLabel, selectedRegion,
+              klText('keyLeaseRegionHelp', 'Select the official regional endpoint to pin on this lent key.'),
+              {
+                tagName: 'select',
+                disabled: busy,
+                attributes: { id: 'settings-key-lease-region', 'data-key-lease-field': 'endpoint_region', 'data-dialog-action': 'key-lease-form-field' },
+                content: regionOptions.map(opt =>
+                  ui.Signal.node('option', {
+                    document: ui.document,
+                    text: opt.label,
+                    attributes: opt.id === selectedRegion ? { value: opt.id, selected: 'selected' } : { value: opt.id },
+                  })),
+              });
+            if (regionField.querySelector('select')) regionField.querySelector('select').value = selectedRegion;
+            enhanceControlSelect(regionField, 'settings-key-lease-region', regionLabel);
+            formNodes.push(regionField);
+          }
+
+          formNodes.push(ui.field(
+            klText('keyLeaseModelsLabel', 'Allowed models'),
+            form.allowed_models || '',
+            klText('keyLeaseModelsHelp', 'Comma-separated model IDs your peer may call (for example: gpt-5.4, gpt-5.4-mini).'),
+            { type: 'text', disabled: busy, attributes: { id: 'settings-key-lease-models', autocomplete: 'off', spellcheck: 'false', 'data-key-lease-field': 'allowed_models', 'data-dialog-action': 'key-lease-form-input' } },
+          ));
+
+          if (selectedProv === 'openai-compatible' || Boolean(form.isCustomEndpoint)) {
+            formNodes.push(ui.field(
+              klText('keyLeaseEndpointLabel', 'Endpoint URL'),
+              form.endpoint || '',
+              klText('keyLeaseEndpointHelp', 'Enter the custom HTTPS destination URL. Changing the host requires explicit confirmation.'),
+              { type: 'url', disabled: busy, attributes: { id: 'settings-key-lease-endpoint', autocomplete: 'off', spellcheck: 'false', 'data-key-lease-field': 'endpoint', 'data-dialog-action': 'key-lease-endpoint-input' } },
+            ));
+          }
+
+          if (form.isCustomEndpoint) {
+            formNodes.push(rows([
+              switchRow(
+                'settings-key-lease-custom-confirm-row',
+                klText('keyLeaseCustomConfirmTitle', 'Confirm custom destination endpoint'),
+                klText('keyLeaseCustomConfirmDetail', 'Verify that borrower prompts will go directly from their computer to {host}.').replace('{host}', form.endpointHost || form.endpoint || ''),
+                Boolean(form.custom_endpoint_confirmed),
+                busy,
+                { id: 'settings-key-lease-custom-confirm', 'data-key-lease-field': 'custom_endpoint_confirmed', 'data-dialog-action': 'key-lease-form-field' },
+              ),
+            ]));
+            formNodes.push(ui.field(
+              klText('keyLeaseCustomApiKeyLabel', 'Custom endpoint API key (optional)'),
+              form.api_key || '',
+              klText('keyLeaseCustomApiKeyHelp', 'Only needed for custom openai-compatible endpoints without a saved Keychain key. Never shown again.'),
+              { type: 'text', disabled: busy, attributes: { id: 'settings-key-lease-custom-api-key', autocomplete: 'off', spellcheck: 'false', 'data-key-lease-field': 'api_key', 'data-dialog-action': 'key-lease-form-input' } },
+            ));
+          }
+
+          formNodes.push(ui.field(
+            klText('keyLeaseTurnsLabel', 'Turn allowance'),
+            String(form.max_turns ?? 20),
+            klText('keyLeaseTurnsHelp', 'Maximum AI turns allowed on this grant (1–1000). Auto-wipes on the relay when exhausted.'),
+            { type: 'number', disabled: busy, attributes: { id: 'settings-key-lease-max-turns', min: '1', max: '1000', step: '1', 'data-key-lease-field': 'max_turns', 'data-dialog-action': 'key-lease-form-input' } },
+          ));
+
+          formNodes.push(ui.field(
+            klText('keyLeaseExpiryLabel', 'Expiry (days)'),
+            String(form.expiry_days ?? 7),
+            klText('keyLeaseExpiryHelp', 'Automatic expiry in days (1–90).'),
+            { type: 'number', disabled: busy, attributes: { id: 'settings-key-lease-expiry-days', min: '1', max: '90', step: '1', 'data-key-lease-field': 'expiry_days', 'data-dialog-action': 'key-lease-form-input' } },
+          ));
+
+          formNodes.push(rows([
+            switchRow(
+              'settings-key-lease-web-search-row',
+              klText('keyLeaseWebSearchLabel', 'Allow web search'),
+              klText('keyLeaseWebSearchHelp', 'Off by default. Lets the borrower use web search on supported providers.'),
+              Boolean(form.allow_web_search),
+              busy,
+              { id: 'settings-key-lease-web-search', 'data-key-lease-field': 'allow_web_search', 'data-dialog-action': 'key-lease-form-field' },
+            ),
+            switchRow(
+              'settings-key-lease-file-uploads-row',
+              klText('keyLeaseFileUploadsLabel', 'Allow file uploads'),
+              klText('keyLeaseFileUploadsHelp', 'Off by default. Lets the borrower attach files with prompts.'),
+              Boolean(form.allow_file_uploads),
+              busy,
+              { id: 'settings-key-lease-file-uploads', 'data-key-lease-field': 'allow_file_uploads', 'data-dialog-action': 'key-lease-form-field' },
+            ),
+          ]));
+
+          formNodes.push(ui.field(
+            klText('keyLeaseLocalNoteLabel', 'Private note (stays on this computer)'),
+            form.local_note || '',
+            klText('keyLeaseLocalNoteHelp', 'Never sent to the Papyrus Store or to the borrower.'),
+            { type: 'text', disabled: busy, attributes: { id: 'settings-key-lease-local-note', autocomplete: 'off', 'data-key-lease-field': 'local_note', 'data-dialog-action': 'key-lease-form-input' } },
+          ));
+
+          const createBlocked = busy
+            || !peers.length
+            || !String(form.allowed_models || '').trim()
+            || (Boolean(form.isCustomEndpoint) && !Boolean(form.custom_endpoint_confirmed));
+          formNodes.push(ui.Signal.actionGroup({
+            document: ui.document,
+            actions: [
+              ui.action('key-lease-cancel-form', klText('action.cancel', 'Cancel'), 'secondary', busy, { id: 'settings-key-lease-cancel-btn' }),
+              ui.action('key-lease-create', klText('keyLeaseCreateAction', 'Lend key'), 'primary', createBlocked, { id: 'settings-key-lease-create-btn' }),
+            ],
+          }));
+          lentContent.push(ui.Signal.dialogBody({
+            document: ui.document,
+            className: 'dialog-body--sections',
+            attributes: { id: 'settings-key-lease-form' },
+            content: formNodes,
+          }));
+        }
+        if (perBorrowerTotals.length) {
+          lentContent.push(rows(perBorrowerTotals.map(summary => ({
+            id: 'settings-key-lease-borrower-total-' + String(summary.borrower_fingerprint || '').slice(0, 12),
+            title: summary.borrower_name || String(summary.borrower_fingerprint || '').slice(0, 12),
+            detail: `${Number(summary.total_turns || 0)} ${klText('keyLeaseTotalTurnsLabel', 'total turns')} · ${Number(summary.total_tokens || 0)} ${klText('keyLeaseTotalTokensLabel', 'total tokens')}`,
+            status: { text: `${summary.active_leases || 0}/${summary.total_leases || 0}`, variant: (summary.active_leases || 0) > 0 ? 'info' : 'outline' },
+            listAttributes: { 'data-key-lease-borrower-total': summary.borrower_fingerprint },
+          }))));
+        }
+        const resolveLeaseRegionLabel = (item) => {
+          if (item?.endpoint_region) return item.endpoint_region;
+          const prov = String(item?.provider || '').toLowerCase();
+          const geo = String(item?.inference_geo || '').toLowerCase();
+          if (prov === 'anthropic' && geo === 'us') return 'United States';
+          const host = String(item?.endpoint_host || '').toLowerCase();
+          const provMeta = lendableProviders.find(p => p.id === prov);
+          const opt = (provMeta?.endpointOptions || []).find(
+            o => o.id !== 'global' && String(o.host || '').toLowerCase() === host,
+          );
+          if (opt?.label) return opt.label;
+          if (host === 'eu.api.openai.com') return 'Europe';
+          if (host === 'eu-west-1.api.x.ai') return 'Europe (EU)';
+          if (host === 'us.api.openai.com' || host === 'us.api.x.ai') return 'United States';
+          if (host === 'au.api.openai.com') return 'Australia';
+          if (host === 'in.api.openai.com') return 'India';
+          if (host === 'jp.api.openai.com') return 'Japan';
+          if (host === 'api.moonshot.cn') return 'China';
+          return '';
+        };
+        const formatLeaseHost = (item) => {
+          if (!item) return '';
+          if (item.custom_endpoint) return `${klText('keyLeaseCustomHostTag', 'Custom host')}: ${item.endpoint_host}`;
+          const region = resolveLeaseRegionLabel(item);
+          return region ? `${item.endpoint_host} (${region})` : item.endpoint_host;
+        };
+        const formatNoticeHost = (item) => {
+          if (!item) return '';
+          if (item.custom_endpoint) return item.endpoint_host || '';
+          const region = resolveLeaseRegionLabel(item);
+          return region ? `${item.endpoint_host} (${region})` : item.endpoint_host;
+        };
+        lentContent.push(rows(lent.map(lease => {
+          const active = lease.status === 'active';
+          const remaining = Math.max(0, Number(lease.max_turns || 0) - Number(lease.turns_used || 0));
+          const deliveryTag = lease.delivery_status === 'delivered_p2p'
+            ? klText('keyLeaseDeliveredP2pTag', 'Delivered over peer connection')
+            : lease.delivery_status === 'queued_p2p'
+              ? klText('keyLeaseQueuedP2pTag', 'Waiting for peer to come online')
+              : (lease.delivery_status === 'offline_grant' ? klText('keyLeaseOfflineGrantTag', 'Offline grant ready') : '');
+          const detailParts = [
+            `${lease.provider} · ${(lease.allowed_models || []).join(', ')}`,
+            `${lease.turns_used}/${lease.max_turns} ${klText('keyLeaseTurnsUsedSuffix', 'turns used')} (${remaining} ${klText('keyLeaseRemainingSuffix', 'remaining')})`,
+            `${Number(lease.total_tokens || 0)} ${klText('keyLeaseTotalTokensLabel', 'total tokens')}`,
+            deliveryTag,
+            formatLeaseHost(lease),
+            lease.local_note ? `${klText('keyLeaseNotePrefix', 'Note')}: ${lease.local_note}` : '',
+          ].filter(Boolean);
+          const trailing = [];
+          if (active) {
+            trailing.push(ui.action('key-lease-top-up', klText('keyLeaseTopUp', '+10 turns'), 'secondary', busy, { 'data-lease-id': lease.lease_id }));
+            trailing.push(ui.action('key-lease-revoke', klText('keyLeaseRevoke', 'Revoke'), 'danger-secondary', busy, { 'data-lease-id': lease.lease_id }));
+          }
+          trailing.push(ui.action('key-lease-delete', klText('action.remove', 'Remove'), 'quiet', busy, { 'data-lease-id': lease.lease_id }));
+          return {
+            id: 'settings-key-lease-lent-' + lease.lease_id,
+            title: lease.borrower_name || lease.borrower_fingerprint.slice(0, 12),
+            detail: detailParts.join(' · '),
+            status: statusMeta(lease.status),
+            trailing: ui.Signal.actionGroup({ document: ui.document, actions: trailing }),
+            listAttributes: { 'data-key-lease-lent-row': lease.lease_id, 'data-lease-status': lease.status },
+          };
+        }), {
+          title: klText('keyLeaseLentEmpty', 'No keys lent yet'),
+          supporting: klText('keyLeaseLentEmptyHelp', 'Lend an AI provider key to a connected peer with a strict turn allowance and instant revocation.'),
+        }));
+        const activeLentCount = lent.filter(l => l.status === 'active').length;
+        const lentActions = [
+          ui.action('key-lease-open-form', klText('keyLeaseOpenForm', 'Lend a key'), 'primary', busy || Boolean(kl.formOpen), { id: 'settings-key-lease-lend-btn' }),
+        ];
+        if (activeLentCount > 0) {
+          lentActions.push(ui.action('key-lease-revoke-all', klText('keyLeaseRevokeAll', 'Revoke all'), 'danger-secondary', busy, { id: 'settings-key-lease-revoke-all-btn' }));
+        }
+        const lentGroup = group(
+          klText('keyLeaseLentTitle', 'Lent to peers'),
+          klText('keyLeaseLentSupporting', 'Share AI access with verified peers without exposing your raw API key.'),
+          lentContent,
+          lentActions,
+          { id: 'settings-key-leases-lent' },
+        );
+
+        const borrowedContent = [];
+        const pendingAckMap = kl.pendingDisclosureAck || {};
+        for (const pending of pendingBorrowed) {
+          const pRemaining = Math.max(0, Number(pending.max_turns || 0) - Number(pending.turns_used || 0));
+          const pCaps = [
+            pending.allow_web_search ? klText('keyLeaseCapWeb', 'Web search enabled') : klText('keyLeaseCapNoWeb', 'Web search off'),
+            pending.allow_file_uploads ? klText('keyLeaseCapFiles', 'File uploads enabled') : klText('keyLeaseCapNoFiles', 'File uploads off'),
+          ].join(' · ');
+          const pAck = Boolean(pendingAckMap[pending.lease_id]);
+          const pHostLabel = formatNoticeHost(pending);
+          borrowedContent.push(ui.notice({
+            id: 'settings-key-lease-pending-' + pending.lease_id,
+            title: klText('keyLeasePreUseTitle', 'Review direct connection before accepting'),
+            detail: klText('keyLeasePreUseDetail', 'Prompts using "{lender}" ({provider}, {host}) go directly from this computer to {host} under {lender}\'s limits ({remaining}/{max} turns left). Only numeric turn and token counts are reported back to {lender}. Capabilities: {caps}.')
+              .replace(/\{lender\}/g, pending.lender_name || pending.lender_fingerprint.slice(0, 12))
+              .replace(/\{provider\}/g, pending.provider)
+              .replace(/\{host\}/g, pHostLabel)
+              .replace('{remaining}', String(pRemaining))
+              .replace('{max}', String(pending.max_turns))
+              .replace('{caps}', pCaps),
+            status: { text: klText('keyLeaseDeliveredP2pTag', 'Delivered over peer connection'), variant: 'info' },
+            content: [
+              rows([
+                switchRow(
+                  'settings-key-lease-pending-disclosure-row-' + pending.lease_id,
+                  klText('keyLeaseDisclosureAckLabel', 'I understand prompts go directly to this provider'),
+                  klText('keyLeaseDisclosureAckHelp', 'Only numeric turn and token counts are shared back with the lender.'),
+                  pAck,
+                  busy,
+                  { id: 'settings-key-lease-pending-disclosure-' + pending.lease_id, 'data-lease-id': pending.lease_id, 'data-dialog-action': 'key-lease-toggle-pending-disclosure' },
+                ),
+              ]),
+            ],
+            actions: [
+              ui.action('key-lease-delete-borrowed', klText('keyLeaseDecline', 'Decline'), 'secondary', busy, { 'data-lease-id': pending.lease_id }),
+              ui.action('key-lease-confirm-pending', klText('keyLeaseAcceptConfirm', 'Accept lent key'), 'primary', busy || !pAck, { 'data-lease-id': pending.lease_id }),
+            ],
+            attributes: { 'data-key-lease-pending-row': pending.lease_id },
+          }));
+        }
+        if (kl.importOpen) {
+          const importNodes = [
+            ui.field(
+              klText('keyLeaseImportTokenLabel', 'Sealed grant token'),
+              kl.importToken || '',
+              klText('keyLeaseImportTokenHelp', 'Paste a sealed grant (pklease2…) shared by a peer.'),
+              { tagName: 'textarea', rows: 3, disabled: busy, attributes: { id: 'settings-key-lease-import-token', spellcheck: 'false', 'data-key-lease-import-field': 'grant_token', 'data-dialog-action': 'key-lease-form-input' } },
+            ),
+            ui.Signal.actionGroup({
+              document: ui.document,
+              actions: [
+                ui.action('key-lease-cancel-import', klText('action.cancel', 'Cancel'), 'secondary', busy, { id: 'settings-key-lease-cancel-import-btn' }),
+                ui.action('key-lease-preview-import', klText('keyLeaseCheckGrant', 'Check grant'), 'primary', busy, { id: 'settings-key-lease-preview-btn' }),
+              ],
+            }),
+          ];
+          if (kl.importPreview) {
+            const p = kl.importPreview;
+            const pRegionLabel = resolveLeaseRegionLabel(p);
+            const pHostLabel = formatLeaseHost(p);
+            const pNoticeHostLabel = formatNoticeHost(p);
+            const caps = [
+              p.allow_web_search ? klText('keyLeaseCapWeb', 'Web search enabled') : klText('keyLeaseCapNoWeb', 'Web search off'),
+              p.allow_file_uploads ? klText('keyLeaseCapFiles', 'File uploads enabled') : klText('keyLeaseCapNoFiles', 'File uploads off'),
+            ].join(' · ');
+            const factRows = [
+              [klText('keyLeaseProviderLabel', 'AI provider'), p.provider],
+              [klText('keyLeaseModelsLabel', 'Allowed models'), (p.allowed_models || []).join(', ')],
+              [klText('keyLeaseEndpointLabel', 'Destination host'), pHostLabel],
+              ...(pRegionLabel ? [[klText('keyLeaseRegionLabel', 'Endpoint region'), pRegionLabel]] : []),
+              [klText('keyLeaseTurnsLabel', 'Remaining turns'), `${p.turns_remaining} / ${p.max_turns}`],
+            ];
+            importNodes.push(ui.notice({
+              id: 'settings-key-lease-preuse-disclosure',
+              title: klText('keyLeasePreUseTitle', 'Review direct connection before accepting'),
+              detail: klText('keyLeasePreUseDetail', 'Prompts using "{lender}" ({provider}, {host}) go directly from this computer to {host} under {lender}\'s limits ({remaining}/{max} turns left). Only numeric turn and token counts are reported back to {lender}. Capabilities: {caps}.')
+                .replace(/\{lender\}/g, p.lender_name || p.lender_fingerprint.slice(0, 12))
+                .replace(/\{provider\}/g, p.provider)
+                .replace(/\{host\}/g, pNoticeHostLabel)
+                .replace('{remaining}', String(p.turns_remaining))
+                .replace('{max}', String(p.max_turns))
+                .replace('{caps}', caps),
+              status: p.custom_endpoint
+                ? { text: klText('keyLeaseCustomHostTag', 'Custom host'), variant: 'caution' }
+                : { text: pRegionLabel ? `${p.provider} · ${pRegionLabel}` : p.provider, variant: 'info' },
+              content: [ui.facts(factRows)],
+            }));
+            importNodes.push(rows([
+              switchRow(
+                'settings-key-lease-disclosure-row',
+                klText('keyLeaseDisclosureAckLabel', 'I understand prompts go directly to this provider'),
+                klText('keyLeaseDisclosureAckHelp', 'Only numeric turn and token counts are shared back with the lender.'),
+                Boolean(kl.disclosureAcknowledged),
+                busy,
+                { id: 'settings-key-lease-disclosure-switch', 'data-dialog-action': 'key-lease-toggle-disclosure' },
+              ),
+            ]));
+            importNodes.push(ui.Signal.actionGroup({
+              document: ui.document,
+              actions: [
+                ui.action('key-lease-accept', klText('keyLeaseAcceptConfirm', 'Accept lent key'), 'primary', busy || !Boolean(kl.disclosureAcknowledged), { id: 'settings-key-lease-accept-btn' }),
+              ],
+            }));
+          }
+          borrowedContent.push(ui.Signal.dialogBody({
+            document: ui.document,
+            className: 'dialog-body--sections',
+            attributes: { id: 'settings-key-lease-import-form' },
+            content: importNodes,
+          }));
+        }
+        borrowedContent.push(rows(borrowed.map(lease => {
+          const remaining = Math.max(0, Number(lease.max_turns || 0) - Number(lease.turns_used || 0));
+          return {
+            id: 'settings-key-lease-borrowed-' + lease.lease_id,
+            title: klText('keyLeaseBorrowedByTitle', 'Lent by {name}').replace('{name}', lease.lender_name || lease.lender_fingerprint.slice(0, 12)),
+            detail: [
+              `${lease.provider} · ${(lease.allowed_models || []).join(', ')}`,
+              `${remaining}/${lease.max_turns} ${klText('keyLeaseRemainingSuffix', 'remaining')}`,
+              `${Number(lease.total_tokens || 0)} ${klText('keyLeaseTotalTokensLabel', 'total tokens')}`,
+              formatLeaseHost(lease),
+            ].join(' · '),
+            status: statusMeta(lease.status),
+            trailing: ui.Signal.actionGroup({
+              document: ui.document,
+              actions: [ui.action('key-lease-delete-borrowed', klText('action.remove', 'Remove'), 'danger-secondary', busy, { 'data-lease-id': lease.lease_id })],
+            }),
+            listAttributes: { 'data-key-lease-borrowed-row': lease.lease_id, 'data-lease-status': lease.status },
+          };
+        }), {
+          title: klText('keyLeaseBorrowedEmpty', 'No borrowed keys yet'),
+          supporting: klText('keyLeaseBorrowedEmptyHelp', 'Offers sent over peer connections appear here automatically so you can use a peer’s quota without seeing their key.'),
+        }));
+        const borrowedGroup = group(
+          klText('keyLeaseBorrowedTitle', 'Borrowed from peers'),
+          klText('keyLeaseBorrowedSupporting', 'Keys lent to this identity appear under Lent by peers in your model picker.'),
+          borrowedContent,
+          [
+            ui.action('key-lease-sync-received', klText('keyLeaseCheckOffers', 'Check offers'), 'secondary', busy, { id: 'settings-key-lease-sync-btn' }),
+            ui.action('key-lease-open-import', klText('keyLeaseOpenImport', 'Import offline token…'), 'quiet', busy || Boolean(kl.importOpen), { id: 'settings-key-lease-import-open-btn' }),
+          ],
+          { id: 'settings-key-leases-borrowed' },
+        );
+        detail = [lentGroup, borrowedGroup];
+      }
     } else if (page === 'providers') {
-      pageLead = text('providersHelp', 'Choose which providers appear in model menus. Saved keys and conversation choices are kept.');
+      pageLead = text('providersHelp', 'Choose which providers appear in model menus, whether they can search the web, and which regional endpoint they use.');
       const hosted = (model.cloudModels || []).filter(cloud => !['openai','anthropic','xai','gemini'].includes(cloud.provider) && !/^(openai|anthropic|xai|gemini)\//.test(cloud.id));
       const showCloudGroup = hosted.length > 0 || Boolean(model.catalogueError);
       const refreshBtn = ui.action('refresh-cloud-catalogue', text('refreshCatalogue', 'Refresh models'), 'secondary');
+      const providers = model.providers || [];
+      const anyEnabled = providers.some(provider => provider.enabled);
+      const providerCards = providers.map(provider => {
+        const providerRows = [
+          switchRow(
+            provider.id,
+            text('providerShowInMenus', 'Show in model menus'),
+            [(provider.models || []).map(entry => entry.title).join(' · '), provider.error].filter(Boolean).join(' · '),
+            provider.enabled,
+            false,
+            { id: 'settings-provider-' + provider.id, 'data-dialog-action': 'set-provider-visible', 'data-model-provider': provider.id },
+          ),
+        ];
+        if (provider.webSearch) {
+          providerRows.push(switchRow(
+            'web-search-' + provider.id,
+            text('webSearchGroup', 'Web search'),
+            text('providerWebSearchHelp', 'Let models search the web with this provider’s own search.'),
+            provider.webSearch.enabled,
+            false,
+            { id: 'settings-web-search-' + provider.id, 'data-dialog-action': 'set-provider-web-search', 'data-web-search-provider': provider.id },
+          ));
+        }
+        const cardContent = [rows(providerRows)];
+        if (provider.endpoint) {
+          const selected = provider.endpoint.selected || 'global';
+          const field = ui.field(
+            text('endpointsRegionField', 'Endpoint region'),
+            selected,
+            text('providerEndpointHelp', 'Some regions require a matching account or API key, and older models may not be available in every region.'),
+            {
+              tagName: 'select',
+              attributes: {
+                id: 'settings-endpoint-' + provider.id,
+                'data-dialog-action': 'set-provider-endpoint',
+                'data-endpoint-provider': provider.id,
+              },
+              content: (provider.endpoint.options || []).map(opt => ui.Signal.node('option', {
+                document: ui.document,
+                text: opt.label,
+                attributes: opt.id === selected ? { value: opt.id, selected: 'selected' } : { value: opt.id },
+              })),
+            },
+          );
+          const select = field.querySelector('select');
+          select.value = selected;
+          root.PapyrusSelect.enhanceSelect(select, { document: ui.document, Signal: ui.Signal, underline: true, emphasis: 'regular' });
+          const trigger = field.querySelector('.cselect-trigger');
+          if (trigger) {
+            trigger.id = 'settings-endpoint-' + provider.id + '-trigger';
+            trigger.setAttribute('aria-label', provider.title);
+            const label = field.querySelector('label');
+            if (label) label.setAttribute('for', trigger.id);
+          }
+          cardContent.push(field);
+        }
+        return group(provider.title, null, cardContent, [], { 'data-settings-provider-card': provider.id });
+      });
       detail = [
-        group(text('providersGroup', 'Providers'), !(model.providers || []).some(provider => provider.enabled) ? text('noProviders', 'Enable a provider in Settings to choose a model.') : null,
-          rows((model.providers || []).map(provider => switchRow(provider.id, provider.title, [(provider.models || []).map(entry => entry.title).join(' · '), provider.error].filter(Boolean).join(' · '), provider.enabled, false,
-            { id: 'settings-provider-' + provider.id, 'data-dialog-action': 'set-provider-visible', 'data-model-provider': provider.id }))),
-          showCloudGroup ? [] : [refreshBtn]),
-        // REQ-PAP-025 (issue #1361): one switch per provider with its own web search.
-        (model.providers || []).some(provider => provider.webSearch) ? group(text('webSearchGroup', 'Web search'), text('webSearchHelp', 'Lets these providers’ models search the web with the provider’s own search. When it’s off, those models can’t use the web.'),
-          rows(model.providers.filter(provider => provider.webSearch).map(provider => switchRow('web-search-' + provider.id, provider.title, null, provider.webSearch.enabled, false,
-            { id: 'settings-web-search-' + provider.id, 'data-dialog-action': 'set-provider-web-search', 'data-web-search-provider': provider.id })))) : null,
+        !anyEnabled ? ui.notice({
+          id: 'settings-providers-empty-notice',
+          title: text('noProviders', 'Enable a provider in Settings to choose a model.'),
+          detail: text('providersHelp', 'Choose which providers appear in model menus. Saved keys and conversation choices are kept.'),
+          attributes: { role: 'status' },
+        }) : null,
+        ...providerCards,
+        !showCloudGroup ? ui.Signal.actionGroup({ document: ui.document, actions: [refreshBtn] }) : null,
         (model.localModels || []).length ? group(text('nativeModels', 'Papyrus local models'), text('localModelsHelp', 'Choose which supported local models may load when used. Downloaded files and conversations are kept.'),
           rows(model.localModels.map(local => switchRow(local.id, local.title, local.detail, local.enabled, false, { id: 'settings-local-model-' + local.id, 'data-dialog-action': 'set-local-model-enabled', 'data-local-model': local.id })))) : null,
         showCloudGroup ? group(text('cloudCatalogue', 'Ollama Cloud models'), model.catalogueError || text('cloudCatalogueHelp', 'Choose which Ollama Cloud models appear in model menus. Refresh to discover current choices; new models start off.'),
           rows(hosted.map(cloud => switchRow(cloud.id, cloud.title, cloud.detail, cloud.enabled, false, { id: 'settings-cloud-model-' + cloud.id, 'data-dialog-action': 'set-cloud-model-visible', 'data-cloud-model': cloud.id },
             { trailing: [ui.action('open-model-card', text('modelCard', 'Model card'), 'secondary', !cloud.modelCardUrl, { 'data-cloud-model-card': cloud.id })] }))),
           [refreshBtn]) : null,
-      ];
+      ].filter(Boolean);
     } else if (page === 'models') {
       const picker = settingsModelPicker('set-default-model', 'settings-default', 'writing', model.writingListing, model.defaultChoice);
       pageLead = text('defaultHelp', 'Used for new documents in the current identity. Existing conversations keep their own choices.');

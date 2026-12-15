@@ -907,6 +907,7 @@ async fn block_identity(
         &request.label,
     )
     .map_err(ApiError::Consent)?;
+    revoke_lent_keys_matching(&state, None, Some(&request.identity)).await;
     Ok(Json(json!(blocked)).into_response())
 }
 

@@ -89,6 +89,7 @@ pub fn serving_origin_for(
         "moonshot" => ("Moonshot", false),
         "deepseek" => ("DeepSeek", false),
         "ollama-cloud" => ("Ollama Cloud", false),
+        "lent" => ("Lent by peer", false),
         _ => return None,
     };
     Some(Origin { display, local })
@@ -317,6 +318,7 @@ fn resolve_llm(
         provider,
         model,
         url,
+        inference_geo: None,
         api_key_env,
         api_key,
         web_search,
@@ -340,6 +342,8 @@ pub struct LlmConfig {
     pub provider: String,
     pub model: String,
     pub url: String,
+    /// Optional provider inference geography parameter (e.g. Anthropic `inference_geo`).
+    pub inference_geo: Option<String>,
     /// YAML-declared secret variable name for cloud providers.
     pub api_key_env: Option<String>,
     /// Required for cloud providers (Gemini, xAI, Moonshot, Ollama Cloud);

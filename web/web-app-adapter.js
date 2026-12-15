@@ -122,6 +122,83 @@
 
   const WEB_SEARCH_PROVIDERS = new Set(['openai', 'anthropic', 'gemini', 'xai']);
 
+  const PROVIDER_ENDPOINT_PREF_KEY = 'papyrus-provider-endpoints';
+  const PROVIDER_BASE_ORIGIN_DISPLAY = {
+    openai: 'OpenAI',
+    anthropic: 'Anthropic',
+    xai: 'xAI',
+    gemini: 'Google',
+    moonshot: 'Moonshot',
+    deepseek: 'DeepSeek',
+    'ollama-cloud': 'Ollama Cloud',
+  };
+  const PROVIDER_ENDPOINT_ALLOWLIST = {
+    openai: {
+      global: { origin: 'https://api.openai.com', label: 'Global' },
+      us: { origin: 'https://us.api.openai.com', label: 'United States' },
+      eu: { origin: 'https://eu.api.openai.com', label: 'Europe' },
+      au: { origin: 'https://au.api.openai.com', label: 'Australia' },
+      in: { origin: 'https://in.api.openai.com', label: 'India' },
+      jp: { origin: 'https://jp.api.openai.com', label: 'Japan' },
+    },
+    xai: {
+      global: { origin: 'https://api.x.ai', label: 'Global' },
+      us: { origin: 'https://us.api.x.ai', label: 'United States' },
+      eu: { origin: 'https://eu-west-1.api.x.ai', label: 'Europe (EU)' },
+    },
+    anthropic: {
+      global: { origin: 'https://api.anthropic.com', label: 'Global' },
+      us: { origin: 'https://api.anthropic.com', label: 'United States' },
+    },
+    moonshot: {
+      global: { origin: 'https://api.moonshot.ai', label: 'Global' },
+      cn: { origin: 'https://api.moonshot.cn', label: 'China' },
+    },
+  };
+
+  function parseProviderEndpointsPref(value) {
+    if (value == null) return { ok: true, map: {} };
+    let parsed;
+    try {
+      parsed = typeof value === 'string' ? JSON.parse(value) : null;
+    } catch {
+      return { ok: false, error: `${PROVIDER_ENDPOINT_PREF_KEY} must be a JSON object mapping providers to regions` };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: `${PROVIDER_ENDPOINT_PREF_KEY} must be a JSON object mapping providers to regions` };
+    }
+    const map = {};
+    for (const [provider, region] of Object.entries(parsed)) {
+      if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINT_ALLOWLIST, provider)) {
+        return { ok: false, error: `${PROVIDER_ENDPOINT_PREF_KEY} names an unsupported provider: ${provider}` };
+      }
+      if (typeof region !== 'string') {
+        return { ok: false, error: `${PROVIDER_ENDPOINT_PREF_KEY} region for ${provider} must be a string` };
+      }
+      if (region === 'global') {
+        return { ok: false, error: `${PROVIDER_ENDPOINT_PREF_KEY} must omit '${provider}' instead of storing 'global'` };
+      }
+      if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINT_ALLOWLIST[provider], region)) {
+        return { ok: false, error: `${PROVIDER_ENDPOINT_PREF_KEY} names an unknown region '${region}' for ${provider}` };
+      }
+      map[provider] = region;
+    }
+    return { ok: true, map };
+  }
+
+  function webEndpointRegion(provider, providerEndpoints = {}) {
+    if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINT_ALLOWLIST, provider)) return null;
+    const region = providerEndpoints?.[provider];
+    return region && Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINT_ALLOWLIST[provider], region) ? region : 'global';
+  }
+
+  function webOriginDisplay(provider, providerEndpoints = {}) {
+    const base = PROVIDER_BASE_ORIGIN_DISPLAY[provider] || provider;
+    const region = providerEndpoints?.[provider];
+    const opt = region && PROVIDER_ENDPOINT_ALLOWLIST[provider]?.[region];
+    return opt && region !== 'global' ? `${base} · ${opt.label}` : base;
+  }
+
   // Canonical thinking vocabularies matching src/llm/core/thinking.rs (DET-PAP-408).
   const THINKING_VOCABULARY = {
     openai: { levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], default: 'medium' },
@@ -1417,6 +1494,7 @@
             getApiKey: (prov) => readProviderSecret(prov),
             relayOrigin: activeConfig.relayOrigin || null,
             useRelay: false,
+            getEndpointRegion: async (prov) => (await readModelPreferences()).providerEndpoints[prov] || null,
             fetchImpl: rawFetch,
           });
           if (
@@ -1488,6 +1566,7 @@
           getApiKey: (prov) => readProviderSecret(prov),
           relayOrigin: activeConfig.relayOrigin || null,
           useRelay: false,
+          getEndpointRegion: async (prov) => (await readModelPreferences()).providerEndpoints[prov] || null,
           fetchImpl: rawFetch,
         });
         if (
@@ -2320,21 +2399,33 @@
       }
     }
 
-    function catalogueEndpointSpec(provider, apiKey) {
+    function catalogueEndpointSpec(provider, apiKey, region = null) {
+      const table = PROVIDER_ENDPOINT_ALLOWLIST[provider];
+      let regionalOrigin = null;
+      if (region && region !== 'global') {
+        if (!table || !Object.prototype.hasOwnProperty.call(table, region)) {
+          throw new Error(`Unsupported endpoint region '${region}' for provider '${provider}'`);
+        }
+        regionalOrigin = table[region].origin;
+      }
       if (provider === 'gemini') {
         return { base: 'https://generativelanguage.googleapis.com/v1beta/models', headers: { 'x-goog-api-key': apiKey }, cursorParam: 'pageToken' };
       }
       if (provider === 'openai') {
-        return { base: 'https://api.openai.com/v1/models', headers: { Authorization: `Bearer ${apiKey}` }, cursorParam: null };
+        const origin = regionalOrigin || 'https://api.openai.com';
+        return { base: `${origin}/v1/models`, headers: { Authorization: `Bearer ${apiKey}` }, cursorParam: null };
       }
       if (provider === 'anthropic') {
-        return { base: 'https://api.anthropic.com/v1/models', headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, cursorParam: 'after_id' };
+        const origin = regionalOrigin || 'https://api.anthropic.com';
+        return { base: `${origin}/v1/models`, headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, cursorParam: 'after_id' };
       }
       if (provider === 'xai') {
-        return { base: 'https://api.x.ai/v1/language-models', headers: { Authorization: `Bearer ${apiKey}` }, cursorParam: null };
+        const origin = regionalOrigin || 'https://api.x.ai';
+        return { base: `${origin}/v1/language-models`, headers: { Authorization: `Bearer ${apiKey}` }, cursorParam: null };
       }
       if (provider === 'moonshot') {
-        return { base: 'https://api.moonshot.ai/v1/models', headers: { Authorization: `Bearer ${apiKey}` }, cursorParam: null };
+        const origin = regionalOrigin || 'https://api.moonshot.ai';
+        return { base: `${origin}/v1/models`, headers: { Authorization: `Bearer ${apiKey}` }, cursorParam: null };
       }
       if (provider === 'deepseek') {
         return { base: 'https://api.deepseek.com/models', headers: { Authorization: `Bearer ${apiKey}` }, cursorParam: null };
@@ -2456,15 +2547,16 @@
       return hashStringHex(raw);
     }
 
-    async function discoverProviderCatalogue(provider, apiKey, { force = false } = {}) {
+    async function discoverProviderCatalogue(provider, apiKey, { force = false, region = null } = {}) {
       const shipped = SHIPPED_EXPLICIT_MODELS[provider] || null;
-      const spec = catalogueEndpointSpec(provider, apiKey);
+      const spec = catalogueEndpointSpec(provider, apiKey, region);
       if (!spec) {
         return { models: shipped || [], error: null };
       }
+      const regionKey = region || 'global';
       const apiKeyHash = await hashApiKeyForCache(apiKey);
       const cached = discoveredCatalogues.get(provider);
-      if (!force && cached && cached.apiKeyHash === apiKeyHash && (Date.now() - cached.attemptedAt < 60_000)) {
+      if (!force && cached && cached.apiKeyHash === apiKeyHash && cached.region === regionKey && (Date.now() - cached.attemptedAt < 60_000)) {
         return cached;
       }
       const rawModels = [];
@@ -2506,7 +2598,7 @@
           if (selected.length === 0) selected = shipped;
         }
       }
-      const entry = { apiKeyHash, models: selected, error: errMsg, attemptedAt: Date.now() };
+      const entry = { apiKeyHash, region: regionKey, models: selected, error: errMsg, attemptedAt: Date.now() };
       discoveredCatalogues.set(provider, entry);
       return entry;
     }
@@ -2532,10 +2624,12 @@
         const arr = JSON.parse(raw['papyrus-web-search-off'] || '[]');
         if (Array.isArray(arr)) webSearchOff = new Set(arr.map(String));
       } catch (_) {}
-      return { hiddenProviders, cloudSelection, webSearchOff };
+      const parsedEndpoints = parseProviderEndpointsPref(raw[PROVIDER_ENDPOINT_PREF_KEY] ?? null);
+      const providerEndpoints = parsedEndpoints.ok ? parsedEndpoints.map : {};
+      return { hiddenProviders, cloudSelection, webSearchOff, providerEndpoints };
     }
 
-    async function buildProviderSnapshots({ forceRefresh = false, hiddenProviders = null } = {}) {
+    async function buildProviderSnapshots({ forceRefresh = false, hiddenProviders = null, providerEndpoints = {} } = {}) {
       const snapshots = [];
       for (const cat of PROVIDER_KEY_CATALOGUE) {
         const apiKey = await readProviderSecret(cat.provider);
@@ -2559,7 +2653,8 @@
           });
           continue;
         }
-        const discovered = await discoverProviderCatalogue(cat.provider, apiKey, { force: forceRefresh });
+        const region = providerEndpoints?.[cat.provider] || null;
+        const discovered = await discoverProviderCatalogue(cat.provider, apiKey, { force: forceRefresh, region });
         const fallbackModels = ROUTED_PROVIDERS.has(cat.provider)
           ? []
           : (discovered.error ? [] : (DEFAULT_MODELS_BY_PROVIDER[cat.provider] || []));
@@ -2646,7 +2741,20 @@
         const key = String(bodyObj.key || '').trim();
         if (!key) return jsonResponse({ error: 'key required' }, 400);
         const value = bodyObj.value;
+        let changedEndpointProviders = [];
+        if (key === PROVIDER_ENDPOINT_PREF_KEY) {
+          const parsedEndpoints = parseProviderEndpointsPref(value ?? null);
+          if (!parsedEndpoints.ok) {
+            return jsonResponse({ error: parsedEndpoints.error }, 400);
+          }
+          const prev = (await readModelPreferences()).providerEndpoints;
+          const allProviders = new Set([...Object.keys(prev), ...Object.keys(parsedEndpoints.map)]);
+          changedEndpointProviders = [...allProviders].filter((p) => prev[p] !== parsedEndpoints.map[p]);
+        }
         const res = await writePreferenceValue(key, value);
+        for (const prov of changedEndpointProviders) {
+          discoveredCatalogues.delete(prov);
+        }
         const { cleaned } = normalizePreferenceMap(res?.body || {});
         return jsonResponse({ values: cleaned }, res?.status || 200);
       }
@@ -2749,16 +2857,14 @@
       if (method === 'POST' && subPath === '/models/refresh') {
         discoveredCatalogues.clear();
         const prefs = await readModelPreferences();
-        const snaps = await buildProviderSnapshots({ forceRefresh: true, hiddenProviders: prefs.hiddenProviders });
+        const snaps = await buildProviderSnapshots({ forceRefresh: true, hiddenProviders: prefs.hiddenProviders, providerEndpoints: prefs.providerEndpoints });
         const firstErr = snaps.find((s) => !prefs.hiddenProviders.has(s.cat.provider) && s.error)?.error || null;
         return jsonResponse({ ok: true, error: firstErr }, 200);
       }
 
       if (method === 'GET' && subPath === '/models') {
-        const [snapshots, prefs] = await Promise.all([
-          buildProviderSnapshots(),
-          readModelPreferences(),
-        ]);
+        const prefs = await readModelPreferences();
+        const snapshots = await buildProviderSnapshots({ providerEndpoints: prefs.providerEndpoints });
         const isLegacy = parsedUrl.searchParams.get('legacy') === '1';
         if (isLegacy) {
           const out = [];
@@ -2768,6 +2874,8 @@
             const family = composerFamily(prov);
             const concrete = snap.models.filter((m) => !m.automatic);
             const webSearch = WEB_SEARCH_PROVIDERS.has(prov) && !prefs.webSearchOff.has(prov);
+            const originLabel = webOriginDisplay(prov, prefs.providerEndpoints);
+            const endpointRegion = webEndpointRegion(prov, prefs.providerEndpoints);
             const vocab = THINKING_VOCABULARY[prov] || null;
             if (prov === 'ollama-cloud' && !snap.ready) {
               out.push({
@@ -2776,6 +2884,8 @@
                 label: snap.cat.label,
                 provider: 'ollama-cloud',
                 family,
+                origin: originLabel,
+                endpoint_region: endpointRegion,
                 local: false,
                 available: false,
                 ready: false,
@@ -2792,6 +2902,8 @@
                 label: snap.cat.label,
                 provider: prov,
                 family,
+                origin: originLabel,
+                endpoint_region: endpointRegion,
                 local: false,
                 automatic: true,
                 available: snap.ready && autoHasRoutes,
@@ -2821,6 +2933,8 @@
                   label: m.label,
                   provider: prov,
                   family,
+                  origin: originLabel,
+                  endpoint_region: endpointRegion,
                   local: false,
                   available: snap.ready && !snap.error,
                   ready: snap.ready && !snap.error,
@@ -2840,6 +2954,8 @@
                 label: m.label,
                 provider: prov,
                 family,
+                origin: originLabel,
+                endpoint_region: endpointRegion,
                 local: false,
                 available: snap.ready && !snap.error,
                 ready: snap.ready && !snap.error,
@@ -2863,6 +2979,8 @@
                 label: `${snap.cat.label} (add API key)`,
                 provider: prov,
                 family,
+                origin: originLabel,
+                endpoint_region: endpointRegion,
                 local: false,
                 available: false,
                 ready: false,
@@ -3767,7 +3885,8 @@
             resolveAutoModel: async (prov, route) => {
               const apiKey = await readProviderSecret(prov);
               if (!apiKey) return null;
-              const disc = await discoverProviderCatalogue(prov, apiKey);
+              const region = (await readModelPreferences()).providerEndpoints[prov] || null;
+              const disc = await discoverProviderCatalogue(prov, apiKey, { region });
               const concrete = disc.models.filter((m) => !m.automatic);
               if (route) {
                 const exact = concrete.find((m) => (m.mode || m.rawId) === route);
@@ -3787,6 +3906,7 @@
             onDocumentUpdated: (doc) => pushDocToVault(doc),
             relayOrigin: activeConfig.relayOrigin || null,
             useRelay: Boolean(bodyObj.use_relay),
+            getEndpointRegion: async (prov) => (await readModelPreferences()).providerEndpoints[prov] || null,
             fetchImpl: rawFetch,
           });
         }

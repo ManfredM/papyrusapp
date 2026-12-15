@@ -545,6 +545,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         token: Arc::new(token),
         models: std::sync::Arc::new(
             papyrus::api::ModelRegistry::configured(models, model_configs)
+                .with_provider_endpoints(&identities)
                 .with_local_preferences(config.server.data_dir.join(".local-model-selection.json"))
                 .map_err(|error| anyhow::anyhow!(error))?
                 .with_privacy_shield(config.server.data_dir.clone()),
@@ -590,6 +591,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         papyrus::library_vault::service::install(vault.clone());
         vault.spawn_schedule();
     }
+    papyrus::api::sync_active_borrowed_leases(&state);
 
     // REQ-PAP-001 / REQ-PAP-116: loopback only, by construction. The port may
     // fall back to another free loopback port when the configured one is in use

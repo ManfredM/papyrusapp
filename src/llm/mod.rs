@@ -15,12 +15,16 @@ pub mod web_search;
 pub(crate) use latest_models::LatestModels;
 #[path = "providers/deepseek.rs"]
 pub mod deepseek;
+#[path = "core/endpoints.rs"]
+pub mod endpoints;
 #[path = "providers/gemini.rs"]
 pub mod gemini;
 #[path = "local/gguf/acquire.rs"]
 pub mod gguf_acquire;
 #[path = "local/gguf/pin.rs"]
 pub mod gguf_pin;
+#[path = "providers/leased.rs"]
+pub mod leased;
 #[path = "local/llama/saved_reads.rs"]
 pub mod llama_saved_reads;
 #[path = "local/llama/server.rs"]

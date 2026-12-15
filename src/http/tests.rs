@@ -51,6 +51,7 @@ mod model_registry_tests {
             provider: provider.to_string(),
             model: "test-model".to_string(),
             url: "https://example.invalid".to_string(),
+            inference_geo: None,
             api_key_env: key_name.map(str::to_string),
             api_key: None,
             web_search: false,
@@ -1959,5 +1960,145 @@ mod runtime_teardown_tests {
             !crate::llm::openai::insights::has_document_insight_task(&insight_path),
             "dropping an unpolled runtime must remove the task handle from DOCUMENT_INSIGHT_TASKS"
         );
+    }
+
+    #[tokio::test]
+    async fn it_pap_422_endpoint_preference_route_cleanup_and_disclosure() {
+        // CONFORMANCE: REQ-PAP-465 / IT-PAP-422
+        // COUNTEREXAMPLE: PUT /api/preferences admits invalid endpoint values,
+        // skips EndpointChange cleanup of retained provider context, or fails
+        // to update /api/models?legacy=1 origin and endpoint_region.
+        use axum::{body::Body, http::{Request, StatusCode}};
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let identities = Arc::new(
+            crate::identities::IdentityRegistry::start(
+                dir.path(),
+                crate::identities::Transport::Disabled,
+            )
+            .await
+            .unwrap(),
+        );
+        let ctx = identities.current();
+        let anthropic_dir = ctx.profile_dir.join("anthropic-context");
+        std::fs::create_dir_all(&anthropic_dir).unwrap();
+        let journal = anthropic_dir.join("doc-1.json");
+        std::fs::write(&journal, b"{\"version\":1}").unwrap();
+
+        let cfg = crate::config::LlmConfig {
+            provider: "anthropic".into(),
+            model: "anthropic-auto-router".into(),
+            url: "https://api.anthropic.com".into(),
+            inference_geo: None,
+            api_key_env: Some("PAPYRUS_ANTHROPIC_API_KEY".into()),
+            api_key: None,
+            web_search: false,
+            thinking_level: None,
+            chaining: false,
+            context_window: None,
+            file_upload: None,
+            native: None,
+            tool_loop: crate::config::ToolLoopConfig {
+                max_iterations: 10,
+                max_identical_calls: 3,
+                max_stale_reads: 3,
+                max_no_progress_writes: 3,
+                max_request_chars: 0,
+            },
+        };
+        let entry = crate::model_registry::ModelEntry {
+            id: "anthropic/auto".into(),
+            label: "Anthropic".into(),
+            client: None,
+            unavailable_reason: Some("API key missing: PAPYRUS_ANTHROPIC_API_KEY".into()),
+            tool_loop: cfg.tool_loop,
+            file_upload: None,
+            provider: "anthropic".into(),
+            web_search: false,
+            blurb: None,
+        };
+        let models = Arc::new(crate::model_registry::ModelRegistry::configured(
+            vec![entry],
+            vec![cfg],
+        ));
+        let token = Arc::new(crate::security::SessionToken::generate());
+        let token_header = format!("Bearer {}", token.as_str());
+        let state = AppState {
+            identities: identities.clone(),
+            document_owner: None,
+            conversation_identity: None,
+            designs: Arc::new(
+                crate::designs::DesignCatalog::load(std::path::Path::new("designs")).unwrap(),
+            ),
+            plugins: Arc::new(crate::plugins::service::PluginService::open(dir.path())),
+            token,
+            models: models.clone(),
+            strict_html: false,
+            search: Arc::new(crate::local_search::SearchLimits::shipped()),
+            canvas_inspect: Arc::new(crate::canvas_inspect::CanvasInspectStore::new()),
+            document_screenshot: Arc::new(
+                crate::document_screenshot::DocumentScreenshotStore::new(),
+            ),
+            loop_continuations: Arc::new(
+                crate::tool_loop_continuation::LoopContinuationStore::new(),
+            ),
+            user_questions: Arc::new(crate::authoring::questions::UserQuestionStore::new()),
+            speech: crate::speech::acquire::shared_state(),
+            speech_engine: Arc::new(crate::llm::speech::SpeechEngine::native()),
+            dictation_tickets: Arc::new(crate::security::DictationTickets::new()),
+            force_first_open_guide: false,
+            first_open_session_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            helpers: crate::helpers::HelperOrchestrator::new(),
+            protected_library: None,
+        };
+        let app = crate::api::router_with_port(state, None);
+
+        // Invalid payload must return 400 and leave journal + preference untouched.
+        let bad_req = Request::builder()
+            .method("PUT")
+            .uri("/api/preferences")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token_header)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"key":"papyrus-provider-endpoints","value":"{\"openai\":\"https://evil.test\"}"}).to_string(),
+            ))
+            .unwrap();
+        let bad_res = app.clone().oneshot(bad_req).await.unwrap();
+        assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
+        assert!(journal.exists(), "invalid endpoint change must not delete journal");
+
+        // Valid change to Anthropic US persists, deletes anthropic-context journal, and updates /api/models.
+        let put_req = Request::builder()
+            .method("PUT")
+            .uri("/api/preferences")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token_header)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"key":"papyrus-provider-endpoints","value":"{\"anthropic\":\"us\"}"}).to_string(),
+            ))
+            .unwrap();
+        let put_res = app.clone().oneshot(put_req).await.unwrap();
+        assert_eq!(put_res.status(), StatusCode::OK);
+        assert!(!journal.exists(), "EndpointChange must clean up anthropic-context journal");
+
+        let models_req = Request::builder()
+            .method("GET")
+            .uri("/api/models?legacy=1")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token_header)
+            .body(Body::empty())
+            .unwrap();
+        let models_res = app.oneshot(models_req).await.unwrap();
+        assert_eq!(models_res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(models_res.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let listed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let row = &listed[0];
+        assert_eq!(row["origin"], "Anthropic · United States");
+        assert_eq!(row["endpoint_region"], "us");
     }
 }

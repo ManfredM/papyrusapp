@@ -24,6 +24,47 @@
     'ollama-cloud': 'https://ollama.com/v1/chat/completions',
   };
 
+  const PROVIDER_REGIONAL_ENDPOINTS = {
+    openai: {
+      global: { url: 'https://api.openai.com/v1/chat/completions', inferenceGeo: null },
+      us: { url: 'https://us.api.openai.com/v1/chat/completions', inferenceGeo: null },
+      eu: { url: 'https://eu.api.openai.com/v1/chat/completions', inferenceGeo: null },
+      au: { url: 'https://au.api.openai.com/v1/chat/completions', inferenceGeo: null },
+      in: { url: 'https://in.api.openai.com/v1/chat/completions', inferenceGeo: null },
+      jp: { url: 'https://jp.api.openai.com/v1/chat/completions', inferenceGeo: null },
+    },
+    xai: {
+      global: { url: 'https://api.x.ai/v1/chat/completions', inferenceGeo: null },
+      us: { url: 'https://us.api.x.ai/v1/chat/completions', inferenceGeo: null },
+      eu: { url: 'https://eu-west-1.api.x.ai/v1/chat/completions', inferenceGeo: null },
+    },
+    anthropic: {
+      global: { url: 'https://api.anthropic.com/v1/messages', inferenceGeo: null },
+      us: { url: 'https://api.anthropic.com/v1/messages', inferenceGeo: 'us' },
+    },
+    moonshot: {
+      global: { url: 'https://api.moonshot.ai/v1/chat/completions', inferenceGeo: null },
+      cn: { url: 'https://api.moonshot.cn/v1/chat/completions', inferenceGeo: null },
+    },
+  };
+
+  function resolveProviderEndpoint(provider, endpointRegion = null) {
+    if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINTS, provider)) {
+      throw new Error(`Unsupported provider on Papyrus Web: ${provider}`);
+    }
+    const region = endpointRegion == null ? 'global' : String(endpointRegion).trim();
+    if (!region || region === 'global') {
+      return { url: PROVIDER_ENDPOINTS[provider], inferenceGeo: null };
+    }
+    const table = Object.prototype.hasOwnProperty.call(PROVIDER_REGIONAL_ENDPOINTS, provider)
+      ? PROVIDER_REGIONAL_ENDPOINTS[provider]
+      : null;
+    if (!table || !Object.prototype.hasOwnProperty.call(table, region)) {
+      throw new Error(`Unsupported endpoint region '${region}' for provider '${provider}'`);
+    }
+    return table[region];
+  }
+
   const DEFAULT_ROUTED_MODEL = {
     openai: 'gpt-5.6-sol',
     anthropic: 'claude-sonnet-5-5',
@@ -69,10 +110,8 @@
     ].join('\n');
   }
 
-  function buildProviderRequest(provider, model, prompt, apiKey, history = [], systemPrompt = '', thinking = null) {
-    if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENDPOINTS, provider)) {
-      throw new Error(`Unsupported provider on Papyrus Web: ${provider}`);
-    }
+  function buildProviderRequest(provider, model, prompt, apiKey, history = [], systemPrompt = '', thinking = null, endpointRegion = null) {
+    const resolved = resolveProviderEndpoint(provider, endpointRegion);
     const messages = [
       ...history.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || m.content || '') })),
       { role: 'user', content: String(prompt || '') },
@@ -80,7 +119,7 @@
     const cleanThinking = typeof thinking === 'string' && thinking.trim() ? thinking.trim().toLowerCase() : null;
     if (provider === 'anthropic') {
       return {
-        url: PROVIDER_ENDPOINTS.anthropic,
+        url: resolved.url,
         headers: {
           'Content-Type': 'application/json',
           'x-api-key': apiKey,
@@ -92,6 +131,7 @@
           max_tokens: 4096,
           stream: true,
           ...(systemPrompt ? { system: systemPrompt } : {}),
+          ...(resolved.inferenceGeo ? { inference_geo: resolved.inferenceGeo } : {}),
           ...(cleanThinking && cleanThinking !== 'none' ? {
             thinking: { type: 'adaptive' },
             output_config: { effort: cleanThinking },
@@ -100,10 +140,7 @@
         },
       };
     }
-    const url = PROVIDER_ENDPOINTS[provider];
-    if (!url) {
-      throw new Error(`Unsupported provider on Papyrus Web: ${provider}`);
-    }
+    const url = resolved.url;
     const allMessages = systemPrompt
       ? [{ role: 'system', content: systemPrompt }, ...messages]
       : messages;
@@ -178,6 +215,8 @@
     onDocumentUpdated = null,
     relayOrigin = null,
     useRelay = false,
+    endpointRegion = null,
+    getEndpointRegion = null,
     fetchImpl = (...args) => globalThis.fetch(...args),
   }) {
     const requestedRef = requestBody.model_choice?.model || requestBody.model;
@@ -268,7 +307,8 @@
     const providerPrompt = targetHtml
       ? `Target passage HTML:\n${targetHtml}\n\nUser instruction:\n${prompt}`
       : prompt;
-    const reqSpec = buildProviderRequest(provider, model, providerPrompt, apiKey, history, systemPrompt, thinking);
+    const activeRegion = endpointRegion || (typeof getEndpointRegion === 'function' ? await getEndpointRegion(provider).catch(() => null) : null);
+    const reqSpec = buildProviderRequest(provider, model, providerPrompt, apiKey, history, systemPrompt, thinking, activeRegion);
     let upstream;
     try {
       upstream = await callWithOptionalRelay({
@@ -406,6 +446,8 @@
     getApiKey,
     relayOrigin = null,
     useRelay = false,
+    endpointRegion = null,
+    getEndpointRegion = null,
     fetchImpl = globalThis.fetch.bind(globalThis),
   }) {
     const rawRef = typeof modelChoice === 'string'
@@ -420,7 +462,8 @@
     if (!apiKey) {
       throw new Error(`Add a ${provider} API key in Settings to run library preparation.`);
     }
-    const reqSpec = buildProviderRequest(provider, model, userPrompt, apiKey, [], systemPrompt, thinking);
+    const activeRegion = endpointRegion || (typeof getEndpointRegion === 'function' ? await getEndpointRegion(provider).catch(() => null) : null);
+    const reqSpec = buildProviderRequest(provider, model, userPrompt, apiKey, [], systemPrompt, thinking, activeRegion);
     reqSpec.body = { ...reqSpec.body, stream: false };
     const upstream = await callWithOptionalRelay({
       url: reqSpec.url,
@@ -461,6 +504,8 @@
 
   return {
     PROVIDER_ENDPOINTS,
+    PROVIDER_REGIONAL_ENDPOINTS,
+    resolveProviderEndpoint,
     providerForModelRef,
     buildProviderRequest,
     extractDeltaText,

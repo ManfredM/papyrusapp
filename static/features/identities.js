@@ -18,6 +18,7 @@
   let providerKeys = PROVIDER_KEY_FALLBACK.map(key => ({ ...key, configured: false, removable: false }));
   let editingProviderKey = null;
   let providerKeysFeedback = null;
+  let sharedAiFeedback = null;
 
   function providerKeyCopy() {
     return {
@@ -56,10 +57,275 @@
     providerKeysFeedback = message ? { text: message, kind } : null;
   }
 
-  // Issue #1143: API keys are a Settings page; this owner keeps the key state.
+  function sharedAiNotice(message = '', kind = 'info') {
+    sharedAiFeedback = message ? { text: message, kind } : null;
+  }
+
+  const KEY_LEASE_CANONICAL = Object.freeze({
+    openai: { host: 'api.openai.com', hosts: ['api.openai.com', 'us.api.openai.com', 'eu.api.openai.com', 'au.api.openai.com', 'in.api.openai.com', 'jp.api.openai.com'], endpoint: 'https://api.openai.com/v1/chat/completions', defaultModels: 'gpt-5.4' },
+    anthropic: { host: 'api.anthropic.com', hosts: ['api.anthropic.com'], endpoint: 'https://api.anthropic.com/v1/messages', defaultModels: 'claude-sonnet-4-6' },
+    gemini: { host: 'generativelanguage.googleapis.com', hosts: ['generativelanguage.googleapis.com'], endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', defaultModels: 'gemini-3-pro' },
+    xai: { host: 'api.x.ai', hosts: ['api.x.ai', 'us.api.x.ai', 'eu-west-1.api.x.ai'], endpoint: 'https://api.x.ai/v1/chat/completions', defaultModels: 'grok-3' },
+    deepseek: { host: 'api.deepseek.com', hosts: ['api.deepseek.com'], endpoint: 'https://api.deepseek.com/chat/completions', defaultModels: 'deepseek-chat' },
+    moonshot: { host: 'api.moonshot.ai', hosts: ['api.moonshot.ai', 'api.moonshot.cn'], endpoint: 'https://api.moonshot.ai/v1/chat/completions', defaultModels: 'kimi-k2' },
+    'ollama-cloud': { host: 'ollama.com', hosts: ['ollama.com'], endpoint: 'https://ollama.com/v1/chat/completions', defaultModels: 'gpt-oss:120b' },
+    'openai-compatible': { host: '', hosts: [], endpoint: 'https://', defaultModels: '' },
+  });
+  function inspectKeyLeaseEndpoint(provider, endpointRaw, providers = keyLeasesState.eligibleProviders) {
+    const canon = KEY_LEASE_CANONICAL[provider] || null;
+    if (provider === 'openai-compatible') {
+      let host = '';
+      try { host = new URL(String(endpointRaw || '').trim()).hostname; } catch (_) {}
+      return { isCustom: true, host: host || String(endpointRaw || '').trim(), region: 'custom', inference_geo: null };
+    }
+    const provEntry = (Array.isArray(providers) ? providers : []).find(p => p.id === provider);
+    const options = Array.isArray(provEntry?.endpointOptions) ? provEntry.endpointOptions : [];
+    const officialHosts = new Set([
+      ...(canon?.hosts || (canon?.host ? [canon.host] : [])),
+      ...options.map(o => String(o.host || '').trim()).filter(Boolean),
+    ].map(h => h.toLowerCase()));
+    const trimmed = String(endpointRaw || '').trim();
+    if (!trimmed) {
+      return {
+        isCustom: false,
+        host: canon?.host || '',
+        region: provEntry?.defaultRegion || 'global',
+        inference_geo: provEntry?.defaultInferenceGeo ?? null,
+      };
+    }
+    try {
+      const parsed = new URL(trimmed);
+      const hostLower = parsed.hostname.toLowerCase();
+      const isCustom = officialHosts.size === 0 || !officialHosts.has(hostLower);
+      const matchedOpt = !isCustom
+        ? options.find(o => String(o.host || '').toLowerCase() === hostLower)
+        : null;
+      return {
+        isCustom,
+        host: parsed.hostname,
+        region: isCustom ? 'custom' : (matchedOpt?.id || 'global'),
+        inference_geo: isCustom ? null : (matchedOpt?.inference_geo ?? null),
+      };
+    } catch (_) {
+      return { isCustom: false, host: '', region: 'global', inference_geo: null };
+    }
+  }
+  const keyLeasesState = {
+    lent: [],
+    perBorrowerTotals: [],
+    borrowed: [],
+    pendingBorrowed: [],
+    pendingDisclosureAck: {},
+    eligibleProviders: [],
+    eligiblePeers: [],
+    storeConnected: true,
+    storeError: null,
+    busy: null,
+    formOpen: false,
+    pendingPeerFingerprint: null,
+    form: {
+      borrower_fingerprint: '',
+      provider: 'openai',
+      region: 'global',
+      inference_geo: null,
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      endpointHost: 'api.openai.com',
+      isCustomEndpoint: false,
+      custom_endpoint_confirmed: false,
+      allowed_models: 'gpt-5.4',
+      max_turns: 20,
+      expiry_days: 7,
+      allow_web_search: false,
+      allow_file_uploads: false,
+      local_note: '',
+      api_key: '',
+    },
+    createdGrant: null,
+    createdDeliveryStatus: null,
+    showCreatedToken: false,
+    importOpen: false,
+    importToken: '',
+    importPreview: null,
+    disclosureAcknowledged: false,
+  };
+  function buildDefaultKeyLeaseForm(preferredPeer = null) {
+    const peers = keyLeasesState.eligiblePeers || [];
+    const providers = keyLeasesState.eligibleProviders || [];
+    const defaultProvEntry = providers.find(p => p.configured) || providers[0] || { id: 'openai-compatible', defaultEndpoint: KEY_LEASE_CANONICAL['openai-compatible'].endpoint };
+    const provider = defaultProvEntry.id || 'openai-compatible';
+    const canon = KEY_LEASE_CANONICAL[provider] || KEY_LEASE_CANONICAL.openai;
+    const endpoint = defaultProvEntry.defaultEndpoint ?? canon.endpoint;
+    const inspected = inspectKeyLeaseEndpoint(provider, endpoint, providers);
+    const region = defaultProvEntry.defaultRegion || inspected.region || 'global';
+    const inference_geo = defaultProvEntry.defaultInferenceGeo ?? inspected.inference_geo ?? null;
+    return {
+      borrower_fingerprint: preferredPeer || peers[0]?.fingerprint || '',
+      provider,
+      region,
+      inference_geo,
+      endpoint,
+      endpointHost: inspected.host,
+      isCustomEndpoint: inspected.isCustom,
+      custom_endpoint_confirmed: false,
+      allowed_models: defaultProvEntry.defaultModel || canon.defaultModels || '',
+      max_turns: 20,
+      expiry_days: 7,
+      allow_web_search: false,
+      allow_file_uploads: false,
+      local_note: '',
+      api_key: '',
+    };
+  }
+  async function refreshKeyLeases() {
+    try {
+      const data = await api('/key-leases');
+      keyLeasesState.lent = Array.isArray(data?.lent) ? data.lent : [];
+      keyLeasesState.perBorrowerTotals = Array.isArray(data?.per_borrower_totals) ? data.per_borrower_totals : [];
+      keyLeasesState.borrowed = Array.isArray(data?.borrowed) ? data.borrowed : [];
+      keyLeasesState.pendingBorrowed = Array.isArray(data?.pending_borrowed) ? data.pending_borrowed : [];
+      keyLeasesState.eligibleProviders = (Array.isArray(data?.eligible_providers) ? data.eligible_providers : []).map(p => ({
+        id: p.id || p.provider,
+        label: p.label || p.provider || p.id,
+        defaultEndpoint: p.defaultEndpoint ?? p.default_endpoint ?? '',
+        defaultRegion: p.defaultRegion ?? p.default_region ?? 'global',
+        defaultInferenceGeo: p.defaultInferenceGeo ?? p.default_inference_geo ?? null,
+        endpointOptions: Array.isArray(p.endpointOptions) ? p.endpointOptions : (Array.isArray(p.endpoint_options) ? p.endpoint_options : []),
+        defaultModel: p.defaultModel ?? p.default_model ?? '',
+        configured: p.configured !== false,
+      }));
+      keyLeasesState.eligiblePeers = Array.isArray(data?.eligible_peers) ? data.eligible_peers : [];
+      keyLeasesState.storeConnected = data?.store_connected !== false;
+      keyLeasesState.storeError = typeof data?.store_error === 'string'
+        ? data.store_error
+        : (data?.store_error?.message || data?.store_error?.code || null);
+      if (!keyLeasesState.form.borrower_fingerprint && keyLeasesState.eligiblePeers.length) {
+        keyLeasesState.form.borrower_fingerprint = keyLeasesState.eligiblePeers[0].fingerprint;
+      }
+      if (keyLeasesState.pendingPeerFingerprint) {
+        keyLeasesState.form.borrower_fingerprint = keyLeasesState.pendingPeerFingerprint;
+        keyLeasesState.pendingPeerFingerprint = null;
+      }
+    } catch (error) {
+      keyLeasesState.storeConnected = false;
+      keyLeasesState.storeError = error?.message || String(error);
+    }
+  }
+  function keyLeaseCopy() {
+    return {
+      keyLeaseLentTitle: t('keyLeases.lentTitle'),
+      keyLeaseLentSupporting: t('keyLeases.lentSupporting'),
+      keyLeaseBorrowedTitle: t('keyLeases.borrowedTitle'),
+      keyLeaseBorrowedSupporting: t('keyLeases.borrowedSupporting'),
+      keyLeaseOpenForm: t('keyLeases.openForm'),
+      keyLeaseRevokeAll: t('keyLeases.revokeAll'),
+      keyLeaseCustodyTitle: t('keyLeases.custodyTitle'),
+      keyLeaseCustodyDetail: t('keyLeases.custodyDetail'),
+      keyLeaseCustodyBadge: t('keyLeases.custodyBadge'),
+      keyLeasePeerLabel: t('keyLeases.peerLabel'),
+      keyLeasePeerHelp: t('keyLeases.peerHelp'),
+      keyLeaseNoPeers: t('keyLeases.noPeers'),
+      keyLeaseNoPeersOption: t('keyLeases.noPeersOption'),
+      keyLeaseProviderLabel: t('keyLeases.providerLabel'),
+      keyLeaseProviderHelp: t('keyLeases.providerHelp'),
+      keyLeaseModelsLabel: t('keyLeases.modelsLabel'),
+      keyLeaseModelsHelp: t('keyLeases.modelsHelp'),
+      keyLeaseEndpointLabel: t('keyLeases.endpointLabel'),
+      keyLeaseEndpointHelp: t('keyLeases.endpointHelp'),
+      keyLeaseRegionLabel: t('keyLeases.regionLabel'),
+      keyLeaseRegionHelp: t('keyLeases.regionHelp'),
+      keyLeaseCustomConfirmTitle: t('keyLeases.customConfirmTitle'),
+      keyLeaseCustomConfirmDetail: t('keyLeases.customConfirmDetail', { host: '{host}' }),
+      keyLeaseCustomApiKeyLabel: t('keyLeases.customApiKeyLabel'),
+      keyLeaseCustomApiKeyHelp: t('keyLeases.customApiKeyHelp'),
+      keyLeaseTurnsLabel: t('keyLeases.turnsLabel'),
+      keyLeaseTurnsHelp: t('keyLeases.turnsHelp'),
+      keyLeaseExpiryLabel: t('keyLeases.expiryLabel'),
+      keyLeaseExpiryHelp: t('keyLeases.expiryHelp'),
+      keyLeaseWebSearchLabel: t('keyLeases.webSearchLabel'),
+      keyLeaseWebSearchHelp: t('keyLeases.webSearchHelp'),
+      keyLeaseFileUploadsLabel: t('keyLeases.fileUploadsLabel'),
+      keyLeaseFileUploadsHelp: t('keyLeases.fileUploadsHelp'),
+      keyLeaseLocalNoteLabel: t('keyLeases.localNoteLabel'),
+      keyLeaseLocalNoteHelp: t('keyLeases.localNoteHelp'),
+      keyLeaseCreateAction: t('keyLeases.createAction'),
+      keyLeaseCreatedTitle: t('keyLeases.createdTitle'),
+      keyLeaseCreatedDetail: t('keyLeases.createdDetail'),
+      keyLeaseCreatedDeliveredDetail: t('keyLeases.createdDeliveredDetail'),
+      keyLeaseCreatedQueuedDetail: t('keyLeases.createdQueuedDetail'),
+      keyLeaseDeliveredP2pTag: t('keyLeases.deliveredP2pTag'),
+      keyLeaseQueuedP2pTag: t('keyLeases.queuedP2pTag'),
+      keyLeaseOfflineGrantTag: t('keyLeases.offlineGrantTag'),
+      keyLeasePageLead: t('keyLeases.pageLead'),
+      keyLeaseTotalTurnsLabel: t('keyLeases.totalTurnsLabel'),
+      keyLeaseTotalTokensLabel: t('keyLeases.totalTokensLabel'),
+      keyLeaseGrantLabel: t('keyLeases.grantLabel'),
+      keyLeaseGrantHelp: t('keyLeases.grantHelp'),
+      keyLeaseCopyGrant: t('keyLeases.copyGrant'),
+      keyLeaseShowOfflineToken: t('keyLeases.showOfflineToken'),
+      keyLeaseHideOfflineToken: t('keyLeases.hideOfflineToken'),
+      keyLeaseDone: t('keyLeases.done'),
+      keyLeaseTopUp: t('keyLeases.topUp'),
+      keyLeaseRevoke: t('keyLeases.revoke'),
+      keyLeaseStatusActive: t('keyLeases.statusActive'),
+      keyLeaseStatusRevoked: t('keyLeases.statusRevoked'),
+      keyLeaseStatusExhausted: t('keyLeases.statusExhausted'),
+      keyLeaseStatusExpired: t('keyLeases.statusExpired'),
+      keyLeaseTurnsUsedSuffix: t('keyLeases.turnsUsedSuffix'),
+      keyLeaseRemainingSuffix: t('keyLeases.remainingSuffix'),
+      keyLeaseCustomHostTag: t('keyLeases.customHostTag'),
+      keyLeaseNotePrefix: t('keyLeases.notePrefix'),
+      keyLeaseLentEmpty: t('keyLeases.lentEmpty'),
+      keyLeaseLentEmptyHelp: t('keyLeases.lentEmptyHelp'),
+      keyLeaseCheckOffers: t('keyLeases.checkOffers'),
+      keyLeaseOpenImport: t('keyLeases.openImport'),
+      keyLeaseImportTokenLabel: t('keyLeases.importTokenLabel'),
+      keyLeaseImportTokenHelp: t('keyLeases.importTokenHelp'),
+      keyLeaseCheckGrant: t('keyLeases.checkGrant'),
+      keyLeasePreUseTitle: t('keyLeases.preUseTitle'),
+      keyLeasePreUseDetail: t('keyLeases.preUseDetail', {
+        lender: '{lender}',
+        provider: '{provider}',
+        host: '{host}',
+        remaining: '{remaining}',
+        max: '{max}',
+        caps: '{caps}',
+      }),
+      keyLeaseDisclosureAckLabel: t('keyLeases.disclosureAckLabel'),
+      keyLeaseDisclosureAckHelp: t('keyLeases.disclosureAckHelp'),
+      keyLeaseAcceptConfirm: t('keyLeases.acceptConfirm'),
+      keyLeaseDecline: t('keyLeases.decline'),
+      keyLeaseBorrowedByTitle: t('keyLeases.borrowedByTitle', { name: '{name}' }),
+      keyLeaseBorrowedEmpty: t('keyLeases.borrowedEmpty'),
+      keyLeaseBorrowedEmptyHelp: t('keyLeases.borrowedEmptyHelp'),
+      keyLeaseCapWeb: t('keyLeases.capWeb'),
+      keyLeaseCapNoWeb: t('keyLeases.capNoWeb'),
+      keyLeaseCapFiles: t('keyLeases.capFiles'),
+      keyLeaseCapNoFiles: t('keyLeases.capNoFiles'),
+      keyLeaseStoreRequiredTitle: t('keyLeases.storeRequiredTitle'),
+      keyLeaseStoreRequiredStatus: t('keyLeases.storeRequiredStatus'),
+    };
+  }
+  function updateCreateKeyLeaseButtonAvailability(dialog) {
+    const btn = dialog?.querySelector?.('#settings-key-lease-create-btn');
+    if (!btn) return;
+    const f = keyLeasesState.form;
+    const peers = keyLeasesState.eligiblePeers || [];
+    const modelsVal = dialog.querySelector('[data-key-lease-field="allowed_models"]')?.value ?? f.allowed_models;
+    const blocked = Boolean(keyLeasesState.busy)
+      || !peers.length
+      || !String(modelsVal || '').trim()
+      || (Boolean(f.isCustomEndpoint) && !Boolean(f.custom_endpoint_confirmed));
+    Signal.button.configure(btn, { disabled: blocked });
+  }
+
+  // Issue #1143: API keys are device-wide credentials; peer key lending lives on Shared AI keys.
   function renderProviderKeys() { settingsPages.rerender('api'); }
+  function renderKeyLeases() { settingsPages.rerender('shared-ai'); }
   settingsPages.owners.api = {
-    model: () => ({ providerKeys: { providers: providerKeys.map(providerKeyModel), copy: providerKeyCopy() }, feedback: providerKeysFeedback }),
+    model: () => ({
+      providerKeys: { providers: providerKeys.map(providerKeyModel), copy: providerKeyCopy() },
+      feedback: providerKeysFeedback,
+    }),
     actions: {
       'key-edit'({ dataset }) {
         editingProviderKey = dataset.providerKey;
@@ -79,6 +345,7 @@
           await api('/provider-keys/' + encodeURIComponent(dataset.providerKey), { method: 'DELETE' });
           editingProviderKey = null;
           providerKeys = await api('/provider-keys');
+          await refreshKeyLeases();
           providerNotice(t('providerKeys.removed'), 'success');
           renderProviderKeys();
           await loadModels();
@@ -92,7 +359,394 @@
       editingProviderKey = null;
       providerNotice();
       try { providerKeys = await api('/provider-keys'); }
-      catch (error) { providerNotice(error.message, 'error'); }
+      catch (error) { providerNotice(error.message || String(error), 'error'); }
+      renderProviderKeys();
+    },
+  };
+  settingsPages.owners['shared-ai'] = {
+    model: () => ({
+      keyLeases: {
+        ...keyLeasesState,
+        form: { ...keyLeasesState.form },
+        copy: keyLeaseCopy(),
+      },
+      feedback: sharedAiFeedback,
+    }),
+    actions: {
+      'key-lease-open-form'() {
+        keyLeasesState.formOpen = true;
+        keyLeasesState.createdGrant = null;
+        keyLeasesState.showCreatedToken = false;
+        keyLeasesState.form = buildDefaultKeyLeaseForm();
+        sharedAiNotice();
+        renderKeyLeases();
+      },
+      'key-lease-cancel-form'() {
+        keyLeasesState.formOpen = false;
+        keyLeasesState.form.api_key = '';
+        sharedAiNotice();
+        renderKeyLeases();
+      },
+      'key-lease-form-field'({ control, dataset, value, checked }) {
+        const field = dataset.keyLeaseField;
+        if (!field) return;
+        const f = keyLeasesState.form;
+        if (field === 'provider') {
+          f.provider = String(value || control?.value || 'openai');
+          const provEntry = (keyLeasesState.eligibleProviders || []).find(p => p.id === f.provider);
+          const canon = KEY_LEASE_CANONICAL[f.provider] || KEY_LEASE_CANONICAL.openai;
+          f.endpoint = provEntry?.defaultEndpoint || canon.endpoint;
+          const inspected = inspectKeyLeaseEndpoint(f.provider, f.endpoint);
+          f.region = provEntry?.defaultRegion || inspected.region || 'global';
+          f.inference_geo = provEntry?.defaultInferenceGeo ?? inspected.inference_geo ?? null;
+          f.isCustomEndpoint = inspected.isCustom;
+          f.endpointHost = inspected.host;
+          f.custom_endpoint_confirmed = false;
+          if (!String(f.allowed_models || '').trim() || Object.values(KEY_LEASE_CANONICAL).some(c => c.defaultModels === f.allowed_models)) {
+            f.allowed_models = canon.defaultModels || '';
+          }
+          renderKeyLeases();
+          return;
+        }
+        if (field === 'endpoint_region') {
+          const regionId = String(value || control?.value || 'global');
+          const provEntry = (keyLeasesState.eligibleProviders || []).find(p => p.id === f.provider);
+          const opt = (provEntry?.endpointOptions || []).find(o => o.id === regionId);
+          f.region = regionId;
+          if (opt) {
+            f.endpoint = opt.endpoint || f.endpoint;
+            f.inference_geo = opt.inference_geo ?? null;
+            f.endpointHost = opt.host || inspectKeyLeaseEndpoint(f.provider, f.endpoint).host;
+            f.isCustomEndpoint = false;
+            f.custom_endpoint_confirmed = false;
+          } else if (f.provider === 'anthropic' && regionId === 'us') {
+            f.inference_geo = 'us';
+            f.isCustomEndpoint = false;
+          } else if (regionId === 'global') {
+            f.inference_geo = null;
+          }
+          renderKeyLeases();
+          return;
+        }
+        if (['custom_endpoint_confirmed', 'allow_web_search', 'allow_file_uploads'].includes(field)) {
+          f[field] = Boolean(checked);
+          renderKeyLeases();
+          return;
+        }
+        f[field] = String(value ?? control?.value ?? '');
+        renderKeyLeases();
+      },
+      'key-lease-endpoint-input'({ control, value }) {
+        const f = keyLeasesState.form;
+        const prevCustom = Boolean(f.isCustomEndpoint);
+        const prevHost = String(f.endpointHost || '');
+        const prevRegion = String(f.region || '');
+        const nextVal = String(value ?? control?.value ?? '');
+        f.endpoint = nextVal;
+        const inspected = inspectKeyLeaseEndpoint(f.provider, nextVal);
+        f.isCustomEndpoint = inspected.isCustom;
+        f.endpointHost = inspected.host;
+        if (inspected.isCustom) {
+          f.region = 'custom';
+          f.inference_geo = null;
+        } else {
+          const provEntry = (keyLeasesState.eligibleProviders || []).find(p => p.id === f.provider);
+          const matchedOpt = (provEntry?.endpointOptions || []).find(
+            o => String(o.host || '').toLowerCase() === inspected.host.toLowerCase(),
+          );
+          if (f.provider !== 'anthropic' && matchedOpt) {
+            f.region = matchedOpt.id;
+            f.inference_geo = matchedOpt.inference_geo ?? null;
+          }
+        }
+        if (prevCustom !== inspected.isCustom || (inspected.isCustom && prevHost !== inspected.host) || prevRegion !== f.region) {
+          f.custom_endpoint_confirmed = false;
+          renderKeyLeases();
+          const input = document.getElementById('settings-key-lease-endpoint');
+          if (input && typeof input.focus === 'function') {
+            input.focus({ preventScroll: true });
+            try { input.setSelectionRange(input.value.length, input.value.length); } catch (_) {}
+          }
+        }
+      },
+      'key-lease-form-input'({ control, dataset, dialog, value }) {
+        if (dataset.keyLeaseImportField === 'grant_token') {
+          keyLeasesState.importToken = String(value ?? control?.value ?? '');
+          return;
+        }
+        const field = dataset.keyLeaseField;
+        if (!field) return;
+        keyLeasesState.form[field] = String(value ?? control?.value ?? '');
+        updateCreateKeyLeaseButtonAvailability(dialog);
+      },
+      async 'key-lease-create'({ dialog }) {
+        const readVal = (sel, fallback) => dialog?.querySelector?.(sel)?.value ?? fallback;
+        const f = keyLeasesState.form;
+        const borrower_fingerprint = String(readVal('[data-key-lease-field="borrower_fingerprint"]', f.borrower_fingerprint)).trim();
+        const provider = String(readVal('[data-key-lease-field="provider"]', f.provider)).trim();
+        const regionVal = String(readVal('[data-key-lease-field="endpoint_region"]', f.region || 'global')).trim();
+        const endpoint = String(readVal('[data-key-lease-field="endpoint"]', f.endpoint)).trim();
+        const modelsRaw = String(readVal('[data-key-lease-field="allowed_models"]', f.allowed_models));
+        const allowed_models = modelsRaw.split(',').map(s => s.trim()).filter(Boolean);
+        const max_turns = Math.max(1, parseInt(readVal('[data-key-lease-field="max_turns"]', f.max_turns), 10) || 20);
+        const expiry_days = Math.max(1, parseInt(readVal('[data-key-lease-field="expiry_days"]', f.expiry_days), 10) || 7);
+        const local_note = String(readVal('[data-key-lease-field="local_note"]', f.local_note)).trim();
+        const api_key = String(readVal('[data-key-lease-field="api_key"]', f.api_key)).trim();
+        const inspected = inspectKeyLeaseEndpoint(provider, endpoint);
+        const provEntry = (keyLeasesState.eligibleProviders || []).find(p => p.id === provider);
+        const regionOpt = !inspected.isCustom
+          ? (provEntry?.endpointOptions || []).find(o => o.id === regionVal)
+          : null;
+        const inference_geo = inspected.isCustom
+          ? null
+          : (regionOpt ? (regionOpt.inference_geo ?? null) : (f.inference_geo ?? null));
+        keyLeasesState.busy = t('keyLeases.busyCreating');
+        sharedAiNotice();
+        renderKeyLeases();
+        try {
+          const res = await api('/key-leases', {
+            method: 'POST',
+            body: JSON.stringify({
+              borrower_fingerprint,
+              provider,
+              endpoint,
+              custom_endpoint: inspected.isCustom,
+              custom_endpoint_confirmed: !inspected.isCustom || Boolean(f.custom_endpoint_confirmed),
+              inference_geo,
+              allowed_models,
+              max_turns,
+              expiry_days,
+              allow_web_search: Boolean(f.allow_web_search),
+              allow_file_uploads: Boolean(f.allow_file_uploads),
+              local_note: local_note || undefined,
+              api_key: api_key || undefined,
+            }),
+          });
+          keyLeasesState.form.api_key = '';
+          keyLeasesState.formOpen = false;
+          keyLeasesState.createdGrant = res?.grant_token || null;
+          keyLeasesState.createdDeliveryStatus = res?.delivery_status || null;
+          keyLeasesState.showCreatedToken = false;
+          await refreshKeyLeases();
+          sharedAiNotice(t('keyLeases.createdNotice'), 'success');
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      'key-lease-toggle-created-token'() {
+        keyLeasesState.showCreatedToken = !Boolean(keyLeasesState.showCreatedToken);
+        renderKeyLeases();
+      },
+      async 'key-lease-copy-grant'() {
+        const token = keyLeasesState.createdGrant;
+        if (!token) return;
+        try {
+          if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(token);
+        } catch (_) {}
+        sharedAiNotice(t('keyLeases.grantCopied'), 'success');
+        renderKeyLeases();
+      },
+      'key-lease-dismiss-grant'() {
+        keyLeasesState.createdGrant = null;
+        keyLeasesState.createdDeliveryStatus = null;
+        keyLeasesState.showCreatedToken = false;
+        renderKeyLeases();
+      },
+      async 'key-lease-revoke'({ dataset }) {
+        keyLeasesState.busy = t('keyLeases.busyRevoking');
+        renderKeyLeases();
+        try {
+          await api('/key-leases/' + encodeURIComponent(dataset.leaseId) + '/revoke', { method: 'POST', body: '{}' });
+          await refreshKeyLeases();
+          sharedAiNotice(t('keyLeases.revoked'), 'success');
+          await loadModels();
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      async 'key-lease-revoke-all'() {
+        keyLeasesState.busy = t('keyLeases.busyRevoking');
+        renderKeyLeases();
+        try {
+          await api('/key-leases/revoke-all', { method: 'POST', body: '{}' });
+          await refreshKeyLeases();
+          sharedAiNotice(t('keyLeases.revokedAll'), 'success');
+          await loadModels();
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      async 'key-lease-top-up'({ dataset }) {
+        keyLeasesState.busy = t('keyLeases.busyUpdating');
+        renderKeyLeases();
+        try {
+          await api('/key-leases/' + encodeURIComponent(dataset.leaseId) + '/top-up', {
+            method: 'POST',
+            body: JSON.stringify({ add_turns: 10 }),
+          });
+          await refreshKeyLeases();
+          sharedAiNotice(t('keyLeases.toppedUp'), 'success');
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      async 'key-lease-delete'({ dataset }) {
+        keyLeasesState.busy = t('keyLeases.busyRemoving');
+        renderKeyLeases();
+        try {
+          await api('/key-leases/' + encodeURIComponent(dataset.leaseId), { method: 'DELETE' });
+          await refreshKeyLeases();
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      'key-lease-open-import'() {
+        keyLeasesState.importOpen = true;
+        keyLeasesState.importToken = '';
+        keyLeasesState.importPreview = null;
+        keyLeasesState.disclosureAcknowledged = false;
+        sharedAiNotice();
+        renderKeyLeases();
+      },
+      'key-lease-cancel-import'() {
+        keyLeasesState.importOpen = false;
+        keyLeasesState.importToken = '';
+        keyLeasesState.importPreview = null;
+        keyLeasesState.disclosureAcknowledged = false;
+        sharedAiNotice();
+        renderKeyLeases();
+      },
+      async 'key-lease-preview-import'({ dialog }) {
+        const token = String(dialog?.querySelector?.('[data-key-lease-import-field="grant_token"]')?.value ?? keyLeasesState.importToken).trim();
+        if (!token) return;
+        keyLeasesState.importToken = token;
+        keyLeasesState.busy = t('keyLeases.busyChecking');
+        keyLeasesState.importPreview = null;
+        keyLeasesState.disclosureAcknowledged = false;
+        sharedAiNotice();
+        renderKeyLeases();
+        try {
+          const res = await api('/key-leases/import', {
+            method: 'POST',
+            body: JSON.stringify({ grant_token: token }),
+          });
+          keyLeasesState.importPreview = res?.preview || null;
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      'key-lease-toggle-disclosure'({ checked }) {
+        keyLeasesState.disclosureAcknowledged = Boolean(checked);
+        renderKeyLeases();
+      },
+      'key-lease-toggle-pending-disclosure'({ dataset, checked }) {
+        const leaseId = dataset?.leaseId;
+        if (!leaseId) return;
+        keyLeasesState.pendingDisclosureAck = {
+          ...keyLeasesState.pendingDisclosureAck,
+          [leaseId]: Boolean(checked),
+        };
+        renderKeyLeases();
+      },
+      async 'key-lease-confirm-pending'({ dataset }) {
+        const leaseId = dataset?.leaseId;
+        if (!leaseId || !keyLeasesState.pendingDisclosureAck?.[leaseId]) return;
+        keyLeasesState.busy = t('keyLeases.busyAccepting');
+        renderKeyLeases();
+        try {
+          await api('/key-leases/borrowed/' + encodeURIComponent(leaseId) + '/confirm', {
+            method: 'POST',
+            body: JSON.stringify({ disclosure_acknowledged: true }),
+          });
+          delete keyLeasesState.pendingDisclosureAck[leaseId];
+          await refreshKeyLeases();
+          await loadModels();
+          sharedAiNotice(t('keyLeases.acceptedNotice'), 'success');
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      async 'key-lease-accept'() {
+        if (!keyLeasesState.disclosureAcknowledged || !keyLeasesState.importToken) return;
+        keyLeasesState.busy = t('keyLeases.busyAccepting');
+        renderKeyLeases();
+        try {
+          await api('/key-leases/accept', {
+            method: 'POST',
+            body: JSON.stringify({
+              grant_token: keyLeasesState.importToken,
+              disclosure_acknowledged: true,
+            }),
+          });
+          keyLeasesState.importOpen = false;
+          keyLeasesState.importToken = '';
+          keyLeasesState.importPreview = null;
+          keyLeasesState.disclosureAcknowledged = false;
+          await refreshKeyLeases();
+          await loadModels();
+          sharedAiNotice(t('keyLeases.acceptedNotice'), 'success');
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      async 'key-lease-sync-received'() {
+        keyLeasesState.busy = t('keyLeases.busyChecking');
+        renderKeyLeases();
+        try {
+          const res = await api('/key-leases/sync-received', { method: 'POST', body: '{}' });
+          const count = Array.isArray(res?.offers) ? res.offers.length : 0;
+          sharedAiNotice(t('keyLeases.offersChecked', { count: String(count) }), 'info');
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+      async 'key-lease-delete-borrowed'({ dataset }) {
+        keyLeasesState.busy = t('keyLeases.busyRemoving');
+        renderKeyLeases();
+        try {
+          await api('/key-leases/borrowed/' + encodeURIComponent(dataset.leaseId), { method: 'DELETE' });
+          await refreshKeyLeases();
+          await loadModels();
+        } catch (error) {
+          sharedAiNotice(error.message, 'error');
+        } finally {
+          keyLeasesState.busy = null;
+          renderKeyLeases();
+        }
+      },
+    },
+    async open() {
+      keyLeasesState.busy = null;
+      sharedAiNotice();
+      await refreshKeyLeases();
+      renderKeyLeases();
     },
   };
 
@@ -136,6 +790,10 @@
   // REQ-PAP-396 / DET-PAP-396: Identity settings and New identity are Dialogs.
   let identitySettingsDialog = el('identity-settings-dialog');
   let identitySettingsFingerprint = null;
+  let identitySettingsRerenderPending = false;
+  function identitySettingsEditingName() {
+    return Boolean(identitySettingsDialog?.open && identitySettingsDialog.querySelector('.inline-name-edit'));
+  }
   let identityNewDialog = el('identity-new-dialog');
   let identityProfiles = [];
   // Issue #899: what each live identity's documents count and occupy, measured
@@ -227,7 +885,7 @@
     renderPeopleDialog();
     if (!peopleVisible) showPeopleWorkspace(true);
     try {
-      const results = await Promise.allSettled([refreshIdentities(), refreshPeers()]);
+      const results = await Promise.allSettled([refreshIdentities(), refreshPeers(), refreshKeyLeases()]);
       if (openGeneration !== peopleOpenGeneration || !peopleVisible) return;
       const failure = results.find(result => result.status === 'rejected');
       if (failure) {
@@ -714,7 +1372,16 @@
     const facts = identityDocumentFacts(profile);
     let people = [];
     if (view.state === 'active') {
-      people = peopleProjection.people;
+      people = (peopleProjection.people || []).map(person => ({
+        ...person,
+        lentKeyLeases: (keyLeasesState.lent || []).filter(
+          loan => loan.status === 'active'
+            && String(loan.borrower_fingerprint || '').toLowerCase() === String(person.identity || '').toLowerCase(),
+        ),
+        lentKeyTotals: (keyLeasesState.perBorrowerTotals || []).find(
+          row => String(row.borrower_fingerprint || '').toLowerCase() === String(person.identity || '').toLowerCase(),
+        ) || null,
+      }));
     } else if (view.state === 'inactive') {
       loadIdentityPeople(profile.fingerprint);
       people = identityPeopleCache.get(profile.fingerprint)?.people || [];
@@ -907,6 +1574,26 @@
       },
       'block-person'({ dataset }) { const person = shownPeopleFor(selectedIdentityFingerprint).find(item => item.identity === dataset.personIdentity); return blockIdentity(dataset.personIdentity, person?.name || '', selectedIdentityFingerprint); },
       'unblock-person'({ dataset }) { const person = shownPeopleFor(selectedIdentityFingerprint).find(item => item.identity === dataset.personIdentity); return unblockIdentity(dataset.personIdentity, person?.name || '', selectedIdentityFingerprint); },
+      'lend-key-to-person'({ dataset }) {
+        keyLeasesState.pendingPeerFingerprint = dataset.personIdentity;
+        keyLeasesState.formOpen = true;
+        keyLeasesState.createdGrant = null;
+        keyLeasesState.showCreatedToken = false;
+        keyLeasesState.form = buildDefaultKeyLeaseForm(dataset.personIdentity);
+        leavePeople();
+        headerHooks.settingsPage?.('shared-ai');
+      },
+      async 'revoke-person-key-lease'({ dataset, control }) {
+        if (control) control.disabled = true;
+        try {
+          await api('/key-leases/' + encodeURIComponent(dataset.leaseId) + '/revoke', { method: 'POST', body: '{}' });
+          await refreshKeyLeases();
+          await loadModels();
+          identityMessage(t('keyLeases.revoked'), 'success');
+        } catch (error) {
+          identityMessage(error.message, 'error');
+        }
+      },
     };
   }
 
@@ -915,6 +1602,16 @@
   function renderPeopleDialog() {
     const identities = peopleLoading ? [] : [...identityProfiles, ...retiredIdentityProfiles].map(identityModel);
     const shown = identities.find(identity => identity.fingerprint === selectedIdentityFingerprint);
+    const peopleWithLeases = (peopleProjection.people || []).map(person => ({
+      ...person,
+      lentKeyLeases: (keyLeasesState.lent || []).filter(
+        loan => loan.status === 'active'
+          && String(loan.borrower_fingerprint || '').toLowerCase() === String(person.identity || '').toLowerCase(),
+      ),
+      lentKeyTotals: (keyLeasesState.perBorrowerTotals || []).find(
+        row => String(row.borrower_fingerprint || '').toLowerCase() === String(person.identity || '').toLowerCase(),
+      ) || null,
+    }));
     const dialog = window.PapyrusDialogControllers.transition(peopleDialog, {
       Signal,
       document,
@@ -934,9 +1631,18 @@
         peopleView,
         personRouteTransition: peopleRouteTransition,
         personHistoryLimit: peopleHistoryLimit,
-        people: peopleProjection.people,
+        people: peopleWithLeases,
+        keyLendingEnabled: true,
         feedback: peopleFeedback,
-        copy: peopleCopy(),
+        copy: {
+          ...peopleCopy(),
+          lentKeysTitle: t('keyLeases.lentTitle'),
+          noLentKeysSupporting: t('keyLeases.personNoLentKeys'),
+          revokeKey: t('keyLeases.revoke'),
+          lendKeyAction: t('keyLeases.personLendAction'),
+          totalTurnsUnit: t('keyLeases.totalTurnsLabel'),
+          totalTokensUnit: t('keyLeases.totalTokensLabel'),
+        },
       },
       actions: peopleDialogActions(),
     });
@@ -944,7 +1650,10 @@
     peopleRouteTransition = null;
     // The identity switcher is the canonical themed Select (DET-PAP-395).
     for (const select of dialog.querySelectorAll('[data-people-switcher] select')) window.PapyrusSelect?.enhanceSelect?.(select, { Signal, document });
-    if (identitySettingsDialog?.open) renderIdentitySettings();
+    if (identitySettingsDialog?.open) {
+      if (identitySettingsEditingName()) identitySettingsRerenderPending = true;
+      else renderIdentitySettings();
+    }
     return dialog;
   }
 
@@ -970,7 +1679,8 @@
         loading: false,
       });
       if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
-        renderIdentitySettings();
+        if (identitySettingsEditingName()) identitySettingsRerenderPending = true;
+        else renderIdentitySettings();
       }
     } catch (error) {
       if (identityDefaultStyleSeq.get(fingerprint) !== seq) return;
@@ -988,7 +1698,11 @@
         await api('/identities/' + encodeURIComponent(dataset.identityFingerprint), { method: 'PUT', body: JSON.stringify({ name }) });
         await Promise.all([refreshIdentities(), refreshPeers()]);
       },
-      finishRename({ reason }) { if (reason !== 'saved') renderIdentitySettings(); },
+      finishRename({ reason }) {
+        const pending = identitySettingsRerenderPending;
+        identitySettingsRerenderPending = false;
+        if (reason !== 'saved' || pending) renderIdentitySettings();
+      },
       async 'set-default-style'({ value, dataset, control }) {
         const fingerprint = dataset.identityFingerprint;
         if (!fingerprint || !value) return;
@@ -1056,6 +1770,7 @@
     };
   }
   function renderIdentitySettings(open = false) {
+    identitySettingsRerenderPending = false;
     const profile = selectedIdentityProfile(identitySettingsFingerprint);
     if (!profile) { if (identitySettingsDialog?.open) identitySettingsDialog.close(); return null; }
     const identity = identityModel(profile);

@@ -241,7 +241,9 @@ impl ProviderPolicy for Policy {
                 OPENAI_CONTEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 release_profile(host,profile).await.map_err(|_| "OpenAI context cleanup must succeed before retirement; the identity is unchanged".to_string())?;
             }
-            ContextAction::Credential(CredentialMutation::Remove) | ContextAction::ReleaseAll => {
+            ContextAction::Credential(CredentialMutation::Remove)
+            | ContextAction::EndpointChange
+            | ContextAction::ReleaseAll => {
                 guard.lifecycle = Some(lifecycle().await);
                 OPENAI_CONTEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 for profile in host.profiles(false)? {

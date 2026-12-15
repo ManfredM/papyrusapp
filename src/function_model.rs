@@ -317,6 +317,7 @@ pub(crate) mod tests {
                 provider: provider.into(),
                 model: model.into(),
                 url: "http://127.0.0.1:9".into(),
+                inference_geo: None,
                 api_key_env: None,
                 api_key: None,
                 web_search: false,

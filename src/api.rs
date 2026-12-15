@@ -10,6 +10,7 @@ include!("http/storage.rs");
 include!("http/vault.rs");
 include!("http/store.rs");
 include!("http/drops.rs");
+include!("http/key_leases.rs");
 include!("http/whats_new.rs");
 include!("http/authoring.rs");
 /// Full router: Host, Origin, then `/api` session-token checks (port-agnostic for unpinned tests).
@@ -150,6 +151,7 @@ pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
         .merge(vault_routes())
         .merge(store_routes())
         .merge(drop_routes())
+        .merge(key_lease_routes())
         .merge(first_open_guide_routes())
         .merge(whats_new_routes())
         .route("/identity/attestation", get(identity_key_attestation))

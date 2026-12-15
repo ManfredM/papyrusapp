@@ -329,7 +329,11 @@ pub(crate) fn listing(
             )
         };
 
-        let web_search = crate::llm::web_search::enabled(prefs, &entry.provider);
+        let web_search = if entry.provider == "lent" {
+            entry.web_search
+        } else {
+            crate::llm::web_search::enabled(prefs, &entry.provider)
+        };
         let row = ListingRow {
             reference: entry.id.clone(),
             provider: entry.provider.clone(),

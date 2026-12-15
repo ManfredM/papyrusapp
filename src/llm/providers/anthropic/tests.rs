@@ -380,6 +380,7 @@ fn client(web_search: bool) -> AnthropicClient {
         api_key: "never-sent".into(),
         web_search,
         http: http_client(),
+        inference_geo: None,
     }
 }
 
@@ -2199,6 +2200,7 @@ async fn it_pap_170_anthropic_native_tool_round_trip_is_lossless() {
         api_key: "test-key".into(),
         web_search: false,
         http: http_client(),
+        inference_geo: None,
     };
     let step = client
             .chat_tools_whole(
@@ -2309,6 +2311,7 @@ async fn it_pap_171_anthropic_network_sse_is_strict_and_private() {
         api_key: "test-key".into(),
         web_search: false,
         http: http_client(),
+        inference_geo: None,
     };
     let visible = std::sync::Mutex::new(String::new());
     let reasoning = std::sync::Mutex::new(String::new());
@@ -2377,6 +2380,7 @@ async fn it_pap_171_anthropic_network_sse_is_strict_and_private() {
         api_key: "test-key".into(),
         web_search: false,
         http: http_client(),
+        inference_geo: None,
     };
     let file_read = crate::authoring::tool_specs()
         .into_iter()
@@ -2413,6 +2417,7 @@ async fn it_pap_172_anthropic_http_failures_are_terminal_and_redacted() {
         api_key: "test-key".into(),
         web_search: false,
         http: http_client(),
+        inference_geo: None,
     };
     let error = client
         .chat_tools_whole(vec![ToolMessage::User("private body".into())], &[])
@@ -2488,6 +2493,7 @@ async fn it_pap_172_anthropic_pause_turn_replays_complete_server_content() {
         api_key: "test-key".into(),
         web_search: true,
         http: http_client(),
+        inference_geo: None,
     };
     let step = client
         .chat_tools_whole(vec![ToolMessage::User("research".into())], &[])
@@ -2607,6 +2613,7 @@ async fn ut_pap_354_anthropic_invalid_json_after_dispatch_is_accounted() {
         api_key: "test-key".into(),
         web_search: false,
         http: http_client(),
+        inference_geo: None,
     };
     let error = client
         .chat_tools_whole(vec![ToolMessage::User("go".into())], &[])
@@ -2664,6 +2671,7 @@ async fn ut_pap_354_anthropic_pauses_preserve_usage_on_actual_error() {
         api_key: "test-key".into(),
         web_search: true,
         http: http_client(),
+        inference_geo: None,
     };
     let error = client
         .chat_tools_whole(vec![ToolMessage::User("research".into())], &[])
@@ -2700,6 +2708,7 @@ async fn it_pap_174_anthropic_usage_crosses_the_http_seam_exactly() {
         api_key: "test-key".into(),
         web_search: false,
         http: http_client(),
+        inference_geo: None,
     };
     let step = client
         .chat_tools_whole(vec![ToolMessage::User("u".into())], &[])
@@ -2737,6 +2746,7 @@ async fn it_pap_175_anthropic_attachments_and_search_reach_native_wire() {
         api_key: "test-key".into(),
         web_search: true,
         http: http_client(),
+        inference_geo: None,
     };
     client
         .chat_tools_whole(
@@ -2798,6 +2808,7 @@ async fn stream_error(events: &[Value]) -> LlmError {
         api_key: "test-key".into(),
         web_search: false,
         http: http_client(),
+        inference_geo: None,
     };
     let sink = |_text: &str| {};
     client
@@ -2898,6 +2909,7 @@ async fn ut_pap_354_anthropic_http_error_after_dispatch_is_accounted() {
         api_key: "test-key".into(),
         web_search: false,
         http: http_client(),
+        inference_geo: None,
     };
     let error = client
         .chat_tools_stream(
@@ -2946,6 +2958,7 @@ async fn ut_pap_354_anthropic_header_timeout_is_accounted_unknown() {
         api_key: "test-key".into(),
         web_search: false,
         http,
+        inference_geo: None,
     };
     let error = client
         .chat_tools_stream(
@@ -3345,5 +3358,80 @@ fn ut_pap_020_anthropic_tool_use_without_calls_reports_received_blocks() {
         msg.contains("Anthropic stopped for tool_use without a call")
             && msg.contains("blocks: thinking"),
         "expected block diagnostics, got: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn ut_pap_1241_anthropic_inference_geo_classifier_and_execution() {
+    // CONFORMANCE: REQ-PAP-465 / UT-PAP-1241
+    // COUNTEREXAMPLE: inference_geo is omitted from classifier or execution body,
+    // still sent when Global, or silently retried without inference_geo on 400.
+    let response = json!({
+        "content":[{"type":"text","text":"done"}],
+        "stop_reason":"end_turn",
+        "usage":{"input_tokens":1,"output_tokens":1}
+    });
+    let (base, state) = spawn_mock(MockReply::Json(response.clone())).await;
+
+    let us_auto = AnthropicAutoClient::new(base.clone(), "test-key".into(), false)
+        .with_inference_geo(Some("us".into()));
+    let resolved = us_auto
+        .resolve_turn(route_request(AnthropicMode::Automatic, None))
+        .await
+        .unwrap()
+        .unwrap();
+    resolved
+        .client
+        .chat_tools_whole(vec![ToolMessage::User("answer".into())], &[])
+        .await
+        .unwrap();
+    {
+        let bodies = state.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2, "classifier + execution");
+        assert_eq!(bodies[0]["inference_geo"], "us");
+        assert_eq!(bodies[1]["inference_geo"], "us");
+    }
+
+    let (base_global, global_state) = spawn_mock(MockReply::Json(response)).await;
+    let global_auto = AnthropicAutoClient::new(base_global, "test-key".into(), false);
+    let resolved_global = global_auto
+        .resolve_turn(route_request(AnthropicMode::Automatic, None))
+        .await
+        .unwrap()
+        .unwrap();
+    resolved_global
+        .client
+        .chat_tools_whole(vec![ToolMessage::User("answer".into())], &[])
+        .await
+        .unwrap();
+    {
+        let bodies = global_state.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].get("inference_geo").is_none());
+        assert!(bodies[1].get("inference_geo").is_none());
+    }
+
+    // No silent fallback when regional inference_geo fails with 400.
+    let (err_base, err_state) = spawn_mock(MockReply::Error(
+        400,
+        "invalid_request_error",
+        "inference_geo unsupported for model",
+    ))
+    .await;
+    let failing = AnthropicClient {
+        base_url: err_base,
+        api_key: "test-key".into(),
+        inference_geo: Some("us".into()),
+        ..client(false)
+    };
+    let err = failing
+        .chat_tools_whole(vec![ToolMessage::User("answer".into())], &[])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("inference_geo unsupported"));
+    assert_eq!(
+        err_state.bodies.lock().unwrap().len(),
+        1,
+        "must not fall back to global"
     );
 }

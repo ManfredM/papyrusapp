@@ -646,14 +646,17 @@ impl ModelRegistry {
             .api_key_env
             .as_deref()
             .and_then(crate::secrets::get);
+        let effective_template = self.effective_config(template);
         let outcome = match &key {
-            Some(key) => tokio::time::timeout(Duration::from_secs(30), fetch(template, key))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(format!(
-                        "{provider} model catalogue timed out. Refresh models to retry."
-                    ))
-                }),
+            Some(key) => {
+                tokio::time::timeout(Duration::from_secs(30), fetch(&effective_template, key))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(format!(
+                            "{provider} model catalogue timed out. Refresh models to retry."
+                        ))
+                    })
+            }
             None => Err(format!(
                 "{provider} API key missing. Add it in Settings and refresh models."
             )),
@@ -702,7 +705,7 @@ impl ModelRegistry {
                     .values()
                     .filter(|model| !configured.contains(&model.id))
                     .map(|model| {
-                        let mut config = template.clone();
+                        let mut config = self.effective_config(template);
                         config.model = model.id.clone();
                         config.api_key = key.clone();
                         config.web_search = false;

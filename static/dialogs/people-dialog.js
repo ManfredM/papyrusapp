@@ -195,6 +195,33 @@
             setting: true,
           });
         }
+        if (model.keyLendingEnabled && !person.blocked) {
+          const activeLoans = Array.isArray(person.lentKeyLeases) ? person.lentKeyLeases.filter((loan) => loan && loan.status === "active") : [];
+          const totals = person.lentKeyTotals || null;
+          const totalTurns = Number(totals?.total_turns || activeLoans.reduce((sum, l) => sum + Number(l.turns_used || 0), 0));
+          const totalTokens = Number(totals?.total_tokens || activeLoans.reduce((sum, l) => sum + Number(l.total_tokens || 0), 0));
+          const loanSummaryParts = [];
+          if (activeLoans.length) {
+            loanSummaryParts.push(activeLoans.map((loan) => `${loan.provider} (${Math.max(0, Number(loan.max_turns || 0) - Number(loan.turns_used || 0))}/${loan.max_turns})`).join(" · "));
+          }
+          if (totals || activeLoans.length) {
+            loanSummaryParts.push(`${totalTurns} ${copy.totalTurnsUnit || "turns"} · ${totalTokens} ${copy.totalTokensUnit || "tokens"}`);
+          }
+          const loanSummary = loanSummaryParts.length
+            ? loanSummaryParts.join(" · ")
+            : (copy.noLentKeysSupporting || "Lend one of your AI provider keys with a turn allowance and instant revocation.");
+          const loanActions = activeLoans.map((loan) =>
+            action("revoke-person-key-lease", copy.revokeKey || "Revoke", person.identity, "danger-secondary", { "data-lease-id": loan.lease_id })
+          );
+          loanActions.push(action("lend-key-to-person", copy.lendKeyAction || "Lend AI key", person.identity, "secondary"));
+          rows.push({
+            id: `${person.identity}-key-leases`,
+            title: copy.lentKeysTitle || "Lent AI keys",
+            detail: loanSummary,
+            trailing: loanActions,
+            setting: true,
+          });
+        }
         rows.push({
             id: `${person.identity}-block`,
             title: (copy.blockTitle || "Block {name}").replace("{name}", person.name),

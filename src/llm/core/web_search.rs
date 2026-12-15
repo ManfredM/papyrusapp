@@ -169,6 +169,7 @@ mod tests {
             provider: provider.into(),
             model: model.into(),
             url,
+            inference_geo: None,
             api_key_env: None,
             api_key: Some("key".into()),
             web_search: false,

@@ -81,6 +81,7 @@ struct ModelsQuery {
 /// REQ-PAP-040 / REQ-PAP-428 / DET-PAP-435: the function-aware model listing
 /// (`GET /api/models?function=<f>`), preserving `?legacy=1` for one release.
 async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQuery>) -> Response {
+    crate::api::sync_active_borrowed_leases(&state);
     if query.legacy != Some(1) {
         let function = match query.function.as_deref() {
             Some(raw) => match crate::model_selection::Function::parse(raw) {
@@ -153,6 +154,18 @@ async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQu
                 .and_then(|client| client.local_thinking())
                 .or_else(|| composer_thinking(&model.provider))
         };
+        let origin_display = origin.map(|value| {
+            crate::llm::endpoints::origin_display(
+                &model.provider,
+                value.display,
+                &state.identities.ui_preferences,
+            )
+        });
+        let endpoint_region = crate::llm::endpoints::selected_option(
+            &state.identities.ui_preferences,
+            &model.provider,
+        )
+        .map(|opt| opt.id);
         let mut value = json!({
             "id": model.id,
             "provider": model.provider,
@@ -167,7 +180,8 @@ async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQu
             "default": i == 0,
             "available": available,
             "unavailable_reason": unavailable_reason,
-            "origin": origin.map(|value| value.display),
+            "origin": origin_display,
+            "endpoint_region": endpoint_region,
             "local": local,
             "blurb": model.blurb,
             "web_search": crate::llm::web_search::enabled(&state.identities.ui_preferences, &model.provider),
@@ -338,6 +352,7 @@ async fn remove_provider_key(
         .models
         .remove_provider_key(&provider)
         .map_err(ApiError::BadRequest)?;
+    crate::api::revoke_lent_keys_matching(&state, Some(&provider), None).await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

@@ -26,6 +26,8 @@ pub enum DeliveryKind {
     Send,
     ReviewShare,
     Redeem,
+    KeyLeaseOffer,
+    KeyLeaseRevoke,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +112,15 @@ pub enum DeliveryPayload {
         reciprocate: bool,
         requested_label: String,
     },
+    KeyLeaseOffer {
+        lease_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        grant_token: String,
+    },
+    KeyLeaseRevoke {
+        lease_id: String,
+        revoked_ms: u64,
+    },
 }
 
 impl DeliveryPayload {
@@ -119,12 +130,16 @@ impl DeliveryPayload {
             DeliveryPayload::Send { .. } => DeliveryKind::Send,
             DeliveryPayload::ReviewShare { .. } => DeliveryKind::ReviewShare,
             DeliveryPayload::Redeem { .. } => DeliveryKind::Redeem,
+            DeliveryPayload::KeyLeaseOffer { .. } => DeliveryKind::KeyLeaseOffer,
+            DeliveryPayload::KeyLeaseRevoke { .. } => DeliveryKind::KeyLeaseRevoke,
         }
     }
 
     fn drop_secret(&mut self) {
-        if let DeliveryPayload::Redeem { invitation, .. } = self {
-            invitation.clear();
+        match self {
+            DeliveryPayload::Redeem { invitation, .. } => invitation.clear(),
+            DeliveryPayload::KeyLeaseOffer { grant_token, .. } => grant_token.clear(),
+            _ => {}
         }
     }
 }
@@ -194,6 +209,16 @@ impl DeliveryJob {
                 value["reciprocate"] = serde_json::json!(reciprocate);
                 value["requested_label"] = serde_json::json!(requested_label);
             }
+            DeliveryPayload::KeyLeaseOffer { lease_id, .. } => {
+                value["lease_id"] = serde_json::json!(lease_id);
+            }
+            DeliveryPayload::KeyLeaseRevoke {
+                lease_id,
+                revoked_ms,
+            } => {
+                value["lease_id"] = serde_json::json!(lease_id);
+                value["revoked_ms"] = serde_json::json!(revoked_ms);
+            }
         }
         value
     }
@@ -219,6 +244,12 @@ impl DeliveryJob {
                 format!("review_share:{}:{document_id}", self.peer)
             }
             DeliveryPayload::Redeem { .. } => format!("redeem:{}", self.peer),
+            DeliveryPayload::KeyLeaseOffer { lease_id, .. } => {
+                format!("key_lease_offer:{}:{lease_id}", self.peer)
+            }
+            DeliveryPayload::KeyLeaseRevoke { lease_id, .. } => {
+                format!("key_lease_revoke:{}:{lease_id}", self.peer)
+            }
         }
     }
 }
@@ -394,6 +425,42 @@ impl DeliveryStore {
             }
             _ => Err(P2pError::Invalid("delivery is already settled".into())),
         }
+    }
+
+    pub fn cancel_key_lease_offer(
+        &self,
+        lease_id: &str,
+        now: Option<&str>,
+    ) -> Result<usize, P2pError> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| P2pError::Invalid("delivery store lock poisoned".into()))?;
+        let mut file = self.load_locked()?;
+        let stamp = now.map(str::to_string).unwrap_or_else(now_rfc3339);
+        let mut cancelled = 0usize;
+        for job in &mut file.jobs {
+            if !job.state.needs_attention() {
+                continue;
+            }
+            let matches = matches!(
+                &job.payload,
+                DeliveryPayload::KeyLeaseOffer { lease_id: id, .. } if id == lease_id
+            );
+            if matches {
+                job.state = DeliveryState::Cancelled;
+                job.detail = None;
+                job.updated_at = stamp.clone();
+                job.next_attempt_at = None;
+                job.payload.drop_secret();
+                cancelled += 1;
+            }
+        }
+        if cancelled > 0 {
+            prune(&mut file.jobs);
+            self.save_locked(&file)?;
+        }
+        Ok(cancelled)
     }
 
     pub fn retry_unsettled(&self, now: Option<&str>) -> Result<Vec<DeliveryJob>, P2pError> {
@@ -833,5 +900,48 @@ mod tests {
             "unadmitted spent token stops"
         );
         assert_ne!(spent_redeem_state(false), DeliveryState::StillTrying);
+    }
+
+    #[test]
+    fn ut_pap_1238_key_lease_delivery_queue_redacts_token_and_cancels_on_revoke() {
+        // CONFORMANCE: REQ-PAP-463 / UT-PAP-1238
+        // COUNTEREXAMPLE: queued KeyLeaseOffer exposes grant_token via to_json(),
+        // or cancel_key_lease_offer leaves the unsettled offer active.
+        let (_dir, store) = store();
+        let job = new_job(
+            DeliveryKind::KeyLeaseOffer,
+            PEER,
+            "Bob",
+            DeliveryPayload::KeyLeaseOffer {
+                lease_id: "LEASE_QUEUE_1".into(),
+                grant_token: "pklease2.secret_sealed_grant".into(),
+            },
+            NOW,
+        );
+        let stored = store.enqueue(job).unwrap();
+        let public_json = stored.to_json();
+        assert_eq!(public_json["kind"], "key_lease_offer");
+        assert_eq!(public_json["lease_id"], "LEASE_QUEUE_1");
+        assert!(
+            public_json.get("grant_token").is_none(),
+            "public delivery JSON must never expose grant_token"
+        );
+        assert!(store.has_unsettled().unwrap());
+
+        assert_eq!(
+            store
+                .cancel_key_lease_offer("LEASE_QUEUE_1", Some(NOW))
+                .unwrap(),
+            1
+        );
+        assert!(!store.has_unsettled().unwrap());
+        let after = store.get(&stored.id).unwrap();
+        assert_eq!(after.state, DeliveryState::Cancelled);
+        match after.payload {
+            DeliveryPayload::KeyLeaseOffer { grant_token, .. } => {
+                assert!(grant_token.is_empty(), "terminal drop_secret clears token");
+            }
+            _ => panic!("expected KeyLeaseOffer payload"),
+        }
     }
 }

@@ -3026,7 +3026,10 @@ mod tests {
             for i in 0..count {
                 fs::write(cache.join(format!("unrelated-{i}")), vec![i as u8; 65536]).unwrap();
             }
-            fs::write(cache.join("preferences.json"), b"context").unwrap();
+            super::super::tests::external_changes(
+                &[(&cache.join("preferences.json"), b"context")],
+                &[],
+            );
             let library = ProtectedLibrary::prepare_declared(
                 &cache,
                 &support,

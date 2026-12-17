@@ -39,6 +39,7 @@ pub enum ApiError {
     Identities(crate::identities::IdentitiesError),
     ImageDrop(crate::image_drop::DropError),
     Plugin(crate::plugins::service::PluginServiceError),
+    Version(crate::document_versions::VersionError),
     ModelUnavailable {
         reference: Option<String>,
         reason: String,
@@ -117,6 +118,12 @@ impl From<UploadError> for ApiError {
 impl From<crate::plugins::service::PluginServiceError> for ApiError {
     fn from(error: crate::plugins::service::PluginServiceError) -> Self {
         Self::Plugin(error)
+    }
+}
+
+impl From<crate::document_versions::VersionError> for ApiError {
+    fn from(error: crate::document_versions::VersionError) -> Self {
+        Self::Version(error)
     }
 }
 
@@ -486,6 +493,16 @@ impl IntoResponse for ApiError {
             ),
             ApiError::PayloadTooLarge(message) => {
                 (StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
+            }
+            ApiError::Version(err) => {
+                use crate::document_versions::VersionError as V;
+                match err {
+                    V::NotFound(msg) => (StatusCode::NOT_FOUND, "version_not_found", msg),
+                    V::Corrupt(msg) => (StatusCode::CONFLICT, "version_corrupt", msg),
+                    V::BadRequest(msg) => (StatusCode::BAD_REQUEST, "bad_request", msg),
+                    V::Store(store_err) => return ApiError::Store(store_err).into_response(),
+                    V::Ledger(ledger_err) => return ApiError::Ledger(ledger_err).into_response(),
+                }
             }
             ApiError::Ledger(LedgerError::NotRecorded) => (
                 StatusCode::NOT_FOUND,

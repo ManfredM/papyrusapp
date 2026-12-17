@@ -635,6 +635,22 @@
   --syn-comment: var(--content-muted);
   --syn-key:     #1c548a;
   --syn-punct:   var(--content-secondary);
+
+  /* versionTimeline scrub rail and hover preview card (Issue #2359 Proposal B) */
+  --version-rail-stop-min: 88px;
+  --version-rail-dot-size: 10px;
+  --version-rail-dot-active-size: 12px;
+  --version-rail-dot-ring: 3px;
+  --version-rail-dot-halo: 2px;
+  --version-rail-dot-ring-outer: 4px;
+  --version-rail-line-block: 2px;
+  --version-rail-lane-block: 22px;
+  --version-popover-inline: 256px;
+  --version-popover-offset: 8px;
+  --version-thumb-well-block: 144px;
+  --version-thumb-page-inline: 960px;
+  --version-thumb-page-block: 600px;
+  --version-thumb-scale: 0.24;
 }
 
 /* ---- dark: "soft ink" — lifted off pure black, still flat ---- */

@@ -10,7 +10,7 @@
   // the one list of content whose text stays out of reach; inside a passage it
   // is an island that keeps its stored bytes.
   const PROTECTED = 'script,style,template,noscript,title,xmp,noembed,noframes,plaintext,svg,math,canvas,iframe,object,embed,audio,video,button,textarea,select,form,input:not([type=checkbox])';
-  const CHROME = '[data-papyrus-inline-editor],[data-helper-occupancy]';
+  const CHROME = '[data-papyrus-inline-editor],[data-helper-occupancy],[data-papyrus-find-overlay]';
   const FORBIDDEN = PROTECTED + ',' + CHROME;
   // Every other element, unknown and custom ones included, is phrasing.
   const BLOCK = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BODY|CAPTION|CENTER|COL|COLGROUP|DD|DETAILS|DIALOG|DIR|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HGROUP|HR|HTML|LEGEND|LI|MAIN|MENU|NAV|OL|P|PRE|SEARCH|SECTION|SUMMARY|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL)$/;
@@ -26,7 +26,7 @@
   const revealedStyles = new WeakMap();
   const INLINE = /^(A|ABBR|B|BDI|BDO|CITE|CODE|DATA|DFN|EM|I|KBD|MARK|Q|S|SAMP|SMALL|SPAN|STRONG|SUB|SUP|TIME|U|VAR)$/;
   const MANAGED = ['contenteditable', 'spellcheck', 'data-papyrus-inline-active', 'data-pid'];
-  const CLONE_MANAGED = MANAGED.concat(REVEALED, ISLAND);
+  const CLONE_MANAGED = MANAGED.concat(REVEALED, ISLAND, 'data-papyrus-find-opened');
   const instances = new WeakMap();
   const DEFAULTS = {
     toolbar: 'Editing tools', bold: 'Bold', strike: 'Strikethrough', addParagraph: 'Add paragraph',
@@ -67,7 +67,7 @@
         target.replaceWith(keep);
         return;
       }
-      if (source.getAttribute(REVEALED) === 'details') target.removeAttribute('open');
+      if (source.getAttribute(REVEALED) === 'details' || source.hasAttribute('data-papyrus-find-opened')) target.removeAttribute('open');
       if (revealedStyles.has(source)) {
         const style = revealedStyles.get(source);
         if (style === null) target.removeAttribute('style'); else target.setAttribute('style', style);
@@ -77,7 +77,7 @@
       const sources = Array.from(source.childNodes), targets = Array.from(target.childNodes);
       sources.forEach((child, index) => {
         const copy = targets[index];
-        if (child.nodeType === 1 && child.matches('[data-papyrus-inline-editor],[data-helper-occupancy]')) copy.remove();
+        if (child.nodeType === 1 && child.matches('[data-papyrus-inline-editor],[data-helper-occupancy],[data-papyrus-find-overlay]')) copy.remove();
         else clean(child, copy);
       });
     }

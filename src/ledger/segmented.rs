@@ -1,7 +1,7 @@
 //! REQ-PAP-346 / DET-PAP-341: bounded publication and authenticated ledger lookup.
 use super::*;
 use crate::protected_library::{
-    path_index::{bytes_digest, NodeStore, PathIndex},
+    path_index::{bytes_digest, Deferred, NodeStore, PathIndex},
     Entry,
 };
 use std::{
@@ -49,6 +49,8 @@ impl Head {
 pub(super) struct Record {
     pub(super) entry: LedgerEntry,
     pub(super) document_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) previous_index: Option<u64>,
 }
 
 pub(super) struct Storage {
@@ -62,6 +64,9 @@ fn ordinal_key(index: u64) -> String {
 }
 fn document_key(id: &str) -> String {
     format!("documents/{}", hex_encode(id.as_bytes()))
+}
+fn doc_version_key(id: &str, version: u64) -> String {
+    format!("doc-versions/{}/{version:016x}", hex_encode(id.as_bytes()))
 }
 
 #[cfg(test)]
@@ -271,6 +276,96 @@ impl Storage {
         }
         Ok(Some(record))
     }
+    pub(super) fn versions_for(&self, head: &Head, id: &str) -> Result<Vec<Record>, LedgerError> {
+        if head.count == 0 {
+            return Ok(Vec::new());
+        }
+        let tip = self.ordinal(head, head.count - 1)?;
+        if tip.entry.entry_hash() != head.tip {
+            return Err(corrupt("ledger tip differs from selected authority"));
+        }
+        let Some(latest) = self.latest(head, id)? else {
+            return Ok(Vec::new());
+        };
+        let mut current = if latest.entry.index + 1 == head.count {
+            tip
+        } else {
+            self.ordinal(head, latest.entry.index)?
+        };
+        if current.entry != latest.entry || current.document_version != latest.document_version {
+            return Err(corrupt("latest ledger record differs from ordinal record"));
+        }
+        let mut records = vec![current.clone()];
+        while let Some(prev_index) = current.previous_index {
+            if prev_index >= current.entry.index {
+                return Err(corrupt("document version link does not decrease"));
+            }
+            let prev = self.ordinal(head, prev_index)?;
+            if prev.entry.document_id != id || prev.document_version >= current.document_version {
+                return Err(corrupt(
+                    "document version link points to invalid predecessor",
+                ));
+            }
+            records.push(prev.clone());
+            current = prev;
+        }
+        // Pre-upgrade segmented ledgers have no `previous_index` or `doc-versions/` key.
+        if current.previous_index.is_none()
+            && current.entry.index > 0
+            && current.document_version > 0
+            && self
+                .record(head, &doc_version_key(id, current.document_version))?
+                .is_none()
+        {
+            for index in (0..current.entry.index).rev() {
+                let candidate = self.ordinal(head, index)?;
+                if candidate.entry.document_id == id {
+                    if candidate.document_version >= current.document_version {
+                        return Err(corrupt("document version sequence is invalid"));
+                    }
+                    records.push(candidate.clone());
+                    current = candidate;
+                }
+            }
+        }
+        records.reverse();
+        Ok(records)
+    }
+    pub(super) fn version(
+        &self,
+        head: &Head,
+        id: &str,
+        version: u64,
+    ) -> Result<Option<Record>, LedgerError> {
+        if head.count == 0 {
+            return Ok(None);
+        }
+        let tip = self.ordinal(head, head.count - 1)?;
+        if tip.entry.entry_hash() != head.tip {
+            return Err(corrupt("ledger tip differs from selected authority"));
+        }
+        if let Some(record) = self.record(head, &doc_version_key(id, version))? {
+            if record.entry.document_id != id || record.document_version != version {
+                return Err(corrupt("wrong document version in ledger index"));
+            }
+            let ordinal = if record.entry.index + 1 == head.count {
+                tip
+            } else {
+                self.ordinal(head, record.entry.index)?
+            };
+            if ordinal.entry != record.entry || ordinal.document_version != record.document_version
+            {
+                return Err(corrupt(
+                    "versioned ledger record differs from ordinal record",
+                ));
+            }
+            return Ok(Some(record));
+        }
+        Ok(self
+            .versions_for(head, id)?
+            .into_iter()
+            .find(|record| record.document_version == version))
+    }
     pub(super) fn all(&self, head: &Head) -> Result<Vec<LedgerEntry>, LedgerError> {
         let mut entries = Vec::new();
         for index in 0..head.count {
@@ -325,6 +420,7 @@ impl Storage {
         let result = (|| {
             let mut indexed = BTreeMap::new();
             let mut versions = BTreeMap::<String, u64>::new();
+            let mut previous_indices = BTreeMap::<String, u64>::new();
             for (index, entry) in entries.iter().enumerate() {
                 if entry.index != index as u64 {
                     return Err(corrupt("legacy ledger ordinal is not contiguous"));
@@ -336,14 +432,19 @@ impl Storage {
                 {
                     return Err(corrupt("legacy document version sequence is invalid"));
                 }
+                let previous_index =
+                    previous_indices.insert(entry.document_id.clone(), entry.index);
                 let record = Record {
                     entry: entry.clone(),
                     document_version: *version,
+                    previous_index,
                 };
                 *version += 1;
                 let mut mapping = stage.store_record(&record)?;
                 indexed.insert(mapping.path.clone(), mapping.clone());
                 mapping.path = document_key(&entry.document_id);
+                indexed.insert(mapping.path.clone(), mapping.clone());
+                mapping.path = doc_version_key(&entry.document_id, record.document_version);
                 indexed.insert(mapping.path.clone(), mapping);
             }
             let mut nodes = Nodes(&stage);
@@ -392,12 +493,17 @@ impl Storage {
         {
             return Err(corrupt("ledger append does not extend selected head"));
         }
+        let previous_index = self
+            .latest(previous, &entry.document_id)?
+            .map(|record| record.entry.index);
         let mut mapping = self.store_record(&Record {
             entry: entry.clone(),
             document_version,
+            previous_index,
         })?;
         let mut nodes = Nodes(self);
-        let root = PathIndex::new(&mut nodes)
+        let mut deferred = Deferred::new(&mut nodes);
+        let root = PathIndex::new(&mut deferred)
             .set(
                 previous.root.as_deref(),
                 &mapping.path.clone(),
@@ -405,9 +511,18 @@ impl Storage {
             )
             .map_err(corrupt)?;
         mapping.path = document_key(&entry.document_id);
-        let root = PathIndex::new(&mut nodes)
+        let root = PathIndex::new(&mut deferred)
+            .set(
+                root.as_deref(),
+                &mapping.path.clone(),
+                Some(mapping.clone()),
+            )
+            .map_err(corrupt)?;
+        mapping.path = doc_version_key(&entry.document_id, document_version);
+        let root = PathIndex::new(&mut deferred)
             .set(root.as_deref(), &mapping.path.clone(), Some(mapping))
             .map_err(corrupt)?;
+        deferred.persist(root.as_deref()).map_err(corrupt)?;
         self.select(
             identity,
             Head {
@@ -426,7 +541,7 @@ impl Storage {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     fn setup() -> (tempfile::TempDir, Ledger, NodeIdentity) {
         let dir = tempfile::tempdir().unwrap();
@@ -658,6 +773,7 @@ mod tests {
             .store_record(&Record {
                 entry,
                 document_version: 99,
+                previous_index: None,
             })
             .unwrap();
         mapping.path = document_key("a");
@@ -984,5 +1100,64 @@ mod tests {
             );
         });
         assert_eq!(ledger.read_all().unwrap().len(), 2);
+    }
+
+    pub(in crate::ledger) fn verify_pre_upgrade_versions_for_fallback(
+        id: &NodeIdentity,
+        entries: &[LedgerEntry],
+        doc_id: &str,
+        expected: &[(LedgerEntry, u64)],
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::new(dir.path().join("ledger.jsonl.d"));
+        fs::create_dir_all(storage.root.join("objects")).unwrap();
+        fs::create_dir_all(storage.root.join("nodes")).unwrap();
+        let mut indexed = BTreeMap::new();
+        let mut versions = BTreeMap::<String, u64>::new();
+        for entry in entries {
+            let v = versions.entry(entry.document_id.clone()).or_default();
+            let doc_version = entry.document_version.unwrap_or(*v);
+            *v = doc_version + 1;
+            let record = Record {
+                entry: entry.clone(),
+                document_version: doc_version,
+                previous_index: None,
+            };
+            let mut mapping = storage.store_record(&record).unwrap();
+            indexed.insert(mapping.path.clone(), mapping.clone());
+            mapping.path = document_key(&entry.document_id);
+            indexed.insert(mapping.path.clone(), mapping);
+        }
+        let mut nodes = Nodes(&storage);
+        let root = PathIndex::new(&mut nodes)
+            .build(indexed.into_values().collect())
+            .unwrap();
+        let head = Head {
+            schema: 1,
+            author: id.fingerprint(),
+            count: entries.len() as u64,
+            tip: entries
+                .last()
+                .map(LedgerEntry::entry_hash)
+                .unwrap_or_else(|| GENESIS_HASH.into()),
+            root,
+            signature: String::new(),
+        };
+        storage.select(id, head).unwrap();
+        let loaded = storage.head().unwrap().unwrap();
+        let got: Vec<_> = storage
+            .versions_for(&loaded, doc_id)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.entry, r.document_version))
+            .collect();
+        assert_eq!(got, expected);
+        assert_eq!(
+            storage
+                .version(&loaded, doc_id, expected[1].1)
+                .unwrap()
+                .map(|r| (r.entry, r.document_version)),
+            Some(expected[1].clone())
+        );
     }
 }

@@ -260,6 +260,169 @@ pub(crate) struct IllustrationContext<'a> {
     pub backend_override: Option<std::sync::Arc<dyn crate::illustrations::IllustrationBackend>>,
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct ActiveVersionView {
+    #[serde(default)]
+    pub viewing_version: Option<u64>,
+    #[serde(default)]
+    pub compare_from: Option<String>,
+    #[serde(default)]
+    pub compare_to: Option<String>,
+}
+
+impl ActiveVersionView {
+    pub fn prompt_note(&self) -> Option<String> {
+        let focus = match (
+            self.viewing_version,
+            self.compare_from.as_deref(),
+            self.compare_to.as_deref(),
+        ) {
+            (_, Some(from), Some(to)) => Some(format!("comparing {from} and {to}")),
+            (Some(v), _, _) => Some(format!("viewing Version {v}")),
+            _ => None,
+        }?;
+        Some(format!(
+            "Active version view context: the author is currently {focus}. Historical versions are immutable and read-only. Answer questions about the viewed version(s) accurately using list_versions, compare_versions, or version-scoped get_outline/read_element/find_in_document; if the author requests edits (such as bringing back a passage), apply them strictly to the current working document."
+        ))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct VersionContext<'a> {
+    pub runtime: &'a crate::identities::IdentityRuntime,
+    pub document_id: &'a str,
+}
+
+pub(crate) fn dispatch_version_tool(
+    call: &ToolCall,
+    versions: Option<&VersionContext<'_>>,
+    local_budget: bool,
+) -> Option<String> {
+    let budget = if local_budget {
+        tools::LOCAL_PAGE_BUDGET
+    } else {
+        tools::READ_BUDGET
+    };
+    match call.name.as_str() {
+        "list_versions" => {
+            let Some(ctx) = versions else {
+                return Some("error: version history is unavailable in this context".into());
+            };
+            Some(
+                match crate::document_versions::timeline_for_document(ctx.runtime, ctx.document_id)
+                {
+                    Ok(timeline) => crate::document_versions::format_timeline_for_model(&timeline),
+                    Err(err) => format!("error: {err}"),
+                },
+            )
+        }
+        "compare_versions" => {
+            let Some(ctx) = versions else {
+                return Some("error: version comparison is unavailable in this context".into());
+            };
+            let from_raw = match arg_str(call, "from") {
+                Ok(v) => v,
+                Err(m) => return Some(format!("error: {m}")),
+            };
+            let to_raw = match arg_str(call, "to") {
+                Ok(v) => v,
+                Err(m) => return Some(format!("error: {m}")),
+            };
+            let offset = call
+                .arguments
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            let from = match crate::document_versions::VersionSelector::parse(&from_raw) {
+                Ok(s) => s,
+                Err(e) => return Some(format!("error: {e}")),
+            };
+            let to = match crate::document_versions::VersionSelector::parse(&to_raw) {
+                Ok(s) => s,
+                Err(e) => return Some(format!("error: {e}")),
+            };
+            Some(
+                match crate::document_versions::diff_versions(
+                    ctx.runtime,
+                    ctx.document_id,
+                    from,
+                    to,
+                ) {
+                    Ok(diff) => diff.format_for_model(offset, budget),
+                    Err(err) => format!("error: {err}"),
+                },
+            )
+        }
+        "get_outline" | "read_element" | "find_in_document" => {
+            let version_val = call.arguments.get("version").filter(|v| !v.is_null())?;
+            if call
+                .arguments
+                .get("source_id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty())
+            {
+                return Some("error: version cannot be combined with source_id".into());
+            }
+            let Some(version_num) = version_val.as_u64() else {
+                return Some("error: version must be a non-negative integer".into());
+            };
+            let Some(ctx) = versions else {
+                return Some(
+                    "error: historical version inspection is unavailable in this context".into(),
+                );
+            };
+            let loaded = match crate::document_versions::load_version(
+                ctx.runtime,
+                ctx.document_id,
+                crate::document_versions::VersionSelector::Version(version_num),
+            ) {
+                Ok(loaded) => loaded,
+                Err(err) => return Some(format!("error: {err}")),
+            };
+            let annotated = tools::annotate(&loaded.body_html);
+            let text = match call.name.as_str() {
+                "get_outline" => outline_part(&annotated, call, budget).result_text,
+                "find_in_document" => {
+                    let query = match arg_str(call, "query") {
+                        Ok(q) => q,
+                        Err(m) => return Some(format!("error: {m}")),
+                    };
+                    let limit = call.arguments.get("limit").and_then(|v| v.as_i64());
+                    match tools::find_in_document(&annotated, &query, limit) {
+                        Ok(found) => found,
+                        Err(m) => format!("error: {m}"),
+                    }
+                }
+                "read_element" => {
+                    let id = match arg_str(call, "id") {
+                        Ok(i) => i,
+                        Err(m) => return Some(format!("error: {m}")),
+                    };
+                    let offset = call
+                        .arguments
+                        .get("offset")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as usize;
+                    match tools::read_element(&annotated, &id) {
+                        Ok(html) => match tools::element_page(
+                            &id,
+                            &crate::doc_images::substitute(&html),
+                            offset,
+                        ) {
+                            Ok(part) => part,
+                            Err(m) => format!("error: {m}"),
+                        },
+                        Err(err) => format!("error: {err}"),
+                    }
+                }
+                _ => unreachable!(),
+            };
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
 /// DET-PAP-453: emit a `canvas_screenshot_required` event on the turn stream
 /// and await the native host's validated PNG capture.
 async fn run_document_screenshot(
@@ -660,6 +823,61 @@ pub(crate) trait ConversationDomain: Send + Sync {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_conversation_tool_loop(
     llm: &dyn LlmClient,
+    messages: Vec<ToolMessage>,
+    specs: &[ToolSpec],
+    initial_body: String,
+    first: ToolChatStep,
+    events: &UnboundedSender<serde_json::Value>,
+    loop_config: ToolLoopConfig,
+    strict: bool,
+    history: &[ChatTurn],
+    components: &[Component],
+    plugins: &PluginAuthoringSnapshot,
+    sources: Option<(&LocalSourceStore, &str, &SearchLimits)>,
+    read_tools: bool,
+    upload: Option<UploadContext<'_>>,
+    inspect: Option<InspectContext<'_>>,
+    browser: Option<BrowserContext<'_>>,
+    design: Option<(&crate::designs::DesignCatalog, &str, &str)>,
+    continuation: Option<LoopContinuationContext<'_>>,
+    emit_reasoning_summary: bool,
+    chain: Option<&mut ChainState>,
+    domain: Option<&dyn ConversationDomain>,
+    library: Option<&model_tools::library::LibraryTurn>,
+    illustrations: Option<IllustrationContext<'_>>,
+) -> Result<ToolLoopResult, LlmError> {
+    run_conversation_tool_loop_with_versions(
+        llm,
+        messages,
+        specs,
+        initial_body,
+        first,
+        events,
+        loop_config,
+        strict,
+        history,
+        components,
+        plugins,
+        sources,
+        read_tools,
+        upload,
+        inspect,
+        browser,
+        design,
+        continuation,
+        emit_reasoning_summary,
+        chain,
+        domain,
+        library,
+        illustrations,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_conversation_tool_loop_with_versions(
+    llm: &dyn LlmClient,
     mut messages: Vec<ToolMessage>,
     specs: &[ToolSpec],
     initial_body: String,
@@ -691,6 +909,7 @@ pub(crate) async fn run_conversation_tool_loop(
     domain: Option<&dyn ConversationDomain>,
     library: Option<&model_tools::library::LibraryTurn>,
     illustrations: Option<IllustrationContext<'_>>,
+    versions: Option<VersionContext<'_>>,
 ) -> Result<ToolLoopResult, LlmError> {
     if let Some(domain) = domain {
         domain.attach_events(events.clone());
@@ -2139,213 +2358,173 @@ pub(crate) async fn run_conversation_tool_loop(
                     // invoked on its server (async); everything else is a built-in
                     // tool dispatched against the working copy.
 
-                    let mut result_text =
-                        if matches!(call.name.as_str(), "scroll_document" | "inspect_viewport") {
-                            // DET-PAP-072: answered by the canvas frame, the only
-                            // participant that knows how the document laid out.
-                            {
-                                let (text, _) =
-                                    run_inspection(call, inspect, &working, events).await;
-                                text
+                    let mut result_text = if let Some(version_result) =
+                        dispatch_version_tool(call, versions.as_ref(), local_catalogue)
+                    {
+                        version_result
+                    } else if matches!(call.name.as_str(), "scroll_document" | "inspect_viewport") {
+                        // DET-PAP-072: answered by the canvas frame, the only
+                        // participant that knows how the document laid out.
+                        {
+                            let (text, _) = run_inspection(call, inspect, &working, events).await;
+                            text
+                        }
+                    } else if super::call_path::is_source_read(call) {
+                        // DET-PAP-441: attached files, folders and referenced
+                        // documents, read through the path scripts share.
+                        match super::call_path::source_read(read_tools, sources, events, call).await
+                        {
+                            super::call_path::SourceAnswer::Answered(text) => text,
+                            super::call_path::SourceAnswer::Refused(content) => {
+                                messages.push(ToolMessage::ToolResult {
+                                    call_id: call.id.clone(),
+                                    name: wire_name.clone(),
+                                    content,
+                                });
+                                continue;
                             }
-                        } else if super::call_path::is_source_read(call) {
-                            // DET-PAP-441: attached files, folders and referenced
-                            // documents, read through the path scripts share.
-                            match super::call_path::source_read(read_tools, sources, events, call)
-                                .await
-                            {
-                                super::call_path::SourceAnswer::Answered(text) => text,
-                                super::call_path::SourceAnswer::Refused(content) => {
-                                    messages.push(ToolMessage::ToolResult {
-                                        call_id: call.id.clone(),
-                                        name: wire_name.clone(),
-                                        content,
-                                    });
-                                    continue;
-                                }
-                            }
-                        } else if local_catalogue && call.name == "get_outline" {
-                            // REQ-PAP-414 / DET-PAP-418 (issue #1687): a local
-                            // model pages the edited document in smaller parts.
-                            outline_part(&working, call, tools::LOCAL_PAGE_BUDGET).result_text
-                        } else if call.name == "inspect_style" {
-                            match design {
-                                Some((catalogue, current_design, _)) => catalogue
-                                    .inspect(current_design, &call.arguments)
-                                    .and_then(|value| {
-                                        serde_json::to_string(&value).map_err(|error| {
-                                            crate::designs::DesignError::InvalidInspection(
-                                                error.to_string(),
-                                            )
-                                        })
+                        }
+                    } else if local_catalogue && call.name == "get_outline" {
+                        // REQ-PAP-414 / DET-PAP-418 (issue #1687): a local
+                        // model pages the edited document in smaller parts.
+                        outline_part(&working, call, tools::LOCAL_PAGE_BUDGET).result_text
+                    } else if call.name == "inspect_style" {
+                        match design {
+                            Some((catalogue, current_design, _)) => catalogue
+                                .inspect(current_design, &call.arguments)
+                                .and_then(|value| {
+                                    serde_json::to_string(&value).map_err(|error| {
+                                        crate::designs::DesignError::InvalidInspection(
+                                            error.to_string(),
+                                        )
                                     })
-                                    .unwrap_or_else(|error| format!("error: {error}")),
-                                None => {
-                                    "error: style inspection is unavailable in this context".into()
-                                }
-                            }
-                        } else if call.name == "apply_design" {
-                            // DET-PAP-157 (DD-122/DD-123): validate strictly,
-                            // refuse honestly, record turn state — never write.
-                            write_attempted = true;
-                            run_apply_design(
-                                call,
-                                design.map(|(catalog, current, _)| (catalog, current)),
-                                &working,
-                                &mut design_choice,
-                            )
-                        } else if call.name == "rename_document" {
-                            // Issue #1443 / DET-PAP-367 (DD-174): validate and
-                            // record turn state; the caller writes it after the body.
-                            write_attempted = true;
-                            run_rename_document(
-                                call,
-                                design.map(|(_, _, title)| title),
-                                &mut title_choice,
-                            )
-                        } else if call.name == "set_document_state" {
-                            // Issue #1533 / DET-PAP-409 (DD-196): validate and
-                            // record turn state; the caller writes it after the body.
-                            write_attempted = true;
-                            run_set_document_state(
-                                call,
-                                design.is_some() && domain.is_none(),
-                                &working,
-                                &mut state_operations,
-                            )
-                        } else if call.name == "insert_image" {
-                            // DET-PAP-146: a local placement — disclosed read,
-                            // no upload consent, applied through the one write
-                            // funnel every other edit passes.
-                            write_attempted = true;
-                            run_insert_image(
-                                call,
-                                sources,
-                                browser.as_ref().map(|context| {
-                                    (context.store, context.document_id, context.turn_id)
-                                }),
-                                &mut working,
-                                strict,
-                                events,
-                            )
-                            .await
-                        } else if call.name == "insert_image_from_url" {
-                            write_attempted = true;
-                            run_insert_image_from_url_guarded(
-                                call,
-                                &mut working,
-                                strict,
-                                &inherited_locks,
-                                events,
-                            )
-                            .await
-                        } else if call.name == "generate_illustration" {
-                            write_attempted = true;
-                            run_generate_illustration_guarded(
-                                call,
-                                illustrations.as_ref(),
-                                &mut working,
-                                strict,
-                                &inherited_locks,
-                                events,
-                            )
-                            .await
-                        } else if call.name == "cut_and_paste" {
-                            write_attempted = true;
-                            run_cut_and_paste_guarded(
-                                call,
-                                &mut working,
-                                strict,
-                                &inherited_locks,
-                                events,
-                            )
-                        } else if call.name == crate::llm::openai::TASK_INTENT_TOOL {
-                            // REQ-PAP-247 / DET-PAP-231: this synthetic tool is
-                            // advertised only by the OpenAI authoring boundary.
-                            // It validates intent and returns orientation from
-                            // the same working copy atomically, saving a model
-                            // round trip without relaxing either obligation.
-                            match crate::llm::openai::validate_task_intent(&call.arguments, specs) {
-                                Ok(result) => {
-                                    let outline = tools::outline(&working);
-                                    let listing = if outline.is_empty() {
-                                        crate::llm::openai::EMPTY_DOCUMENT_OUTLINE.to_string()
-                                    } else {
-                                        // REQ-PAP-162 (issue #1650): the first
-                                        // part; get_outline continues it.
-                                        tools::outline_page(&outline, None, |_, item| {
-                                            let indent = "  ".repeat(item.depth);
-                                            format!(
-                                                "{indent}{} <{}> {}",
-                                                item.id, item.tag, item.preview
-                                            )
-                                        })
-                                        .unwrap_or_default()
-                                    };
-                                    format!(
-                                        "{result}\n\n{}\n{listing}",
-                                        crate::llm::openai::AUTHORITATIVE_OUTLINE_MARKER
-                                    )
-                                }
-                                Err(error) => format!("error: {error}"),
-                            }
-                        } else if plugins.is_mcp_tool(&call.name) {
-                            match plugins.call_mcp(&call.name, &call.arguments).await {
-                                Ok(result) => result,
-                                Err(error) => format!("error: {error}"),
-                            }
-                        } else {
-                            if is_write_tool(&call.name) {
-                                write_attempted = true;
-                            }
-                            // DET-PAP-156 / DET-PAP-443: the write path a
-                            // script's edits share.
-                            let reference_bodies =
-                                super::call_path::reference_bodies(call, sources);
-                            // Primary-turn write admission is checked before all
-                            // dispatch paths above, including image/design tools.
-                            let several_on = crate::helpers::several_helpers_turn()
-                                && specs.iter().any(|spec| spec.name == "plan_work");
-                            let outcome = if several_on {
-                                if (crate::helpers::is_conductor_helper_tool(&call.name)
-                                    || crate::helpers::is_helper_fill_tool(&call.name))
-                                    && !specs.iter().any(|spec| spec.name == call.name)
-                                {
-                                    ToolOutcome {
-                                    result_text:
-                                        "error: Several helpers is not available for this request."
-                                            .into(),
-                                    new_body: None,
-                                }
-                                } else if let Some(result) = crate::helpers::dispatch_helper_tool(
-                                    &call.name,
-                                    &call.arguments,
-                                    sources.map(|(_, id, _)| id),
-                                    &tools::strip(&working),
-                                ) {
-                                    match result {
-                                        Ok(text) => ToolOutcome {
-                                            result_text: text,
-                                            new_body: None,
-                                        },
-                                        Err(message) => ToolOutcome {
-                                            result_text: format!("error: {message}"),
-                                            new_body: None,
-                                        },
-                                    }
+                                })
+                                .unwrap_or_else(|error| format!("error: {error}")),
+                            None => "error: style inspection is unavailable in this context".into(),
+                        }
+                    } else if call.name == "apply_design" {
+                        // DET-PAP-157 (DD-122/DD-123): validate strictly,
+                        // refuse honestly, record turn state — never write.
+                        write_attempted = true;
+                        run_apply_design(
+                            call,
+                            design.map(|(catalog, current, _)| (catalog, current)),
+                            &working,
+                            &mut design_choice,
+                        )
+                    } else if call.name == "rename_document" {
+                        // Issue #1443 / DET-PAP-367 (DD-174): validate and
+                        // record turn state; the caller writes it after the body.
+                        write_attempted = true;
+                        run_rename_document(
+                            call,
+                            design.map(|(_, _, title)| title),
+                            &mut title_choice,
+                        )
+                    } else if call.name == "set_document_state" {
+                        // Issue #1533 / DET-PAP-409 (DD-196): validate and
+                        // record turn state; the caller writes it after the body.
+                        write_attempted = true;
+                        run_set_document_state(
+                            call,
+                            design.is_some() && domain.is_none(),
+                            &working,
+                            &mut state_operations,
+                        )
+                    } else if call.name == "insert_image" {
+                        // DET-PAP-146: a local placement — disclosed read,
+                        // no upload consent, applied through the one write
+                        // funnel every other edit passes.
+                        write_attempted = true;
+                        run_insert_image(
+                            call,
+                            sources,
+                            browser.as_ref().map(|context| {
+                                (context.store, context.document_id, context.turn_id)
+                            }),
+                            &mut working,
+                            strict,
+                            events,
+                        )
+                        .await
+                    } else if call.name == "insert_image_from_url" {
+                        write_attempted = true;
+                        run_insert_image_from_url_guarded(
+                            call,
+                            &mut working,
+                            strict,
+                            &inherited_locks,
+                            events,
+                        )
+                        .await
+                    } else if call.name == "generate_illustration" {
+                        write_attempted = true;
+                        run_generate_illustration_guarded(
+                            call,
+                            illustrations.as_ref(),
+                            &mut working,
+                            strict,
+                            &inherited_locks,
+                            events,
+                        )
+                        .await
+                    } else if call.name == "cut_and_paste" {
+                        write_attempted = true;
+                        run_cut_and_paste_guarded(
+                            call,
+                            &mut working,
+                            strict,
+                            &inherited_locks,
+                            events,
+                        )
+                    } else if call.name == crate::llm::openai::TASK_INTENT_TOOL {
+                        // REQ-PAP-247 / DET-PAP-231: this synthetic tool is
+                        // advertised only by the OpenAI authoring boundary.
+                        // It validates intent and returns orientation from
+                        // the same working copy atomically, saving a model
+                        // round trip without relaxing either obligation.
+                        match crate::llm::openai::validate_task_intent(&call.arguments, specs) {
+                            Ok(result) => {
+                                let outline = tools::outline(&working);
+                                let listing = if outline.is_empty() {
+                                    crate::llm::openai::EMPTY_DOCUMENT_OUTLINE.to_string()
                                 } else {
-                                    dispatch_with_images(
-                                        call,
-                                        &working,
-                                        &initial_body,
-                                        &reference_bodies,
-                                        strict,
-                                        history,
-                                        components,
-                                        plugins,
-                                    )
-                                }
-                            } else if (crate::helpers::is_conductor_helper_tool(&call.name)
+                                    // REQ-PAP-162 (issue #1650): the first
+                                    // part; get_outline continues it.
+                                    tools::outline_page(&outline, None, |_, item| {
+                                        let indent = "  ".repeat(item.depth);
+                                        format!(
+                                            "{indent}{} <{}> {}",
+                                            item.id, item.tag, item.preview
+                                        )
+                                    })
+                                    .unwrap_or_default()
+                                };
+                                format!(
+                                    "{result}\n\n{}\n{listing}",
+                                    crate::llm::openai::AUTHORITATIVE_OUTLINE_MARKER
+                                )
+                            }
+                            Err(error) => format!("error: {error}"),
+                        }
+                    } else if plugins.is_mcp_tool(&call.name) {
+                        match plugins.call_mcp(&call.name, &call.arguments).await {
+                            Ok(result) => result,
+                            Err(error) => format!("error: {error}"),
+                        }
+                    } else {
+                        if is_write_tool(&call.name) {
+                            write_attempted = true;
+                        }
+                        // DET-PAP-156 / DET-PAP-443: the write path a
+                        // script's edits share.
+                        let reference_bodies = super::call_path::reference_bodies(call, sources);
+                        // Primary-turn write admission is checked before all
+                        // dispatch paths above, including image/design tools.
+                        let several_on = crate::helpers::several_helpers_turn()
+                            && specs.iter().any(|spec| spec.name == "plan_work");
+                        let outcome = if several_on {
+                            if (crate::helpers::is_conductor_helper_tool(&call.name)
                                 || crate::helpers::is_helper_fill_tool(&call.name))
                                 && !specs.iter().any(|spec| spec.name == call.name)
                             {
@@ -2382,31 +2561,60 @@ pub(crate) async fn run_conversation_tool_loop(
                                     components,
                                     plugins,
                                 )
-                            };
-                            // REQ-PAP-042: announce which skill was applied.
-                            if call.name == "use_skill"
-                                && !outcome.result_text.starts_with("error:")
-                            {
-                                if let Some(name) =
-                                    call.arguments.get("name").and_then(|v| v.as_str())
-                                {
-                                    let owner = plugins
-                                        .skills
-                                        .iter()
-                                        .find(|skill| skill.name == name)
-                                        .map(|skill| skill.owner.as_str());
-                                    let _ = events.send(
-                                        json!({ "type": "skill", "name": name, "owner": owner }),
-                                    );
-                                }
                             }
-                            super::call_path::commit(
-                                outcome,
-                                &mut working,
-                                &inherited_locks,
-                                events,
+                        } else if (crate::helpers::is_conductor_helper_tool(&call.name)
+                            || crate::helpers::is_helper_fill_tool(&call.name))
+                            && !specs.iter().any(|spec| spec.name == call.name)
+                        {
+                            ToolOutcome {
+                                result_text:
+                                    "error: Several helpers is not available for this request."
+                                        .into(),
+                                new_body: None,
+                            }
+                        } else if let Some(result) = crate::helpers::dispatch_helper_tool(
+                            &call.name,
+                            &call.arguments,
+                            sources.map(|(_, id, _)| id),
+                            &tools::strip(&working),
+                        ) {
+                            match result {
+                                Ok(text) => ToolOutcome {
+                                    result_text: text,
+                                    new_body: None,
+                                },
+                                Err(message) => ToolOutcome {
+                                    result_text: format!("error: {message}"),
+                                    new_body: None,
+                                },
+                            }
+                        } else {
+                            dispatch_with_images(
+                                call,
+                                &working,
+                                &initial_body,
+                                &reference_bodies,
+                                strict,
+                                history,
+                                components,
+                                plugins,
                             )
                         };
+                        // REQ-PAP-042: announce which skill was applied.
+                        if call.name == "use_skill" && !outcome.result_text.starts_with("error:") {
+                            if let Some(name) = call.arguments.get("name").and_then(|v| v.as_str())
+                            {
+                                let owner = plugins
+                                    .skills
+                                    .iter()
+                                    .find(|skill| skill.name == name)
+                                    .map(|skill| skill.owner.as_str());
+                                let _ = events
+                                    .send(json!({ "type": "skill", "name": name, "owner": owner }));
+                            }
+                        }
+                        super::call_path::commit(outcome, &mut working, &inherited_locks, events)
+                    };
                     if let Some((joined, helper_usage, live_body)) = crate::helpers::join_assigned(
                         sources.map(|(_, id, _)| id),
                         &call.name,

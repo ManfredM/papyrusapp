@@ -575,23 +575,52 @@ async fn email_document(
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DownloadVersionRequest {
+    publication_index: Option<u64>,
+    version: Option<u64>,
+}
+
+fn parse_download_version(bytes: &[u8]) -> Result<Option<(u64, u64)>, ApiError> {
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(None);
+    }
+    let req: DownloadVersionRequest = serde_json::from_slice(bytes)
+        .map_err(|err| ApiError::BadRequest(format!("invalid download request: {err}")))?;
+    match (req.publication_index, req.version) {
+        (Some(index), Some(version)) => Ok(Some((index, version))),
+        (None, None) => Ok(None),
+        _ => Err(ApiError::BadRequest(
+            "publication_index and version must be supplied together".into(),
+        )),
+    }
+}
+
 /// REQ-PAP-094: cancellation happens before publication and is a normal local
 /// outcome rather than a failed signing attempt.
 async fn choose_download_destination(
     DocumentState(state): DocumentState,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ctx = state.identity_runtime();
     let document = ctx.store.read(&id)?;
+    let exact = parse_download_version(&body)?;
+    if let Some((index, version)) = exact {
+        exact_publication_for_delivery(&ctx, &document.meta.id, index, version)?;
+    }
     let directory = tokio::task::spawn_blocking(choose_download_directory)
         .await
         .map_err(|error| SourceError::Picker(format!("folder chooser stopped: {error}")))??;
     let Some(directory) = directory else {
         return Ok(Json(json!({ "cancelled": true })));
     };
-    let prompt = ctx
-        .sources
-        .begin_download_destination(&document.meta.id, &directory)?;
+    let prompt = ctx.sources.begin_download_destination_for_publication(
+        &document.meta.id,
+        &directory,
+        exact,
+    )?;
     Ok(Json(json!({
         "cancelled": false,
         "request_id": prompt.request_id,
@@ -603,20 +632,37 @@ async fn choose_download_destination(
 async fn confirm_download_destination(
     DocumentState(state): DocumentState,
     Path((id, request_id)): Path<(String, String)>,
+    body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Identity-sensitive: hold the operation gate so a profile switch
     // cannot interleave with signing or authenticated transport (DD-053).
     let ctx = state.sensitive_identity().await?;
     let document = ctx.store.read(&id)?;
-    let directory = ctx
+    let requested = parse_download_version(&body)?;
+    let (directory, pending_exact) = ctx
         .sources
-        .take_download_destination(&document.meta.id, &request_id)?;
+        .take_download_destination_with_publication(&document.meta.id, &request_id)?;
+    let exact = match (requested, pending_exact) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(ApiError::BadRequest(
+                "download version does not match destination selection".into(),
+            ));
+        }
+        (Some(a), _) => Some(a),
+        (None, b) => b,
+    };
+    let is_historical_exact = exact.is_some();
     let DeliveryPublication {
         entry,
         artifact,
         published,
         export,
-    } = current_publication_for_delivery(&state, &ctx, &document.meta.id)?;
+    } = match exact {
+        Some((index, version)) => {
+            exact_publication_for_delivery(&ctx, &document.meta.id, index, version)?
+        }
+        None => current_publication_for_delivery(&state, &ctx, &document.meta.id)?,
+    };
     let version = delivery_version(&ctx, &entry)?;
     let title = document.meta.title.clone();
     let artifact_hash = crate::ledger::content_hash(artifact.as_bytes());
@@ -672,7 +718,7 @@ async fn confirm_download_destination(
         .for_document(&document.meta.id)
         .map_err(ApiError::P2p)?
         .is_some_and(|record| record.directory == destination);
-    if !answered && !document.meta.immutable {
+    if !answered && !document.meta.immutable && !is_historical_exact {
         match ctx.sources.begin_export_offer(
             &document.meta.id,
             saved.parent().unwrap_or(std::path::Path::new("")),

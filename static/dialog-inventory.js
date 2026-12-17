@@ -9,7 +9,7 @@
     "presentation": "workspace",
     "name": "Settings",
     "group": "Preferences",
-    "states": ["Model providers", "Model providers hosted", "Model providers empty", "Model providers failed", "AI defaults", "AI defaults unavailable", "Library preparation", "Library preparation paused", "Library preparation disabled", "API keys", "Plugins", "Plugin detail", "Plugin skill", "Plugin server", "Plugin install review", "Plugin removal", "Connectivity", "Pending QR", "Paired devices", "Expired QR", "Error", "Storage and recovery", "Vault off", "Vault recovery code", "Vault on", "Vault kept elsewhere", "Vault restore summary", "Usage", "Tools", "Tools disabled", "Tools all identities", "Tools error", "Ambient listening", "Ambient listening local", "Ambient listening no model", "Ambient listening interval error", "Appearance", "Language", "Introduction", "Open-source licenses", "Open-source license text"],
+    "states": ["Model providers", "Model providers hosted", "Model providers empty", "Model providers failed", "AI defaults", "AI defaults unavailable", "Default style", "Library preparation", "Library preparation paused", "Library preparation disabled", "API keys", "Plugins", "Plugin detail", "Plugin skill", "Plugin server", "Plugin install review", "Plugin removal", "Connectivity", "Pending QR", "Paired devices", "Expired QR", "Error", "Storage and recovery", "Vault off", "Vault recovery code", "Vault on", "Vault kept elsewhere", "Vault restore summary", "Usage", "Tools", "Tools disabled", "Tools all identities", "Tools error", "Ambient listening", "Ambient listening local", "Ambient listening no model", "Ambient listening interval error", "Appearance", "Language", "Introduction", "Open-source licenses", "Open-source license text"],
     "versions": [1],
     "changedVersions": [1],
     "changedEvents": ["consolidated-settings-and-iroh"],
@@ -535,7 +535,7 @@
     "latestCompositionOwner": "renderIdentitySettings",
     "context": "Opened from Identity settings in the People workspace for the identity People shows (issue #1481).",
     "summaries": {
-      "1": "Documents, Receiving, Safekeeping and Remove as List sections, then the facts. The identity in use cannot be retired; only a retired identity can be deleted."
+      "1": "Receiving, Safekeeping and Remove as List sections, then the facts. The identity in use cannot be retired; only a retired identity can be deleted."
     }
   },
   {

@@ -50,8 +50,8 @@ use tool_loop::{
 use tool_loop::{message_chars, ELISION_NOTE};
 pub use tool_loop::{run_tool_loop, ToolLoopResult};
 pub use turn::{
-    run_tool_loop_with_sources, run_tool_loop_with_sources_and_browser, BrowserContext,
-    InspectContext, UploadContext,
+    run_tool_loop_with_sources, run_tool_loop_with_sources_and_browser, ActiveVersionView,
+    BrowserContext, InspectContext, UploadContext,
 };
 pub(crate) use turn::{IllustrationContext, LoopContinuationContext};
 

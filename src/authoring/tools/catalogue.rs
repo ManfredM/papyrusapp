@@ -62,18 +62,20 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "get_outline".into(),
-            description: "List elements of the document as id, tag, nesting depth, and a text preview. Omit source_id for the open document; pass a kind=document source_id to inspect a read-only referenced document.".into(),
+            description: "List elements of the document as id, tag, nesting depth, and a text preview. Omit source_id and version for the open working document; pass source_id for a read-only referenced document, or pass version (integer >= 0) to inspect a signed historical version.".into(),
             parameters: json!({ "type": "object", "properties": {
                 "source_id": { "type": "string", "description": "optional referenced document source id" },
+                "version": { "type": "integer", "minimum": 0, "description": "optional signed historical version number (read-only; cannot be combined with source_id)" },
                 "after": { "type": "string", "description": "optional element id to continue a paged outline" }
             }, "required": [] }),
         },
         ToolSpec {
             name: "read_element".into(),
-            description: "Return exact HTML of one element by id (optionally from a read-only referenced source_id, or paged with offset).".into(),
+            description: "Return exact HTML of one element by id (optionally from a read-only referenced source_id, or from a signed historical version, or paged with offset).".into(),
             parameters: json!({ "type": "object", "properties": {
                 "id": id_param,
                 "source_id": { "type": "string", "description": "optional referenced document source id" },
+                "version": { "type": "integer", "minimum": 0, "description": "optional signed historical version number (read-only; cannot be combined with source_id)" },
                 "offset": { "type": "integer", "minimum": 0, "description": "optional pagination offset" }
             }, "required": ["id"] }),
         },
@@ -81,11 +83,26 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         // question is about instead of paging through the outline.
         ToolSpec {
             name: "find_in_document".into(),
-            description: "Search visible text, inline script and style code and attribute values (including <template>, marked as code: matches) in the open document by phrase or all words.".into(),
+            description: "Search visible text, inline script and style code and attribute values (including <template>, marked as code: matches) in the open document—or in a signed historical version when version is passed—by phrase or all words.".into(),
             parameters: json!({ "type": "object", "properties": {
                 "query": { "type": "string", "description": "words or phrase to find (1-256 chars)" },
+                "version": { "type": "integer", "minimum": 0, "description": "optional signed historical version number (read-only)" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "max matches (default 10, max 20)" }
             }, "required": ["query"] }),
+        },
+        ToolSpec {
+            name: "list_versions".into(),
+            description: "List signed published versions (or received document line versions) of THIS document with timestamps, verification status, sharing provenance, handover boundaries, and whether the working draft has unpublished edits.".into(),
+            parameters: json!({ "type": "object", "properties": {}, "required": [], "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "compare_versions".into(),
+            description: "Compare two states of THIS document offline (any published/received version number like \"0\" or \"current\" for the working draft) and return a plain-language structured diff of text, tables, images, styles, and interactive behavior.".into(),
+            parameters: json!({ "type": "object", "properties": {
+                "from": { "type": "string", "description": "baseline version number (e.g. \"0\") or \"current\"" },
+                "to": { "type": "string", "description": "target version number (e.g. \"2\") or \"current\"" },
+                "offset": { "type": "integer", "minimum": 0, "description": "optional byte offset to continue a paged comparison" }
+            }, "required": ["from", "to"], "additionalProperties": false }),
         },
         ToolSpec {
             name: "read_chat_history".into(),
@@ -474,6 +491,8 @@ pub fn helper_tool_specs() -> Vec<ToolSpec> {
                     | "assign_helpers"
                     | "list_helper_jobs"
                     | "read_report"
+                    | "list_versions"
+                    | "compare_versions"
                     | "ask_user"
             )
         })

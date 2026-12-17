@@ -88,7 +88,7 @@ async fn ut_pap_1102_offer_and_call_gates() {
         json!({"type": "object", "properties": {"script": {"type": "string", "description": "the Python source to run"}}, "required": ["script"], "additionalProperties": false})
     );
     assert!(offered.description.contains(
-        "get_outline(after=None, source_id=None), read_element(id, offset=None, source_id=None), find_in_document(query, limit=None)"
+        "get_outline(after=None, source_id=None, version=None), read_element(id, offset=None, source_id=None, version=None), find_in_document(query, limit=None, version=None)"
     ));
     assert!(offered
         .description
@@ -111,7 +111,7 @@ async fn ut_pap_1102_offer_and_call_gates() {
     );
     let described = script_tool::tool_spec(&some);
     assert!(described.description.contains(
-        "get_outline(after=None, source_id=None), find_in_document(query, limit=None). "
+        "get_outline(after=None, source_id=None, version=None), find_in_document(query, limit=None, version=None). "
     ));
     assert!(!described.description.contains("read_element("));
 

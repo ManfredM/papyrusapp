@@ -361,6 +361,53 @@ impl Ledger {
             .map(|(version, entry)| (entry, version as u64)))
     }
 
+    /// REQ-PAP-467 / DET-PAP-491: authenticated ascending publications of one document.
+    pub fn versions_for(&self, document_id: &str) -> Result<Vec<(LedgerEntry, u64)>, LedgerError> {
+        if let Some(head) = self.selected_head()? {
+            return Ok(self
+                .segmented()
+                .versions_for(&head, document_id)?
+                .into_iter()
+                .map(|record| (record.entry, record.document_version))
+                .collect());
+        }
+        let entries = self.read_legacy()?;
+        verify_chain(&entries)?;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| entry.document_id == document_id)
+            .enumerate()
+            .map(|(ordinal, entry)| {
+                let version = entry.document_version.unwrap_or(ordinal as u64);
+                (entry, version)
+            })
+            .collect())
+    }
+
+    /// REQ-PAP-467 / DET-PAP-491: authenticated single historical version lookup.
+    pub fn entry_for_version(
+        &self,
+        document_id: &str,
+        version: u64,
+    ) -> Result<Option<(LedgerEntry, u64)>, LedgerError> {
+        if let Some(head) = self.selected_head()? {
+            return self
+                .segmented()
+                .version(&head, document_id, version)
+                .map(|record| record.map(|record| (record.entry, record.document_version)));
+        }
+        let entries = self.read_legacy()?;
+        verify_chain(&entries)?;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| entry.document_id == document_id)
+            .enumerate()
+            .find_map(|(ordinal, entry)| {
+                let resolved = entry.document_version.unwrap_or(ordinal as u64);
+                (resolved == version).then_some((entry, resolved))
+            }))
+    }
+
     /// Resolve the document-local version of an entry. New entries carry the
     /// authenticated value; an author's legacy ledger can recover the same
     /// ordinal from its complete chain without rewriting signed history.
@@ -763,5 +810,51 @@ mod tests {
             verify_chain(&forged),
             Err(LedgerError::BadSignature { index: 1 })
         ));
+    }
+
+    // CONFORMANCE: REQ-PAP-467 / UT-PAP-1247
+    // COUNTEREXAMPLE: versions_for returns another document's entries, drops earlier versions on pre-upgrade segmented ledgers, returns unsorted versions, or breaks when version_floor > 0.
+    #[test]
+    fn ut_pap_1247_versions_for_and_entry_for_version() {
+        let (_dir, ledger, id) = setup();
+        let a0 = ledger
+            .record(&id, "doc-a", b"a0", "2026-12-10T10:00:00Z".into())
+            .unwrap();
+        let _b0 = ledger
+            .record(&id, "doc-b", b"b0", "2026-12-10T10:01:00Z".into())
+            .unwrap();
+        let a1 = ledger
+            .record(&id, "doc-a", b"a1", "2026-12-10T10:02:00Z".into())
+            .unwrap();
+        let h5 = ledger
+            .record_with_peer_after_version_floor(
+                &id,
+                "doc-handover",
+                b"h5",
+                "2026-12-10T10:03:00Z".into(),
+                None,
+                DocumentVersionExpectation::Unpublished,
+                Some(5),
+            )
+            .unwrap();
+        let a2 = ledger
+            .record(&id, "doc-a", b"a2", "2026-12-10T10:04:00Z".into())
+            .unwrap();
+
+        let versions = ledger.versions_for("doc-a").unwrap();
+        assert_eq!(versions, vec![(a0, 0), (a1.clone(), 1), (a2, 2)]);
+        assert_eq!(ledger.entry_for_version("doc-a", 1).unwrap(), Some((a1, 1)));
+        assert_eq!(ledger.entry_for_version("doc-a", 9).unwrap(), None);
+        assert_eq!(
+            ledger.versions_for("doc-handover").unwrap(),
+            vec![(h5.clone(), 5)]
+        );
+        assert_eq!(
+            ledger.entry_for_version("doc-handover", 5).unwrap(),
+            Some((h5, 5))
+        );
+
+        let all = ledger.read_all().unwrap();
+        segmented::tests::verify_pre_upgrade_versions_for_fallback(&id, &all, "doc-a", &versions);
     }
 }

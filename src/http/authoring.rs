@@ -57,6 +57,9 @@ pub(crate) struct ChatDialogRequest {
     #[serde(default)]
     #[allow(dead_code)]
     several_helpers: Option<bool>,
+    /// REQ-PAP-467 / DET-PAP-491 (issue #2359): read-only active version or comparison view.
+    #[serde(default)]
+    active_version_view: Option<crate::authoring::ActiveVersionView>,
 }
 
 #[derive(Deserialize)]
@@ -3650,6 +3653,15 @@ async fn chat_with_tools_stream(
     } else {
         user_content
     };
+    let user_content = match req
+        .active_version_view
+        .as_ref()
+        .and_then(|view| view.prompt_note())
+    {
+        Some(note) if !user_content.is_empty() => format!("{note}\n\n{user_content}"),
+        Some(note) => note,
+        None => user_content,
+    };
     if !delivery_eligible {
         specs.retain(|spec| spec.name != authoring::delivery_plan::TOOL);
     }
@@ -4149,7 +4161,7 @@ async fn chat_with_tools_stream(
         let mut chosen_title = None;
         let mut chosen_states = Vec::new();
         loop {
-        let result = authoring::turn::run_conversation_tool_loop(
+        let result = authoring::turn::run_conversation_tool_loop_with_versions(
             llm.as_ref(),
             messages,
             &loop_specs,
@@ -4220,6 +4232,10 @@ async fn chat_with_tools_stream(
                 writing_provider: provider.as_str(),
                 writing_model_label: model_label.as_str(),
                 backend_override: None,
+            }),
+            doc.as_ref().map(|_| authoring::turn::VersionContext {
+                runtime: routing_ctx.as_ref(),
+                document_id: document_id.as_str(),
             }),
         ).await;
         let phase = {
@@ -5111,6 +5127,7 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             replaces_failure: None,
             continue_plan: false,
             several_helpers: None,
+            active_version_view: None,
             acknowledge_shield_downgrade: false,
         };
         match chat_document_stream(

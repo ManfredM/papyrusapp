@@ -678,6 +678,7 @@
     workspaceState = DocumentWorkspace.reduce(workspaceState, { type: 'close', documentId: doc.id });
     delete documentProfiles[doc.id];
     delete documentZooms[doc.id];
+    if (typeof deleteDocumentFindState === 'function') deleteDocumentFindState(doc.id);
     persistWorkspace(); renderDocumentTabs();
     if (current && current.id === doc.id) {
       current = null; currentBody = ''; hideReviewPane();
@@ -901,6 +902,7 @@
     // synchronously to the document presentation's identity/ticket guard.
     if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible&&!hideLibraryWorkspace({restore:false}))return false;
     resetComposerDropState();
+    if (typeof resetVersionTimeline === 'function') resetVersionTimeline();
     const identity=activeFingerprint;
     let presentationTicket=null;
     const presentOwned=async()=>{

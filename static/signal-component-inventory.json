@@ -590,6 +590,16 @@
       "gallery": "timelineRow"
     },
     {
+      "id": "version-timeline",
+      "name": "Version timeline",
+      "kind": "constructor",
+      "owner": "versionTimeline",
+      "roots": [
+        "version-timeline"
+      ],
+      "gallery": "versionTimeline"
+    },
+    {
       "id": "pane-separator",
       "name": "Pane separator",
       "kind": "constructor",

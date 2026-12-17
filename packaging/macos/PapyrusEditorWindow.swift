@@ -296,7 +296,7 @@ enum PapyrusWindowChrome {
           window.papyrusWindowChrome = Object.freeze({ apply });
           apply(\(start));
           const observe = () => {
-            new MutationObserver(schedule).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'style'] });
+            new MutationObserver(schedule).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'style', 'role', 'tabindex'] });
             new ResizeObserver(schedule).observe(root);
             addEventListener('resize', schedule);
             schedule();
@@ -1080,7 +1080,7 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     /// with offline CSP, a fail-closed non-loopback content rule list, and a
     /// restricted UI delegate.
     private func printStandaloneHTML(_ html: String) {
-        guard let window, printWebView == nil, !printPreparing else { return }
+        guard window != nil, printWebView == nil, !printPreparing else { return }
         printPreparing = true
         let storeURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("papyrus-print-rules-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
@@ -1158,6 +1158,39 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         }
     }
 
+    /// DET-PAP-041 / REQ-PAP-048 (issue #2358): WKWebView's WKPrintingView
+    /// must run printing on a secondary thread so it can wait for WebContent IPC
+    /// while the main thread services replies; disabling `canSpawnSeparateThread`
+    /// yields blank PDF pages (even when the print-panel preview renders).
+    static func makePrintOperation(
+        for webView: WKWebView,
+        printInfo: NSPrintInfo,
+        showsPrintPanel: Bool = true,
+        showsProgressPanel: Bool = true
+    ) -> NSPrintOperation {
+        let operation = webView.printOperation(with: printInfo)
+        operation.showsPrintPanel = showsPrintPanel
+        operation.showsProgressPanel = showsProgressPanel
+        operation.canSpawnSeparateThread = true
+        let paper = printInfo.paperSize
+        let bounds = webView.bounds
+        operation.view?.frame = (bounds.width > 1 && bounds.height > 1)
+            ? bounds
+            : NSRect(origin: .zero, size: paper)
+        return operation
+    }
+
+    /// AppKit invokes `printOperationDidRun` on the spawned print thread when
+    /// `canSpawnSeparateThread` is true; AppKit view teardown and WebKit
+    /// completion callbacks must run on the main thread.
+    static func dispatchToMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
     /// DET-PAP-041 / REQ-PAP-048: WebKit paginates only on the
     /// modal-for-window path, and the print iframe stays alive until
     /// `printOperationDidRun` invokes the completion handler.
@@ -1167,15 +1200,7 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             return
         }
         let printInfo = NSPrintInfo.shared.copy() as! NSPrintInfo
-        let operation = webView.printOperation(with: printInfo)
-        operation.showsPrintPanel = true
-        operation.showsProgressPanel = true
-        operation.canSpawnSeparateThread = false
-        let paper = printInfo.paperSize
-        let bounds = webView.bounds
-        operation.view?.frame = (bounds.width > 1 && bounds.height > 1)
-            ? bounds
-            : NSRect(origin: .zero, size: paper)
+        let operation = Self.makePrintOperation(for: webView, printInfo: printInfo)
         printCompletion?()
         printCompletion = completion
         operation.runModal(
@@ -1191,9 +1216,12 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         success: Bool,
         contextInfo: UnsafeMutableRawPointer?
     ) {
-        let done = printCompletion
-        printCompletion = nil
-        done?()
+        Self.dispatchToMain { [weak self] in
+            guard let self else { return }
+            let done = self.printCompletion
+            self.printCompletion = nil
+            done?()
+        }
     }
 
     func webView(

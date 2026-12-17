@@ -333,6 +333,44 @@
       return null;
     }
   }
+  // REQ-PAP-468 (issue #2359): download a verified historical version without
+  // settling or publishing the active working draft.
+  async function downloadExactPublication(publicationTarget) {
+    if (!current || !publicationTarget || !Number.isInteger(publicationTarget.publication_index) || !Number.isInteger(publicationTarget.version)) {
+      return null;
+    }
+    const documentId = current.id;
+    const body = JSON.stringify({
+      publication_index: publicationTarget.publication_index,
+      version: publicationTarget.version,
+    });
+    status(t('docactions.downloadChoose', { title: current.title }));
+    try {
+      const selection = await api('/documents/' + documentId + '/downloads/choose', { method: 'POST', body });
+      if (selection.cancelled) {
+        status(t('docactions.downloadCancelled'));
+        return null;
+      }
+      if (!current || current.id !== documentId) {
+        status(t('docactions.downloadDocChanged'), true);
+        return null;
+      }
+      status(t('docactions.signingSaving', { title: current.title }));
+      const result = await api(
+        '/documents/' + documentId + '/downloads/' + encodeURIComponent(selection.request_id),
+        { method: 'POST', body },
+      );
+      status(t('docactions.downloadedExisting', {
+        version: publicationVersion(result),
+        name: result.name,
+        path: selection.path,
+      }));
+      return result;
+    } catch (error) {
+      status(error.message, true);
+      return null;
+    }
+  }
   headerHooks.download = async () => {
     if (currentExport) {
       if (headerHooks.exportAction) headerHooks.exportAction();
@@ -1123,6 +1161,138 @@
     }
   }
 
+  const FIND_HELPER =
+    "(function(){" +
+    "var currentQuery='',currentGeneration=0,findOpen=false,activeIndex=-1,currentRanges=[],observer=null,mutTimer=null,ignoreMut=false;" +
+    "var SKIP_TAGS=/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|TITLE|IFRAME|OBJECT|EMBED|AUDIO|VIDEO|CANVAS|INPUT|TEXTAREA|SELECT|OPTION|DEFS|DESC|METADATA|CLIPPATH|MASK|PATTERN|FILTER|SYMBOL)$/;" +
+    "var BLOCK_TAGS=/^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BODY|CAPTION|CENTER|DD|DETAILS|DIALOG|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HGROUP|LEGEND|LI|MAIN|MENU|NAV|OL|P|PRE|SEARCH|SECTION|SUMMARY|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL|TEXT)$/;" +
+    "var CHROME_SEL='[data-papyrus-comment-ui],[data-papyrus-reveal-pin],[data-papyrus-inline-editor],[data-papyrus-reader-view],[data-papyrus-image-drop-marker],[data-helper-occupancy],#papyrus-tooltip,#papyrus-refusal,[data-papyrus-share-banner],[data-papyrus-find-overlay]';" +
+    "var BLOCK_DISPLAY={block:1,flex:1,grid:1,'list-item':1,'table-cell':1,'table-row':1,'table-caption':1,table:1};" +
+    "function ensureStyle(){if(document.querySelector('style[data-papyrus-find-style]'))return;var st=document.createElement('style');st.setAttribute('data-papyrus-find-style','');" +
+    "st.appendChild(document.createTextNode('::highlight(papyrus-find){background-color:__FIND_MATCH_BG__;color:__FIND_MATCH_INK__;}::highlight(papyrus-find-active){background-color:__FIND_ACTIVE_BG__;color:__FIND_ACTIVE_INK__;}[data-papyrus-find-overlay]{position:absolute;inset:0 auto auto 0;width:0;height:0;overflow:visible;pointer-events:none;z-index:2147483640;}.papyrus-find-rect{position:absolute;background-color:__FIND_MATCH_BG__;opacity:0.45;border-radius:2px;pointer-events:none;}.papyrus-find-rect--active{background-color:__FIND_ACTIVE_BG__;opacity:0.45;}'));" +
+    "(document.head||document.documentElement).appendChild(st);}" +
+    "function isNodeVisible(textNode,probe){" +
+    "var el=textNode.parentElement;if(!el||el===document.body.parentElement)return false;" +
+    "if(el.closest&&el.closest(CHROME_SEL))return false;" +
+    "var svg=el.closest&&el.closest('svg');if(svg&&!el.closest('text,tspan,textPath,foreignObject'))return false;" +
+    "var cur=el,inClosedDetails=false;" +
+    "while(cur&&cur!==document.body.parentElement){" +
+    "if(SKIP_TAGS.test(String(cur.tagName||'').toUpperCase()))return false;" +
+    "if(cur.hasAttribute&&cur.hasAttribute('hidden'))return false;" +
+    "var p=cur.parentElement;" +
+    "if(p&&p.tagName==='DETAILS'&&!p.open){var firstSum=p.querySelector('summary');if(!(cur.tagName==='SUMMARY'&&cur===firstSum))inClosedDetails=true;}" +
+    "var cs=getComputedStyle(cur);" +
+    "if(cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'||cs.contentVisibility==='hidden')return false;" +
+    "cur=p;" +
+    "}" +
+    "if(!inClosedDetails&&/\\S/.test(textNode.data)){probe.selectNodeContents(textNode);if(probe.getClientRects().length===0)return false;}" +
+    "return true;" +
+    "}" +
+    "function collectSegments(){" +
+    "var nodes=[],segments=[];if(!document.body)return {nodes:nodes,segments:segments};" +
+    "var walker=document.createTreeWalker(document.body,4),probe=document.createRange(),blockIds=new WeakMap(),nextBlock=1;" +
+    "function blockIdFor(el){var cur=el;while(cur&&cur!==document.body.parentElement){var tag=String(cur.tagName||'').toUpperCase();if(BLOCK_TAGS.test(tag)||BLOCK_DISPLAY[getComputedStyle(cur).display]){var id=blockIds.get(cur);if(!id){id=nextBlock++;blockIds.set(cur,id);}return id;}cur=cur.parentElement;}return 0;}" +
+    "for(var n=walker.nextNode();n;n=walker.nextNode()){" +
+    "if(!n.data||!n.data.length||!isNodeVisible(n,probe))continue;" +
+    "var idx=nodes.length;nodes.push(n);segments.push({nodeIndex:idx,blockId:blockIdFor(n.parentElement),text:n.data});" +
+    "}" +
+    "return {nodes:nodes,segments:segments};" +
+    "}" +
+    "function clearPaint(){" +
+    "if(typeof CSS!=='undefined'&&CSS.highlights){CSS.highlights.delete('papyrus-find');CSS.highlights.delete('papyrus-find-active');}" +
+    "var ov=document.querySelector('[data-papyrus-find-overlay]');if(ov)ov.remove();" +
+    "}" +
+    "function paint(ranges,active){" +
+    "clearPaint();if(!ranges.length)return;ensureStyle();" +
+    "if(typeof CSS!=='undefined'&&CSS.highlights&&typeof Highlight!=='undefined'){" +
+    "var allH=new Highlight();allH.priority=1;for(var i=0;i<ranges.length;i++)allH.add(ranges[i]);CSS.highlights.set('papyrus-find',allH);" +
+    "if(active>=0&&ranges[active]){var actH=new Highlight();actH.priority=2;actH.add(ranges[active]);CSS.highlights.set('papyrus-find-active',actH);}" +
+    "return;" +
+    "}" +
+    "if(!document.body)return;" +
+    "var host=document.createElement('div');host.setAttribute('data-papyrus-find-overlay','true');host.setAttribute('aria-hidden','true');" +
+    "var sx=window.scrollX||0,sy=window.scrollY||0;" +
+    "for(var i=0;i<ranges.length;i++){" +
+    "var rects=ranges[i].getClientRects();if(!rects||!rects.length)continue;" +
+    "for(var j=0;j<rects.length;j++){var r=rects[j];if(r.width<=0||r.height<=0)continue;var d=document.createElement('div');d.className='papyrus-find-rect'+(i===active?' papyrus-find-rect--active':'');d.style.left=(r.left+sx)+'px';d.style.top=(r.top+sy)+'px';d.style.width=r.width+'px';d.style.height=r.height+'px';host.appendChild(d);}" +
+    "}" +
+    "document.body.appendChild(host);" +
+    "}" +
+    "function revealAndScroll(range){" +
+    "if(!range)return;" +
+    "var cur=range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement;" +
+    "var toOpen=[];" +
+    "while(cur&&cur!==document.body.parentElement){" +
+    "var p=cur.parentElement;" +
+    "if(p&&p.tagName==='DETAILS'&&!p.open){var firstSum=p.querySelector('summary');if(!(cur.tagName==='SUMMARY'&&cur===firstSum))toOpen.push(p);}" +
+    "cur=p;" +
+    "}" +
+    "if(toOpen.length){ignoreMut=true;for(var i=toOpen.length-1;i>=0;i--){toOpen[i].open=true;toOpen[i].setAttribute('data-papyrus-find-opened','true');}setTimeout(function(){ignoreMut=false;},0);}" +
+    "var rect=range.getBoundingClientRect();" +
+    "if(rect&&(rect.width>0||rect.height>0)){" +
+    "var vh=window.innerHeight||document.documentElement.clientHeight||0,vw=window.innerWidth||document.documentElement.clientWidth||0;" +
+    "var ty=Math.max(0,(window.scrollY||0)+rect.top-Math.max(48,(vh-rect.height)/2));" +
+    "var tx=Math.max(0,(window.scrollX||0)+rect.left-Math.max(24,(vw-rect.width)/2));" +
+    "window.scrollTo(tx,ty);" +
+    "}" +
+    "}" +
+    "function postResult(eligible,total,active){parent.postMessage({type:'papyrus-find-result',generation:currentGeneration,query:currentQuery,eligible:eligible,total:total,activeIndex:active},'*');}" +
+    "function ensureObserver(){" +
+    "if(observer||!document.body||typeof MutationObserver!=='function')return;" +
+    "observer=new MutationObserver(function(records){" +
+    "if(ignoreMut||!currentQuery)return;" +
+    "var relevant=false;" +
+    "for(var i=0;i<records.length;i++){var rec=records[i],t=rec.target;if(t&&t.nodeType===1&&t.closest&&t.closest('[data-papyrus-find-overlay]'))continue;if(rec.type==='attributes'&&rec.attributeName==='data-papyrus-find-opened')continue;relevant=true;break;}" +
+    "if(!relevant)return;" +
+    "clearTimeout(mutTimer);mutTimer=setTimeout(function(){if(currentQuery)evaluate({activeIndex:activeIndex,reveal:false,scroll:false});},120);" +
+    "});" +
+    "observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});" +
+    "}" +
+    "function evaluate(opts){" +
+    "var Find=window.PapyrusDocumentFind;if(!Find){clearPaint();postResult(false,0,-1);return;}" +
+    "if(Find.queryLength(currentQuery)<Find.MIN_QUERY_CHARS){currentRanges=[];activeIndex=-1;clearPaint();postResult(false,0,-1);return;}" +
+    "var col=collectSegments(),res=Find.findMatches(col.segments,currentQuery);" +
+    "if(!res.eligible){currentRanges=[];activeIndex=-1;clearPaint();postResult(false,0,-1);return;}" +
+    "var ranges=[];" +
+    "for(var i=0;i<res.matches.length;i++){" +
+    "var m=res.matches[i],sn=col.nodes[m.startNode],en=col.nodes[m.endNode];if(!sn||!en)continue;" +
+    "try{var r=document.createRange();r.setStart(sn,m.startOffset);r.setEnd(en,m.endOffset);ranges.push(r);}catch(_){}" +
+    "}" +
+    "currentRanges=ranges;" +
+    "if(!ranges.length){activeIndex=-1;clearPaint();ensureObserver();postResult(true,0,-1);return;}" +
+    "var nextIdx=(typeof opts.activeIndex==='number'&&opts.activeIndex>=0&&opts.activeIndex<ranges.length)?opts.activeIndex:0;" +
+    "activeIndex=nextIdx;" +
+    "if(opts.reveal)revealAndScroll(ranges[activeIndex]);" +
+    "paint(ranges,activeIndex);" +
+    "ensureObserver();" +
+    "postResult(true,ranges.length,activeIndex);" +
+    "}" +
+    "window.addEventListener('message',function(e){" +
+    "if(e.source!==window.parent||!e.data)return;" +
+    "var d=e.data;" +
+    "if(d.type==='papyrus-find-state'){findOpen=Boolean(d.open);return;}" +
+    "if(d.type==='papyrus-find-clear'){currentQuery='';currentGeneration=Number(d.generation)||0;if(d.close)findOpen=false;currentRanges=[];activeIndex=-1;clearTimeout(mutTimer);clearPaint();if(observer){observer.disconnect();observer=null;}postResult(false,0,-1);return;}" +
+    "if(d.type==='papyrus-find-query'){findOpen=true;currentQuery=String(d.query||'');currentGeneration=Number(d.generation)||0;evaluate({activeIndex:typeof d.activeIndex==='number'?d.activeIndex:0,reveal:d.scroll!==false,scroll:d.scroll!==false});return;}" +
+    "if(d.type==='papyrus-find-step'){var Find=window.PapyrusDocumentFind;if(!Find||!currentRanges.length){postResult(Boolean(Find&&Find.queryLength(currentQuery)>=Find.MIN_QUERY_CHARS),0,-1);return;}currentGeneration=Number(d.generation)||currentGeneration;activeIndex=Find.stepIndex(activeIndex,currentRanges.length,d.direction==='prev'?'prev':'next');revealAndScroll(currentRanges[activeIndex]);paint(currentRanges,activeIndex);postResult(true,currentRanges.length,activeIndex);}" +
+    "});" +
+    "document.addEventListener('keydown',function(e){" +
+    "var Find=window.PapyrusDocumentFind;if(!Find)return;" +
+    "var act=Find.shortcutAction(e,{findOpen:findOpen});if(!act)return;" +
+    "if(act==='close'&&(document.querySelector('[data-papyrus-inline-active]')||document.querySelector('[data-papyrus-comment-ui]')))return;" +
+    "e.preventDefault();" +
+    "parent.postMessage({type:'papyrus-find-shortcut',action:act},'*');" +
+    "});" +
+    "})();";
+
+  function themedFindHelper() {
+    const tok = getComputedStyle(document.documentElement);
+    return FIND_HELPER
+      .replaceAll('__FIND_MATCH_BG__', tok.getPropertyValue('--caution-soft').trim() || '#f1e7c4')
+      .replaceAll('__FIND_MATCH_INK__', tok.getPropertyValue('--content-primary').trim() || '#1c1814')
+      .replaceAll('__FIND_ACTIVE_BG__', tok.getPropertyValue('--primary').trim() || '#8a2b14')
+      .replaceAll('__FIND_ACTIVE_INK__', tok.getPropertyValue('--on-primary').trim() || '#ffffff');
+  }
+
   // DET-PAP-072 (issue #1962) / DET-PAP-478 (issue #2115): rendered-document
   // inspection and authored-script diagnostic capture run in a lightweight
   // <head> helper ahead of currentBody, independent of COMMENT_HELPER, Signal
@@ -1130,7 +1300,7 @@
   const INSPECT_HELPER =
     "(function(){" +
     "var renderGeneration=__RENDER_GENERATION__,bodyLineOffset=Number(__BODY_LINE_OFFSET__)||0,maxElements=40,maxDiagnostics=30,maxMsg=500,maxStack=800,queued=[],diagnostics=[],diagIndex={},diagTotal=0,diagTruncated=false,domReadySettled=document.readyState==='complete';" +
-    "function isChromeScript(fn){return typeof fn==='string'&&/(?:^|\\/)(?:image-drop|signal-components|reader-view|action-tooltip|comment-scope|inline-document-editor)\\.js(?:[?#]|$)/i.test(fn);}" +
+    "function isChromeScript(fn){return typeof fn==='string'&&/(?:^|\\/)(?:image-drop|signal-components|reader-view|action-tooltip|comment-scope|inline-document-editor|document-find)\\.js(?:[?#]|$)/i.test(fn);}" +
     "function trunc(s,n){var t=String(s==null?'':s);if(t.length<=n)return t;return t.slice(0,Math.max(0,n-3))+'...';}" +
     "function fmt(v){" +
     "if(v&&(v instanceof Error||(typeof v==='object'&&typeof v.message==='string'&&typeof v.name==='string'&&typeof v.stack==='string')))return v.message?(v.name+': '+v.message):String(v.name||'Error');" +
@@ -1173,7 +1343,7 @@
     "}" +
     "function inspectChrome(n){" +
     "if(!n||n.nodeType!==1||n.tagName==='SCRIPT'||n.tagName==='STYLE')return true;" +
-    "return !!(n.closest&&n.closest('[data-papyrus-comment-ui],[data-papyrus-reveal-pin],[data-papyrus-inline-editor],[data-papyrus-reader-view],[data-papyrus-image-drop-marker],[data-helper-occupancy],#papyrus-tooltip,#papyrus-refusal'));" +
+    "return !!(n.closest&&n.closest('[data-papyrus-comment-ui],[data-papyrus-reveal-pin],[data-papyrus-inline-editor],[data-papyrus-reader-view],[data-papyrus-image-drop-marker],[data-helper-occupancy],#papyrus-tooltip,#papyrus-refusal,[data-papyrus-find-overlay]'));" +
     "}" +
     "function docRect(n){var r=n.getBoundingClientRect();return {x:r.left+window.scrollX,y:r.top+window.scrollY,width:r.width,height:r.height};}" +
     "function visibleBlocks(){var out=[];if(!document.body)return out;var vh=window.innerHeight,vw=window.innerWidth;" +
@@ -1375,6 +1545,34 @@
     "function del(path){return mutate('delete',path,null,true);}" +
     "window.addEventListener('message',function(e){" +
     "if(e.source!==window.parent||!e.data)return;" +
+    "if(e.data.type==='papyrus-snapshot-request'&&e.data.requestId){" +
+    "var clone=document.body?document.body.cloneNode(true):null,controls=[],toRemove=[],counts={input:0,textarea:0,select:0};" +
+    "function walkSnap(lb,cb){" +
+    "var lk=lb.children||[],ck=cb.children||[];" +
+    "for(var idx=0;idx<lk.length&&idx<ck.length;idx++){" +
+    "var le=lk[idx],ce=ck[idx],nm=le.nodeName;" +
+    "var isHelper=le.hasAttribute('data-papyrus-editor-helper')||(le.classList&&(le.classList.contains('papyrus-comment-pin')||le.classList.contains('papyrus-comment-badge')||le.classList.contains('papyrus-comment-popover')));" +
+    "var cs=typeof getComputedStyle==='function'?getComputedStyle(le):null;" +
+    "var hid=Boolean(le.hidden||le.hasAttribute('hidden')||le.hasAttribute('data-papyrus-hidden')||le.getAttribute('aria-hidden')==='true'||(cs&&(cs.display==='none'||cs.visibility==='hidden')));" +
+    "if(nm==='SCRIPT'||nm==='STYLE'||nm==='NOSCRIPT'||isHelper||hid){toRemove.push(ce);continue;}" +
+    "if(nm==='INPUT'){" +
+    "var tp=String(le.type||'text').toLowerCase();" +
+    "if(tp==='hidden'){toRemove.push(ce);continue;}" +
+    "if(tp!=='password'){" +
+    "var cIdx=counts.input++;" +
+    "if(tp==='checkbox'||tp==='radio'){if(le.checked)ce.setAttribute('checked','');else ce.removeAttribute('checked');controls.push({tag:'input',idx:cIdx,id:le.id||'',name:le.getAttribute('name')||'',type:tp,checked:Boolean(le.checked)});}" +
+    "else{ce.setAttribute('value',le.value||'');controls.push({tag:'input',idx:cIdx,id:le.id||'',name:le.getAttribute('name')||'',type:tp,value:String(le.value||'')});}" +
+    "}" +
+    "}else if(nm==='TEXTAREA'){" +
+    "var tIdx=counts.textarea++;ce.textContent=le.value||'';controls.push({tag:'textarea',idx:tIdx,id:le.id||'',name:le.getAttribute('name')||'',value:String(le.value||'')});" +
+    "}else if(nm==='SELECT'){" +
+    "var sIdx=counts.select++,opts=ce.options||[],si=typeof le.selectedIndex==='number'?le.selectedIndex:-1;" +
+    "for(var oi=0;oi<opts.length;oi++){if(oi===si)opts[oi].setAttribute('selected','');else opts[oi].removeAttribute('selected');}" +
+    "controls.push({tag:'select',idx:sIdx,id:le.id||'',name:le.getAttribute('name')||'',selectedIndex:si});" +
+    "}" +
+    "walkSnap(le,ce);}}" +
+    "if(clone){walkSnap(document.body,clone);for(var r=0;r<toRemove.length;r++){if(toRemove[r].parentNode)toRemove[r].parentNode.removeChild(toRemove[r]);}}" +
+    "parent.postMessage({type:'papyrus-snapshot-result',requestId:e.data.requestId,html:clone?clone.innerHTML:'',controls:controls},'*');return;}" +
     "if(e.data.type==='papyrus-chat-result'){var waiting=chatPending[e.data.seq];if(!waiting)return;delete chatPending[e.data.seq];" +
     "if(e.data.sent===true)waiting.resolve();else waiting.reject(chatError(e.data.reason||'not-sent'));return;}" +
     "if(e.data.type!=='papyrus-state-result')return;" +
@@ -1407,6 +1605,60 @@
       }
     }
     return STATE_HELPER.replace('__STATE__', () => literal);
+  }
+
+  function readOnlyStateHelper(rawStateText) {
+    const raw = String(rawStateText || '').trim();
+    let literal = '{}';
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          literal = JSON.stringify(parsed).replace(/</g, '\\u003c');
+        }
+      } catch (_) {}
+    }
+    return '(function(){' +
+      'var value=' + literal + ';' +
+      'if(!value||typeof value!=="object"||Array.isArray(value))value={};' +
+      'var root=document.documentElement;' +
+      'function ready(){root.removeAttribute("data-papyrus-state-booting");}' +
+      'if(document.readyState==="loading"){root.setAttribute("data-papyrus-state-booting","");document.addEventListener("DOMContentLoaded",ready,{once:true});}' +
+      'function copy(v){try{return JSON.parse(JSON.stringify(v));}catch(e){return {};}}' +
+      'function get(){return copy(value);}' +
+      'function pathOf(v){var p=typeof v==="string"?[v]:(Array.isArray(v)?v.slice():null);if(!p||!p.length)return null;for(var i=0;i<p.length;i++)if(typeof p[i]!=="string"||!p[i])return null;return p;}' +
+      'function set(candidate,next){var p=pathOf(candidate);if(!p)return Promise.resolve({saved:false,reason:"invalid-path"});var t=value;for(var i=0;i<p.length-1;i++){if(!t[p[i]]||typeof t[p[i]]!=="object")t[p[i]]={};t=t[p[i]];}try{t[p[p.length-1]]=JSON.parse(JSON.stringify(next));}catch(_){}return Promise.resolve({saved:false,reason:"read-only"});}' +
+      'function del(candidate){var p=pathOf(candidate);if(!p)return Promise.resolve({saved:false,reason:"invalid-path"});var t=value;for(var i=0;i<p.length-1;i++){if(!t[p[i]]||typeof t[p[i]]!=="object")return Promise.resolve({saved:false,reason:"read-only"});t=t[p[i]];}delete t[p[p.length-1]];return Promise.resolve({saved:false,reason:"read-only"});}' +
+      'window.papyrus=window.papyrus||{};window.papyrus.state={get:get,set:set,delete:del};' +
+      'window.papyrus.chat={send:function(){return Promise.reject(new Error("read-only"));}};' +
+      '})();';
+  }
+
+  let liveSnapshotSeq = 0;
+  const liveSnapshotWaiters = new Map();
+  function requestLiveCanvasSnapshot(timeoutMs = 400) {
+    if (!canvasEl || canvasEl.hidden || !canvasEl.contentWindow || (canvasEl.dataset && canvasEl.dataset.versionView)) {
+      return Promise.resolve(null);
+    }
+    const requestId = 'snap-' + (++liveSnapshotSeq);
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        liveSnapshotWaiters.delete(requestId);
+        resolve(null);
+      }, timeoutMs);
+      liveSnapshotWaiters.set(requestId, payload => {
+        clearTimeout(timer);
+        liveSnapshotWaiters.delete(requestId);
+        resolve(payload || null);
+      });
+      try {
+        canvasEl.contentWindow.postMessage({ type: 'papyrus-snapshot-request', requestId }, '*');
+      } catch (_) {
+        clearTimeout(timer);
+        liveSnapshotWaiters.delete(requestId);
+        resolve(null);
+      }
+    });
   }
 
   // documentId -> { timer, seqs, operations }. One entry per document, so a
@@ -1669,6 +1921,10 @@
     stagingCanvasState.frame.remove();
     stagingCanvasState = null;
   }
+  function invalidateCanvasRenderCache() {
+    discardStagingCanvas();
+    lastRenderedCanvasKey = null;
+  }
   function commitStagingCanvas(documentId = null) {
     const staging = stagingCanvasState;
     if (!staging) return;
@@ -1696,7 +1952,7 @@
   function prepareStageSwap(renderKey, allowStage) {
     const stageContainer = el('canvas-stage');
     const docId = current ? current.id : '';
-    if (renderKey && lastRenderedCanvasKey === renderKey && !stagingCanvasState && canvasEl.dataset.documentId === docId && !canvasEl.hidden) {
+    if (renderKey && lastRenderedCanvasKey === renderKey && !stagingCanvasState && canvasEl.dataset.documentId === docId && !canvasEl.hidden && !canvasEl.dataset.versionView) {
       return { skip: true, stage: null };
     }
     const canStage = Boolean(
@@ -2056,6 +2312,7 @@
   }
 
   function renderCanvas(streamingFlag) {
+    if (typeof isVersionViewActive === 'function' && isVersionViewActive()) return;
     applyDocumentZoom();
     if (typeof syncDocumentZoomUi === 'function') syncDocumentZoomUi();
     if (typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
@@ -2085,7 +2342,7 @@
     if (!prep.skip) {
       if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
       const inline = prepareInlineEditor(streamingFlag);
-      const onLoaded = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
+      const onLoaded = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
       const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
       if (stageEntry) stagingCanvasState = stageEntry;
       const prevCanvas = canvasEl;
@@ -2102,8 +2359,11 @@
             clearTimeout(stageEntry.timer);
             stageEntry.timer = setTimeout(() => { if (stagingCanvasState === stageEntry) commitStagingCanvas(stageEntry.documentId); }, 350);
           };
+        } else if (!streamingFlag) {
+          canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
+          stampCanvas();
         } else {
-          canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
+          canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
           stampCanvas();
         }
         const canvasCspMeta = canvasContainmentCspMeta();
@@ -2123,6 +2383,8 @@
           '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + themedInspectHelper(inspectGeneration, bodyLineOffset) + '</scr' + 'ipt>' +
+          '<scr' + 'ipt src="/document-find.js"></scr' + 'ipt>' +
+          '<scr' + 'ipt>' + themedFindHelper() + '</scr' + 'ipt>' +
           '</head><body data-papyrus-body' + (streamingFlag ? ' data-papyrus-streaming' : '') + '>' +
           bodyHtml +
           (inline ? inline.body : '') +
@@ -2141,6 +2403,8 @@
       } finally {
         canvasEl = prevCanvas;
       }
+    } else if (!streamingFlag) {
+      flushPendingReveal();
     }
     // REQ-PAP-388 / DET-PAP-385: ask about, or fetch, the fonts it links to.
     webFonts.after(currentBody, designCss, () => renderCanvas(streamingFlag));
@@ -2265,7 +2529,9 @@
     let headStart = canvasCspMeta +
       helperStyles +
       '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
-      '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>';
+      '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>' +
+      '<scr' + 'ipt src="/document-find.js"></scr' + 'ipt>' +
+      '<scr' + 'ipt>' + themedFindHelper() + '</scr' + 'ipt>';
     if (view && view.state) {
       headStart += '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
         '<scr' + 'ipt>' + themedStateHelper(view.state) + '</scr' + 'ipt>';
@@ -2289,7 +2555,7 @@
     const prep = prepareStageSwap(renderKey, true);
     if (!prep.skip) {
       if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
-      const onLoaded = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
+      const onLoaded = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
       const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
       if (stageEntry) stagingCanvasState = stageEntry;
       const prevCanvas = canvasEl;
@@ -2303,7 +2569,7 @@
             stageEntry.timer = setTimeout(() => { if (stagingCanvasState === stageEntry) commitStagingCanvas(stageEntry.documentId); }, 350);
           };
         } else {
-          canvasEl.onload = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
+          canvasEl.onload = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
           stampCanvas();
         }
         canvasEl.srcdoc = closing >= 0
@@ -2519,6 +2785,16 @@
     if (!e.source || e.source !== canvasEl.contentWindow) return;
     const d = e.data;
     if (!d) return;
+    if (d.type === 'papyrus-snapshot-result' && typeof d.requestId === 'string') {
+      const resolve = liveSnapshotWaiters.get(d.requestId);
+      if (resolve) {
+        resolve({
+          html: typeof d.html === 'string' ? d.html : '',
+          controls: Array.isArray(d.controls) ? d.controls : [],
+        });
+      }
+      return;
+    }
     if (d.type === 'papyrus-inline-ready' && inlineOwnerBound(d)) { inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); return; }
     if (d.type === 'papyrus-inline-dirty' && inlineOwnerBound(d)) {
       inlineSession.dirty = !!d.dirty;
@@ -2575,6 +2851,16 @@
     if (d.type === 'papyrus-canvas-zoom') {
       if (typeof documentZoomInteractionActive === 'function' && documentZoomInteractionActive()) {
         handleZoomBridgeMessage(d);
+      }
+      return;
+    }
+    if (d.type === 'papyrus-find-result') {
+      if (typeof handleFindBridgeMessage === 'function') handleFindBridgeMessage(d);
+      return;
+    }
+    if (d.type === 'papyrus-find-shortcut') {
+      if (typeof documentZoomInteractionActive === 'function' && documentZoomInteractionActive() && typeof handleFindShortcutAction === 'function') {
+        handleFindShortcutAction(d.action);
       }
       return;
     }
@@ -2645,6 +2931,7 @@
       if (typeof d.seq !== 'number') return;
       const frame = e.source;
       const reply = result => { try { frame.postMessage({ type: 'papyrus-chat-result', seq: d.seq, ...result }, '*'); } catch (_) {} };
+      if (typeof isVersionViewActive === 'function' && isVersionViewActive()) { reply({ sent: false, reason: 'read-only' }); return; }
       if (typeof d.text !== 'string' || !d.text.trim()) { reply({ sent: false, reason: 'invalid-text' }); return; }
       if (!navigator.userActivation || !navigator.userActivation.isActive) { reply({ sent: false, reason: 'no-user-gesture' }); return; }
       if (!current || typeof sendDocumentInput !== 'function') { reply({ sent: false, reason: 'not-sent' }); return; }
@@ -2656,6 +2943,10 @@
       // boundary. A root snapshot is not a valid message shape.
       // REQ-PAP-382: a received document's writes are answered too; they
       // become the reader's entries rather than document versions.
+      if (typeof isVersionViewActive === 'function' && isVersionViewActive()) {
+        if (typeof d.seq === 'number') replyStateResult([d.seq], { saved: false, reason: 'read-only' });
+        return;
+      }
       if (!current || !current.id || (current.immutable && activeReceivedReview)) return;
       if (current.waiting_drop) {
         if (typeof d.seq === 'number') replyStateResult([d.seq], { saved: false, reason: 'waiting-for-drop' });
@@ -2938,6 +3229,19 @@
     if (!action) return;
     e.preventDefault();
     handleZoomBridgeMessage({ action });
+  });
+  window.addEventListener('keydown', e => {
+    if (typeof PapyrusDocumentFind === 'undefined') return;
+    if (typeof documentZoomInteractionActive !== 'function' || !documentZoomInteractionActive()) return;
+    const findOpen = typeof isDocumentFindOpen === 'function' && isDocumentFindOpen();
+    const action = PapyrusDocumentFind.shortcutAction(e, { findOpen });
+    if (!action) return;
+    if (action === 'close' && e.target !== el('document-find-input')) {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement && !el('document-find-host')?.contains(active)) return;
+    }
+    e.preventDefault();
+    if (typeof handleFindShortcutAction === 'function') handleFindShortcutAction(action);
   });
   const documentViewportEl = document.querySelector('.document-viewport');
   if (documentViewportEl) {

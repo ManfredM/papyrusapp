@@ -11,6 +11,7 @@ export const FRAGMENTS = [
   'agent-plugins.js',
   'sharing.js',
   'canvas.js',
+  'versions.js',
   'library.js',
   'library-workspace.js',
   'store.js',

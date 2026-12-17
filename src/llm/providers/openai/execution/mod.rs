@@ -23,6 +23,7 @@ pub(super) struct OpenAiResponsesClient {
     api_key: String,
     web_search: bool,
     reasoning_effort: String,
+    pub(super) include_compaction: bool,
     turn_context: OpenAiTurnContext,
     prefetched_intent: Mutex<Option<Value>>,
     conversation: Option<OpenAiConversationLease>,
@@ -92,6 +93,7 @@ impl OpenAiResponsesClient {
             api_key,
             web_search,
             reasoning_effort,
+            include_compaction: true,
             turn_context: OpenAiTurnContext::default(),
             prefetched_intent: Mutex::new(None),
             conversation: None,
@@ -121,6 +123,7 @@ impl OpenAiResponsesClient {
             api_key,
             web_search,
             reasoning_effort,
+            include_compaction: true,
             turn_context,
             prefetched_intent: Mutex::new(prefetched_intent),
             conversation,
@@ -171,11 +174,15 @@ impl OpenAiResponsesClient {
             "parallel_tool_calls": parallel_tool_calls,
             "context_management": [{"type":"compaction", "compact_threshold":100000}],
         });
-        // REQ-PAP-354 / DET-PAP-347: basic discovery does not authorize reasoning/compaction options.
+        // REQ-PAP-354 / DET-PAP-347: basic discovery does not authorize reasoning overrides;
+        // fixed OpenAI discovery requests also omit context_management, whereas routed
+        // OpenAI Auto/family successor models retain automatic compaction (REQ-PAP-247).
         if self.reasoning_effort == "provider-default" {
             body.as_object_mut()
                 .expect("request object")
                 .remove("reasoning");
+        }
+        if !self.include_compaction {
             body.as_object_mut()
                 .expect("request object")
                 .remove("context_management");
@@ -357,8 +364,10 @@ impl OpenAiResponsesClient {
                 Some("response.failed") | Some("response.incomplete") => {
                     let response = &payload["response"];
                     take_usage(response, stated_usage);
-                    *terminal_error =
-                        Some((response_terminal_error(response), is_max_messages(response)));
+                    *terminal_error = Some((
+                        response_terminal_error(response),
+                        is_conversation_exhausted(response),
+                    ));
                 }
                 Some("error") => {
                     if let Some(response) = payload.get("response") {
@@ -366,7 +375,10 @@ impl OpenAiResponsesClient {
                     } else {
                         take_usage(&payload, stated_usage);
                     }
-                    *terminal_error = Some((stream_error(&payload), false));
+                    *terminal_error = Some((
+                        stream_error(&payload),
+                        is_stream_context_length_exceeded(&payload),
+                    ));
                 }
                 _ => {}
             }
@@ -533,7 +545,7 @@ impl OpenAiResponsesClient {
             None => self.complete_attempt(body).await,
         }
         .and_then(|value| {
-            if conversation_active && is_max_messages(&value) {
+            if conversation_active && is_conversation_exhausted(&value) {
                 Err(OpenAiAttemptError {
                     error: response_terminal_error(&value),
                     status: Some(reqwest::StatusCode::OK),
@@ -789,7 +801,9 @@ impl OpenAiResponsesClient {
                 })
                 .collect();
             let (mut input, uploaded) = self.prepare_messages(delta).await?;
-            let mut orientation = if is_new {
+            let mut orientation = if cursor > 0 {
+                Vec::new()
+            } else if is_new {
                 self.turn_context.execution_items()
             } else {
                 self.turn_context.execution_orientation_items()
@@ -961,6 +975,20 @@ fn is_max_messages(value: &Value) -> bool {
             .pointer("/incomplete_details/reason")
             .and_then(Value::as_str)
             == Some("max_messages")
+}
+
+fn is_context_length_exceeded(value: &Value) -> bool {
+    value.get("status").and_then(Value::as_str) == Some("failed")
+        && value.pointer("/error/code").and_then(Value::as_str) == Some("context_length_exceeded")
+}
+
+fn is_stream_context_length_exceeded(value: &Value) -> bool {
+    value.get("code").and_then(Value::as_str) == Some("context_length_exceeded")
+        || value.pointer("/error/code").and_then(Value::as_str) == Some("context_length_exceeded")
+}
+
+fn is_conversation_exhausted(value: &Value) -> bool {
+    is_max_messages(value) || is_context_length_exceeded(value)
 }
 
 fn stream_error(value: &Value) -> LlmError {

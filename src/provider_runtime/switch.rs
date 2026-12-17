@@ -6,6 +6,9 @@ use super::{ContextAction, ProviderHost, ProviderPolicy};
 use crate::llm::ConversationKey;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn record_path(key: &ConversationKey) -> PathBuf {
     key.profile_dir
@@ -27,7 +30,13 @@ fn write_record(key: &ConversationKey, provider: &str) -> Result<(), String> {
     let failure =
         |error: std::io::Error| format!("cannot record the conversation's provider: {error}");
     crate::library_fs::create_dir_all(directory).map_err(failure)?;
-    let temporary = directory.join(format!(".{}.tmp", key.document_id));
+    let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!(
+        ".{}.{}.{}.tmp",
+        key.document_id,
+        std::process::id(),
+        seq
+    ));
     let mut options = crate::library_fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -295,5 +304,47 @@ mod tests {
             assert!(!policy.holds_document_context(&a), "{}", policy.provider());
             assert!(directory.join("b.json").exists(), "{}", policy.provider());
         }
+    }
+
+    #[test]
+    fn ut_pap_1256_concurrent_write_record_uses_unique_temp_files() {
+        // CONFORMANCE: REQ-PAP-273 / UT-PAP-1256
+        // COUNTEREXAMPLE: concurrent stopped and follow-up turns for the same
+        // owner collide on `.{document_id}.tmp` and fail with ENOENT (#2369).
+        let profile = tempfile::tempdir().unwrap();
+        let owner = ConversationKey {
+            profile_dir: profile.path().to_path_buf(),
+            document_id: "doc-race".into(),
+        };
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|idx| {
+                let owner = owner.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for step in 0..25 {
+                        let provider = if (idx + step) % 2 == 0 {
+                            "openai"
+                        } else {
+                            "gemini"
+                        };
+                        write_record(&owner, provider).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let recorded = read_record(&owner).unwrap().unwrap();
+        assert!(recorded == "openai" || recorded == "gemini");
+        let dir = record_path(&owner).parent().unwrap().to_path_buf();
+        let stray_tmps: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(stray_tmps.is_empty(), "stray tmp files: {stray_tmps:?}");
     }
 }

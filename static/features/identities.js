@@ -750,6 +750,118 @@
     },
   };
 
+  // Issue #2352 (REQ-PAP-280 / DET-PAP-275): per-identity default style for new
+  // documents in Settings -> Current identity -> Default style.
+  let activeDefaultStyleState = { fingerprint: null, defaultStyle: '', explicit: false, styles: [], loading: false };
+  let activeDefaultStyleSeq = 0;
+  let defaultStyleFeedback = null;
+
+  async function loadActiveIdentityDefaultStyle(fingerprint) {
+    if (!fingerprint) return;
+    const sameIdentity = activeDefaultStyleState.fingerprint === fingerprint;
+    activeDefaultStyleState = {
+      fingerprint,
+      defaultStyle: sameIdentity ? activeDefaultStyleState.defaultStyle : '',
+      explicit: sameIdentity ? activeDefaultStyleState.explicit : false,
+      styles: sameIdentity ? activeDefaultStyleState.styles : [],
+      loading: true,
+    };
+    const seq = ++activeDefaultStyleSeq;
+    try {
+      const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style');
+      if (activeDefaultStyleSeq !== seq || !isActiveIdentityFingerprint(fingerprint)) return;
+      activeDefaultStyleState = {
+        fingerprint,
+        defaultStyle: data?.default_style || '',
+        explicit: Boolean(data?.explicit),
+        styles: Array.isArray(data?.styles) ? data.styles : [],
+        loading: false,
+      };
+      defaultStyleFeedback = null;
+      settingsPages.rerender('default-style');
+    } catch (error) {
+      if (activeDefaultStyleSeq !== seq || !isActiveIdentityFingerprint(fingerprint)) return;
+      activeDefaultStyleState = {
+        ...activeDefaultStyleState,
+        fingerprint,
+        loading: false,
+      };
+      defaultStyleFeedback = { text: error.message || String(error), kind: 'error' };
+      settingsPages.rerender('default-style');
+    }
+  }
+
+  settingsPages.owners['default-style'] = {
+    model: () => {
+      const fingerprint = activeIdentityFingerprint();
+      const matched = fingerprint && activeDefaultStyleState.fingerprint === fingerprint
+        ? activeDefaultStyleState
+        : { defaultStyle: '', styles: [], loading: Boolean(fingerprint) };
+      return {
+        defaultStyle: matched.defaultStyle || '',
+        defaultStyles: Array.isArray(matched.styles) ? matched.styles : [],
+        defaultStyleLoading: Boolean(matched.loading),
+        feedback: defaultStyleFeedback,
+      };
+    },
+    actions: {
+      async 'set-default-style'({ value, control }) {
+        const fingerprint = activeIdentityFingerprint();
+        if (!fingerprint || !value) return;
+        const seq = ++activeDefaultStyleSeq;
+        if (control) {
+          control.disabled = true;
+          control._cselect?.refresh?.();
+        }
+        try {
+          const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style', {
+            method: 'PUT',
+            body: JSON.stringify({ style: value }),
+          });
+          if (activeDefaultStyleSeq === seq && isActiveIdentityFingerprint(fingerprint)) {
+            activeDefaultStyleState = {
+              fingerprint,
+              defaultStyle: data?.default_style || value,
+              explicit: Boolean(data?.explicit),
+              styles: Array.isArray(data?.styles) ? data.styles : [],
+              loading: false,
+            };
+          }
+          defaultStyleFeedback = null;
+          settingsPages.rerender('default-style');
+          if (isActiveIdentityFingerprint(fingerprint)
+            && typeof updateHeader === 'function'
+            && typeof designSelectOptions === 'function') {
+            const retained = typeof currentDesignSelection === 'function' ? currentDesignSelection() : null;
+            const catalogue = await api('/designs');
+            if (isActiveIdentityFingerprint(fingerprint)) {
+              updateHeader({ designSelect: { options: designSelectOptions(catalogue, retained) } });
+            }
+          }
+        } catch (error) {
+          defaultStyleFeedback = { text: error.message || String(error), kind: 'error' };
+          settingsPages.rerender('default-style');
+        }
+      },
+    },
+    async open() {
+      defaultStyleFeedback = null;
+      let fingerprint = activeIdentityFingerprint();
+      if (!fingerprint) {
+        try { await refreshIdentities(); } catch (error) { defaultStyleFeedback = { text: error.message || String(error), kind: 'error' }; }
+        fingerprint = activeIdentityFingerprint();
+      }
+      if (!fingerprint) {
+        activeDefaultStyleState = { fingerprint: null, defaultStyle: '', explicit: false, styles: [], loading: false };
+        return;
+      }
+      await loadActiveIdentityDefaultStyle(fingerprint);
+    },
+    close() {
+      defaultStyleFeedback = null;
+    },
+  };
+
   async function saveProviderCredential({ dataset, value, control }) {
     const secret = String(value || '').trim();
     if (!secret) return;
@@ -805,10 +917,6 @@
   const identityPeopleCache = new Map();
   let identityPeopleGeneration = 0;
   let identityPeopleRequestSeq = 0;
-  // Issue #2326 (REQ-PAP-396 / DET-PAP-396): cached default style projections
-  // per live identity, refreshed whenever Identity settings opens or updates.
-  const identityDefaultStyleCache = new Map();
-  const identityDefaultStyleSeq = new Map();
   let retiredIdentityProfiles = [];
   let selectedIdentityFingerprint = null;
   let peopleCreatingIdentity = false;
@@ -1658,40 +1766,6 @@
   }
 
   // REQ-PAP-396 / DET-PAP-396: Identity settings for the identity People shows.
-  async function loadIdentityDefaultStyle(fingerprint) {
-    if (!fingerprint) return;
-    const prior = identityDefaultStyleCache.get(fingerprint);
-    identityDefaultStyleCache.set(fingerprint, {
-      defaultStyle: prior?.defaultStyle || '',
-      explicit: Boolean(prior?.explicit),
-      styles: Array.isArray(prior?.styles) ? prior.styles : [],
-      loading: true,
-    });
-    const seq = (identityDefaultStyleSeq.get(fingerprint) || 0) + 1;
-    identityDefaultStyleSeq.set(fingerprint, seq);
-    try {
-      const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style');
-      if (identityDefaultStyleSeq.get(fingerprint) !== seq) return;
-      identityDefaultStyleCache.set(fingerprint, {
-        defaultStyle: data?.default_style || '',
-        explicit: Boolean(data?.explicit),
-        styles: Array.isArray(data?.styles) ? data.styles : [],
-        loading: false,
-      });
-      if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
-        if (identitySettingsEditingName()) identitySettingsRerenderPending = true;
-        else renderIdentitySettings();
-      }
-    } catch (error) {
-      if (identityDefaultStyleSeq.get(fingerprint) !== seq) return;
-      identityDefaultStyleCache.set(fingerprint, prior
-        ? { ...prior, loading: false }
-        : { defaultStyle: '', explicit: false, styles: [], loading: false });
-      if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
-        identityMessage(error.message, 'error');
-      }
-    }
-  }
   function identitySettingsActions() {
     return {
       async 'rename-identity'({ dataset, name }) {
@@ -1702,45 +1776,6 @@
         const pending = identitySettingsRerenderPending;
         identitySettingsRerenderPending = false;
         if (reason !== 'saved' || pending) renderIdentitySettings();
-      },
-      async 'set-default-style'({ value, dataset, control }) {
-        const fingerprint = dataset.identityFingerprint;
-        if (!fingerprint || !value) return;
-        const seq = (identityDefaultStyleSeq.get(fingerprint) || 0) + 1;
-        identityDefaultStyleSeq.set(fingerprint, seq);
-        if (control) {
-          control.disabled = true;
-          control._cselect?.refresh?.();
-        }
-        try {
-          const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style', {
-            method: 'PUT',
-            body: JSON.stringify({ style: value }),
-          });
-          if (identityDefaultStyleSeq.get(fingerprint) === seq) {
-            identityDefaultStyleCache.set(fingerprint, {
-              defaultStyle: data?.default_style || value,
-              explicit: Boolean(data?.explicit),
-              styles: Array.isArray(data?.styles) ? data.styles : [],
-              loading: false,
-            });
-          }
-          if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
-            peopleFeedback = null;
-            renderIdentitySettings();
-          }
-          if (isActiveIdentityFingerprint(fingerprint)
-            && typeof updateHeader === 'function'
-            && typeof designSelectOptions === 'function') {
-            const retained = typeof currentDesignSelection === 'function' ? currentDesignSelection() : null;
-            const catalogue = await api('/designs');
-            if (isActiveIdentityFingerprint(fingerprint)) {
-              updateHeader({ designSelect: { options: designSelectOptions(catalogue, retained) } });
-            }
-          }
-        } catch (error) {
-          identityMessage(error.message, 'error');
-        }
       },
       async 'toggle-reception'({ checked, dataset, control }) {
         control.disabled = true;
@@ -1774,7 +1809,6 @@
     const profile = selectedIdentityProfile(identitySettingsFingerprint);
     if (!profile) { if (identitySettingsDialog?.open) identitySettingsDialog.close(); return null; }
     const identity = identityModel(profile);
-    const styleState = identity.retired ? null : identityDefaultStyleCache.get(identity.fingerprint);
     const dialog = window.PapyrusDialogControllers.transition(identitySettingsDialog, {
       Signal,
       document,
@@ -1784,9 +1818,6 @@
       model: {
         closeLabel: t('action.close'),
         identity,
-        defaultStyle: styleState?.defaultStyle || '',
-        defaultStyles: styleState?.styles || [],
-        defaultStyleLoading: Boolean(!identity.retired && (!styleState || styleState.loading)),
         recoveryCode: peopleRecoveryFingerprint === identity.fingerprint ? peopleRecoveryCode : '',
         feedback: peopleFeedback,
         copy: { editName: t('inlineName.edit'), saveName: t('inlineName.save'), savingName: t('inlineName.saving'), cancelEditing: t('inlineName.cancel'), emptyError: t('inlineName.errorEmpty'), tooLongError: t('inlineName.errorTooLong') },
@@ -1802,11 +1833,9 @@
     return dialog;
   }
   function openIdentitySettings(fingerprint) {
-    const profile = fingerprint ? selectedIdentityProfile(fingerprint) : null;
-    if (!profile) return;
+    if (!fingerprint || !selectedIdentityProfile(fingerprint)) return;
     identitySettingsFingerprint = fingerprint;
     peopleFeedback = null;
-    if (profile.lifecycle !== 'retired') loadIdentityDefaultStyle(fingerprint);
     renderIdentitySettings(true);
   }
 
@@ -1850,14 +1879,15 @@
     for (const key of identityPeopleCache.keys()) {
       if (!liveFingerprints.has(key)) identityPeopleCache.delete(key);
     }
-    for (const key of identityDefaultStyleCache.keys()) {
-      if (!liveFingerprints.has(key)) {
-        identityDefaultStyleCache.delete(key);
-        identityDefaultStyleSeq.delete(key);
-      }
-    }
     retiredIdentityProfiles = (data.retired || []).map(profile => ({ ...profile, lifecycle: 'retired', active: false }));
     const active = identityProfiles.find(profile => profile.active);
+    if (active?.fingerprint !== activeDefaultStyleState.fingerprint) {
+      activeDefaultStyleSeq += 1;
+      activeDefaultStyleState = { fingerprint: active?.fingerprint || null, defaultStyle: '', explicit: false, styles: [], loading: false };
+      if (active?.fingerprint && settingsPages.isOpen('default-style')) {
+        loadActiveIdentityDefaultStyle(active.fingerprint);
+      }
+    }
     if (!selectedIdentityFingerprint || ![...identityProfiles, ...retiredIdentityProfiles].some(profile => profile.fingerprint === selectedIdentityFingerprint)) {
       selectedIdentityFingerprint = active?.fingerprint || retiredIdentityProfiles[0]?.fingerprint || '__new__';
     }
@@ -1866,7 +1896,10 @@
       updateSharingIdentity(identityDisplayName(active), active.fingerprint);
     }
     if (peopleVisible && !peopleLoading) renderPeopleDialog();
-    else if (identitySettingsDialog?.open) renderIdentitySettings();
+    else if (identitySettingsDialog?.open) {
+      if (identitySettingsEditingName()) identitySettingsRerenderPending = true;
+      else renderIdentitySettings();
+    }
     return identityProfiles;
   }
   // CONFORMANCE: REQ-PAP-229 / UT-PAP-434 — signed HTML uses the shared latest

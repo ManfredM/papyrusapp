@@ -2551,6 +2551,9 @@
           ...(turnSession.replacesFailure ? { replaces_failure: turnSession.replacesFailure } : {}),
           // REQ-PAP-423: Continue on a paused or stopped plan.
           ...(turnSession.continuePlan ? { continue_plan: true } : {}),
+          ...(!contentOwner && typeof activeVersionViewPayload === 'function' && activeVersionViewPayload()
+            ? { active_version_view: activeVersionViewPayload() }
+            : {}),
         }),
         signal: controller.signal,
       });

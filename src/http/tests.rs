@@ -2101,4 +2101,581 @@ mod runtime_teardown_tests {
         assert_eq!(row["origin"], "Anthropic · United States");
         assert_eq!(row["endpoint_region"], "us");
     }
+
+    async fn version_test_app(
+        llm: Option<Arc<dyn crate::llm::LlmClient>>,
+    ) -> (
+        tempfile::TempDir,
+        Arc<crate::identities::IdentityRegistry>,
+        axum::Router,
+        String,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let identities = Arc::new(
+            crate::identities::IdentityRegistry::start(
+                dir.path(),
+                crate::identities::Transport::Disabled,
+            )
+            .await
+            .unwrap(),
+        );
+        let models = if let Some(client) = llm {
+            let entry = crate::model_registry::ModelEntry {
+                id: "scripted/test".into(),
+                label: "Scripted".into(),
+                client: Some(client),
+                unavailable_reason: None,
+                tool_loop: crate::config::ToolLoopConfig {
+                    max_iterations: 20,
+                    max_identical_calls: 5,
+                    max_stale_reads: 5,
+                    max_no_progress_writes: 5,
+                    max_request_chars: 0,
+                },
+                file_upload: None,
+                provider: "scripted".into(),
+                web_search: false,
+                blurb: None,
+            };
+            Arc::new(crate::model_registry::ModelRegistry::fixed(vec![entry]))
+        } else {
+            Arc::new(crate::model_registry::ModelRegistry::fixed(Vec::new()))
+        };
+        let token = Arc::new(crate::security::SessionToken::generate());
+        let token_header = format!("Bearer {}", token.as_str());
+        let state = AppState {
+            identities: identities.clone(),
+            document_owner: None,
+            conversation_identity: None,
+            designs: Arc::new(
+                crate::designs::DesignCatalog::load(std::path::Path::new("designs")).unwrap(),
+            ),
+            plugins: Arc::new(crate::plugins::service::PluginService::open(dir.path())),
+            token,
+            models,
+            strict_html: false,
+            search: Arc::new(crate::local_search::SearchLimits::shipped()),
+            canvas_inspect: Arc::new(crate::canvas_inspect::CanvasInspectStore::new()),
+            document_screenshot: Arc::new(
+                crate::document_screenshot::DocumentScreenshotStore::new(),
+            ),
+            loop_continuations: Arc::new(
+                crate::tool_loop_continuation::LoopContinuationStore::new(),
+            ),
+            user_questions: Arc::new(crate::authoring::questions::UserQuestionStore::new()),
+            speech: crate::speech::acquire::shared_state(),
+            speech_engine: Arc::new(crate::llm::speech::SpeechEngine::native()),
+            dictation_tickets: Arc::new(crate::security::DictationTickets::new()),
+            force_first_open_guide: false,
+            first_open_session_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            helpers: crate::helpers::HelperOrchestrator::new(),
+            protected_library: None,
+        };
+        let app = crate::api::router_with_port(state, None);
+        (dir, identities, app, token_header)
+    }
+
+    async fn http_json(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        token: &str,
+        body: Option<serde_json::Value>,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Host", "127.0.0.1")
+            .header("Authorization", token);
+        let req = match body {
+            Some(val) => builder
+                .header("Content-Type", "application/json")
+                .body(Body::from(val.to_string()))
+                .unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        };
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        let parsed = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, parsed)
+    }
+
+    // CONFORMANCE: REQ-PAP-467 / IT-PAP-424
+    // COUNTEREXAMPLE: /versions/{v} serves tampered HTML, exact-version download publishes the working draft or omits share recording, /diff leaks <script>, or a restore route succeeds.
+    #[tokio::test]
+    async fn it_pap_424_http_versions_diff_exact_download_and_refusals() {
+        use axum::{body::Body, http::{Request, StatusCode}};
+        use tower::ServiceExt;
+        let (_dir, identities, app, token) = version_test_app(None).await;
+        let ctx = identities.current();
+
+        let (st, created) = http_json(
+            &app,
+            "POST",
+            "/api/documents",
+            &token,
+            Some(json!({"title": "Roadmap"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let doc_id = created["id"].as_str().unwrap().to_string();
+
+        let tok_init = ctx.store.version_token(&doc_id).unwrap().encode();
+        let req_put_init = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/documents/{doc_id}"))
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token)
+            .header("If-Match", &tok_init)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({"body_html": "<p>Initial goal alpha.</p>"}).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req_put_init).await.unwrap().status(), StatusCode::OK);
+
+        let (st, pub0) = http_json(
+            &app,
+            "POST",
+            &format!("/api/documents/{doc_id}/publish"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let idx0 = pub0["index"].as_u64().unwrap();
+
+        // Update body & publish Version 1.
+        let tok0 = ctx.store.version_token(&doc_id).unwrap().encode();
+        let req_put1 = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/documents/{doc_id}"))
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token)
+            .header("If-Match", &tok0)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({"body_html": "<p>Revised goal beta.</p><script>console.log(1);</script>"}).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req_put1).await.unwrap().status(), StatusCode::OK);
+
+        let (st, pub1) = http_json(
+            &app,
+            "POST",
+            &format!("/api/documents/{doc_id}/publish"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let idx1 = pub1["index"].as_u64().unwrap();
+
+        // Edit working draft past Version 1.
+        let tok1 = ctx.store.version_token(&doc_id).unwrap().encode();
+        let req_put2 = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/documents/{doc_id}"))
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token)
+            .header("If-Match", &tok1)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({"body_html": "<p>Working draft gamma.</p>"}).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req_put2).await.unwrap().status(), StatusCode::OK);
+
+        // Record a peer share on Version 0.
+        ctx.shares
+            .record_peer(&doc_id, 0, idx0, &"f".repeat(64))
+            .unwrap();
+
+        let (st, timeline) =
+            http_json(&app, "GET", &format!("/api/documents/{doc_id}/versions"), &token, None)
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(timeline["kind"], "authored");
+        assert_eq!(timeline["working_draft_modified"], true);
+        assert_eq!(timeline["versions"].as_array().unwrap().len(), 2);
+        assert_eq!(timeline["versions"][0]["version"], 0);
+        assert_eq!(timeline["versions"][0]["shares"]["peer_count"], 1);
+        assert_eq!(timeline["versions"][1]["version"], 1);
+
+        let (st, v0_view) = http_json(
+            &app,
+            "GET",
+            &format!("/api/documents/{doc_id}/versions/0"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(v0_view["html"].as_str().unwrap().contains("Initial goal alpha."));
+
+        let (st, diff) = http_json(
+            &app,
+            "GET",
+            &format!("/api/documents/{doc_id}/versions/diff?from=0&to=current"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(diff["identical"], false);
+        let diff_html = diff["rendered_diff_html"].as_str().unwrap();
+        assert!(!diff_html.to_ascii_lowercase().contains("<script"));
+        assert!(diff_html.contains("Initial") && diff_html.contains("Working draft gamma"));
+
+        // Exact-version download writes Version 0 without publishing Working draft.
+        let out_dir = tempfile::tempdir().unwrap();
+        let prompt = ctx
+            .sources
+            .begin_download_destination_for_publication(&doc_id, out_dir.path(), Some((idx0, 0)))
+            .unwrap();
+        let (st, dl_res) = http_json(
+            &app,
+            "POST",
+            &format!("/api/documents/{doc_id}/downloads/{}", prompt.request_id),
+            &token,
+            Some(json!({"publication_index": idx0, "version": 0})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(dl_res["published"], false);
+        assert_eq!(dl_res["version"], 0);
+        let saved_bytes = std::fs::read_to_string(dl_res["file"].as_str().unwrap()).unwrap();
+        assert!(saved_bytes.contains("Initial goal alpha."));
+        assert!(!saved_bytes.contains("Working draft gamma."));
+        // Verify working draft is still unpublished (still only 2 ledger versions).
+        assert_eq!(ctx.ledger.versions_for(&doc_id).unwrap().len(), 2);
+
+        // Partial download pair must be refused (400).
+        let (st, _) = http_json(
+            &app,
+            "POST",
+            &format!("/api/documents/{doc_id}/downloads/choose"),
+            &token,
+            Some(json!({"version": 0})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // No restore endpoint exists.
+        let (st, _) = http_json(
+            &app,
+            "POST",
+            &format!("/api/documents/{doc_id}/versions/0/restore"),
+            &token,
+            None,
+        )
+        .await;
+        assert!(
+            st == StatusCode::NOT_FOUND || st == StatusCode::METHOD_NOT_ALLOWED,
+            "unexpected restore status: {st}"
+        );
+
+        // Absent artifact -> 404; tampered artifact -> 409.
+        std::fs::remove_file(ctx.store.published_path(&doc_id, idx1).unwrap()).unwrap();
+        let (st, _) = http_json(
+            &app,
+            "GET",
+            &format!("/api/documents/{doc_id}/versions/1"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        std::fs::write(
+            ctx.store.published_path(&doc_id, idx0).unwrap(),
+            b"<html>tampered</html>",
+        )
+        .unwrap();
+        let (st, _) = http_json(
+            &app,
+            "GET",
+            &format!("/api/documents/{doc_id}/versions/0"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+    }
+
+    // CONFORMANCE: REQ-PAP-467 / IT-PAP-425
+    // COUNTEREXAMPLE: Active version context is dropped from the prompt, read_element(version=0) returns working-draft HTML, or an edit while viewing Version 0 mutates Version 0's artifact or fails to update the working document.
+    #[tokio::test]
+    async fn it_pap_425_authoring_loop_active_version_context_and_immutability() {
+        use axum::{body::Body, http::{Request, StatusCode}};
+        use tower::ServiceExt;
+        use crate::llm::{ToolCall, ToolChatResponse, ToolMessage};
+        let scripted = Arc::new(crate::llm::ScriptedClient::with_tools(vec![
+            ToolChatResponse::Calls(vec![ToolCall {
+                id: "c1".into(),
+                name: "list_versions".into(),
+                arguments: json!({}),
+                meta: None,
+            }]),
+            ToolChatResponse::Calls(vec![ToolCall {
+                id: "c2".into(),
+                name: "compare_versions".into(),
+                arguments: json!({"from": "0", "to": "current"}),
+                meta: None,
+            }]),
+            ToolChatResponse::Calls(vec![ToolCall {
+                id: "c3".into(),
+                name: "read_element".into(),
+                arguments: json!({"id": "p1", "version": 0}),
+                meta: None,
+            }]),
+            ToolChatResponse::Calls(vec![ToolCall {
+                id: "c4".into(),
+                name: "replace_element".into(),
+                arguments: json!({"id": "p1", "html": "<p>Restored passage from v0</p>"}),
+                meta: None,
+            }]),
+            ToolChatResponse::Message("Restored the passage into your working draft.".into()),
+        ]));
+
+        let (_dir, identities, app, token) = version_test_app(Some(scripted.clone())).await;
+        let ctx = identities.current();
+
+        let (st, created) = http_json(
+            &app,
+            "POST",
+            "/api/documents",
+            &token,
+            Some(json!({"title": "Brief"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let doc_id = created["id"].as_str().unwrap().to_string();
+
+        let tok_init = ctx.store.version_token(&doc_id).unwrap().encode();
+        let req_put_init = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/documents/{doc_id}"))
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token)
+            .header("If-Match", &tok_init)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({"body_html": "<p>Original v0 passage</p>"}).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req_put_init).await.unwrap().status(), StatusCode::OK);
+
+        let (st, pub0) = http_json(
+            &app,
+            "POST",
+            &format!("/api/documents/{doc_id}/publish"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let idx0 = pub0["index"].as_u64().unwrap();
+        let v0_bytes_before = std::fs::read(ctx.store.published_path(&doc_id, idx0).unwrap()).unwrap();
+
+        // Modify working draft past Version 0.
+        let tok0 = ctx.store.version_token(&doc_id).unwrap().encode();
+        let req_put = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/documents/{doc_id}"))
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token)
+            .header("If-Match", &tok0)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({"body_html": "<p>Modified working text</p>"}).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req_put).await.unwrap().status(), StatusCode::OK);
+
+        let chat_req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/documents/{doc_id}/chat"))
+            .header("Host", "127.0.0.1")
+            .header("Authorization", &token)
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({
+                    "message": "Bring back the original paragraph",
+                    "model_choice": { "model": "scripted/test" },
+                    "active_version_view": { "viewing_version": 0 }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(chat_req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let stream_bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        let stream_text = String::from_utf8_lossy(&stream_bytes);
+        assert!(stream_text.contains("Restored the passage into your working draft"), "{stream_text}");
+
+        let reqs = scripted.requests();
+        assert!(reqs.len() >= 5);
+        // Active version view context was injected into the opening user message.
+        let saw_context = reqs[0].iter().any(|m| match m {
+            ToolMessage::User(t) => t.contains("Active version view context") && t.contains("viewing Version 0"),
+            _ => false,
+        });
+        assert!(saw_context, "missing active version context in {:?}", reqs[0]);
+
+        // Tool results saw Version 0's original text and the diff.
+        let last_msgs = reqs.last().unwrap();
+        assert!(last_msgs.iter().any(|m| matches!(m, ToolMessage::ToolResult { name, content, .. } if name == "compare_versions" && content.contains("Original v0 passage") && content.contains("Modified working text"))));
+        assert!(last_msgs.iter().any(|m| matches!(m, ToolMessage::ToolResult { name, content, .. } if name == "read_element" && content.contains("Original v0 passage") && !content.contains("Modified working text"))));
+
+        // Live working draft updated; Version 0 immutable artifact stayed byte-identical.
+        let live_doc = ctx.store.read(&doc_id).unwrap();
+        assert!(live_doc.body_html.contains("Restored passage from v0"));
+        let v0_bytes_after = std::fs::read(ctx.store.published_path(&doc_id, idx0).unwrap()).unwrap();
+        assert_eq!(v0_bytes_before, v0_bytes_after);
+    }
+
+    // CONFORMANCE: REQ-PAP-467 / IT-PAP-426
+    // COUNTEREXAMPLE: Received versions fail to link along their PedigreeRoot line, diff rejects received version comparisons, or handover_boundary is omitted.
+    #[tokio::test]
+    async fn it_pap_426_http_received_pedigree_and_handover() {
+        use axum::http::StatusCode;
+        let (_dir, identities, app, token) = version_test_app(None).await;
+        let ctx = identities.current();
+
+        // Build two signed received artifacts from an external sender sharing document_id.
+        let sender_dir = tempfile::tempdir().unwrap();
+        let sender = crate::ledger::identity::NodeIdentity::load_or_generate(
+            &sender_dir.path().join("node.key"),
+        )
+        .unwrap();
+        let sender_ledger = crate::ledger::Ledger::new(sender_dir.path().join("ledger.jsonl"));
+        let shared_doc_id = "55555555-55555555555555555555555555555555";
+        let make_received = |body: &str| {
+            let meta = crate::store::DocumentMeta {
+                id: shared_doc_id.into(),
+                node: sender.fingerprint(),
+                title: "Policy".into(),
+                design: "editorial".into(),
+                created: "2026-12-10T10:00:00Z".into(),
+                modified: "2026-12-10T10:00:00Z".into(),
+                archived: false,
+                immutable: false,
+                pedigree: None,
+                handovers: Vec::new(),
+                inherited_locks: Vec::new(),
+                waiting_drop: None,
+                returned_drop: None,
+            };
+            let standalone = crate::document_store::render::render_standalone(&meta, body, "body{}");
+            let entry = sender_ledger
+                .record(
+                    &sender,
+                    shared_doc_id,
+                    standalone.as_bytes(),
+                    "2026-12-10T10:00:00Z".into(),
+                )
+                .unwrap();
+            crate::ledger::proof::embed(&standalone, &entry).unwrap()
+        };
+        let r0 = make_received("<p>Draft zero</p>");
+        let r1 = make_received("<p>Draft one</p>");
+        let pkg0 = ctx
+            .store
+            .import_received(r0.as_bytes(), "editorial", "body{}")
+            .unwrap();
+        let _pkg1 = ctx
+            .store
+            .import_received(r1.as_bytes(), "editorial", "body{}")
+            .unwrap();
+
+        let (st, rec_tl) = http_json(
+            &app,
+            "GET",
+            &format!("/api/documents/{}/versions", pkg0.id),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(rec_tl["kind"], "received_line");
+        assert_eq!(rec_tl["immutable"], true);
+        assert_eq!(rec_tl["versions"].as_array().unwrap().len(), 2);
+
+        let (st, rec_diff) = http_json(
+            &app,
+            "GET",
+            &format!("/api/documents/{}/versions/diff?from=0&to=1", pkg0.id),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(rec_diff["identical"], false);
+        assert!(rec_diff["rendered_diff_html"].as_str().unwrap().contains("zero"));
+        assert!(rec_diff["rendered_diff_html"].as_str().unwrap().contains("one"));
+
+        // Authored handed-over document with version_floor = 5 marks handover_boundary.
+        let ho_id = "66666666-66666666666666666666666666666666";
+        let ho_meta = crate::store::DocumentMeta {
+            id: ho_id.into(),
+            node: ctx.identity.fingerprint(),
+            title: "Handed Over".into(),
+            design: "editorial".into(),
+            created: "2026-12-10T10:00:00Z".into(),
+            modified: "2026-12-10T10:00:00Z".into(),
+            archived: false,
+            immutable: false,
+            pedigree: None,
+            handovers: vec![crate::handover::HandoverStatement::sign(
+                &sender,
+                ho_id,
+                &ctx.identity.fingerprint(),
+                None,
+                crate::handover::LastPublication {
+                    version: Some(4),
+                    content_hash: None,
+                },
+                "2026-12-10T09:55:00Z".into(),
+            )
+            .unwrap()],
+            inherited_locks: Vec::new(),
+            waiting_drop: None,
+            returned_drop: None,
+        };
+        ctx.store
+            .write_document(&ho_meta, "<p>Handed over body</p>", "body{}")
+            .unwrap();
+        let (st, ho_pub) = http_json(
+            &app,
+            "POST",
+            &format!("/api/documents/{ho_id}/publish"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ho_pub["version"], 5);
+
+        let (st, ho_tl) = http_json(
+            &app,
+            "GET",
+            &format!("/api/documents/{ho_id}/versions"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ho_tl["version_floor"], 5);
+        assert_eq!(ho_tl["versions"][0]["version"], 5);
+        assert_eq!(ho_tl["versions"][0]["handover_boundary"], true);
+    }
 }

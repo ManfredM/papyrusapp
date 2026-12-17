@@ -217,6 +217,7 @@ impl OpenAiAutoClient {
             conversation,
             conversation_is_new,
         );
+        client.include_compaction = self.fixed_model.is_none();
         client.persistence = persistence;
         client.scope = scope;
         Arc::new(client)

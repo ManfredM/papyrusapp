@@ -152,7 +152,7 @@
   const SharingActivity = window.PapyrusSharingActivity;
   let sharingActivities = [], sharingActivityWarning = null;
   let sendCandidates = [], sendSelection = new Set(), sendSelectionKey = '';
-  let sendPurpose = 'send';
+  let sendPurpose = 'send', sendPublicationTarget = null;
   let sendFilter = '', sendFeedback = null, sendBusy = false;
   const sharingNotification = PapyrusSharingNotification.create(localStorage);
   const formatFileSize = PapyrusPresentationFormat.fileSize;
@@ -1128,6 +1128,7 @@
   let sendDialog = el('send-dialog');
   function closeSendDialog() {
     sendDialog.close();
+    sendPublicationTarget = null;
     if (sendPurpose !== 'version' || !versionContext) return;
     sendPurpose = 'send';
     renderVersionPlan();
@@ -1337,7 +1338,9 @@
     const readyIdentities = new Set(sendCandidates.filter(candidate => candidate.outbound !== CLOSED).map(candidate => candidate.peer.identity));
     for (const identity of sendSelection) if (!readyIdentities.has(identity)) sendSelection.delete(identity);
     const selected = sendCandidates.filter(candidate => candidate.outbound !== CLOSED && sendSelection.has(candidate.peer.identity));
-    const version = currentPublication?.status === 'verified' ? publicationVersion(currentPublication) : null;
+    const version = Number.isInteger(sendPublicationTarget?.version)
+      ? sendPublicationTarget.version
+      : (currentPublication?.status === 'verified' ? publicationVersion(currentPublication) : null);
     // REQ-PAP-398 / DET-PAP-398 (issue #1481): the title names the document,
     // the caption says which version, who sends it and that Papyrus signs it,
     // and the button names who receives it.
@@ -1427,15 +1430,18 @@
     renderSendDialog();
     try {
       for (const candidate of selected) {
+        const isExact = Number.isInteger(sendPublicationTarget?.publication_index) && Number.isInteger(sendPublicationTarget?.version);
         await enqueueDelivery({
           kind: 'send',
           peer: candidate.peer.identity,
           peer_label: candidate.label,
           document_id: current.id,
           document_title: current.title || t('docactions.untitled'),
-          version: currentPublication?.status === 'verified' ? publicationVersion(currentPublication) : null,
+          version: isExact ? sendPublicationTarget.version : (currentPublication?.status === 'verified' ? publicationVersion(currentPublication) : null),
+          ...(isExact ? { publication_index: sendPublicationTarget.publication_index } : {}),
         });
       }
+      sendPublicationTarget = null;
       sendSelection.clear();
       sendDialog.close();
     } catch (error) {
@@ -1451,9 +1457,10 @@
     if (dialog && !dialog.open) dialog.showModal();
     syncQueueCountdownTimer(dialog);
   };
-  async function openSendRecipientDialog(purpose = 'send') {
+  async function openSendRecipientDialog(purpose = 'send', publicationTarget = null) {
     if (!current) { peerStatus(t('share.openBeforeSending'), 'error'); return; }
     sendPurpose = purpose;
+    sendPublicationTarget = publicationTarget || null;
     sendFeedback = null;
     sendBusy = false;
     sendFilter = '';

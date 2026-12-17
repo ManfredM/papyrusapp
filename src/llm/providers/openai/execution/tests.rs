@@ -2399,6 +2399,508 @@ async fn it_pap_157_streamed_max_messages_recovers_without_partial_output() {
 }
 
 #[tokio::test]
+async fn ut_pap_354_context_length_exceeded_json_and_stream_recover_once() {
+    // CONFORMANCE: REQ-PAP-247 / UT-PAP-354
+    // COUNTEREXAMPLE: context_length_exceeded on an active OpenAI Conversation leaves the
+    // poisoned handle active, strips context_management on provider-default, or retries
+    // stateless / non-exhaustion failed responses.
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone)]
+    struct State(Arc<Mutex<Vec<Value>>>, Arc<Mutex<VecDeque<Value>>>);
+    async fn respond(
+        axum::extract::State(state): axum::extract::State<State>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        state.0.lock().unwrap().push(body);
+        axum::Json(state.1.lock().unwrap().pop_front().unwrap())
+    }
+
+    // Case A: non-streaming failed context_length_exceeded on active Conversation at provider-default.
+    let dir = tempfile::tempdir().unwrap();
+    let conversation_path = dir.path().join("conv_overflow_json.json");
+    let context_path = dir.path().join("ctx_overflow_json.json");
+    crate::library_fs::write(&conversation_path, b"conv").unwrap();
+    crate::library_fs::write(&context_path, b"ctx").unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let responses = Arc::new(Mutex::new(VecDeque::from([
+        json!({
+            "status": "failed",
+            "error": {
+                "code": "context_length_exceeded",
+                "message": "Your input exceeds the context window of this model."
+            }
+        }),
+        output_message("recovered"),
+        output_message("followed up"),
+    ])));
+    let app = axum::Router::new()
+        .route("/v1/responses", axum::routing::post(respond))
+        .with_state(State(requests.clone(), responses));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let lease = OpenAiConversationLease::new(super::super::OpenAiConversationState {
+        version: 1,
+        id: "conv_overflow_json".into(),
+    });
+    let guard = Arc::new(super::super::session::OpenAiConversationPersistenceGuard {
+        lease: lease.clone(),
+        conversation_path: conversation_path.clone(),
+        context_path: context_path.clone(),
+    });
+    let mut client = OpenAiResponsesClient::new_with_context(
+        format!("http://{address}"),
+        "gpt-6.3-astra".into(),
+        "secret".into(),
+        false,
+        "provider-default".into(),
+        OpenAiTurnContext::default(),
+        None,
+        Some(lease.clone()),
+        false,
+    );
+    client.persistence = Some(guard.clone());
+    let step = client
+        .chat_tools_whole(vec![ToolMessage::User("continue".into())], &[])
+        .await
+        .expect("context_length_exceeded on active Conversation recovers once");
+    assert!(matches!(step.response, ToolChatResponse::Message(ref value) if value == "recovered"));
+    assert!(!lease.is_active(), "exhausted lease must be invalidated");
+    let follow_up = client
+        .chat_tools_whole(vec![ToolMessage::User("next".into())], &[])
+        .await
+        .expect("follow-up stays stateless after invalidation");
+    assert!(
+        matches!(follow_up.response, ToolChatResponse::Message(ref value) if value == "followed up")
+    );
+    drop(client);
+    drop(guard);
+    assert!(
+        !conversation_path.exists() && !context_path.exists(),
+        "invalidated persistence guard must delete both sidecars"
+    );
+    {
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 3);
+        assert_eq!(captured[0]["conversation"], "conv_overflow_json");
+        assert!(captured[0].get("reasoning").is_none());
+        assert_eq!(
+            captured[0]["context_management"],
+            json!([{"type":"compaction","compact_threshold":100000}])
+        );
+        assert_eq!(captured[1]["store"], false);
+        assert!(captured[1].get("conversation").is_none());
+        assert!(captured[1].get("reasoning").is_none());
+        assert_eq!(
+            captured[1]["context_management"],
+            json!([{"type":"compaction","compact_threshold":100000}])
+        );
+        assert_eq!(captured[2]["store"], false);
+        assert!(captured[2].get("conversation").is_none());
+    }
+
+    // Case B: stateless context_length_exceeded never retries.
+    let stateless_requests = Arc::new(Mutex::new(Vec::new()));
+    let stateless_responses = Arc::new(Mutex::new(VecDeque::from([json!({
+        "status": "failed",
+        "error": {
+            "code": "context_length_exceeded",
+            "message": "Your input exceeds the context window of this model."
+        }
+    })])));
+    let stateless_app = axum::Router::new()
+        .route("/v1/responses", axum::routing::post(respond))
+        .with_state(State(stateless_requests.clone(), stateless_responses));
+    let stateless_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stateless_address = stateless_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(stateless_listener, stateless_app)
+            .await
+            .unwrap()
+    });
+    let stateless_client = OpenAiResponsesClient::new_with_context(
+        format!("http://{stateless_address}"),
+        "gpt-6.3-astra".into(),
+        "secret".into(),
+        false,
+        "provider-default".into(),
+        OpenAiTurnContext::default(),
+        None,
+        None,
+        false,
+    );
+    let stateless_err = stateless_client
+        .chat_tools_whole(vec![ToolMessage::User("go".into())], &[])
+        .await
+        .expect_err("stateless context_length_exceeded remains terminal");
+    assert!(stateless_err
+        .to_string()
+        .contains("context_length_exceeded"));
+    assert_eq!(stateless_requests.lock().unwrap().len(), 1);
+
+    // Case C: non-exhaustion response.failed codes never retry even on an active Conversation.
+    for code in [
+        "invalid_request_error",
+        "server_error",
+        "misalignment_policy_violation",
+    ] {
+        let non_exhausted_requests = Arc::new(Mutex::new(Vec::new()));
+        let non_exhausted_responses = Arc::new(Mutex::new(VecDeque::from([json!({
+            "status": "failed",
+            "error": { "code": code, "message": "failed" }
+        })])));
+        let non_exhausted_app = axum::Router::new()
+            .route("/v1/responses", axum::routing::post(respond))
+            .with_state(State(
+                non_exhausted_requests.clone(),
+                non_exhausted_responses,
+            ));
+        let non_exhausted_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let non_exhausted_address = non_exhausted_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(non_exhausted_listener, non_exhausted_app)
+                .await
+                .unwrap()
+        });
+        let active_lease = OpenAiConversationLease::new(super::super::OpenAiConversationState {
+            version: 1,
+            id: "conv_non_exhausted".into(),
+        });
+        let client = OpenAiResponsesClient::new_with_context(
+            format!("http://{non_exhausted_address}"),
+            "gpt-6.3-astra".into(),
+            "secret".into(),
+            false,
+            "provider-default".into(),
+            OpenAiTurnContext::default(),
+            None,
+            Some(active_lease.clone()),
+            false,
+        );
+        assert!(client
+            .chat_tools_whole(vec![ToolMessage::User("go".into())], &[])
+            .await
+            .is_err());
+        assert_eq!(non_exhausted_requests.lock().unwrap().len(), 1);
+        assert!(active_lease.is_active());
+    }
+
+    // Case D: one retry failing with another terminal reason still leaves lease invalidated.
+    let retry_fail_dir = tempfile::tempdir().unwrap();
+    let retry_conv = retry_fail_dir.path().join("conv_retry_fail.json");
+    let retry_ctx = retry_fail_dir.path().join("ctx_retry_fail.json");
+    crate::library_fs::write(&retry_conv, b"conv").unwrap();
+    crate::library_fs::write(&retry_ctx, b"ctx").unwrap();
+    let retry_fail_requests = Arc::new(Mutex::new(Vec::new()));
+    let retry_fail_responses = Arc::new(Mutex::new(VecDeque::from([
+        json!({
+            "status": "failed",
+            "error": { "code": "context_length_exceeded", "message": "overflow" }
+        }),
+        json!({
+            "status": "incomplete",
+            "incomplete_details": { "reason": "max_output_tokens" },
+            "output": []
+        }),
+        output_message("next turn"),
+    ])));
+    let retry_fail_app = axum::Router::new()
+        .route("/v1/responses", axum::routing::post(respond))
+        .with_state(State(retry_fail_requests.clone(), retry_fail_responses));
+    let retry_fail_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let retry_fail_address = retry_fail_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(retry_fail_listener, retry_fail_app)
+            .await
+            .unwrap()
+    });
+    let retry_lease = OpenAiConversationLease::new(super::super::OpenAiConversationState {
+        version: 1,
+        id: "conv_retry_fail".into(),
+    });
+    let retry_guard = Arc::new(super::super::session::OpenAiConversationPersistenceGuard {
+        lease: retry_lease.clone(),
+        conversation_path: retry_conv.clone(),
+        context_path: retry_ctx.clone(),
+    });
+    let retry_client = OpenAiResponsesClient::new_with_context(
+        format!("http://{retry_fail_address}"),
+        "gpt-6.3-astra".into(),
+        "secret".into(),
+        false,
+        "provider-default".into(),
+        OpenAiTurnContext::default(),
+        None,
+        Some(retry_lease.clone()),
+        false,
+    );
+    let err = retry_client
+        .chat_tools_whole(vec![ToolMessage::User("continue".into())], &[])
+        .await
+        .expect_err("retry failing with max_output_tokens must remain terminal");
+    assert!(err.to_string().contains("max_output_tokens"));
+    assert!(!retry_lease.is_active());
+    let next = retry_client
+        .chat_tools_whole(vec![ToolMessage::User("follow up".into())], &[])
+        .await
+        .expect("subsequent step stays stateless");
+    assert!(matches!(next.response, ToolChatResponse::Message(ref value) if value == "next turn"));
+    drop(retry_guard);
+    assert!(!retry_conv.exists() && !retry_ctx.exists());
+    let retry_captured = retry_fail_requests.lock().unwrap();
+    assert_eq!(retry_captured.len(), 3);
+    assert_eq!(retry_captured[0]["conversation"], "conv_retry_fail");
+    assert_eq!(retry_captured[1]["store"], false);
+    assert_eq!(retry_captured[2]["store"], false);
+}
+
+#[tokio::test]
+async fn it_pap_157_streamed_context_length_exceeded_recovers_without_partial_output() {
+    // CONFORMANCE: REQ-PAP-247 / IT-PAP-157
+    // COUNTEREXAMPLE: streamed response.failed or error context_length_exceeded fails permanently
+    // on an active Conversation, leaks buffered partial output, or strips compaction on provider-default.
+    use std::sync::{Arc, Mutex};
+
+    // Subcase 1: SSE response.failed with error.code = context_length_exceeded.
+    let captured_failed = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_failed = captured_failed.clone();
+    let app_failed = axum::Router::new().route(
+        "/v1/responses",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let seen = seen_failed.clone();
+            async move {
+                let mut requests = seen.lock().unwrap();
+                let current = requests.len();
+                requests.push(body);
+                let sse = if current == 0 {
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Your input exceeds the context window of this model.\"}}}\n\ndata: [DONE]\n\n".to_string()
+                } else {
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered\"}]}]}}\n\ndata: [DONE]\n\n".to_string()
+                };
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app_failed).await.unwrap() });
+    let lease = OpenAiConversationLease::new(super::super::OpenAiConversationState {
+        version: 1,
+        id: "conv_stream_overflow".into(),
+    });
+    let client = OpenAiResponsesClient::new_with_context(
+        format!("http://{address}"),
+        "gpt-6.3-astra".into(),
+        "secret".into(),
+        false,
+        "provider-default".into(),
+        OpenAiTurnContext::default(),
+        None,
+        Some(lease.clone()),
+        false,
+    );
+    let displayed = Mutex::new(String::new());
+    let sink = |text: &str| displayed.lock().unwrap().push_str(text);
+    let step = client
+        .chat_tools_stream(
+            vec![ToolMessage::User("continue".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink),
+        )
+        .await
+        .expect("streamed response.failed context_length_exceeded recovers");
+    assert!(matches!(step.response, ToolChatResponse::Message(ref value) if value == "recovered"));
+    assert_eq!(&*displayed.lock().unwrap(), "recovered");
+    assert!(!lease.is_active());
+    {
+        let requests = captured_failed.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["conversation"], "conv_stream_overflow");
+        assert!(requests[0].get("reasoning").is_none());
+        assert_eq!(
+            requests[0]["context_management"],
+            json!([{"type":"compaction","compact_threshold":100000}])
+        );
+        assert_eq!(requests[1]["store"], false);
+        assert!(requests[1].get("conversation").is_none());
+        assert!(requests[1].get("reasoning").is_none());
+        assert_eq!(
+            requests[1]["context_management"],
+            json!([{"type":"compaction","compact_threshold":100000}])
+        );
+    }
+
+    // Subcase 2: SSE top-level error event with code = context_length_exceeded.
+    let captured_err = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_err = captured_err.clone();
+    let app_err = axum::Router::new().route(
+        "/v1/responses",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let seen = seen_err.clone();
+            async move {
+                let mut requests = seen.lock().unwrap();
+                let current = requests.len();
+                requests.push(body);
+                let sse = if current == 0 {
+                    "data: {\"type\":\"error\",\"code\":\"context_length_exceeded\",\"message\":\"exceeded\"}\n\ndata: [DONE]\n\n".to_string()
+                } else {
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered-err\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered-err\"}]}]}}\n\ndata: [DONE]\n\n".to_string()
+                };
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    );
+    let err_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err_address = err_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(err_listener, app_err).await.unwrap() });
+    let err_lease = OpenAiConversationLease::new(super::super::OpenAiConversationState {
+        version: 1,
+        id: "conv_stream_err_overflow".into(),
+    });
+    let err_client = OpenAiResponsesClient::new_with_context(
+        format!("http://{err_address}"),
+        "gpt-6.3-astra".into(),
+        "secret".into(),
+        false,
+        "provider-default".into(),
+        OpenAiTurnContext::default(),
+        None,
+        Some(err_lease.clone()),
+        false,
+    );
+    let displayed_err = Mutex::new(String::new());
+    let sink_err = |text: &str| displayed_err.lock().unwrap().push_str(text);
+    let err_step = err_client
+        .chat_tools_stream(
+            vec![ToolMessage::User("continue".into())],
+            &[],
+            ToolStreamSinks::output_only(&sink_err),
+        )
+        .await
+        .expect("streamed error context_length_exceeded recovers");
+    assert!(
+        matches!(err_step.response, ToolChatResponse::Message(ref value) if value == "recovered-err")
+    );
+    assert_eq!(&*displayed_err.lock().unwrap(), "recovered-err");
+    assert!(!err_lease.is_active());
+    assert_eq!(captured_err.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn ut_pap_354_resumed_conversation_sends_orientation_only_on_first_step() {
+    // CONFORMANCE: REQ-PAP-247 / UT-PAP-354
+    // COUNTEREXAMPLE: a resumed Conversation appends the Current document context packet again
+    // on tool-result steps (cursor > 0), bloating the server-side Conversation.
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone)]
+    struct State {
+        responses: Arc<Mutex<VecDeque<Value>>>,
+        requests: Arc<Mutex<Vec<Value>>>,
+    }
+    async fn respond(
+        axum::extract::State(state): axum::extract::State<State>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        state.requests.lock().unwrap().push(body);
+        axum::Json(state.responses.lock().unwrap().pop_front().unwrap())
+    }
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let state = State {
+        responses: Arc::new(Mutex::new(VecDeque::from([
+            output_call("call-1", "read", json!({})),
+            output_message("done"),
+        ]))),
+        requests: requests.clone(),
+    };
+    let app = axum::Router::new()
+        .route("/v1/responses", axum::routing::post(respond))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = OpenAiResponsesClient::new_with_context(
+        format!("http://{address}"),
+        "gpt-6.3-astra".into(),
+        "secret".into(),
+        false,
+        "provider-default".into(),
+        OpenAiTurnContext::new_with_document(vec![], None, "{\"rev\":1}".into()),
+        None,
+        Some(OpenAiConversationLease::new(
+            super::super::OpenAiConversationState {
+                version: 1,
+                id: "conv_resumed_orient".into(),
+            },
+        )),
+        false,
+    );
+    let tools = vec![ToolSpec {
+        name: "read".into(),
+        description: "read".into(),
+        parameters: json!({"type":"object","properties":{}}),
+    }];
+    let mut messages = vec![
+        ToolMessage::System("rules".into()),
+        ToolMessage::User("question".into()),
+    ];
+    let first = client
+        .chat_tools_whole(messages.clone(), &tools)
+        .await
+        .unwrap();
+    let ToolChatResponse::Calls(calls) = first.response else {
+        panic!("expected tool call")
+    };
+    messages.push(ToolMessage::AssistantToolCalls(calls));
+    messages.push(ToolMessage::ToolResult {
+        call_id: "call-1".into(),
+        name: "read".into(),
+        content: "result".into(),
+    });
+    client.chat_tools_whole(messages, &tools).await.unwrap();
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    let step1_input = captured[0]["input"].as_array().unwrap();
+    assert_eq!(
+        step1_input
+            .iter()
+            .filter(|item| item["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("Current document context packet")))
+            .count(),
+        1,
+        "step 1 (cursor == 0) must send orientation once: {}",
+        captured[0]["input"]
+    );
+    let step2_input = captured[1]["input"].as_array().unwrap();
+    assert_eq!(
+        step2_input.len(),
+        1,
+        "step 2 must carry only tool output: {}",
+        captured[1]["input"]
+    );
+    assert_eq!(step2_input[0]["type"], "function_call_output");
+    assert_eq!(
+        step2_input
+            .iter()
+            .filter(|item| item["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("Current document context packet")))
+            .count(),
+        0,
+        "step 2 (cursor > 0) must not repeat orientation: {}",
+        captured[1]["input"]
+    );
+}
+
+#[tokio::test]
 async fn ut_pap_354_misalignment_review_never_retries() {
     // CONFORMANCE: REQ-PAP-247 / UT-PAP-354
     // COUNTEREXAMPLE: a safety-review 403 is treated as stale conversation

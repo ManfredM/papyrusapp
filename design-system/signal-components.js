@@ -71,6 +71,7 @@
     // Google Material Symbols Outlined, 24px/400; issue #1191 compact rail drawer.
     menu: "M120-240v-80h720v80H120Zm0-200v-80h720v80H120Zm0-200v-80h720v80H120Z",
     toggle_on: "M280-240q-100 0-170-70T40-480q0-100 70-170t170-70h400q100 0 170 70t70 170q0 100-70 170t-170 70H280Zm0-80h400q66 0 113-47t47-113q0-66-47-113t-113-47H280q-66 0-113 47t-47 113q0 66 47 113t113 47Zm485-75q35-35 35-85t-35-85q-35-35-85-35t-85 35q-35 35-35 85t35 85q35 35 85 35t85-35Zm-285-85Z",
+    compare: "M400-40v-80H200q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h200v-80h80v880h-80ZM200-240h200v-240L200-240Zm360 120v-360l200 240v-520H560v-80h200q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H560Z",
     undo: "M280-200v-80h284q63 0 109.5-40T720-420q0-60-46.5-100T564-560H312l104 104-56 56-200-200 200-200 56 56-104 104h252q97 0 166.5 63T800-420q0 94-69.5 157T564-200H280Z",
     upload_file: "M440-320v-326L336-542l-56-58 200-200 200 200-56 58-104-104v326h-80ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z",
     hearing: "M680-80q-62 0-101.5-31T518-202q-17-50-32.5-70T414-336q-62-50-98-113t-36-151q0-119 80.5-199.5T560-880q119 0 199.5 80.5T840-600h-80q0-85-57.5-142.5T560-800q-85 0-142.5 57.5T360-600q0 68 27 116t77 86q52 38 81 74t43 78q14 44 33.5 65t58.5 21q33 0 56.5-23.5T760-240h80q0 66-47 113T680-80ZM248-290q-59-60-93.5-139.5T120-600q0-92 34.5-172T248-912l58 56q-50 50-78 115.5T200-600q0 74 28 139t78 115l-58 56Zm312-210q-42 0-71-29.5T460-600q0-42 29-71t71-29q42 0 71 29t29 71q0 41-29 70.5T560-500Z",
@@ -82,6 +83,10 @@
     new_releases: "m344-60-76-128-144-32 14-148-98-112 98-112-14-148 144-32 76-128 136 58 136-58 76 128 144 32-14 148 98 112-98 112 14 148-144 32-76 128-136-58-136 58Zm34-102 102-44 104 44 56-96 110-26-10-112 74-84-74-86 10-112-110-24-58-96-102 44-104-44-56 96-110 24 10 112-74 86 74 84-10 114 110 24 58 96Zm102-318Zm-42 142 226-226-56-58-170 170-86-84-56 56 142 142Z",
     outbox: "M440-400v-166l-64 64-56-58 160-160 160 160-56 58-64-64v166h-80ZM200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Zm0-80h560v-120H640q-30 38-71.5 59T480-240q-47 0-88.5-21T320-320H200v120Zm349-142q31-22 43-58h168v-360H200v360h168q12 36 43 58t69 22q38 0 69-22ZM200-200h560-560Z",
     palette: "M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 32.5-156t88-127Q256-817 330-848.5T488-880q80 0 151 27.5t124.5 76q53.5 48.5 85 115T880-518q0 115-70 176.5T640-280h-74q-9 0-12.5 5t-3.5 11q0 12 15 34.5t15 51.5q0 50-27.5 74T480-80Zm0-400Zm-177 23q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm120-160q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm200 0q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm120 160q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17ZM480-160q9 0 14.5-5t5.5-13q0-14-15-33t-15-57q0-42 29-67t71-25h70q66 0 113-38.5T800-518q0-121-92.5-201.5T488-800q-136 0-232 93t-96 227q0 133 93.5 226.5T480-160Z",
+    // Google Material Symbols Outlined, 24px/400; issue #2357 in-document search toolbar.
+    search: "M784-120 532-372q-30 24-69 38t-83 14q-109 0-184.5-75.5T120-580q0-109 75.5-184.5T380-840q109 0 184.5 75.5T640-580q0 44-14 83t-38 69l252 252-56 56ZM380-400q75 0 127.5-52.5T560-580q0-75-52.5-127.5T380-760q-75 0-127.5 52.5T200-580q0 75 52.5 127.5T380-400Z",
+    keyboard_arrow_up: "M480-528 296-344l-56-56 240-240 240 240-56 56-184-184Z",
+    keyboard_arrow_down: "M480-344 240-584l56-56 184 184 184-184 56 56-240 240Z",
   });
   const MATERIAL_ICON_SYMBOLS = Object.freeze(Object.keys(ICON_PATHS).sort());
   const BADGE_VARIANTS = new Set(["outline", "info", "live", "caution", "success", "error"]);
@@ -170,6 +175,7 @@
     ["scrollRegion", ".scroll-region", ["DIV"]],
     ["timeline", ".timeline", ["DIV"]],
     ["timelineRow", ".timeline__row", ["DIV"]],
+    ["versionTimeline", ".version-timeline", ["SECTION"]],
     ["previewSurface", ".preview-surface", ["BUTTON"]],
     ["paneSeparator", ".pane-separator", ["DIV"]],
     ["skillPicker", ".skillpickerbar", ["DIV"]],
@@ -2367,12 +2373,36 @@
       secondary,
     ] });
     let onSelect = options.onSelect;
+    const renderedEntries = new Map();
+    function itemKey(item) {
+      return JSON.stringify([
+        item.id,
+        item.symbol,
+        item.label,
+        item.group,
+        item.controlId || `rail-${item.id}`,
+        Boolean(item.disabled),
+        item.disabled ? (item.disabledTooltip ?? null) : null,
+        Boolean(item.current),
+        item.badge || null,
+      ]);
+    }
+    function reconcileGroup(container, desiredNodes) {
+      const keep = new Set(desiredNodes);
+      for (const child of Array.from(container.children)) {
+        if (!keep.has(child)) child.remove();
+      }
+      desiredNodes.forEach((child, index) => {
+        const existing = container.children[index] || null;
+        if (existing !== child) container.insertBefore(child, existing);
+      });
+    }
     function entry(item) {
       const activate = (event) => { if (!item.disabled && !item.current && typeof onSelect === "function") onSelect(item.id, event); };
       const control = iconButton({ document, symbol: item.symbol, label: item.label, tooltip: true, variant: "quiet",
         disabled: Boolean(item.disabled), disabledTooltip: item.disabled ? item.disabledTooltip : undefined,
         badge: item.badge || undefined,
-        attributes: { id: item.controlId || `rail-${item.id}`, "data-rail-item": item.id, "aria-current": item.current ? "page" : null },
+        attributes: { id: item.controlId || `rail-${item.id}`, "data-rail-item": item.id, "aria-current": item.current ? "page" : null, "data-signal-owner": "iconButton" },
         onClick: activate });
       const label = node("span", { document, className: "nav-rail__label", text: item.label, attributes: { "aria-hidden": "true" } });
       label.addEventListener("click", activate);
@@ -2381,10 +2411,23 @@
     function render(items) {
       const active = document.activeElement && rail.contains(document.activeElement) ? document.activeElement.getAttribute("data-rail-item") : null;
       const visible = navigationRailItems(items).filter((item) => item.visible !== false);
-      primary.replaceChildren(...visible.filter((item) => item.group === "primary").map(entry));
-      secondary.replaceChildren(...visible.filter((item) => item.group === "secondary").map(entry));
+      const nextEntries = new Map();
+      const primaryNodes = [];
+      const secondaryNodes = [];
+      for (const item of visible) {
+        const key = itemKey(item);
+        const existing = renderedEntries.get(item.id);
+        const entryNode = existing && existing.key === key ? existing.node : entry(item);
+        nextEntries.set(item.id, { node: entryNode, key });
+        if (item.group === "primary") primaryNodes.push(entryNode);
+        else secondaryNodes.push(entryNode);
+      }
+      renderedEntries.clear();
+      for (const [id, record] of nextEntries) renderedEntries.set(id, record);
+      reconcileGroup(primary, primaryNodes);
+      reconcileGroup(secondary, secondaryNodes);
       const successor = active && Array.from(rail.querySelectorAll("[data-rail-item]")).find((control) => control.getAttribute("data-rail-item") === active);
-      if (successor && !successor.disabled) successor.focus({ preventScroll: true });
+      if (successor && !successor.disabled && document.activeElement !== successor) successor.focus({ preventScroll: true });
     }
     // Compact drawer state (CSS presents it only at the drawer breakpoint).
     const setOpen = (open) => { if (open) rail.setAttribute("data-open", ""); else rail.removeAttribute("data-open"); };
@@ -2821,6 +2864,547 @@
     });
     return node("div", { document, className: ["timeline", ...classes(options.className)], attributes: options.attributes, content: [head, rows].filter(Boolean) });
   }
+
+  // REQ-PAP-468 / DET-PAP-492 (issue #2359): collapsible horizontal top version
+  // timeline docked above #canvas-stage, composing existing Signal primitives.
+  function versionTimeline(options = {}) {
+    const document = resolveDocument(options);
+    const labels = {
+      region: "Version history",
+      older: "Older version",
+      newer: "Newer version",
+      compare: "Compare",
+      close: "Close version history",
+      prevChange: "Previous change",
+      nextChange: "Next change",
+      readOnly: "Read-only",
+      handover: "Handover",
+      ...(options.labels || {}),
+    };
+    const root = node("section", {
+      document,
+      id: options.id || "version-timeline",
+      className: ["version-timeline", ...classes(options.className)],
+      attributes: {
+        role: "region",
+        "aria-label": labels.region,
+        ...(options.attributes || {}),
+      },
+    });
+    root.hidden = !options.open;
+
+    const olderBtn = iconButton({
+      document,
+      symbol: "chevron_left",
+      label: labels.older,
+      tooltip: labels.older,
+      variant: "quiet",
+      disabled: options.canStepOlder === false,
+      attributes: { "data-version-step": "older" },
+      onClick: options.onStepOlder,
+    });
+    const newerBtn = iconButton({
+      document,
+      symbol: "chevron_right",
+      label: labels.newer,
+      tooltip: labels.newer,
+      variant: "quiet",
+      disabled: options.canStepNewer === false,
+      attributes: { "data-version-step": "newer" },
+      onClick: options.onStepNewer,
+    });
+
+    const track = node("div", {
+      document,
+      className: "version-timeline__track",
+      attributes: { role: "list", "aria-label": labels.region },
+    });
+
+    const nodes = Array.isArray(options.nodes) ? options.nodes : [];
+    for (let idx = 0; idx < nodes.length; idx += 1) {
+      const item = nodes[idx];
+      if (item.handoverBoundary) {
+        const divider = node("div", {
+          document,
+          className: "version-timeline__handover",
+          attributes: { "data-version-handover": String(item.key) },
+          content: badge({
+            document,
+            text: item.handoverBoundary.label || labels.handover,
+            variant: "info",
+            leading: { symbol: "switch_account", iconSize: 14 },
+          }),
+        });
+        track.appendChild(divider);
+      }
+
+      const active = Boolean(item.selected || item.compareRole);
+      const isFirst = idx === 0;
+      const isLast = idx === nodes.length - 1;
+      const accessibleParts = [item.title || item.shortTitle || ""];
+      if (item.timestamp) accessibleParts.push(item.timestamp);
+      if (item.badge && item.badge.text) accessibleParts.push(item.badge.text);
+      if (item.meta) accessibleParts.push(item.meta);
+
+      const labelEl = node("span", {
+        document,
+        className: "version-timeline__node-label",
+        text: item.shortTitle || item.title || "",
+      });
+      const leftArm = node("span", {
+        document,
+        className: ["version-timeline__rail-arm", "version-timeline__rail-arm--left", item.rangeLeft ? "is-range" : ""].filter(Boolean),
+        attributes: { "aria-hidden": "true" },
+      });
+      const dotEl = node("span", {
+        document,
+        className: [
+          "version-timeline__dot",
+          active ? "is-active" : "",
+          item.isDraft ? "is-draft" : "",
+          item.status && item.status !== "intact" ? `is-${item.status}` : "",
+        ].filter(Boolean),
+        attributes: { "aria-hidden": "true" },
+      });
+      const rightArm = node("span", {
+        document,
+        className: ["version-timeline__rail-arm", "version-timeline__rail-arm--right", item.rangeRight ? "is-range" : ""].filter(Boolean),
+        attributes: { "aria-hidden": "true" },
+      });
+      const railEl = node("span", {
+        document,
+        className: "version-timeline__node-rail",
+        attributes: { "aria-hidden": "true" },
+        content: [leftArm, dotEl, rightArm],
+      });
+      const subText = item.shortTime || item.timestamp || (item.badge && item.badge.text) || "";
+      const subEl = node("span", {
+        document,
+        className: [
+          "version-timeline__node-sub",
+          item.status && item.status !== "intact" ? `is-${item.status}` : "",
+        ].filter(Boolean),
+        text: subText,
+      });
+
+      const nodeEvents = {};
+      const clickHandler = item.onSelect || (options.onSelectNode ? () => options.onSelectNode(item.key) : null);
+      if (typeof clickHandler === "function") nodeEvents.click = clickHandler;
+      if (typeof options.onHoverNode === "function") {
+        nodeEvents.mouseenter = () => options.onHoverNode(item.key, btn, false);
+        nodeEvents.focus = () => options.onHoverNode(item.key, btn, true);
+      }
+      if (typeof options.onLeaveNode === "function") {
+        nodeEvents.mouseleave = () => options.onLeaveNode(item.key, btn);
+        nodeEvents.blur = () => options.onLeaveNode(item.key, btn);
+      }
+      const btn = node("button", {
+        document,
+        className: [
+          "version-timeline__node",
+          isFirst ? "is-first" : "",
+          isLast ? "is-last" : "",
+          item.selected ? "is-selected" : "",
+          item.compareRole ? `is-compare-${item.compareRole}` : "",
+          item.status && item.status !== "intact" ? `is-${item.status}` : "",
+        ].filter(Boolean),
+        attributes: {
+          type: "button",
+          "data-version-key": String(item.key),
+          "data-version-status": item.status || "intact",
+          "aria-pressed": String(active),
+          "aria-label": accessibleParts.filter(Boolean).join(" · "),
+          ...(item.tooltip ? { title: String(item.tooltip) } : {}),
+        },
+        content: [labelEl, railEl, subEl],
+        ...(Object.keys(nodeEvents).length ? { on: nodeEvents } : {}),
+      });
+      const itemNode = node("div", {
+        document,
+        className: "version-timeline__item",
+        attributes: { role: "listitem" },
+        content: btn,
+      });
+      track.appendChild(itemNode);
+    }
+
+    const compareBtn = options.showCompare === false ? null : button({
+      document,
+      text: labels.compare,
+      variant: options.compareActive ? "primary" : "toolbar",
+      leadingSymbol: "compare",
+      disabled: options.canCompare === false,
+      attributes: {
+        "data-version-action": "compare",
+        "aria-pressed": String(Boolean(options.compareActive)),
+      },
+      onClick: options.onToggleCompare,
+    });
+    const closeBtn = iconButton({
+      document,
+      symbol: "close",
+      label: labels.close,
+      tooltip: labels.close,
+      variant: "quiet",
+      attributes: { "data-version-action": "close" },
+      onClick: options.onClose,
+    });
+
+    const controlsGroup = node("div", {
+      document,
+      className: "version-timeline__controls",
+      content: [olderBtn, newerBtn, compareBtn, closeBtn].filter(Boolean),
+    });
+    const strip = node("div", {
+      document,
+      className: "version-timeline__strip",
+      content: [track, controlsGroup],
+    });
+    root.appendChild(strip);
+
+    if (options.loading && options.loadingText) {
+      root.appendChild(node("p", { document, className: "caption version-timeline__status", text: options.loadingText }));
+    } else if (options.error) {
+      root.appendChild(node("p", { document, className: "caption version-timeline__status version-timeline__status--error", text: options.error }));
+    } else if (!nodes.length && options.emptyText) {
+      root.appendChild(node("p", { document, className: "caption version-timeline__status", text: options.emptyText }));
+    }
+
+    if (options.bar) {
+      const bar = options.bar;
+      const infoChildren = [];
+      if (bar.readOnly !== false) {
+        infoChildren.push(badge({
+          document,
+          text: bar.readOnlyText || labels.readOnly,
+          variant: bar.badgeVariant || "info",
+          leading: { symbol: "lock", iconSize: 14 },
+        }));
+      }
+      if (bar.summaryText) {
+        infoChildren.push(node("span", { document, className: "version-timeline__summary", text: bar.summaryText }));
+      }
+      if (bar.unavailableMessage) {
+        infoChildren.push(node("span", { document, className: "version-timeline__warning", text: bar.unavailableMessage }));
+      }
+
+      const controls = [];
+      if (bar.diff) {
+        const d = bar.diff;
+        const stepper = node("div", {
+          document,
+          className: "version-timeline__stepper",
+          content: [
+            node("span", {
+              document,
+              className: "caption version-timeline__counter",
+              attributes: { "data-diff-counter": "true" },
+              text: d.counterText || "",
+            }),
+            iconButton({
+              document,
+              symbol: "chevron_left",
+              label: labels.prevChange,
+              tooltip: labels.prevChange,
+              variant: "quiet",
+              disabled: !d.canPrev,
+              attributes: { "data-diff-step": "prev" },
+              onClick: d.onPrev,
+            }),
+            iconButton({
+              document,
+              symbol: "chevron_right",
+              label: labels.nextChange,
+              tooltip: labels.nextChange,
+              variant: "quiet",
+              disabled: !d.canNext,
+              attributes: { "data-diff-step": "next" },
+              onClick: d.onNext,
+            }),
+          ],
+        });
+        controls.push(stepper);
+        if (d.sideBySideAvailable) {
+          controls.push(button({
+            document,
+            text: d.sideBySideLabel || "Side by side",
+            variant: d.sideBySide ? "primary" : "toolbar",
+            attributes: {
+              "data-version-action": "side-by-side",
+              "aria-pressed": String(Boolean(d.sideBySide)),
+            },
+            onClick: d.onToggleSideBySide,
+          }));
+        }
+      }
+
+      const actions = [];
+      if (bar.actions?.explain) {
+        actions.push(button({
+          document,
+          text: bar.actions.explain.label,
+          variant: "toolbar",
+          leadingSymbol: "chat",
+          disabled: Boolean(bar.actions.explain.disabled),
+          attributes: { "data-version-action": "explain" },
+          onClick: bar.actions.explain.onClick,
+        }));
+      }
+      if (bar.actions?.proof) {
+        actions.push(button({
+          document,
+          text: bar.actions.proof.label,
+          variant: bar.actions.proof.active ? "primary" : "toolbar",
+          leadingSymbol: "info",
+          disabled: Boolean(bar.actions.proof.disabled),
+          attributes: { "data-version-action": "proof", "aria-expanded": String(Boolean(bar.actions.proof.active)) },
+          onClick: bar.actions.proof.onClick,
+        }));
+      }
+      if (bar.actions?.download) {
+        actions.push(button({
+          document,
+          text: bar.actions.download.label,
+          variant: "toolbar",
+          leadingSymbol: "download",
+          disabled: Boolean(bar.actions.download.disabled),
+          attributes: { "data-version-action": "download" },
+          onClick: bar.actions.download.onClick,
+        }));
+      }
+      if (bar.actions?.share) {
+        actions.push(button({
+          document,
+          text: bar.actions.share.label,
+          variant: "toolbar",
+          leadingSymbol: "share",
+          disabled: Boolean(bar.actions.share.disabled),
+          attributes: { "data-version-action": "share" },
+          onClick: bar.actions.share.onClick,
+        }));
+      }
+      if (bar.actions?.returnToCurrent) {
+        actions.push(button({
+          document,
+          text: bar.actions.returnToCurrent.label,
+          variant: "primary",
+          attributes: { "data-version-action": "return" },
+          onClick: bar.actions.returnToCurrent.onClick,
+        }));
+      }
+
+      const barEl = node("div", {
+        document,
+        className: "version-timeline__bar",
+        content: [
+          node("div", { document, className: "version-timeline__bar-info", content: infoChildren }),
+          ...controls,
+          actions.length ? actionGroup({ document, actions }) : null,
+        ].filter(Boolean),
+      });
+      root.appendChild(barEl);
+    }
+
+    if (options.selectedChange) {
+      const ch = options.selectedChange;
+      const changeActions = [];
+      if (ch.onAsk) {
+        changeActions.push(button({
+          document,
+          text: ch.askLabel || "Ask about this change",
+          variant: "toolbar",
+          leadingSymbol: "chat",
+          attributes: { "data-version-action": "ask-change" },
+          onClick: ch.onAsk,
+        }));
+      }
+      if (ch.onBringBack) {
+        changeActions.push(button({
+          document,
+          text: ch.bringBackLabel || "Bring back old version",
+          variant: "secondary",
+          leadingSymbol: "undo",
+          attributes: { "data-version-action": "bring-back-change" },
+          onClick: ch.onBringBack,
+        }));
+      }
+      if (ch.onClose) {
+        changeActions.push(iconButton({
+          document,
+          symbol: "close",
+          label: ch.closeLabel || labels.close,
+          tooltip: ch.closeLabel || labels.close,
+          variant: "quiet",
+          attributes: { "data-version-action": "close-change" },
+          onClick: ch.onClose,
+        }));
+      }
+      root.appendChild(node("div", {
+        document,
+        className: "version-timeline__change-bar",
+        content: [
+          node("span", {
+            document,
+            className: "caption version-timeline__change-summary",
+            text: ch.summary || "",
+          }),
+          changeActions.length ? actionGroup({ document, actions: changeActions }) : null,
+        ].filter(Boolean),
+      }));
+    }
+
+    if (options.proof) {
+      const p = options.proof;
+      const proofFacts = (p.facts || []).map((f) => ({
+        label: f.label,
+        value: f.code ? fingerprint({ document, value: f.value }) : f.value,
+      }));
+      const closeProof = iconButton({
+        document,
+        symbol: "close",
+        label: p.closeLabel || labels.close,
+        tooltip: p.closeLabel || labels.close,
+        variant: "quiet",
+        attributes: { "data-version-action": "close-proof" },
+        onClick: p.onClose,
+      });
+      const proofCard = card({
+        document,
+        className: "version-timeline__proof-card",
+        title: p.title,
+        supporting: p.supporting,
+        contextActions: [closeProof],
+        content: [
+          factsGrid({ document, density: "compact", inset: true, facts: proofFacts }),
+        ],
+      });
+      root.appendChild(node("div", {
+        document,
+        className: "version-timeline__proof",
+        content: proofCard,
+      }));
+    }
+
+    return root;
+  }
+
+  versionTimeline.anchorRight = function anchorVersionTimelineRight(root) {
+    const track = root && root.querySelector ? root.querySelector(".version-timeline__track") : null;
+    if (track && typeof track.scrollWidth === "number") {
+      track.scrollLeft = track.scrollWidth;
+    }
+  };
+
+  versionTimeline.previewCard = function versionTimelinePreviewCard(options = {}) {
+    const document = resolveDocument(options);
+    let sheetContent = null;
+    if (options.status === "absent" || options.status === "corrupt") {
+      sheetContent = node("div", {
+        document,
+        className: "version-timeline__thumb-empty",
+        content: [
+          materialIcon({
+            document,
+            symbol: options.status === "absent" ? "visibility_off" : "warning",
+            size: 20,
+          }),
+          node("span", { document, className: "caption", text: options.statusLabel || options.title || "" }),
+        ],
+      });
+    } else if (options.loading) {
+      sheetContent = node("div", {
+        document,
+        className: "version-timeline__thumb-empty",
+        content: node("span", { document, className: "caption", text: options.loadingText || "" }),
+      });
+    } else if (options.previewHtml) {
+      const frame = node("iframe", {
+        document,
+        className: "version-timeline__thumb-frame",
+        attributes: { tabindex: "-1", "aria-hidden": "true" },
+      });
+      frame.setAttribute("sandbox", "");
+      frame.srcdoc = String(options.previewHtml);
+      sheetContent = frame;
+    }
+
+    const thumbEl = node("div", {
+      document,
+      className: "version-timeline__thumb",
+      content: sheetContent,
+    });
+
+    const info = node("div", {
+      document,
+      className: "version-timeline__popover-info",
+      content: [
+        node("div", { document, className: "version-timeline__popover-title", text: options.title || "" }),
+        options.timestamp ? node("div", { document, className: "caption version-timeline__popover-time", text: options.timestamp }) : null,
+        options.meta ? node("div", { document, className: "caption version-timeline__popover-meta", text: options.meta }) : null,
+      ].filter(Boolean),
+    });
+
+    const actionButtons = [];
+    if (options.onPreview) {
+      actionButtons.push(button({
+        document,
+        text: options.previewLabel || "Preview",
+        variant: "toolbar",
+        className: "version-timeline__popover-action",
+        attributes: { "data-version-popover-action": "preview" },
+        onClick: options.onPreview,
+      }));
+    }
+    if (options.onCompare) {
+      actionButtons.push(button({
+        document,
+        text: options.compareLabel || "Compare",
+        variant: "toolbar",
+        className: "version-timeline__popover-action",
+        attributes: { "data-version-popover-action": "compare" },
+        onClick: options.onCompare,
+      }));
+    }
+    if (options.onProof) {
+      actionButtons.push(button({
+        document,
+        text: options.proofLabel || "Proof",
+        variant: "toolbar",
+        className: "version-timeline__popover-action",
+        attributes: { "data-version-popover-action": "proof" },
+        onClick: options.onProof,
+      }));
+    }
+
+    const caretEl = node("span", {
+      document,
+      className: "version-timeline__popover-caret",
+      attributes: { "aria-hidden": "true" },
+    });
+
+    const cardEvents = {};
+    if (typeof options.onMouseEnter === "function") cardEvents.mouseenter = options.onMouseEnter;
+    if (typeof options.onMouseLeave === "function") cardEvents.mouseleave = options.onMouseLeave;
+    const cardEl = node("div", {
+      document,
+      className: ["floating-panel", "version-timeline__popover"],
+      attributes: {
+        role: "dialog",
+        "aria-label": options.title || "Version preview",
+        ...(options.key != null ? { "data-version-popover": String(options.key) } : {}),
+      },
+      content: [
+        caretEl,
+        thumbEl,
+        info,
+        actionButtons.length
+          ? node("div", { document, className: "version-timeline__popover-actions", content: actionButtons })
+          : null,
+      ].filter(Boolean),
+      ...(Object.keys(cardEvents).length ? { on: cardEvents } : {}),
+    });
+    return cardEl;
+  };
 
   function paneSeparator(options = {}) {
     const document = resolveDocument(options);
@@ -5810,6 +6394,7 @@
     scrollRegion,
     timeline,
     timelineRow,
+    versionTimeline,
     paneSeparator,
     previewSurface,
     referencePreview, referenceGraph, previewCollection, insightPanel, folderStrip, previewSpace, previewRegion, previewMap, previewFooter, previewOverlay, overviewNavigator, librarySpace, libraryTreeWorkspace, regionContents, documentView,

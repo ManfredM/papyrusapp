@@ -6,6 +6,7 @@ include!("http/identities.rs");
 include!("http/companion.rs");
 include!("http/deliveries.rs");
 include!("http/sharing.rs");
+include!("http/versions.rs");
 include!("http/storage.rs");
 include!("http/vault.rs");
 include!("http/store.rs");
@@ -127,6 +128,15 @@ pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
             post(resolve_document_screenshot),
         )
         .route("/documents/{id}/publish", post(publish_document))
+        .route("/documents/{id}/versions", get(list_document_versions))
+        .route(
+            "/documents/{id}/versions/diff",
+            get(diff_document_versions).post(diff_document_versions_post),
+        )
+        .route(
+            "/documents/{id}/versions/{version}",
+            get(read_document_version),
+        )
         .route("/documents/{id}/send", post(send_document_to_peer))
         .route("/documents/{id}/shares", get(document_shares))
         .route("/shares", get(shares_overview))

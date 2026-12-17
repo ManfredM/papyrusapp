@@ -79,6 +79,7 @@
     const text = (key, fallback) => copy[key] || fallback;
     const pages = [
       { key: 'models', title: text('models', 'AI defaults'), scope: 'current' },
+      { key: 'default-style', title: text('defaultStyle', 'Default style'), scope: 'current' },
       { key: 'shared-ai', title: text('sharedAi', 'Shared AI keys'), scope: 'current' },
       { key: 'preparation', title: text('preparation', 'Library preparation'), scope: 'current' },
       { key: 'usage', title: text('usage', 'Usage'), scope: 'current' },
@@ -1096,6 +1097,60 @@
       } else {
         detail = writingGroup;
       }
+    } else if (page === 'default-style') {
+      const defaultStyleFieldLabel = text('defaultStyleField', 'Style for new documents');
+      const styles = Array.isArray(model.defaultStyles) ? model.defaultStyles : [];
+      const selectedStyle = styles.some(entry => entry && entry.key === model.defaultStyle)
+        ? model.defaultStyle
+        : (styles[0] && styles[0].key) || model.defaultStyle || '';
+      const styleLoading = Boolean(model.defaultStyleLoading);
+      const styleDisabled = Boolean(model.busy) || styleLoading || styles.length === 0;
+      const styleOptions = styles.length
+        ? styles.map(entry => ui.Signal.node('option', {
+            document: ui.document,
+            text: entry.label || entry.key,
+            attributes: entry.key === selectedStyle
+              ? { value: entry.key, selected: 'selected' }
+              : { value: entry.key },
+          }))
+        : [ui.Signal.node('option', {
+            document: ui.document,
+            text: styleLoading ? text('defaultStyleLoading', 'Loading styles…') : '—',
+            attributes: { value: '', selected: 'selected' },
+          })];
+      const styleField = ui.field(
+        defaultStyleFieldLabel,
+        selectedStyle,
+        null,
+        {
+          tagName: 'select',
+          disabled: styleDisabled,
+          attributes: {
+            id: 'settings-default-style-select',
+            'aria-label': defaultStyleFieldLabel,
+            'data-dialog-action': 'set-default-style',
+          },
+          content: styleOptions,
+        },
+      );
+      styleField.setAttribute('data-settings-default-style-control', '');
+      const styleSelect = styleField.querySelector('select');
+      if (styleSelect && styles.length > 0) styleSelect.value = selectedStyle;
+      root.PapyrusSelect?.enhanceSelect?.(styleSelect, {
+        document: ui.document,
+        Signal: ui.Signal,
+        underline: true,
+        emphasis: 'regular',
+      });
+      const styleTrigger = styleField.querySelector('.cselect-trigger');
+      if (styleTrigger) {
+        styleTrigger.id = 'settings-default-style-trigger';
+        styleTrigger.setAttribute('aria-label', defaultStyleFieldLabel);
+        const styleLabel = styleField.querySelector('label');
+        if (styleLabel) styleLabel.setAttribute('for', styleTrigger.id);
+      }
+      pageLead = text('defaultStyleHelp', 'Used when you create a new document with the current identity. Existing documents keep their current style.');
+      detail = group(text('defaultStyleGroup', 'New documents'), null, [styleField]);
     } else if (page === 'preparation') {
       const preparation = model.preparation;
       const status = preparation && preparation.status;

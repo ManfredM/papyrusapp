@@ -127,10 +127,13 @@ static ROOTS: OnceLock<Mutex<Vec<Weak<Journal>>>> = OnceLock::new();
 
 // CONFORMANCE: REQ-PAP-346 / UT-PAP-628 / IT-PAP-202
 // COUNTEREXAMPLE: fsync completes while macOS has not reported a fixture's
-// outside paths; immediate recovery is then mistaken for lost native history.
+// outside paths or persisted them to its historical store; immediate recovery is
+// then mistaken for lost native history or misses the outside change.
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) struct NativeExternalFixture {
-    watch: events::Watch,
+    root: PathBuf,
+    since: u64,
+    watch: Option<events::Watch>,
     paths: BTreeSet<PathBuf>,
     marker: PathBuf,
 }
@@ -157,20 +160,24 @@ impl NativeExternalFixture {
                 .parent()
                 .ok_or_else(|| io::Error::other("external fixture has no common root"))?;
         }
+        let root = root.to_path_buf();
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(io::Error::other)?;
         let marker = root.join(format!(
             ".papyrus-native-fixture-{:032x}",
             u128::from_ne_bytes(nonce)
         ));
-        let watch = events::Watch::open(root, None)?;
+        let watch = events::Watch::open(&root, None)?;
+        let since = watch.initial_cursor;
         let baseline = watch.drain()?;
         if let Some(error) = baseline.error {
             return Err(io::Error::other(error));
         }
         required.insert(marker.clone());
         Ok(Self {
-            watch,
+            root,
+            since,
+            watch: Some(watch),
             paths: required,
             marker,
         })
@@ -180,29 +187,82 @@ impl NativeExternalFixture {
         &self.marker
     }
 
-    pub(crate) fn settle(self) -> io::Result<()> {
+    pub(crate) fn settle(mut self) -> io::Result<()> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut remaining = self.paths.clone();
+        let live_cursor = {
+            let watch = self
+                .watch
+                .as_ref()
+                .ok_or_else(|| io::Error::other("native fixture watch missing"))?;
+            let mut remaining = self.paths.clone();
+            let mut live_cursor = self.since;
+            loop {
+                let batch = watch.drain()?;
+                if let Some(error) = batch.error {
+                    return Err(io::Error::other(error));
+                }
+                live_cursor = live_cursor.max(batch.cursor);
+                for path in batch.paths.keys() {
+                    remaining.remove(path);
+                }
+                if remaining.is_empty() {
+                    break live_cursor;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::other(format!(
+                        "native fixture changes were not acknowledged: {remaining:?}"
+                    )));
+                }
+                std::thread::yield_now();
+            }
+        };
+        drop(self.watch.take());
+        // Wait for macOS fseventsd to persist the live-observed events into its
+        // historical log so an immediate historical replay from a prior cursor
+        // sees every foreign path and the advancing event ID.
         loop {
-            let batch = self.watch.drain()?;
+            let replay = events::Watch::open(&self.root, Some(self.since))?;
+            let batch = replay.drain()?;
+            drop(replay);
             if let Some(error) = batch.error {
                 return Err(io::Error::other(error));
             }
-            for path in batch.paths.keys() {
-                remaining.remove(path);
-            }
-            if remaining.is_empty() {
+            if batch.cursor >= live_cursor
+                && self.paths.iter().all(|path| batch.paths.contains_key(path))
+            {
                 fs::remove_file(&self.marker)?;
                 return Ok(());
             }
             if std::time::Instant::now() >= deadline {
+                let missing: Vec<_> = self
+                    .paths
+                    .iter()
+                    .filter(|path| !batch.paths.contains_key(*path))
+                    .collect();
                 return Err(io::Error::other(format!(
-                    "native fixture changes were not acknowledged: {remaining:?}"
+                    "native fixture historical replay did not settle (cursor={} < live_cursor={live_cursor}, missing={missing:?})",
+                    batch.cursor
                 )));
             }
             std::thread::yield_now();
         }
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn current_event_cursor(root: &Path) -> io::Result<u64> {
+    let watch = events::Watch::open(&fs::canonicalize(root)?, None)?;
+    Ok(watch.initial_cursor)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn replay_paths_since(root: &Path, since: u64) -> io::Result<BTreeSet<PathBuf>> {
+    let watch = events::Watch::open(&fs::canonicalize(root)?, Some(since))?;
+    let batch = watch.drain()?;
+    if let Some(error) = batch.error {
+        return Err(io::Error::other(error));
+    }
+    Ok(batch.paths.into_keys().collect())
 }
 
 #[cfg(all(test, target_os = "macos"))]

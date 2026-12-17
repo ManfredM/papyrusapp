@@ -166,6 +166,7 @@ window.PapyrusApp = {
     designEl = next.querySelector('#design');
     for (const enhance of headerEnhancers) enhance(next);
     renderRail();
+    if (railStateReady && typeof syncDocumentFindUi === 'function') syncDocumentFindUi();
     if (active) {
       const successor = next.contains(active) ? active : active.id && next.querySelector('#' + CSS.escape(active.id));
       if (successor && !successor.disabled && !successor.closest('[hidden]')) {
@@ -1185,6 +1186,290 @@ window.PapyrusApp = {
     syncDocumentZoomUi();
     return group;
   }
+  // REQ-PAP-466 / DET-PAP-490 (issue #2357): ephemeral per-document Find state and floating toolbar.
+  const DocumentFind = typeof PapyrusDocumentFind !== 'undefined' ? PapyrusDocumentFind : null;
+  const documentFindStates = new Map();
+  let documentFindBtn = null, documentFindUi = null, documentFindDebounce = null, documentFindReturnFocus = null;
+  function documentFindState(docId = railStateReady && current ? current.id : null, create = false) {
+    if (!docId) return { open: false, query: '', activeIndex: -1, total: 0, eligible: false, generation: 0 };
+    if (!documentFindStates.has(docId)) {
+      const initial = { open: false, query: '', activeIndex: -1, total: 0, eligible: false, generation: 0 };
+      if (create) documentFindStates.set(docId, initial);
+      return initial;
+    }
+    return documentFindStates.get(docId);
+  }
+  function isDocumentFindOpen() {
+    return Boolean(railStateReady && current && documentFindState(current.id).open);
+  }
+  function deleteDocumentFindState(docId) {
+    if (docId) documentFindStates.delete(docId);
+  }
+  function clearAllDocumentFindStates() {
+    clearTimeout(documentFindDebounce); documentFindDebounce = null;
+    documentFindStates.clear();
+    syncDocumentFindUi();
+  }
+  function postToDocumentCanvas(payload) {
+    const target = typeof canvasEl !== 'undefined' && canvasEl ? canvasEl.contentWindow : null;
+    if (target) target.postMessage(payload, '*');
+  }
+  function syncCanvasFindState() {
+    if (!railStateReady || !current || !DocumentFind) return;
+    const state = documentFindState(current.id);
+    postToDocumentCanvas({ type: 'papyrus-find-state', open: Boolean(state.open) });
+    if (state.open && DocumentFind.queryLength(state.query) >= DocumentFind.MIN_QUERY_CHARS) {
+      postToDocumentCanvas({
+        type: 'papyrus-find-query',
+        query: state.query,
+        generation: state.generation,
+        activeIndex: state.activeIndex >= 0 ? state.activeIndex : 0,
+        scroll: false,
+      });
+    } else {
+      postToDocumentCanvas({ type: 'papyrus-find-clear', generation: state.generation, close: !state.open });
+    }
+  }
+  function ensureDocumentFindUi() {
+    const host = el('document-find-host');
+    if (!host) return null;
+    if (documentFindUi && documentFindUi.host === host) return documentFindUi;
+    const input = Signal.field({
+      document,
+      type: 'search',
+      label: t('find.inputLabel'),
+      placeholder: t('find.placeholder'),
+      attributes: { id: 'document-find-input' },
+      onInput: event => onDocumentFindInput(event.target.value),
+    });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.altKey && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        stepDocumentFind(event.shiftKey ? 'prev' : 'next');
+        return;
+      }
+      if (event.key === 'Escape' && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        closeDocumentFind({ restoreFocus: true });
+      }
+    });
+    const findStatusNode = Signal.node('span', {
+      document,
+      className: 'caption',
+      attributes: { id: 'document-find-status', role: 'status', 'aria-live': 'polite' },
+    });
+    const prevBtn = Signal.iconButton({
+      document,
+      symbol: 'keyboard_arrow_up',
+      variant: 'quiet',
+      label: t('find.previous'),
+      tooltip: true,
+      attributes: { id: 'document-find-prev' },
+      onClick: () => stepDocumentFind('prev'),
+    });
+    const nextBtn = Signal.iconButton({
+      document,
+      symbol: 'keyboard_arrow_down',
+      variant: 'quiet',
+      label: t('find.next'),
+      tooltip: true,
+      attributes: { id: 'document-find-next' },
+      onClick: () => stepDocumentFind('next'),
+    });
+    const closeBtn = Signal.iconButton({
+      document,
+      symbol: 'close',
+      variant: 'quiet',
+      label: t('find.close'),
+      tooltip: true,
+      attributes: { id: 'document-find-close' },
+      onClick: () => closeDocumentFind({ restoreFocus: true }),
+    });
+    const actions = Signal.actionGroup({
+      document,
+      layout: 'context',
+      actions: [prevBtn, nextBtn, closeBtn],
+    });
+    const panel = Signal.floatingPanel({
+      document,
+      presentation: 'toolbar',
+      role: 'search',
+      attributes: { id: 'document-find-bar', 'aria-label': t('find.label') },
+      content: [input, findStatusNode, actions],
+    });
+    host.replaceChildren(panel);
+    documentFindUi = { host, panel, input, findStatusNode, prevBtn, nextBtn, closeBtn };
+    return documentFindUi;
+  }
+  function documentFindStatusText(state) {
+    if (!DocumentFind) return '';
+    const len = DocumentFind.queryLength(state.query);
+    if (len === 0) return '';
+    if (len < DocumentFind.MIN_QUERY_CHARS) return t('find.minimum');
+    if (!state.eligible) {
+      return DocumentFind.parseQuery(state.query).clauses.length === 0 ? t('find.noMatches') : '';
+    }
+    if (state.total <= 0) return t('find.noMatches');
+    return t('find.count', { current: state.activeIndex + 1, total: state.total });
+  }
+  function syncDocumentFindUi() {
+    if (!railStateReady) return;
+    const ui = ensureDocumentFindUi();
+    const activeDoc = current || null;
+    const state = documentFindState(activeDoc ? activeDoc.id : null);
+    const viewportActive = Boolean(
+      activeDoc
+      && (typeof referenceVisible === 'undefined' || !referenceVisible)
+      && (typeof libraryWorkspaceVisible === 'undefined' || !libraryWorkspaceVisible)
+      && !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen())
+      && !settingsWorkspaceShown()
+      && !peopleWorkspaceShown()
+      && !sharingWorkspaceShown()
+      && !storeWorkspaceShown()
+    );
+    const shown = Boolean(viewportActive && state.open);
+    if (ui) {
+      ui.host.hidden = !shown;
+      if (ui.input.value !== state.query) ui.input.value = state.query;
+      const nextStatus = shown ? documentFindStatusText(state) : '';
+      if (ui.findStatusNode.textContent !== nextStatus) ui.findStatusNode.textContent = nextStatus;
+      const navDisabled = !shown || state.total <= 0;
+      ui.prevBtn.disabled = navDisabled;
+      ui.prevBtn.setAttribute('aria-disabled', String(navDisabled));
+      ui.nextBtn.disabled = navDisabled;
+      ui.nextBtn.setAttribute('aria-disabled', String(navDisabled));
+    }
+    if (documentFindBtn) {
+      const pressed = Boolean(activeDoc && state.open);
+      documentFindBtn.disabled = !activeDoc;
+      documentFindBtn.setAttribute('aria-disabled', String(!activeDoc));
+      documentFindBtn.setAttribute('aria-pressed', String(pressed));
+      documentFindBtn.classList.toggle('icon-btn--primary', pressed);
+      documentFindBtn.classList.toggle('icon-btn--ghost', !pressed);
+    }
+  }
+  function onDocumentFindInput(value) {
+    if (!railStateReady || !current || !DocumentFind) return;
+    const state = documentFindState(current.id, true);
+    state.query = String(value ?? '');
+    state.generation += 1;
+    clearTimeout(documentFindDebounce);
+    documentFindDebounce = null;
+    if (DocumentFind.queryLength(state.query) < DocumentFind.MIN_QUERY_CHARS
+      || DocumentFind.parseQuery(state.query).clauses.length === 0) {
+      state.total = 0;
+      state.activeIndex = -1;
+      state.eligible = false;
+      syncDocumentFindUi();
+      postToDocumentCanvas({ type: 'papyrus-find-clear', generation: state.generation, close: false });
+      return;
+    }
+    const docId = current.id, query = state.query, generation = state.generation;
+    documentFindDebounce = setTimeout(() => {
+      documentFindDebounce = null;
+      if (!current || current.id !== docId) return;
+      const curState = documentFindState(docId);
+      if (!curState.open || curState.generation !== generation) return;
+      postToDocumentCanvas({ type: 'papyrus-find-query', query, generation, activeIndex: 0, scroll: true });
+    }, DocumentFind.DEBOUNCE_MS);
+  }
+  function openDocumentFind({ focus = true, select = true } = {}) {
+    if (!railStateReady || !current) return false;
+    const state = documentFindState(current.id, true);
+    if (!state.open) {
+      const active = document.activeElement;
+      documentFindReturnFocus = active && active !== document.body && active !== document.documentElement
+        && !el('document-find-host')?.contains(active) ? active : documentFindBtn;
+    }
+    state.open = true;
+    syncDocumentFindUi();
+    postToDocumentCanvas({ type: 'papyrus-find-state', open: true });
+    if (DocumentFind && DocumentFind.queryLength(state.query) >= DocumentFind.MIN_QUERY_CHARS) {
+      postToDocumentCanvas({
+        type: 'papyrus-find-query',
+        query: state.query,
+        generation: ++state.generation,
+        activeIndex: state.activeIndex >= 0 ? state.activeIndex : 0,
+        scroll: false,
+      });
+    }
+    if (focus && documentFindUi?.input) {
+      documentFindUi.input.focus({ preventScroll: true });
+      if (select && typeof documentFindUi.input.select === 'function') documentFindUi.input.select();
+    }
+    return true;
+  }
+  function closeDocumentFind({ restoreFocus = false } = {}) {
+    clearTimeout(documentFindDebounce);
+    documentFindDebounce = null;
+    if (railStateReady && current) {
+      const state = documentFindState(current.id, true);
+      state.open = false;
+      state.generation += 1;
+      state.total = 0;
+      state.activeIndex = -1;
+      state.eligible = false;
+      postToDocumentCanvas({ type: 'papyrus-find-clear', generation: state.generation, close: true });
+    }
+    syncDocumentFindUi();
+    if (restoreFocus) {
+      const target = documentFindReturnFocus && document.contains(documentFindReturnFocus) ? documentFindReturnFocus : documentFindBtn;
+      documentFindReturnFocus = null;
+      if (target && !target.disabled && !target.closest('[hidden]')) target.focus({ preventScroll: true });
+    }
+  }
+  function toggleDocumentFind() {
+    if (!railStateReady || !current) return false;
+    if (isDocumentFindOpen()) closeDocumentFind({ restoreFocus: false });
+    else openDocumentFind({ focus: true, select: true });
+    return true;
+  }
+  function stepDocumentFind(direction = 'next') {
+    if (!railStateReady || !current || !DocumentFind) return false;
+    const state = documentFindState(current.id);
+    if (!state.open || state.total <= 0) return false;
+    state.generation += 1;
+    postToDocumentCanvas({
+      type: 'papyrus-find-step',
+      direction: direction === 'prev' ? 'prev' : 'next',
+      generation: state.generation,
+    });
+    return true;
+  }
+  function handleFindBridgeMessage(d) {
+    if (!railStateReady || !current || !d) return;
+    const state = documentFindState(current.id);
+    if (Number(d.generation) !== state.generation || String(d.query ?? '') !== state.query) return;
+    state.eligible = Boolean(d.eligible);
+    state.total = Number.isInteger(d.total) && d.total >= 0 ? d.total : 0;
+    state.activeIndex = Number.isInteger(d.activeIndex) ? d.activeIndex : -1;
+    syncDocumentFindUi();
+  }
+  function handleFindShortcutAction(action) {
+    if (action === 'open') openDocumentFind({ focus: true, select: true });
+    else if (action === 'next') {
+      if (!isDocumentFindOpen()) openDocumentFind({ focus: true, select: true });
+      else stepDocumentFind('next');
+    } else if (action === 'prev') {
+      if (!isDocumentFindOpen()) openDocumentFind({ focus: true, select: true });
+      else stepDocumentFind('prev');
+    } else if (action === 'close') {
+      if (isDocumentFindOpen()) closeDocumentFind({ restoreFocus: true });
+    }
+  }
+  function buildDocumentFindControl() {
+    const open = isDocumentFindOpen();
+    documentFindBtn = Signal.iconButton({
+      document,
+      symbol: 'search',
+      variant: open ? 'primary' : 'quiet',
+      label: t('find.open'),
+      tooltip: true,
+      attributes: { id: 'doc-find-btn', 'data-header-keep-enabled': 'true', 'aria-pressed': String(open) },
+      onClick: () => toggleDocumentFind(),
+    });
+    return documentFindBtn;
+  }
   function renderDocumentTabs() {
     for (const entry of workspaceState.entries) hydrateWorkspaceVersion(entry.documentId);
     const entries = workspaceState.entries.map(entry => ({ ...entry,
@@ -1213,6 +1498,7 @@ window.PapyrusApp = {
       || document.body.classList.contains('design-workspace-open');
     // REQ-PAP-367: the rail's Library count follows the same entries.
     renderRail();
+    if (railStateReady && typeof syncDocumentFindUi === 'function') syncDocumentFindUi();
     if (typeof refreshCurrentWork === 'function') refreshCurrentWork();
   }
   function activityText(entry) {
@@ -1236,6 +1522,7 @@ window.PapyrusApp = {
       ? legacyAuthoringChoice()
       : DocumentWorkspace.cleanChoice(legacyModelSelection);
     const restored = DocumentWorkspace.deserialize(key && preferences.get(key), documents, legacy);
+    if (typeof clearAllDocumentFindStates === 'function') clearAllDocumentFindStates();
     workspaceState = restored.state; documentProfiles = restored.profiles; documentZooms = restored.zooms || {}; newDocumentDefault = restored.newDocumentDefault;
     // Issue #1313: decided from what is stored on every start, so a page that closed
     // while the model list loaded still seeds on the next one.
@@ -1273,6 +1560,8 @@ window.PapyrusApp = {
     const closedKey = DocumentWorkspace.conversationKey(activeFingerprint, 'document', documentId);
     helperSubscriptions.get(closedKey)?.abort(); helperSubscriptions.delete(closedKey);
     conversationStates.delete(closedKey);
+    clearTimeout(documentFindDebounce); documentFindDebounce = null;
+    deleteDocumentFindState(documentId);
     workspaceState = next;
     if (wasActive && libraryOwnsView) {
       // The closed document's unsent draft does not return with the Library.
@@ -1698,7 +1987,9 @@ window.PapyrusApp = {
       onClick:()=>referenceVisible?hideReferenceWorkspace():showReferenceWorkspace()});
     const zoomControls = current && !referenceVisible ? buildDocumentZoomControls() : null;
     if (!zoomControls) documentZoomUi = null;
-    referenceHeaderActions = current ? Signal.actionGroup({document,actions:[referenceToggle,...(referenceVisible&&referenceController?[referenceController.toolbar]:[]),...(zoomControls?[zoomControls]:[])]}) : null;
+    const findControl = current && !referenceVisible ? buildDocumentFindControl() : null;
+    if (!findControl) documentFindBtn = null;
+    referenceHeaderActions = current ? Signal.actionGroup({document,actions:[referenceToggle,...(referenceVisible&&referenceController?[referenceController.toolbar]:[]),...(zoomControls?[zoomControls]:[]),...(findControl?[findControl]:[])]}) : null;
     renderHeader();
   }
   function hideReferenceWorkspace() {
@@ -2735,6 +3026,118 @@ window.PapyrusApp = {
     },
   };
 
+  // Issue #2352 (REQ-PAP-280 / DET-PAP-275): per-identity default style for new
+  // documents in Settings -> Current identity -> Default style.
+  let activeDefaultStyleState = { fingerprint: null, defaultStyle: '', explicit: false, styles: [], loading: false };
+  let activeDefaultStyleSeq = 0;
+  let defaultStyleFeedback = null;
+
+  async function loadActiveIdentityDefaultStyle(fingerprint) {
+    if (!fingerprint) return;
+    const sameIdentity = activeDefaultStyleState.fingerprint === fingerprint;
+    activeDefaultStyleState = {
+      fingerprint,
+      defaultStyle: sameIdentity ? activeDefaultStyleState.defaultStyle : '',
+      explicit: sameIdentity ? activeDefaultStyleState.explicit : false,
+      styles: sameIdentity ? activeDefaultStyleState.styles : [],
+      loading: true,
+    };
+    const seq = ++activeDefaultStyleSeq;
+    try {
+      const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style');
+      if (activeDefaultStyleSeq !== seq || !isActiveIdentityFingerprint(fingerprint)) return;
+      activeDefaultStyleState = {
+        fingerprint,
+        defaultStyle: data?.default_style || '',
+        explicit: Boolean(data?.explicit),
+        styles: Array.isArray(data?.styles) ? data.styles : [],
+        loading: false,
+      };
+      defaultStyleFeedback = null;
+      settingsPages.rerender('default-style');
+    } catch (error) {
+      if (activeDefaultStyleSeq !== seq || !isActiveIdentityFingerprint(fingerprint)) return;
+      activeDefaultStyleState = {
+        ...activeDefaultStyleState,
+        fingerprint,
+        loading: false,
+      };
+      defaultStyleFeedback = { text: error.message || String(error), kind: 'error' };
+      settingsPages.rerender('default-style');
+    }
+  }
+
+  settingsPages.owners['default-style'] = {
+    model: () => {
+      const fingerprint = activeIdentityFingerprint();
+      const matched = fingerprint && activeDefaultStyleState.fingerprint === fingerprint
+        ? activeDefaultStyleState
+        : { defaultStyle: '', styles: [], loading: Boolean(fingerprint) };
+      return {
+        defaultStyle: matched.defaultStyle || '',
+        defaultStyles: Array.isArray(matched.styles) ? matched.styles : [],
+        defaultStyleLoading: Boolean(matched.loading),
+        feedback: defaultStyleFeedback,
+      };
+    },
+    actions: {
+      async 'set-default-style'({ value, control }) {
+        const fingerprint = activeIdentityFingerprint();
+        if (!fingerprint || !value) return;
+        const seq = ++activeDefaultStyleSeq;
+        if (control) {
+          control.disabled = true;
+          control._cselect?.refresh?.();
+        }
+        try {
+          const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style', {
+            method: 'PUT',
+            body: JSON.stringify({ style: value }),
+          });
+          if (activeDefaultStyleSeq === seq && isActiveIdentityFingerprint(fingerprint)) {
+            activeDefaultStyleState = {
+              fingerprint,
+              defaultStyle: data?.default_style || value,
+              explicit: Boolean(data?.explicit),
+              styles: Array.isArray(data?.styles) ? data.styles : [],
+              loading: false,
+            };
+          }
+          defaultStyleFeedback = null;
+          settingsPages.rerender('default-style');
+          if (isActiveIdentityFingerprint(fingerprint)
+            && typeof updateHeader === 'function'
+            && typeof designSelectOptions === 'function') {
+            const retained = typeof currentDesignSelection === 'function' ? currentDesignSelection() : null;
+            const catalogue = await api('/designs');
+            if (isActiveIdentityFingerprint(fingerprint)) {
+              updateHeader({ designSelect: { options: designSelectOptions(catalogue, retained) } });
+            }
+          }
+        } catch (error) {
+          defaultStyleFeedback = { text: error.message || String(error), kind: 'error' };
+          settingsPages.rerender('default-style');
+        }
+      },
+    },
+    async open() {
+      defaultStyleFeedback = null;
+      let fingerprint = activeIdentityFingerprint();
+      if (!fingerprint) {
+        try { await refreshIdentities(); } catch (error) { defaultStyleFeedback = { text: error.message || String(error), kind: 'error' }; }
+        fingerprint = activeIdentityFingerprint();
+      }
+      if (!fingerprint) {
+        activeDefaultStyleState = { fingerprint: null, defaultStyle: '', explicit: false, styles: [], loading: false };
+        return;
+      }
+      await loadActiveIdentityDefaultStyle(fingerprint);
+    },
+    close() {
+      defaultStyleFeedback = null;
+    },
+  };
+
   async function saveProviderCredential({ dataset, value, control }) {
     const secret = String(value || '').trim();
     if (!secret) return;
@@ -2790,10 +3193,6 @@ window.PapyrusApp = {
   const identityPeopleCache = new Map();
   let identityPeopleGeneration = 0;
   let identityPeopleRequestSeq = 0;
-  // Issue #2326 (REQ-PAP-396 / DET-PAP-396): cached default style projections
-  // per live identity, refreshed whenever Identity settings opens or updates.
-  const identityDefaultStyleCache = new Map();
-  const identityDefaultStyleSeq = new Map();
   let retiredIdentityProfiles = [];
   let selectedIdentityFingerprint = null;
   let peopleCreatingIdentity = false;
@@ -3643,40 +4042,6 @@ window.PapyrusApp = {
   }
 
   // REQ-PAP-396 / DET-PAP-396: Identity settings for the identity People shows.
-  async function loadIdentityDefaultStyle(fingerprint) {
-    if (!fingerprint) return;
-    const prior = identityDefaultStyleCache.get(fingerprint);
-    identityDefaultStyleCache.set(fingerprint, {
-      defaultStyle: prior?.defaultStyle || '',
-      explicit: Boolean(prior?.explicit),
-      styles: Array.isArray(prior?.styles) ? prior.styles : [],
-      loading: true,
-    });
-    const seq = (identityDefaultStyleSeq.get(fingerprint) || 0) + 1;
-    identityDefaultStyleSeq.set(fingerprint, seq);
-    try {
-      const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style');
-      if (identityDefaultStyleSeq.get(fingerprint) !== seq) return;
-      identityDefaultStyleCache.set(fingerprint, {
-        defaultStyle: data?.default_style || '',
-        explicit: Boolean(data?.explicit),
-        styles: Array.isArray(data?.styles) ? data.styles : [],
-        loading: false,
-      });
-      if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
-        if (identitySettingsEditingName()) identitySettingsRerenderPending = true;
-        else renderIdentitySettings();
-      }
-    } catch (error) {
-      if (identityDefaultStyleSeq.get(fingerprint) !== seq) return;
-      identityDefaultStyleCache.set(fingerprint, prior
-        ? { ...prior, loading: false }
-        : { defaultStyle: '', explicit: false, styles: [], loading: false });
-      if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
-        identityMessage(error.message, 'error');
-      }
-    }
-  }
   function identitySettingsActions() {
     return {
       async 'rename-identity'({ dataset, name }) {
@@ -3687,45 +4052,6 @@ window.PapyrusApp = {
         const pending = identitySettingsRerenderPending;
         identitySettingsRerenderPending = false;
         if (reason !== 'saved' || pending) renderIdentitySettings();
-      },
-      async 'set-default-style'({ value, dataset, control }) {
-        const fingerprint = dataset.identityFingerprint;
-        if (!fingerprint || !value) return;
-        const seq = (identityDefaultStyleSeq.get(fingerprint) || 0) + 1;
-        identityDefaultStyleSeq.set(fingerprint, seq);
-        if (control) {
-          control.disabled = true;
-          control._cselect?.refresh?.();
-        }
-        try {
-          const data = await api('/identities/' + encodeURIComponent(fingerprint) + '/default-style', {
-            method: 'PUT',
-            body: JSON.stringify({ style: value }),
-          });
-          if (identityDefaultStyleSeq.get(fingerprint) === seq) {
-            identityDefaultStyleCache.set(fingerprint, {
-              defaultStyle: data?.default_style || value,
-              explicit: Boolean(data?.explicit),
-              styles: Array.isArray(data?.styles) ? data.styles : [],
-              loading: false,
-            });
-          }
-          if (identitySettingsDialog?.open && identitySettingsFingerprint === fingerprint) {
-            peopleFeedback = null;
-            renderIdentitySettings();
-          }
-          if (isActiveIdentityFingerprint(fingerprint)
-            && typeof updateHeader === 'function'
-            && typeof designSelectOptions === 'function') {
-            const retained = typeof currentDesignSelection === 'function' ? currentDesignSelection() : null;
-            const catalogue = await api('/designs');
-            if (isActiveIdentityFingerprint(fingerprint)) {
-              updateHeader({ designSelect: { options: designSelectOptions(catalogue, retained) } });
-            }
-          }
-        } catch (error) {
-          identityMessage(error.message, 'error');
-        }
       },
       async 'toggle-reception'({ checked, dataset, control }) {
         control.disabled = true;
@@ -3759,7 +4085,6 @@ window.PapyrusApp = {
     const profile = selectedIdentityProfile(identitySettingsFingerprint);
     if (!profile) { if (identitySettingsDialog?.open) identitySettingsDialog.close(); return null; }
     const identity = identityModel(profile);
-    const styleState = identity.retired ? null : identityDefaultStyleCache.get(identity.fingerprint);
     const dialog = window.PapyrusDialogControllers.transition(identitySettingsDialog, {
       Signal,
       document,
@@ -3769,9 +4094,6 @@ window.PapyrusApp = {
       model: {
         closeLabel: t('action.close'),
         identity,
-        defaultStyle: styleState?.defaultStyle || '',
-        defaultStyles: styleState?.styles || [],
-        defaultStyleLoading: Boolean(!identity.retired && (!styleState || styleState.loading)),
         recoveryCode: peopleRecoveryFingerprint === identity.fingerprint ? peopleRecoveryCode : '',
         feedback: peopleFeedback,
         copy: { editName: t('inlineName.edit'), saveName: t('inlineName.save'), savingName: t('inlineName.saving'), cancelEditing: t('inlineName.cancel'), emptyError: t('inlineName.errorEmpty'), tooLongError: t('inlineName.errorTooLong') },
@@ -3787,11 +4109,9 @@ window.PapyrusApp = {
     return dialog;
   }
   function openIdentitySettings(fingerprint) {
-    const profile = fingerprint ? selectedIdentityProfile(fingerprint) : null;
-    if (!profile) return;
+    if (!fingerprint || !selectedIdentityProfile(fingerprint)) return;
     identitySettingsFingerprint = fingerprint;
     peopleFeedback = null;
-    if (profile.lifecycle !== 'retired') loadIdentityDefaultStyle(fingerprint);
     renderIdentitySettings(true);
   }
 
@@ -3835,14 +4155,15 @@ window.PapyrusApp = {
     for (const key of identityPeopleCache.keys()) {
       if (!liveFingerprints.has(key)) identityPeopleCache.delete(key);
     }
-    for (const key of identityDefaultStyleCache.keys()) {
-      if (!liveFingerprints.has(key)) {
-        identityDefaultStyleCache.delete(key);
-        identityDefaultStyleSeq.delete(key);
-      }
-    }
     retiredIdentityProfiles = (data.retired || []).map(profile => ({ ...profile, lifecycle: 'retired', active: false }));
     const active = identityProfiles.find(profile => profile.active);
+    if (active?.fingerprint !== activeDefaultStyleState.fingerprint) {
+      activeDefaultStyleSeq += 1;
+      activeDefaultStyleState = { fingerprint: active?.fingerprint || null, defaultStyle: '', explicit: false, styles: [], loading: false };
+      if (active?.fingerprint && settingsPages.isOpen('default-style')) {
+        loadActiveIdentityDefaultStyle(active.fingerprint);
+      }
+    }
     if (!selectedIdentityFingerprint || ![...identityProfiles, ...retiredIdentityProfiles].some(profile => profile.fingerprint === selectedIdentityFingerprint)) {
       selectedIdentityFingerprint = active?.fingerprint || retiredIdentityProfiles[0]?.fingerprint || '__new__';
     }
@@ -3851,7 +4172,10 @@ window.PapyrusApp = {
       updateSharingIdentity(identityDisplayName(active), active.fingerprint);
     }
     if (peopleVisible && !peopleLoading) renderPeopleDialog();
-    else if (identitySettingsDialog?.open) renderIdentitySettings();
+    else if (identitySettingsDialog?.open) {
+      if (identitySettingsEditingName()) identitySettingsRerenderPending = true;
+      else renderIdentitySettings();
+    }
     return identityProfiles;
   }
   // CONFORMANCE: REQ-PAP-229 / UT-PAP-434 — signed HTML uses the shared latest
@@ -4738,7 +5062,7 @@ window.PapyrusApp = {
   const SharingActivity = window.PapyrusSharingActivity;
   let sharingActivities = [], sharingActivityWarning = null;
   let sendCandidates = [], sendSelection = new Set(), sendSelectionKey = '';
-  let sendPurpose = 'send';
+  let sendPurpose = 'send', sendPublicationTarget = null;
   let sendFilter = '', sendFeedback = null, sendBusy = false;
   const sharingNotification = PapyrusSharingNotification.create(localStorage);
   const formatFileSize = PapyrusPresentationFormat.fileSize;
@@ -5714,6 +6038,7 @@ window.PapyrusApp = {
   let sendDialog = el('send-dialog');
   function closeSendDialog() {
     sendDialog.close();
+    sendPublicationTarget = null;
     if (sendPurpose !== 'version' || !versionContext) return;
     sendPurpose = 'send';
     renderVersionPlan();
@@ -5923,7 +6248,9 @@ window.PapyrusApp = {
     const readyIdentities = new Set(sendCandidates.filter(candidate => candidate.outbound !== CLOSED).map(candidate => candidate.peer.identity));
     for (const identity of sendSelection) if (!readyIdentities.has(identity)) sendSelection.delete(identity);
     const selected = sendCandidates.filter(candidate => candidate.outbound !== CLOSED && sendSelection.has(candidate.peer.identity));
-    const version = currentPublication?.status === 'verified' ? publicationVersion(currentPublication) : null;
+    const version = Number.isInteger(sendPublicationTarget?.version)
+      ? sendPublicationTarget.version
+      : (currentPublication?.status === 'verified' ? publicationVersion(currentPublication) : null);
     // REQ-PAP-398 / DET-PAP-398 (issue #1481): the title names the document,
     // the caption says which version, who sends it and that Papyrus signs it,
     // and the button names who receives it.
@@ -6013,15 +6340,18 @@ window.PapyrusApp = {
     renderSendDialog();
     try {
       for (const candidate of selected) {
+        const isExact = Number.isInteger(sendPublicationTarget?.publication_index) && Number.isInteger(sendPublicationTarget?.version);
         await enqueueDelivery({
           kind: 'send',
           peer: candidate.peer.identity,
           peer_label: candidate.label,
           document_id: current.id,
           document_title: current.title || t('docactions.untitled'),
-          version: currentPublication?.status === 'verified' ? publicationVersion(currentPublication) : null,
+          version: isExact ? sendPublicationTarget.version : (currentPublication?.status === 'verified' ? publicationVersion(currentPublication) : null),
+          ...(isExact ? { publication_index: sendPublicationTarget.publication_index } : {}),
         });
       }
+      sendPublicationTarget = null;
       sendSelection.clear();
       sendDialog.close();
     } catch (error) {
@@ -6037,9 +6367,10 @@ window.PapyrusApp = {
     if (dialog && !dialog.open) dialog.showModal();
     syncQueueCountdownTimer(dialog);
   };
-  async function openSendRecipientDialog(purpose = 'send') {
+  async function openSendRecipientDialog(purpose = 'send', publicationTarget = null) {
     if (!current) { peerStatus(t('share.openBeforeSending'), 'error'); return; }
     sendPurpose = purpose;
+    sendPublicationTarget = publicationTarget || null;
     sendFeedback = null;
     sendBusy = false;
     sendFilter = '';
@@ -7120,6 +7451,44 @@ window.PapyrusApp = {
       return null;
     }
   }
+  // REQ-PAP-468 (issue #2359): download a verified historical version without
+  // settling or publishing the active working draft.
+  async function downloadExactPublication(publicationTarget) {
+    if (!current || !publicationTarget || !Number.isInteger(publicationTarget.publication_index) || !Number.isInteger(publicationTarget.version)) {
+      return null;
+    }
+    const documentId = current.id;
+    const body = JSON.stringify({
+      publication_index: publicationTarget.publication_index,
+      version: publicationTarget.version,
+    });
+    status(t('docactions.downloadChoose', { title: current.title }));
+    try {
+      const selection = await api('/documents/' + documentId + '/downloads/choose', { method: 'POST', body });
+      if (selection.cancelled) {
+        status(t('docactions.downloadCancelled'));
+        return null;
+      }
+      if (!current || current.id !== documentId) {
+        status(t('docactions.downloadDocChanged'), true);
+        return null;
+      }
+      status(t('docactions.signingSaving', { title: current.title }));
+      const result = await api(
+        '/documents/' + documentId + '/downloads/' + encodeURIComponent(selection.request_id),
+        { method: 'POST', body },
+      );
+      status(t('docactions.downloadedExisting', {
+        version: publicationVersion(result),
+        name: result.name,
+        path: selection.path,
+      }));
+      return result;
+    } catch (error) {
+      status(error.message, true);
+      return null;
+    }
+  }
   headerHooks.download = async () => {
     if (currentExport) {
       if (headerHooks.exportAction) headerHooks.exportAction();
@@ -7910,6 +8279,138 @@ window.PapyrusApp = {
     }
   }
 
+  const FIND_HELPER =
+    "(function(){" +
+    "var currentQuery='',currentGeneration=0,findOpen=false,activeIndex=-1,currentRanges=[],observer=null,mutTimer=null,ignoreMut=false;" +
+    "var SKIP_TAGS=/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|TITLE|IFRAME|OBJECT|EMBED|AUDIO|VIDEO|CANVAS|INPUT|TEXTAREA|SELECT|OPTION|DEFS|DESC|METADATA|CLIPPATH|MASK|PATTERN|FILTER|SYMBOL)$/;" +
+    "var BLOCK_TAGS=/^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BODY|CAPTION|CENTER|DD|DETAILS|DIALOG|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HGROUP|LEGEND|LI|MAIN|MENU|NAV|OL|P|PRE|SEARCH|SECTION|SUMMARY|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL|TEXT)$/;" +
+    "var CHROME_SEL='[data-papyrus-comment-ui],[data-papyrus-reveal-pin],[data-papyrus-inline-editor],[data-papyrus-reader-view],[data-papyrus-image-drop-marker],[data-helper-occupancy],#papyrus-tooltip,#papyrus-refusal,[data-papyrus-share-banner],[data-papyrus-find-overlay]';" +
+    "var BLOCK_DISPLAY={block:1,flex:1,grid:1,'list-item':1,'table-cell':1,'table-row':1,'table-caption':1,table:1};" +
+    "function ensureStyle(){if(document.querySelector('style[data-papyrus-find-style]'))return;var st=document.createElement('style');st.setAttribute('data-papyrus-find-style','');" +
+    "st.appendChild(document.createTextNode('::highlight(papyrus-find){background-color:__FIND_MATCH_BG__;color:__FIND_MATCH_INK__;}::highlight(papyrus-find-active){background-color:__FIND_ACTIVE_BG__;color:__FIND_ACTIVE_INK__;}[data-papyrus-find-overlay]{position:absolute;inset:0 auto auto 0;width:0;height:0;overflow:visible;pointer-events:none;z-index:2147483640;}.papyrus-find-rect{position:absolute;background-color:__FIND_MATCH_BG__;opacity:0.45;border-radius:2px;pointer-events:none;}.papyrus-find-rect--active{background-color:__FIND_ACTIVE_BG__;opacity:0.45;}'));" +
+    "(document.head||document.documentElement).appendChild(st);}" +
+    "function isNodeVisible(textNode,probe){" +
+    "var el=textNode.parentElement;if(!el||el===document.body.parentElement)return false;" +
+    "if(el.closest&&el.closest(CHROME_SEL))return false;" +
+    "var svg=el.closest&&el.closest('svg');if(svg&&!el.closest('text,tspan,textPath,foreignObject'))return false;" +
+    "var cur=el,inClosedDetails=false;" +
+    "while(cur&&cur!==document.body.parentElement){" +
+    "if(SKIP_TAGS.test(String(cur.tagName||'').toUpperCase()))return false;" +
+    "if(cur.hasAttribute&&cur.hasAttribute('hidden'))return false;" +
+    "var p=cur.parentElement;" +
+    "if(p&&p.tagName==='DETAILS'&&!p.open){var firstSum=p.querySelector('summary');if(!(cur.tagName==='SUMMARY'&&cur===firstSum))inClosedDetails=true;}" +
+    "var cs=getComputedStyle(cur);" +
+    "if(cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'||cs.contentVisibility==='hidden')return false;" +
+    "cur=p;" +
+    "}" +
+    "if(!inClosedDetails&&/\\S/.test(textNode.data)){probe.selectNodeContents(textNode);if(probe.getClientRects().length===0)return false;}" +
+    "return true;" +
+    "}" +
+    "function collectSegments(){" +
+    "var nodes=[],segments=[];if(!document.body)return {nodes:nodes,segments:segments};" +
+    "var walker=document.createTreeWalker(document.body,4),probe=document.createRange(),blockIds=new WeakMap(),nextBlock=1;" +
+    "function blockIdFor(el){var cur=el;while(cur&&cur!==document.body.parentElement){var tag=String(cur.tagName||'').toUpperCase();if(BLOCK_TAGS.test(tag)||BLOCK_DISPLAY[getComputedStyle(cur).display]){var id=blockIds.get(cur);if(!id){id=nextBlock++;blockIds.set(cur,id);}return id;}cur=cur.parentElement;}return 0;}" +
+    "for(var n=walker.nextNode();n;n=walker.nextNode()){" +
+    "if(!n.data||!n.data.length||!isNodeVisible(n,probe))continue;" +
+    "var idx=nodes.length;nodes.push(n);segments.push({nodeIndex:idx,blockId:blockIdFor(n.parentElement),text:n.data});" +
+    "}" +
+    "return {nodes:nodes,segments:segments};" +
+    "}" +
+    "function clearPaint(){" +
+    "if(typeof CSS!=='undefined'&&CSS.highlights){CSS.highlights.delete('papyrus-find');CSS.highlights.delete('papyrus-find-active');}" +
+    "var ov=document.querySelector('[data-papyrus-find-overlay]');if(ov)ov.remove();" +
+    "}" +
+    "function paint(ranges,active){" +
+    "clearPaint();if(!ranges.length)return;ensureStyle();" +
+    "if(typeof CSS!=='undefined'&&CSS.highlights&&typeof Highlight!=='undefined'){" +
+    "var allH=new Highlight();allH.priority=1;for(var i=0;i<ranges.length;i++)allH.add(ranges[i]);CSS.highlights.set('papyrus-find',allH);" +
+    "if(active>=0&&ranges[active]){var actH=new Highlight();actH.priority=2;actH.add(ranges[active]);CSS.highlights.set('papyrus-find-active',actH);}" +
+    "return;" +
+    "}" +
+    "if(!document.body)return;" +
+    "var host=document.createElement('div');host.setAttribute('data-papyrus-find-overlay','true');host.setAttribute('aria-hidden','true');" +
+    "var sx=window.scrollX||0,sy=window.scrollY||0;" +
+    "for(var i=0;i<ranges.length;i++){" +
+    "var rects=ranges[i].getClientRects();if(!rects||!rects.length)continue;" +
+    "for(var j=0;j<rects.length;j++){var r=rects[j];if(r.width<=0||r.height<=0)continue;var d=document.createElement('div');d.className='papyrus-find-rect'+(i===active?' papyrus-find-rect--active':'');d.style.left=(r.left+sx)+'px';d.style.top=(r.top+sy)+'px';d.style.width=r.width+'px';d.style.height=r.height+'px';host.appendChild(d);}" +
+    "}" +
+    "document.body.appendChild(host);" +
+    "}" +
+    "function revealAndScroll(range){" +
+    "if(!range)return;" +
+    "var cur=range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement;" +
+    "var toOpen=[];" +
+    "while(cur&&cur!==document.body.parentElement){" +
+    "var p=cur.parentElement;" +
+    "if(p&&p.tagName==='DETAILS'&&!p.open){var firstSum=p.querySelector('summary');if(!(cur.tagName==='SUMMARY'&&cur===firstSum))toOpen.push(p);}" +
+    "cur=p;" +
+    "}" +
+    "if(toOpen.length){ignoreMut=true;for(var i=toOpen.length-1;i>=0;i--){toOpen[i].open=true;toOpen[i].setAttribute('data-papyrus-find-opened','true');}setTimeout(function(){ignoreMut=false;},0);}" +
+    "var rect=range.getBoundingClientRect();" +
+    "if(rect&&(rect.width>0||rect.height>0)){" +
+    "var vh=window.innerHeight||document.documentElement.clientHeight||0,vw=window.innerWidth||document.documentElement.clientWidth||0;" +
+    "var ty=Math.max(0,(window.scrollY||0)+rect.top-Math.max(48,(vh-rect.height)/2));" +
+    "var tx=Math.max(0,(window.scrollX||0)+rect.left-Math.max(24,(vw-rect.width)/2));" +
+    "window.scrollTo(tx,ty);" +
+    "}" +
+    "}" +
+    "function postResult(eligible,total,active){parent.postMessage({type:'papyrus-find-result',generation:currentGeneration,query:currentQuery,eligible:eligible,total:total,activeIndex:active},'*');}" +
+    "function ensureObserver(){" +
+    "if(observer||!document.body||typeof MutationObserver!=='function')return;" +
+    "observer=new MutationObserver(function(records){" +
+    "if(ignoreMut||!currentQuery)return;" +
+    "var relevant=false;" +
+    "for(var i=0;i<records.length;i++){var rec=records[i],t=rec.target;if(t&&t.nodeType===1&&t.closest&&t.closest('[data-papyrus-find-overlay]'))continue;if(rec.type==='attributes'&&rec.attributeName==='data-papyrus-find-opened')continue;relevant=true;break;}" +
+    "if(!relevant)return;" +
+    "clearTimeout(mutTimer);mutTimer=setTimeout(function(){if(currentQuery)evaluate({activeIndex:activeIndex,reveal:false,scroll:false});},120);" +
+    "});" +
+    "observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});" +
+    "}" +
+    "function evaluate(opts){" +
+    "var Find=window.PapyrusDocumentFind;if(!Find){clearPaint();postResult(false,0,-1);return;}" +
+    "if(Find.queryLength(currentQuery)<Find.MIN_QUERY_CHARS){currentRanges=[];activeIndex=-1;clearPaint();postResult(false,0,-1);return;}" +
+    "var col=collectSegments(),res=Find.findMatches(col.segments,currentQuery);" +
+    "if(!res.eligible){currentRanges=[];activeIndex=-1;clearPaint();postResult(false,0,-1);return;}" +
+    "var ranges=[];" +
+    "for(var i=0;i<res.matches.length;i++){" +
+    "var m=res.matches[i],sn=col.nodes[m.startNode],en=col.nodes[m.endNode];if(!sn||!en)continue;" +
+    "try{var r=document.createRange();r.setStart(sn,m.startOffset);r.setEnd(en,m.endOffset);ranges.push(r);}catch(_){}" +
+    "}" +
+    "currentRanges=ranges;" +
+    "if(!ranges.length){activeIndex=-1;clearPaint();ensureObserver();postResult(true,0,-1);return;}" +
+    "var nextIdx=(typeof opts.activeIndex==='number'&&opts.activeIndex>=0&&opts.activeIndex<ranges.length)?opts.activeIndex:0;" +
+    "activeIndex=nextIdx;" +
+    "if(opts.reveal)revealAndScroll(ranges[activeIndex]);" +
+    "paint(ranges,activeIndex);" +
+    "ensureObserver();" +
+    "postResult(true,ranges.length,activeIndex);" +
+    "}" +
+    "window.addEventListener('message',function(e){" +
+    "if(e.source!==window.parent||!e.data)return;" +
+    "var d=e.data;" +
+    "if(d.type==='papyrus-find-state'){findOpen=Boolean(d.open);return;}" +
+    "if(d.type==='papyrus-find-clear'){currentQuery='';currentGeneration=Number(d.generation)||0;if(d.close)findOpen=false;currentRanges=[];activeIndex=-1;clearTimeout(mutTimer);clearPaint();if(observer){observer.disconnect();observer=null;}postResult(false,0,-1);return;}" +
+    "if(d.type==='papyrus-find-query'){findOpen=true;currentQuery=String(d.query||'');currentGeneration=Number(d.generation)||0;evaluate({activeIndex:typeof d.activeIndex==='number'?d.activeIndex:0,reveal:d.scroll!==false,scroll:d.scroll!==false});return;}" +
+    "if(d.type==='papyrus-find-step'){var Find=window.PapyrusDocumentFind;if(!Find||!currentRanges.length){postResult(Boolean(Find&&Find.queryLength(currentQuery)>=Find.MIN_QUERY_CHARS),0,-1);return;}currentGeneration=Number(d.generation)||currentGeneration;activeIndex=Find.stepIndex(activeIndex,currentRanges.length,d.direction==='prev'?'prev':'next');revealAndScroll(currentRanges[activeIndex]);paint(currentRanges,activeIndex);postResult(true,currentRanges.length,activeIndex);}" +
+    "});" +
+    "document.addEventListener('keydown',function(e){" +
+    "var Find=window.PapyrusDocumentFind;if(!Find)return;" +
+    "var act=Find.shortcutAction(e,{findOpen:findOpen});if(!act)return;" +
+    "if(act==='close'&&(document.querySelector('[data-papyrus-inline-active]')||document.querySelector('[data-papyrus-comment-ui]')))return;" +
+    "e.preventDefault();" +
+    "parent.postMessage({type:'papyrus-find-shortcut',action:act},'*');" +
+    "});" +
+    "})();";
+
+  function themedFindHelper() {
+    const tok = getComputedStyle(document.documentElement);
+    return FIND_HELPER
+      .replaceAll('__FIND_MATCH_BG__', tok.getPropertyValue('--caution-soft').trim() || '#f1e7c4')
+      .replaceAll('__FIND_MATCH_INK__', tok.getPropertyValue('--content-primary').trim() || '#1c1814')
+      .replaceAll('__FIND_ACTIVE_BG__', tok.getPropertyValue('--primary').trim() || '#8a2b14')
+      .replaceAll('__FIND_ACTIVE_INK__', tok.getPropertyValue('--on-primary').trim() || '#ffffff');
+  }
+
   // DET-PAP-072 (issue #1962) / DET-PAP-478 (issue #2115): rendered-document
   // inspection and authored-script diagnostic capture run in a lightweight
   // <head> helper ahead of currentBody, independent of COMMENT_HELPER, Signal
@@ -7917,7 +8418,7 @@ window.PapyrusApp = {
   const INSPECT_HELPER =
     "(function(){" +
     "var renderGeneration=__RENDER_GENERATION__,bodyLineOffset=Number(__BODY_LINE_OFFSET__)||0,maxElements=40,maxDiagnostics=30,maxMsg=500,maxStack=800,queued=[],diagnostics=[],diagIndex={},diagTotal=0,diagTruncated=false,domReadySettled=document.readyState==='complete';" +
-    "function isChromeScript(fn){return typeof fn==='string'&&/(?:^|\\/)(?:image-drop|signal-components|reader-view|action-tooltip|comment-scope|inline-document-editor)\\.js(?:[?#]|$)/i.test(fn);}" +
+    "function isChromeScript(fn){return typeof fn==='string'&&/(?:^|\\/)(?:image-drop|signal-components|reader-view|action-tooltip|comment-scope|inline-document-editor|document-find)\\.js(?:[?#]|$)/i.test(fn);}" +
     "function trunc(s,n){var t=String(s==null?'':s);if(t.length<=n)return t;return t.slice(0,Math.max(0,n-3))+'...';}" +
     "function fmt(v){" +
     "if(v&&(v instanceof Error||(typeof v==='object'&&typeof v.message==='string'&&typeof v.name==='string'&&typeof v.stack==='string')))return v.message?(v.name+': '+v.message):String(v.name||'Error');" +
@@ -7960,7 +8461,7 @@ window.PapyrusApp = {
     "}" +
     "function inspectChrome(n){" +
     "if(!n||n.nodeType!==1||n.tagName==='SCRIPT'||n.tagName==='STYLE')return true;" +
-    "return !!(n.closest&&n.closest('[data-papyrus-comment-ui],[data-papyrus-reveal-pin],[data-papyrus-inline-editor],[data-papyrus-reader-view],[data-papyrus-image-drop-marker],[data-helper-occupancy],#papyrus-tooltip,#papyrus-refusal'));" +
+    "return !!(n.closest&&n.closest('[data-papyrus-comment-ui],[data-papyrus-reveal-pin],[data-papyrus-inline-editor],[data-papyrus-reader-view],[data-papyrus-image-drop-marker],[data-helper-occupancy],#papyrus-tooltip,#papyrus-refusal,[data-papyrus-find-overlay]'));" +
     "}" +
     "function docRect(n){var r=n.getBoundingClientRect();return {x:r.left+window.scrollX,y:r.top+window.scrollY,width:r.width,height:r.height};}" +
     "function visibleBlocks(){var out=[];if(!document.body)return out;var vh=window.innerHeight,vw=window.innerWidth;" +
@@ -8162,6 +8663,34 @@ window.PapyrusApp = {
     "function del(path){return mutate('delete',path,null,true);}" +
     "window.addEventListener('message',function(e){" +
     "if(e.source!==window.parent||!e.data)return;" +
+    "if(e.data.type==='papyrus-snapshot-request'&&e.data.requestId){" +
+    "var clone=document.body?document.body.cloneNode(true):null,controls=[],toRemove=[],counts={input:0,textarea:0,select:0};" +
+    "function walkSnap(lb,cb){" +
+    "var lk=lb.children||[],ck=cb.children||[];" +
+    "for(var idx=0;idx<lk.length&&idx<ck.length;idx++){" +
+    "var le=lk[idx],ce=ck[idx],nm=le.nodeName;" +
+    "var isHelper=le.hasAttribute('data-papyrus-editor-helper')||(le.classList&&(le.classList.contains('papyrus-comment-pin')||le.classList.contains('papyrus-comment-badge')||le.classList.contains('papyrus-comment-popover')));" +
+    "var cs=typeof getComputedStyle==='function'?getComputedStyle(le):null;" +
+    "var hid=Boolean(le.hidden||le.hasAttribute('hidden')||le.hasAttribute('data-papyrus-hidden')||le.getAttribute('aria-hidden')==='true'||(cs&&(cs.display==='none'||cs.visibility==='hidden')));" +
+    "if(nm==='SCRIPT'||nm==='STYLE'||nm==='NOSCRIPT'||isHelper||hid){toRemove.push(ce);continue;}" +
+    "if(nm==='INPUT'){" +
+    "var tp=String(le.type||'text').toLowerCase();" +
+    "if(tp==='hidden'){toRemove.push(ce);continue;}" +
+    "if(tp!=='password'){" +
+    "var cIdx=counts.input++;" +
+    "if(tp==='checkbox'||tp==='radio'){if(le.checked)ce.setAttribute('checked','');else ce.removeAttribute('checked');controls.push({tag:'input',idx:cIdx,id:le.id||'',name:le.getAttribute('name')||'',type:tp,checked:Boolean(le.checked)});}" +
+    "else{ce.setAttribute('value',le.value||'');controls.push({tag:'input',idx:cIdx,id:le.id||'',name:le.getAttribute('name')||'',type:tp,value:String(le.value||'')});}" +
+    "}" +
+    "}else if(nm==='TEXTAREA'){" +
+    "var tIdx=counts.textarea++;ce.textContent=le.value||'';controls.push({tag:'textarea',idx:tIdx,id:le.id||'',name:le.getAttribute('name')||'',value:String(le.value||'')});" +
+    "}else if(nm==='SELECT'){" +
+    "var sIdx=counts.select++,opts=ce.options||[],si=typeof le.selectedIndex==='number'?le.selectedIndex:-1;" +
+    "for(var oi=0;oi<opts.length;oi++){if(oi===si)opts[oi].setAttribute('selected','');else opts[oi].removeAttribute('selected');}" +
+    "controls.push({tag:'select',idx:sIdx,id:le.id||'',name:le.getAttribute('name')||'',selectedIndex:si});" +
+    "}" +
+    "walkSnap(le,ce);}}" +
+    "if(clone){walkSnap(document.body,clone);for(var r=0;r<toRemove.length;r++){if(toRemove[r].parentNode)toRemove[r].parentNode.removeChild(toRemove[r]);}}" +
+    "parent.postMessage({type:'papyrus-snapshot-result',requestId:e.data.requestId,html:clone?clone.innerHTML:'',controls:controls},'*');return;}" +
     "if(e.data.type==='papyrus-chat-result'){var waiting=chatPending[e.data.seq];if(!waiting)return;delete chatPending[e.data.seq];" +
     "if(e.data.sent===true)waiting.resolve();else waiting.reject(chatError(e.data.reason||'not-sent'));return;}" +
     "if(e.data.type!=='papyrus-state-result')return;" +
@@ -8194,6 +8723,60 @@ window.PapyrusApp = {
       }
     }
     return STATE_HELPER.replace('__STATE__', () => literal);
+  }
+
+  function readOnlyStateHelper(rawStateText) {
+    const raw = String(rawStateText || '').trim();
+    let literal = '{}';
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          literal = JSON.stringify(parsed).replace(/</g, '\\u003c');
+        }
+      } catch (_) {}
+    }
+    return '(function(){' +
+      'var value=' + literal + ';' +
+      'if(!value||typeof value!=="object"||Array.isArray(value))value={};' +
+      'var root=document.documentElement;' +
+      'function ready(){root.removeAttribute("data-papyrus-state-booting");}' +
+      'if(document.readyState==="loading"){root.setAttribute("data-papyrus-state-booting","");document.addEventListener("DOMContentLoaded",ready,{once:true});}' +
+      'function copy(v){try{return JSON.parse(JSON.stringify(v));}catch(e){return {};}}' +
+      'function get(){return copy(value);}' +
+      'function pathOf(v){var p=typeof v==="string"?[v]:(Array.isArray(v)?v.slice():null);if(!p||!p.length)return null;for(var i=0;i<p.length;i++)if(typeof p[i]!=="string"||!p[i])return null;return p;}' +
+      'function set(candidate,next){var p=pathOf(candidate);if(!p)return Promise.resolve({saved:false,reason:"invalid-path"});var t=value;for(var i=0;i<p.length-1;i++){if(!t[p[i]]||typeof t[p[i]]!=="object")t[p[i]]={};t=t[p[i]];}try{t[p[p.length-1]]=JSON.parse(JSON.stringify(next));}catch(_){}return Promise.resolve({saved:false,reason:"read-only"});}' +
+      'function del(candidate){var p=pathOf(candidate);if(!p)return Promise.resolve({saved:false,reason:"invalid-path"});var t=value;for(var i=0;i<p.length-1;i++){if(!t[p[i]]||typeof t[p[i]]!=="object")return Promise.resolve({saved:false,reason:"read-only"});t=t[p[i]];}delete t[p[p.length-1]];return Promise.resolve({saved:false,reason:"read-only"});}' +
+      'window.papyrus=window.papyrus||{};window.papyrus.state={get:get,set:set,delete:del};' +
+      'window.papyrus.chat={send:function(){return Promise.reject(new Error("read-only"));}};' +
+      '})();';
+  }
+
+  let liveSnapshotSeq = 0;
+  const liveSnapshotWaiters = new Map();
+  function requestLiveCanvasSnapshot(timeoutMs = 400) {
+    if (!canvasEl || canvasEl.hidden || !canvasEl.contentWindow || (canvasEl.dataset && canvasEl.dataset.versionView)) {
+      return Promise.resolve(null);
+    }
+    const requestId = 'snap-' + (++liveSnapshotSeq);
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        liveSnapshotWaiters.delete(requestId);
+        resolve(null);
+      }, timeoutMs);
+      liveSnapshotWaiters.set(requestId, payload => {
+        clearTimeout(timer);
+        liveSnapshotWaiters.delete(requestId);
+        resolve(payload || null);
+      });
+      try {
+        canvasEl.contentWindow.postMessage({ type: 'papyrus-snapshot-request', requestId }, '*');
+      } catch (_) {
+        clearTimeout(timer);
+        liveSnapshotWaiters.delete(requestId);
+        resolve(null);
+      }
+    });
   }
 
   // documentId -> { timer, seqs, operations }. One entry per document, so a
@@ -8456,6 +9039,10 @@ window.PapyrusApp = {
     stagingCanvasState.frame.remove();
     stagingCanvasState = null;
   }
+  function invalidateCanvasRenderCache() {
+    discardStagingCanvas();
+    lastRenderedCanvasKey = null;
+  }
   function commitStagingCanvas(documentId = null) {
     const staging = stagingCanvasState;
     if (!staging) return;
@@ -8483,7 +9070,7 @@ window.PapyrusApp = {
   function prepareStageSwap(renderKey, allowStage) {
     const stageContainer = el('canvas-stage');
     const docId = current ? current.id : '';
-    if (renderKey && lastRenderedCanvasKey === renderKey && !stagingCanvasState && canvasEl.dataset.documentId === docId && !canvasEl.hidden) {
+    if (renderKey && lastRenderedCanvasKey === renderKey && !stagingCanvasState && canvasEl.dataset.documentId === docId && !canvasEl.hidden && !canvasEl.dataset.versionView) {
       return { skip: true, stage: null };
     }
     const canStage = Boolean(
@@ -8843,6 +9430,7 @@ window.PapyrusApp = {
   }
 
   function renderCanvas(streamingFlag) {
+    if (typeof isVersionViewActive === 'function' && isVersionViewActive()) return;
     applyDocumentZoom();
     if (typeof syncDocumentZoomUi === 'function') syncDocumentZoomUi();
     if (typeof refreshClearValuesAction === 'function') refreshClearValuesAction();
@@ -8872,7 +9460,7 @@ window.PapyrusApp = {
     if (!prep.skip) {
       if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
       const inline = prepareInlineEditor(streamingFlag);
-      const onLoaded = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
+      const onLoaded = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
       const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
       if (stageEntry) stagingCanvasState = stageEntry;
       const prevCanvas = canvasEl;
@@ -8889,8 +9477,11 @@ window.PapyrusApp = {
             clearTimeout(stageEntry.timer);
             stageEntry.timer = setTimeout(() => { if (stagingCanvasState === stageEntry) commitStagingCanvas(stageEntry.documentId); }, 350);
           };
+        } else if (!streamingFlag) {
+          canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
+          stampCanvas();
         } else {
-          canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); flushPendingReveal(); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); };
+          canvasEl.onload = () => { applyCommentMode(); postHistoryStateToCanvas(); if (inlineSession) inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); postReviewOverlays(); if (typeof applyReaderView === 'function') applyReaderView(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
           stampCanvas();
         }
         const canvasCspMeta = canvasContainmentCspMeta();
@@ -8910,6 +9501,8 @@ window.PapyrusApp = {
           '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>' +
           '<scr' + 'ipt>' + themedInspectHelper(inspectGeneration, bodyLineOffset) + '</scr' + 'ipt>' +
+          '<scr' + 'ipt src="/document-find.js"></scr' + 'ipt>' +
+          '<scr' + 'ipt>' + themedFindHelper() + '</scr' + 'ipt>' +
           '</head><body data-papyrus-body' + (streamingFlag ? ' data-papyrus-streaming' : '') + '>' +
           bodyHtml +
           (inline ? inline.body : '') +
@@ -8928,6 +9521,8 @@ window.PapyrusApp = {
       } finally {
         canvasEl = prevCanvas;
       }
+    } else if (!streamingFlag) {
+      flushPendingReveal();
     }
     // REQ-PAP-388 / DET-PAP-385: ask about, or fetch, the fonts it links to.
     webFonts.after(currentBody, designCss, () => renderCanvas(streamingFlag));
@@ -9052,7 +9647,9 @@ window.PapyrusApp = {
     let headStart = canvasCspMeta +
       helperStyles +
       '<scr' + 'ipt>' + themedCanvasViewHelper(current && current.id) + '</scr' + 'ipt>' +
-      '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>';
+      '<scr' + 'ipt>' + ZOOM_INPUT_HELPER + '</scr' + 'ipt>' +
+      '<scr' + 'ipt src="/document-find.js"></scr' + 'ipt>' +
+      '<scr' + 'ipt>' + themedFindHelper() + '</scr' + 'ipt>';
     if (view && view.state) {
       headStart += '<style data-papyrus-state-boot>html[' + STATE_BOOT_ATTRIBUTE + '] body{display:none!important}</style>' +
         '<scr' + 'ipt>' + themedStateHelper(view.state) + '</scr' + 'ipt>';
@@ -9076,7 +9673,7 @@ window.PapyrusApp = {
     const prep = prepareStageSwap(renderKey, true);
     if (!prep.skip) {
       if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
-      const onLoaded = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
+      const onLoaded = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
       const stageEntry = prep.stage ? { frame: prep.stage.frame, documentId: prep.stage.docId, timer: null, onPromoted: onLoaded } : null;
       if (stageEntry) stagingCanvasState = stageEntry;
       const prevCanvas = canvasEl;
@@ -9090,7 +9687,7 @@ window.PapyrusApp = {
             stageEntry.timer = setTimeout(() => { if (stagingCanvasState === stageEntry) commitStagingCanvas(stageEntry.documentId); }, 350);
           };
         } else {
-          canvasEl.onload = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); };
+          canvasEl.onload = () => { applyCommentMode(); postReviewOverlays(); postHelperOccupancy(); if (typeof syncCanvasFindState === 'function') syncCanvasFindState(); };
           stampCanvas();
         }
         canvasEl.srcdoc = closing >= 0
@@ -9306,6 +9903,16 @@ window.PapyrusApp = {
     if (!e.source || e.source !== canvasEl.contentWindow) return;
     const d = e.data;
     if (!d) return;
+    if (d.type === 'papyrus-snapshot-result' && typeof d.requestId === 'string') {
+      const resolve = liveSnapshotWaiters.get(d.requestId);
+      if (resolve) {
+        resolve({
+          html: typeof d.html === 'string' ? d.html : '',
+          controls: Array.isArray(d.controls) ? d.controls : [],
+        });
+      }
+      return;
+    }
     if (d.type === 'papyrus-inline-ready' && inlineOwnerBound(d)) { inlineSession.ready = true; postInlineEnabled(!selectedTurnActive()); return; }
     if (d.type === 'papyrus-inline-dirty' && inlineOwnerBound(d)) {
       inlineSession.dirty = !!d.dirty;
@@ -9362,6 +9969,16 @@ window.PapyrusApp = {
     if (d.type === 'papyrus-canvas-zoom') {
       if (typeof documentZoomInteractionActive === 'function' && documentZoomInteractionActive()) {
         handleZoomBridgeMessage(d);
+      }
+      return;
+    }
+    if (d.type === 'papyrus-find-result') {
+      if (typeof handleFindBridgeMessage === 'function') handleFindBridgeMessage(d);
+      return;
+    }
+    if (d.type === 'papyrus-find-shortcut') {
+      if (typeof documentZoomInteractionActive === 'function' && documentZoomInteractionActive() && typeof handleFindShortcutAction === 'function') {
+        handleFindShortcutAction(d.action);
       }
       return;
     }
@@ -9432,6 +10049,7 @@ window.PapyrusApp = {
       if (typeof d.seq !== 'number') return;
       const frame = e.source;
       const reply = result => { try { frame.postMessage({ type: 'papyrus-chat-result', seq: d.seq, ...result }, '*'); } catch (_) {} };
+      if (typeof isVersionViewActive === 'function' && isVersionViewActive()) { reply({ sent: false, reason: 'read-only' }); return; }
       if (typeof d.text !== 'string' || !d.text.trim()) { reply({ sent: false, reason: 'invalid-text' }); return; }
       if (!navigator.userActivation || !navigator.userActivation.isActive) { reply({ sent: false, reason: 'no-user-gesture' }); return; }
       if (!current || typeof sendDocumentInput !== 'function') { reply({ sent: false, reason: 'not-sent' }); return; }
@@ -9443,6 +10061,10 @@ window.PapyrusApp = {
       // boundary. A root snapshot is not a valid message shape.
       // REQ-PAP-382: a received document's writes are answered too; they
       // become the reader's entries rather than document versions.
+      if (typeof isVersionViewActive === 'function' && isVersionViewActive()) {
+        if (typeof d.seq === 'number') replyStateResult([d.seq], { saved: false, reason: 'read-only' });
+        return;
+      }
       if (!current || !current.id || (current.immutable && activeReceivedReview)) return;
       if (current.waiting_drop) {
         if (typeof d.seq === 'number') replyStateResult([d.seq], { saved: false, reason: 'waiting-for-drop' });
@@ -9725,6 +10347,19 @@ window.PapyrusApp = {
     if (!action) return;
     e.preventDefault();
     handleZoomBridgeMessage({ action });
+  });
+  window.addEventListener('keydown', e => {
+    if (typeof PapyrusDocumentFind === 'undefined') return;
+    if (typeof documentZoomInteractionActive !== 'function' || !documentZoomInteractionActive()) return;
+    const findOpen = typeof isDocumentFindOpen === 'function' && isDocumentFindOpen();
+    const action = PapyrusDocumentFind.shortcutAction(e, { findOpen });
+    if (!action) return;
+    if (action === 'close' && e.target !== el('document-find-input')) {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement && !el('document-find-host')?.contains(active)) return;
+    }
+    e.preventDefault();
+    if (typeof handleFindShortcutAction === 'function') handleFindShortcutAction(action);
   });
   const documentViewportEl = document.querySelector('.document-viewport');
   if (documentViewportEl) {
@@ -10563,6 +11198,1353 @@ window.PapyrusApp = {
       setReviewStatus(error.message, 'error');
     }
   }
+  // REQ-PAP-468, REQ-PAP-469 / DET-PAP-492, DET-PAP-493 (issue #2359):
+  // Collapsible horizontal top version timeline, immutable historical preview,
+  // script-free visual inline diff + stepper, proof/sharing inspection, and
+  // exact-version Download/Share delivery.
+  const VersionTimelineState = window.PapyrusVersionTimelineState;
+  const versionTimelineHost = el('version-timeline-host');
+  const versionSideBySideEl = el('version-side-by-side');
+  const versionPaneFromMountEl = el('version-pane-from-mount');
+  const versionPaneToMountEl = el('version-pane-to-mount');
+  const versionPaneFromLabelEl = el('version-pane-from-label');
+  const versionPaneToLabelEl = el('version-pane-to-label');
+  let versionPaneFromEl = el('version-pane-from');
+  let versionPaneToEl = el('version-pane-to');
+  let versionTimelineState = VersionTimelineState.createInitialState();
+  let versionRenderSeq = 0;
+  let versionChangeBarOpen = false;
+  let versionBadgeObserver = null;
+  const versionThumbnailCache = new Map();
+  let versionPopoverEl = null;
+  let versionPopoverKey = null;
+  let versionPopoverAnchor = null;
+  let versionPopoverHideTimer = null;
+  let versionPopoverSuppressKey = null;
+  let cachedLiveSnapshot = null;
+
+  function formatVersionTimestamp(iso) {
+    if (!iso) return '';
+    try {
+      return typeof formatDate === 'function' ? formatDate(iso) : String(iso);
+    } catch (_) {
+      return String(iso);
+    }
+  }
+
+  function formatShortTime(iso) {
+    if (!iso) return '';
+    try {
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return formatVersionTimestamp(iso);
+      const now = new Date();
+      const sameDay = dt.getFullYear() === now.getFullYear()
+        && dt.getMonth() === now.getMonth()
+        && dt.getDate() === now.getDate();
+      if (sameDay && typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+        return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(dt);
+      }
+      if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+        return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(dt);
+      }
+    } catch (_) {}
+    return formatVersionTimestamp(iso);
+  }
+
+  function formatShortTitle(node) {
+    if (!node) return '';
+    if (node.kind === 'working_draft') return t('versionTimeline.shortDraft');
+    return t('versionTimeline.shortVersion', { version: node.version });
+  }
+
+  function formatShareMeta(node) {
+    if (!node) return '';
+    const parts = [];
+    if (node.authorLabel && !node.ownNode) parts.push(node.authorLabel);
+    if (node.shareCount > 0) parts.push(t('versionTimeline.sharedCount', { count: node.shareCount }));
+    return parts.join(' · ');
+  }
+
+  function isVersionTimelineOpen() {
+    return Boolean(versionTimelineState.open);
+  }
+
+  function isVersionViewActive() {
+    return versionTimelineState.mode === 'preview' || versionTimelineState.mode === 'compare';
+  }
+
+  function activeVersionViewPayload() {
+    return VersionTimelineState.buildActiveVersionView(versionTimelineState);
+  }
+
+  function selectedVersionNode() {
+    const nodes = versionTimelineState.nodes || [];
+    return nodes.find((n) => n.key === versionTimelineState.selectedKey) || null;
+  }
+
+  function diffFocusIdForIndex(diff, idx) {
+    const changes = Array.isArray(diff?.changes) ? diff.changes : [];
+    if (!changes.length) return null;
+    const clamped = Math.max(0, Math.min(changes.length - 1, idx));
+    return changes[clamped].id;
+  }
+
+  function postDiffFocus(changeId) {
+    if (changeId == null || !canvasEl || !canvasEl.contentWindow) return;
+    canvasEl.contentWindow.postMessage({ type: 'papyrus-diff-focus', id: changeId }, '*');
+  }
+
+  function invalidateVersionCanvasCache() {
+    if (typeof invalidateCanvasRenderCache === 'function') invalidateCanvasRenderCache();
+  }
+
+  function stepDiffChange(delta) {
+    const changes = Array.isArray(versionTimelineState.diff?.changes) ? versionTimelineState.diff.changes : [];
+    if (!changes.length) return;
+    const nextIdx = Math.max(0, Math.min(changes.length - 1, versionTimelineState.diffIndex + delta));
+    versionTimelineState = {
+      ...versionTimelineState,
+      diffIndex: nextIdx,
+      selectedChange: changes[nextIdx] || null,
+    };
+    renderVersionTimeline();
+    postDiffFocus(diffFocusIdForIndex(versionTimelineState.diff, nextIdx));
+  }
+
+  function wrapReadOnlyVersionHtml(rawHtml) {
+    const body = typeof withoutAttributionBanner === 'function' ? withoutAttributionBanner(String(rawHtml || '')) : String(rawHtml || '');
+    const cspMeta = typeof canvasContainmentCspMeta === 'function'
+      ? canvasContainmentCspMeta()
+      : '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\';">';
+    const lockStyle = '<style data-papyrus-version-readonly>html,body{cursor:default!important}[contenteditable]{pointer-events:none!important;-webkit-user-modify:read-only!important}</style>';
+    if (/<head[^>]*>/i.test(body)) {
+      return body.replace(/<head[^>]*>/i, (m) => m + cspMeta + lockStyle);
+    }
+    return '<!doctype html><html><head><meta charset="utf-8">' + cspMeta + lockStyle + '</head><body>' + body + '</body></html>';
+  }
+
+  function wrapDiffHtml(renderedDiffHtml) {
+    const nonce = (window.crypto && typeof window.crypto.randomUUID === 'function')
+      ? window.crypto.randomUUID().replace(/[^a-zA-Z0-9]/g, '')
+      : String(Date.now());
+    const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'nonce-' + nonce + '\';">';
+    const styles = [
+      '<style>',
+      'body{font-family:var(--font-body,system-ui,-apple-system,sans-serif);color:#1f1d19;background:#fff;margin:0;padding:28px 36px;line-height:1.55;}',
+      '.papyrus-diff-doc{max-width:740px;margin:0 auto;display:grid;gap:14px;}',
+      '.papyrus-diff-block{padding:10px 14px;border-radius:8px;border:1px solid rgba(35,32,26,.12);transition:outline-color 140ms ease,background-color 140ms ease;}',
+      '.papyrus-diff-block[data-diff-change]{cursor:pointer;}',
+      '.papyrus-diff-block--added{background:rgba(46,125,50,.07);border-color:rgba(46,125,50,.28);}',
+      '.papyrus-diff-block--removed{background:rgba(180,35,28,.07);border-color:rgba(180,35,28,.28);}',
+      '.papyrus-diff-block--modified{background:rgba(38,93,142,.05);border-color:rgba(38,93,142,.25);}',
+      '.papyrus-diff-callout{background:rgba(196,154,61,.12);border-color:rgba(196,154,61,.4);}',
+      '.papyrus-diff-block.papyrus-diff-active{outline:2px solid #9f2d20;outline-offset:2px;}',
+      '.papyrus-diff-tag{display:inline-block;font-size:12px;font-weight:600;letter-spacing:.02em;padding:2px 8px;border-radius:999px;background:rgba(35,32,26,.08);margin-bottom:6px;}',
+      'ins.papyrus-diff-ins{background:rgba(46,125,50,.20);text-decoration:none;border-radius:3px;padding:0 2px;}',
+      'del.papyrus-diff-del{background:rgba(180,35,28,.16);text-decoration:line-through;border-radius:3px;padding:0 2px;}',
+      '.papyrus-diff-thumb{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px;}',
+      '.papyrus-diff-thumb img{max-width:160px;max-height:110px;border-radius:6px;border:1px solid rgba(35,32,26,.15);object-fit:contain;}',
+      'table.papyrus-diff-table{width:100%;border-collapse:collapse;margin-top:6px;}',
+      'table.papyrus-diff-table td,table.papyrus-diff-table th{border:1px solid rgba(35,32,26,.16);padding:6px 8px;text-align:left;}',
+      'td.papyrus-diff-cell-added{background:rgba(46,125,50,.14);}',
+      'td.papyrus-diff-cell-removed{background:rgba(180,35,28,.14);}',
+      '</style>',
+    ].join('');
+    const bridge = [
+      '<scr' + 'ipt nonce="' + nonce + '">',
+      '(function(){',
+      'function focusChange(id){',
+      'document.querySelectorAll(".papyrus-diff-active").forEach(function(el){el.classList.remove("papyrus-diff-active");});',
+      'if(id==null)return;',
+      'var target=document.querySelector("[data-diff-change=\\""+String(id)+"\\"]");',
+      'if(!target)return;',
+      'target.classList.add("papyrus-diff-active");',
+      'if(typeof target.scrollIntoView==="function")target.scrollIntoView({behavior:"smooth",block:"center"});',
+      '}',
+      'window.addEventListener("message",function(ev){',
+      'if(ev&&ev.data&&ev.data.type==="papyrus-diff-focus"){focusChange(ev.data.id);}',
+      '});',
+      'document.addEventListener("click",function(ev){',
+      'var el=ev.target&&ev.target.closest?ev.target.closest("[data-diff-change]"):null;',
+      'if(!el)return;',
+      'var id=Number(el.getAttribute("data-diff-change"));',
+      'focusChange(id);',
+      'window.parent.postMessage({type:"papyrus-diff-select",changeId:id,kind:el.getAttribute("data-diff-kind")||"",targetId:el.getAttribute("data-diff-target-id")||"",summary:el.textContent.trim().slice(0,160)},"*");',
+      '});',
+      '})();',
+      '</scr' + 'ipt>',
+    ].join('');
+    return '<!doctype html><html><head><meta charset="utf-8">' + csp + styles + '</head><body>' + String(renderedDiffHtml || '') + bridge + '</body></html>';
+  }
+
+  function isSideBySideViewport() {
+    if (typeof window === 'undefined') return false;
+    if (typeof window.matchMedia === 'function') {
+      return Boolean(window.matchMedia('(min-width: 1024px)').matches);
+    }
+    return Number(window.innerWidth || 0) >= 1024;
+  }
+
+  function ensureSideBySideFrame(mountEl, existingEl, id) {
+    if (existingEl && (!mountEl || !mountEl.childNodes || existingEl.parentNode === mountEl || existingEl.isConnected !== false)) {
+      return existingEl;
+    }
+    const frame = document.createElement('iframe');
+    frame.id = id;
+    frame.className = 'version-side-by-side__frame';
+    frame.setAttribute('sandbox', 'allow-scripts allow-downloads allow-pointer-lock');
+    if (mountEl) {
+      if (typeof mountEl.replaceChildren === 'function') mountEl.replaceChildren(frame);
+      else if (typeof mountEl.appendChild === 'function') mountEl.appendChild(frame);
+    }
+    return frame;
+  }
+
+  function hideSideBySidePanes() {
+    if (versionSideBySideEl) versionSideBySideEl.hidden = true;
+    if (versionPaneFromEl) versionPaneFromEl.srcdoc = '';
+    if (versionPaneToEl) versionPaneToEl.srcdoc = '';
+    if (versionPaneFromMountEl && typeof versionPaneFromMountEl.replaceChildren === 'function') {
+      versionPaneFromMountEl.replaceChildren();
+      versionPaneFromEl = null;
+    }
+    if (versionPaneToMountEl && typeof versionPaneToMountEl.replaceChildren === 'function') {
+      versionPaneToMountEl.replaceChildren();
+      versionPaneToEl = null;
+    }
+    if (canvasEl) canvasEl.hidden = false;
+  }
+
+  function readStateJsonFromBody(bodyHtml) {
+    if (typeof documentStateText === 'function') {
+      return documentStateText(bodyHtml);
+    }
+    const source = String(bodyHtml || '');
+    const open = source.match(/<script\b[^>]*\bdata-papyrus-state\b[^>]*>/i);
+    if (!open) return '';
+    const start = open.index + open[0].length;
+    const end = source.toLowerCase().indexOf('</script>', start);
+    return end < 0 ? '' : source.slice(start, end);
+  }
+
+  function buildInlineReadOnlyStateScript(rawStateText) {
+    if (typeof readOnlyStateHelper === 'function') {
+      return readOnlyStateHelper(rawStateText);
+    }
+    const raw = String(rawStateText || '').trim();
+    let literal = '{}';
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          literal = JSON.stringify(parsed).replace(/</g, '\\u003c');
+        }
+      } catch (_) {}
+    }
+    return '(function(){var value=' + literal + ';' +
+      'if(!value||typeof value!=="object"||Array.isArray(value))value={};' +
+      'function copy(v){try{return JSON.parse(JSON.stringify(v));}catch(e){return {};}}' +
+      'window.papyrus=window.papyrus||{};' +
+      'window.papyrus.state={get:function(){return copy(value);},set:function(){return Promise.resolve({saved:false,reason:"read-only"});},delete:function(){return Promise.resolve({saved:false,reason:"read-only"});}};' +
+      'window.papyrus.chat={send:function(){return Promise.reject(new Error("read-only"));}};' +
+      '})();';
+  }
+
+  async function captureLiveDraftSnapshot() {
+    if (!current || current.immutable) return null;
+    if (typeof flushStateWrite === 'function') {
+      await flushStateWrite(current.id).catch(() => {});
+    }
+    const canvasShowsLiveDoc = Boolean(canvasEl && !canvasEl.hidden && !(canvasEl.dataset && canvasEl.dataset.versionView));
+    if (canvasShowsLiveDoc && typeof requestLiveCanvasSnapshot === 'function') {
+      const snap = await requestLiveCanvasSnapshot();
+      if (snap && typeof snap.html === 'string' && snap.html.trim()) {
+        cachedLiveSnapshot = {
+          docId: current.id,
+          body: currentBody || '',
+          html: snap.html,
+          controls: Array.isArray(snap.controls) ? snap.controls : [],
+        };
+      }
+    }
+    if (cachedLiveSnapshot && cachedLiveSnapshot.docId === current.id && cachedLiveSnapshot.body === (currentBody || '')) {
+      return cachedLiveSnapshot;
+    }
+    return null;
+  }
+
+  function wrapSideBySideHtml(rawHtml, paneName) {
+    const body = typeof withoutAttributionBanner === 'function' ? withoutAttributionBanner(String(rawHtml || '')) : String(rawHtml || '');
+    const cspMeta = typeof canvasContainmentCspMeta === 'function'
+      ? canvasContainmentCspMeta()
+      : '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; font-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\';">';
+    const lockStyle = '<style data-papyrus-version-readonly>html,body{cursor:default!important}[contenteditable]{pointer-events:none!important;-webkit-user-modify:read-only!important}</style>';
+    const syncScript = [
+      '<scr' + 'ipt>',
+      '(function(){',
+      'var syncing=false;',
+      'var pane=' + JSON.stringify(String(paneName || '')) + ';',
+      'function scrollMax(){var d=document.documentElement||document.body;return Math.max(0,(d?d.scrollHeight:0)-window.innerHeight);}',
+      'window.addEventListener("scroll",function(){',
+      'if(syncing)return;',
+      'var max=scrollMax();',
+      'var ratio=max>0?window.scrollY/max:0;',
+      'window.parent.postMessage({type:"papyrus-sbs-scroll",pane:pane,ratio:ratio},"*");',
+      '});',
+      'window.addEventListener("message",function(ev){',
+      'if(!ev||!ev.data||ev.data.type!=="papyrus-sbs-scroll-to")return;',
+      'var max=scrollMax();',
+      'var ratio=Math.max(0,Math.min(1,Number(ev.data.ratio)||0));',
+      'syncing=true;',
+      'window.scrollTo(0,ratio*max);',
+      'setTimeout(function(){syncing=false;},30);',
+      '});',
+      '})();',
+      '</scr' + 'ipt>',
+    ].join('');
+    if (/<head[^>]*>/i.test(body)) {
+      return body.replace(/<head[^>]*>/i, (m) => m + cspMeta + lockStyle + syncScript);
+    }
+    return '<!doctype html><html><head><meta charset="utf-8">' + cspMeta + lockStyle + syncScript + '</head><body>' + body + '</body></html>';
+  }
+
+  function buildLiveDraftStandaloneHtml(snapshot = null, useRenderedBody = false) {
+    const styleEl = document.getElementById('design-style');
+    const rawCss = styleEl ? styleEl.textContent : '';
+    const css = (typeof webFonts !== 'undefined' && webFonts && typeof webFonts.css === 'function') ? webFonts.css(rawCss) : rawCss;
+    const rawBody = useRenderedBody && snapshot && typeof snapshot.html === 'string' && snapshot.html.trim()
+      ? snapshot.html
+      : (currentBody || '');
+    const body = (typeof webFonts !== 'undefined' && webFonts && typeof webFonts.html === 'function')
+      ? webFonts.html(rawBody)
+      : rawBody;
+    const safeCss = String(css || '').replace(/<\/style/gi, '<\\/style');
+    const stateScript = buildInlineReadOnlyStateScript(readStateJsonFromBody(currentBody || ''));
+    const controls = Array.isArray(snapshot?.controls) ? snapshot.controls : [];
+    const controlsReplay = controls.length
+      ? '<scr' + 'ipt>(function(){function applyControls(){var items=' +
+        JSON.stringify(controls).replace(/</g, '\\u003c') +
+        ';for(var i=0;i<items.length;i++){var item=items[i],target=null;' +
+        'if(item.id)target=document.getElementById(item.id);' +
+        'if(!target&&item.name){var named=document.getElementsByName(item.name);if(named.length===1)target=named[0];}' +
+        'if(!target){var list=item.tag==="input"?document.querySelectorAll("input:not([type=hidden])"):document.querySelectorAll(item.tag);target=list[item.idx]||null;}' +
+        'if(!target)continue;' +
+        'if(item.tag==="input"){if(item.type==="checkbox"||item.type==="radio")target.checked=Boolean(item.checked);else if(typeof item.value==="string")target.value=item.value;}' +
+        'else if(item.tag==="textarea"&&typeof item.value==="string"){target.value=item.value;}' +
+        'else if(item.tag==="select"&&typeof item.selectedIndex==="number"){target.selectedIndex=item.selectedIndex;}}}' +
+        'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",applyControls,{once:true});else applyControls();})();</scr' + 'ipt>'
+      : '';
+    return '<!doctype html><html><head><meta charset="utf-8">' +
+      '<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/components.css">' +
+      '<style>' + safeCss + '</style>' +
+      '<style data-papyrus-state-boot>html[data-papyrus-state-booting] body{display:none!important}</style>' +
+      '<scr' + 'ipt>' + stateScript + '</scr' + 'ipt>' +
+      '</head><body>' + body + controlsReplay + '</body></html>';
+  }
+
+  function wrapThumbnailHtml(rawHtml) {
+    let body = typeof withoutAttributionBanner === 'function' ? withoutAttributionBanner(String(rawHtml || '')) : String(rawHtml || '');
+    body = body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+    const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; font-src data:; style-src \'unsafe-inline\';">';
+    const thumbStyle = '<style data-papyrus-thumb>html,body{overflow:hidden!important;pointer-events:none!important;user-select:none!important;}</style>';
+    if (/<head[^>]*>/i.test(body)) {
+      return body.replace(/<head[^>]*>/i, (m) => m + csp + thumbStyle);
+    }
+    return '<!doctype html><html><head><meta charset="utf-8">' + csp + thumbStyle + '</head><body>' + body + '</body></html>';
+  }
+
+  async function loadVersionHtmlForPane(docId, key, liveSnapshot = null) {
+    if (String(key) === 'current') {
+      return buildLiveDraftStandaloneHtml(liveSnapshot, false);
+    }
+    const loaded = await api('/documents/' + encodeURIComponent(docId) + '/versions/' + encodeURIComponent(key));
+    return loaded.html;
+  }
+
+  async function fetchVersionDiff(docId, fromKey, toKey, liveSnapshot = null) {
+    const usesCurrent = String(fromKey) === 'current' || String(toKey) === 'current';
+    if (usesCurrent && liveSnapshot && typeof liveSnapshot.html === 'string' && liveSnapshot.html.trim()) {
+      return api('/documents/' + encodeURIComponent(docId) + '/versions/diff', {
+        method: 'POST',
+        body: JSON.stringify({
+          from: String(fromKey),
+          to: String(toKey),
+          current_rendered_html: liveSnapshot.html,
+        }),
+      });
+    }
+    return api(
+      '/documents/' + encodeURIComponent(docId) + '/versions/diff?from=' + encodeURIComponent(fromKey) + '&to=' + encodeURIComponent(toKey),
+    );
+  }
+
+  async function renderSideBySideComparison(fromKey, toKey) {
+    if (!current || fromKey == null || toKey == null || !versionSideBySideEl) {
+      return;
+    }
+    const hasMounts = Boolean((versionPaneFromMountEl || versionPaneFromEl) && (versionPaneToMountEl || versionPaneToEl));
+    if (!hasMounts) return;
+    const seq = ++versionRenderSeq;
+    const docId = current.id;
+    versionChangeBarOpen = false;
+    try {
+      const usesCurrent = String(fromKey) === 'current' || String(toKey) === 'current';
+      const liveSnapshot = usesCurrent ? await captureLiveDraftSnapshot() : null;
+      if (seq !== versionRenderSeq || !current || current.id !== docId) return;
+      const needDiff = !versionTimelineState.diff
+        || String(versionTimelineState.compareFrom) !== String(fromKey)
+        || String(versionTimelineState.compareTo) !== String(toKey)
+        || Boolean(liveSnapshot);
+      const [fromHtml, toHtml, diff] = await Promise.all([
+        loadVersionHtmlForPane(docId, fromKey, liveSnapshot),
+        loadVersionHtmlForPane(docId, toKey, liveSnapshot),
+        needDiff
+          ? fetchVersionDiff(docId, fromKey, toKey, liveSnapshot)
+          : Promise.resolve(versionTimelineState.diff),
+      ]);
+      if (seq !== versionRenderSeq || !current || current.id !== docId) return;
+      const changes = Array.isArray(diff?.changes) ? diff.changes : [];
+      versionTimelineState = {
+        ...versionTimelineState,
+        sideBySide: true,
+        diff,
+        diffIndex: needDiff ? 0 : versionTimelineState.diffIndex,
+        selectedChange: needDiff ? (changes[0] || null) : versionTimelineState.selectedChange,
+        error: null,
+      };
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
+      if (inlineSession) inlineSession.ready = false;
+      if (typeof postInlineEnabled === 'function') postInlineEnabled(false);
+      if (versionPaneFromLabelEl) versionPaneFromLabelEl.textContent = VersionTimelineState.formatNodeLabel(fromKey, t);
+      if (versionPaneToLabelEl) versionPaneToLabelEl.textContent = VersionTimelineState.formatNodeLabel(toKey, t);
+      if (canvasEl) {
+        invalidateVersionCanvasCache();
+        canvasEl.dataset.versionView = 'compare-side-by-side';
+        canvasEl.hidden = true;
+      }
+      versionPaneFromEl = ensureSideBySideFrame(versionPaneFromMountEl, versionPaneFromEl, 'version-pane-from');
+      versionPaneToEl = ensureSideBySideFrame(versionPaneToMountEl, versionPaneToEl, 'version-pane-to');
+      versionSideBySideEl.hidden = false;
+      versionPaneFromEl.srcdoc = wrapSideBySideHtml(fromHtml, 'from');
+      versionPaneToEl.srcdoc = wrapSideBySideHtml(toHtml, 'to');
+      renderVersionTimeline();
+    } catch (error) {
+      if (seq !== versionRenderSeq) return;
+      versionTimelineState = { ...versionTimelineState, sideBySide: false, error: error.message };
+      hideSideBySidePanes();
+      renderVersionTimeline();
+      status(error.message, true);
+    }
+  }
+
+  function handleToggleSideBySide() {
+    if (versionTimelineState.mode !== 'compare' || !isSideBySideViewport()) return;
+    const hasMounts = Boolean((versionPaneFromMountEl || versionPaneFromEl) && (versionPaneToMountEl || versionPaneToEl));
+    if (!versionSideBySideEl || !hasMounts) return;
+    const nextSide = !versionTimelineState.sideBySide;
+    versionChangeBarOpen = false;
+    versionTimelineState = { ...versionTimelineState, sideBySide: nextSide };
+    if (nextSide) {
+      void renderSideBySideComparison(versionTimelineState.compareFrom, versionTimelineState.compareTo);
+    } else {
+      hideSideBySidePanes();
+      if (canvasEl && canvasEl.dataset && canvasEl.dataset.versionView === 'compare' && versionTimelineState.diff) {
+        canvasEl.hidden = false;
+        renderVersionTimeline();
+      } else {
+        void renderVersionDiff(versionTimelineState.compareFrom, versionTimelineState.compareTo);
+      }
+    }
+  }
+
+  function targetDiffChangeInChat(intent) {
+    if (!current || versionTimelineState.timeline?.immutable || !versionTimelineState.selectedChange) return;
+    const prompt = VersionTimelineState.buildDiffChangePrompt(
+      versionTimelineState,
+      versionTimelineState.selectedChange,
+      intent,
+      t,
+    );
+    if (!document.body?.classList?.contains('chat-open') && typeof headerHooks?.chatToggle === 'function') {
+      if (window.matchMedia && window.matchMedia('(max-width: 760px)').matches) {
+        headerHooks.chatToggle();
+      }
+    }
+    const composerEl = el('chatinput');
+    if (composerEl) {
+      if (typeof composerEl.replaceChildren === 'function' && typeof document.createTextNode === 'function') {
+        composerEl.replaceChildren(document.createTextNode(prompt));
+      } else {
+        composerEl.textContent = prompt;
+      }
+      if (composerEl.tagName === 'TEXTAREA' || composerEl.tagName === 'INPUT') {
+        composerEl.value = prompt;
+      }
+      try {
+        if (typeof Event === 'function' && typeof composerEl.dispatchEvent === 'function') {
+          composerEl.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } catch (_) {}
+      if (typeof composerEl.focus === 'function') composerEl.focus();
+    }
+  }
+
+  async function renderHistoricalVersion(node) {
+    if (!current || !node) return;
+    const seq = ++versionRenderSeq;
+    const docId = current.id;
+    versionChangeBarOpen = false;
+    hideSideBySidePanes();
+    if (!node.previewable) {
+      renderVersionTimeline();
+      return;
+    }
+    try {
+      await captureLiveDraftSnapshot();
+      const loaded = await api('/documents/' + encodeURIComponent(docId) + '/versions/' + encodeURIComponent(node.version));
+      if (seq !== versionRenderSeq || !current || current.id !== docId) return;
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
+      if (inlineSession) {
+        inlineSession.ready = false;
+      }
+      if (typeof postInlineEnabled === 'function') postInlineEnabled(false);
+      invalidateVersionCanvasCache();
+      canvasEl.dataset.versionView = 'preview';
+      canvasEl.onload = () => {
+        if (typeof postInlineEnabled === 'function') postInlineEnabled(false);
+      };
+      applyCanvasSandbox(true);
+      canvasEl.srcdoc = wrapReadOnlyVersionHtml(loaded.html);
+      renderVersionTimeline();
+    } catch (error) {
+      if (seq !== versionRenderSeq) return;
+      versionTimelineState = { ...versionTimelineState, error: error.message };
+      renderVersionTimeline();
+      status(error.message, true);
+    }
+  }
+
+  async function renderVersionDiff(fromKey, toKey) {
+    if (!current || fromKey == null || toKey == null) return;
+    const seq = ++versionRenderSeq;
+    const docId = current.id;
+    versionChangeBarOpen = false;
+    hideSideBySidePanes();
+    try {
+      const usesCurrent = String(fromKey) === 'current' || String(toKey) === 'current';
+      const liveSnapshot = usesCurrent ? await captureLiveDraftSnapshot() : null;
+      const diff = await fetchVersionDiff(docId, fromKey, toKey, liveSnapshot);
+      if (seq !== versionRenderSeq || !current || current.id !== docId) return;
+      const changes = Array.isArray(diff?.changes) ? diff.changes : [];
+      versionTimelineState = {
+        ...versionTimelineState,
+        sideBySide: false,
+        diff,
+        diffIndex: 0,
+        selectedChange: changes[0] || null,
+        error: null,
+      };
+      if (typeof closeDocumentCommentOverlay === 'function') void closeDocumentCommentOverlay({ detach: true });
+      if (inlineSession) inlineSession.ready = false;
+      invalidateVersionCanvasCache();
+      canvasEl.dataset.versionView = 'compare';
+      canvasEl.onload = () => {
+        const firstId = diffFocusIdForIndex(diff, 0);
+        if (firstId != null) postDiffFocus(firstId);
+      };
+      applyCanvasSandbox(true);
+      canvasEl.srcdoc = wrapDiffHtml(diff.rendered_diff_html);
+      renderVersionTimeline();
+    } catch (error) {
+      if (seq !== versionRenderSeq) return;
+      versionTimelineState = { ...versionTimelineState, error: error.message };
+      renderVersionTimeline();
+      status(error.message, true);
+    }
+  }
+
+  function buildProofModel(milestone) {
+    if (!milestone || !versionTimelineState.proofOpen || milestone.kind !== 'version') return null;
+    const label = VersionTimelineState.formatNodeLabel(milestone.key, t);
+    const signer = milestone.ownNode
+      ? t('versionTimeline.proofYou')
+      : (milestone.authorLabel || (milestone.author ? milestone.author.slice(0, 12) + '…' : '—'));
+    const peerNames = (milestone.shares?.peers || []).map((p) => p.label || p.peer?.slice(0, 10)).filter(Boolean);
+    const shareParts = [];
+    if (peerNames.length) shareParts.push(peerNames.join(', '));
+    else if (milestone.shares?.peer_count) shareParts.push(t('versionTimeline.sharedCount', { count: milestone.shares.peer_count }));
+    if (milestone.shares?.download_count) shareParts.push(t('versionTimeline.download') + ': ' + milestone.shares.download_count);
+    if (milestone.shares?.email_count) shareParts.push(t('header.email') + ': ' + milestone.shares.email_count);
+
+    const facts = [
+      { label: t('versionTimeline.proofSignedBy'), value: signer },
+      { label: t('versionTimeline.proofRecorded'), value: formatVersionTimestamp(milestone.timestamp) || '—' },
+      { label: t('versionTimeline.proofAlgorithm'), value: milestone.proofStrength ? (milestone.proofAlgorithm + ' (' + milestone.proofStrength + ')') : (milestone.proofAlgorithm || '—') },
+      ...(milestone.contentHash ? [{ label: t('versionTimeline.proofHash'), value: milestone.contentHash, code: true }] : []),
+      ...(milestone.pqFingerprint ? [{ label: t('versionTimeline.proofPq'), value: milestone.pqFingerprint, code: true }] : []),
+      { label: t('versionTimeline.proofShares'), value: shareParts.length ? shareParts.join(' · ') : t('versionTimeline.proofNoShares') },
+    ];
+    return {
+      title: t('versionTimeline.proofTitle', { label }),
+      closeLabel: t('versionTimeline.closeProof'),
+      facts,
+      onClose: () => {
+        versionTimelineState = { ...versionTimelineState, proofOpen: false };
+        renderVersionTimeline();
+      },
+    };
+  }
+
+  function clearVersionPopover() {
+    if (versionPopoverHideTimer) {
+      clearTimeout(versionPopoverHideTimer);
+      versionPopoverHideTimer = null;
+    }
+    if (versionPopoverEl) {
+      if (versionPopoverEl.parentNode && typeof versionPopoverEl.parentNode.removeChild === 'function') {
+        versionPopoverEl.parentNode.removeChild(versionPopoverEl);
+      } else if (typeof versionPopoverEl.remove === 'function') {
+        versionPopoverEl.remove();
+      }
+      versionPopoverEl = null;
+    }
+    if (versionPopoverAnchor && versionPopoverAnchor.classList) {
+      versionPopoverAnchor.classList.remove('is-popover-open');
+    }
+    versionPopoverKey = null;
+    versionPopoverAnchor = null;
+  }
+
+  function scheduleCloseVersionPopover() {
+    versionPopoverSuppressKey = null;
+    if (versionPopoverHideTimer) clearTimeout(versionPopoverHideTimer);
+    versionPopoverHideTimer = setTimeout(() => {
+      clearVersionPopover();
+    }, 140);
+  }
+
+  function positionVersionPopover(cardEl, anchorEl) {
+    if (!cardEl || !anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') return;
+    const rect = anchorEl.getBoundingClientRect();
+    const containerEl = el('version-timeline');
+    const containerRect = containerEl && typeof containerEl.getBoundingClientRect === 'function'
+      ? containerEl.getBoundingClientRect()
+      : null;
+    const width = 256;
+    const margin = 8;
+    const caretSize = 8;
+    const vw = typeof window !== 'undefined' && Number(window.innerWidth) > 0 ? window.innerWidth : 1280;
+    const dotCenterX = rect.left + rect.width / 2;
+    const left = Math.max(margin, Math.min(vw - width - margin, dotCenterX - width / 2));
+    const anchorBottom = containerRect ? Math.max(rect.bottom, containerRect.bottom) : rect.bottom;
+    const top = Math.max(margin, anchorBottom + 10);
+    cardEl.style.left = Math.round(left) + 'px';
+    cardEl.style.top = Math.round(top) + 'px';
+    const caretEl = typeof cardEl.querySelector === 'function'
+      ? cardEl.querySelector('.version-timeline__popover-caret')
+      : null;
+    if (caretEl && caretEl.style) {
+      const caretLeft = Math.max(14, Math.min(width - 14 - caretSize * 2, dotCenterX - left - caretSize));
+      caretEl.style.left = Math.round(caretLeft) + 'px';
+    }
+  }
+
+  function mountVersionPopover(milestone, previewHtml, loading = false) {
+    if (!versionTimelineHost || !current || !versionTimelineState.open || !milestone) return;
+    if (versionPopoverEl) {
+      if (versionPopoverEl.parentNode && typeof versionPopoverEl.parentNode.removeChild === 'function') {
+        versionPopoverEl.parentNode.removeChild(versionPopoverEl);
+      } else if (typeof versionPopoverEl.remove === 'function') {
+        versionPopoverEl.remove();
+      }
+      versionPopoverEl = null;
+    }
+    const comparableCount = (versionTimelineState.nodes || []).filter((n) => n.comparable).length;
+    const statusLabel = milestone.artifactStatus === 'absent'
+      ? t('versionTimeline.absentBadge')
+      : (milestone.artifactStatus === 'corrupt' ? t('versionTimeline.corruptBadge') : '');
+    const cardEl = Signal.versionTimeline.previewCard({
+      document,
+      key: milestone.key,
+      title: VersionTimelineState.formatNodeLabel(milestone.key, t),
+      timestamp: milestone.kind === 'working_draft' ? t('versionTimeline.unsavedBadge') : formatVersionTimestamp(milestone.timestamp),
+      meta: formatShareMeta(milestone) || milestone.artifactDetail || undefined,
+      status: milestone.artifactStatus,
+      statusLabel,
+      loading,
+      loadingText: t('versionTimeline.loading'),
+      previewHtml,
+      previewLabel: t('versionTimeline.previewAction'),
+      compareLabel: t('versionTimeline.compare'),
+      proofLabel: t('versionTimeline.proofAction'),
+      onPreview: milestone.previewable && milestone.key !== versionTimelineState.selectedKey
+        ? () => { clearVersionPopover(); handleSelectVersionNode(milestone.key); }
+        : (milestone.previewable ? () => { clearVersionPopover(); handleSelectVersionNode(milestone.key); } : undefined),
+      onCompare: milestone.comparable && comparableCount >= 2
+        ? () => { clearVersionPopover(); compareWithNode(milestone.key); }
+        : undefined,
+      onProof: milestone.kind === 'version'
+        ? () => { clearVersionPopover(); openProofForNode(milestone.key); }
+        : undefined,
+      onMouseEnter: () => {
+        if (versionPopoverHideTimer) {
+          clearTimeout(versionPopoverHideTimer);
+          versionPopoverHideTimer = null;
+        }
+      },
+      onMouseLeave: () => scheduleCloseVersionPopover(),
+    });
+    positionVersionPopover(cardEl, versionPopoverAnchor);
+    versionTimelineHost.appendChild(cardEl);
+    versionPopoverEl = cardEl;
+  }
+
+  function openVersionPopover(key, anchorEl, fromFocus = false) {
+    if (!current || !versionTimelineState.open) return;
+    if (versionPopoverSuppressKey === String(key)) return;
+    if (fromFocus && anchorEl && typeof anchorEl.matches === 'function') {
+      try { if (!anchorEl.matches(':focus-visible')) return; } catch (_) {}
+    }
+    const milestone = (versionTimelineState.nodes || []).find((n) => n.key === String(key));
+    if (!milestone) return;
+    if (versionPopoverHideTimer) {
+      clearTimeout(versionPopoverHideTimer);
+      versionPopoverHideTimer = null;
+    }
+    if (versionPopoverAnchor && versionPopoverAnchor !== anchorEl && versionPopoverAnchor.classList) {
+      versionPopoverAnchor.classList.remove('is-popover-open');
+    }
+    versionPopoverKey = String(key);
+    versionPopoverAnchor = anchorEl;
+    if (anchorEl && anchorEl.classList) {
+      anchorEl.classList.add('is-popover-open');
+    }
+    if (!milestone.previewable) {
+      mountVersionPopover(milestone, null, false);
+      return;
+    }
+    if (milestone.kind === 'working_draft') {
+      const readySnap = cachedLiveSnapshot && cachedLiveSnapshot.docId === current.id && cachedLiveSnapshot.body === (currentBody || '')
+        ? cachedLiveSnapshot
+        : null;
+      mountVersionPopover(milestone, wrapThumbnailHtml(buildLiveDraftStandaloneHtml(readySnap, Boolean(readySnap))), false);
+      if (!readySnap && !isVersionViewActive()) {
+        const docId = current.id;
+        void captureLiveDraftSnapshot().then((snap) => {
+          if (snap && current && current.id === docId && versionTimelineState.open && versionPopoverKey === String(key)) {
+            mountVersionPopover(milestone, wrapThumbnailHtml(buildLiveDraftStandaloneHtml(snap, true)), false);
+          }
+        });
+      }
+      return;
+    }
+    const cacheKey = current.id + ':' + milestone.key;
+    if (versionThumbnailCache.has(cacheKey)) {
+      mountVersionPopover(milestone, versionThumbnailCache.get(cacheKey), false);
+      return;
+    }
+    mountVersionPopover(milestone, null, true);
+    const docId = current.id;
+    void api('/documents/' + encodeURIComponent(docId) + '/versions/' + encodeURIComponent(milestone.version))
+      .then((loaded) => {
+        const html = wrapThumbnailHtml(loaded.html);
+        versionThumbnailCache.set(cacheKey, html);
+        if (current && current.id === docId && versionTimelineState.open && versionPopoverKey === String(key)) {
+          mountVersionPopover(milestone, html, false);
+        }
+      })
+      .catch(() => {
+        if (current && current.id === docId && versionTimelineState.open && versionPopoverKey === String(key)) {
+          mountVersionPopover(milestone, null, false);
+        }
+      });
+  }
+
+  function compareWithNode(key) {
+    const nodes = versionTimelineState.nodes || [];
+    const comparable = nodes.filter((n) => n.comparable);
+    if (comparable.length < 2) return;
+    const clicked = comparable.find((n) => n.key === String(key));
+    if (!clicked) return;
+    const hasDraft = comparable.find((n) => n.kind === 'working_draft');
+    const latest = comparable[comparable.length - 1];
+    let other = clicked.key !== latest.key ? (hasDraft || latest) : comparable[comparable.length - 2];
+    if (!other || other.key === clicked.key) return;
+    const clickedIdx = nodes.findIndex((n) => n.key === clicked.key);
+    const otherIdx = nodes.findIndex((n) => n.key === other.key);
+    const fromKey = clickedIdx <= otherIdx ? clicked.key : other.key;
+    const toKey = clickedIdx <= otherIdx ? other.key : clicked.key;
+    versionTimelineState = {
+      ...versionTimelineState,
+      mode: 'compare',
+      compareFrom: fromKey,
+      compareTo: toKey,
+      comparePicking: false,
+      selectedKey: fromKey,
+      proofOpen: false,
+      diffIndex: 0,
+      selectedChange: null,
+    };
+    void renderVersionDiff(fromKey, toKey);
+  }
+
+  function openProofForNode(key) {
+    const milestone = (versionTimelineState.nodes || []).find((n) => n.key === String(key) && n.kind === 'version');
+    if (!milestone) return;
+    versionChangeBarOpen = false;
+    hideSideBySidePanes();
+    versionTimelineState = {
+      ...versionTimelineState,
+      mode: 'preview',
+      selectedKey: milestone.key,
+      compareFrom: null,
+      compareTo: null,
+      comparePicking: false,
+      sideBySide: false,
+      proofOpen: true,
+      diff: null,
+      diffIndex: 0,
+      selectedChange: null,
+    };
+    if (milestone.previewable) {
+      void renderHistoricalVersion(milestone);
+    } else {
+      renderVersionTimeline();
+    }
+  }
+
+  function renderVersionTimeline(anchorNewest = false) {
+    if (!versionTimelineHost) return;
+    if (!current || !versionTimelineState.open) {
+      clearVersionPopover();
+      versionTimelineHost.hidden = true;
+      versionTimelineHost.replaceChildren();
+      return;
+    }
+
+    const st = versionTimelineState;
+    const nodes = st.nodes || [];
+    const selected = selectedVersionNode();
+    let rangeStartIdx = -1;
+    let rangeEndIdx = -1;
+    if (st.mode === 'compare') {
+      const iFrom = nodes.findIndex((n) => n.key === st.compareFrom);
+      const iTo = nodes.findIndex((n) => n.key === st.compareTo);
+      if (iFrom >= 0 && iTo >= 0) {
+        rangeStartIdx = Math.min(iFrom, iTo);
+        rangeEndIdx = Math.max(iFrom, iTo);
+      }
+    } else if (st.mode === 'preview' && st.selectedKey != null && nodes.length > 1) {
+      const iSel = nodes.findIndex((n) => n.key === st.selectedKey);
+      if (iSel >= 0 && iSel < nodes.length - 1) {
+        rangeStartIdx = iSel;
+        rangeEndIdx = nodes.length - 1;
+      }
+    }
+
+    const uiNodes = nodes.map((n, idx) => {
+      const compareRole = st.mode === 'compare'
+        ? (st.compareFrom === n.key ? 'from' : (st.compareTo === n.key ? 'to' : null))
+        : null;
+      let badge = null;
+      if (compareRole === 'from') badge = { text: t('versionTimeline.fromBadge'), variant: 'info' };
+      else if (compareRole === 'to') badge = { text: t('versionTimeline.toBadge'), variant: 'info' };
+      else if (n.artifactStatus === 'absent') badge = { text: t('versionTimeline.absentBadge'), variant: 'caution' };
+      else if (n.artifactStatus === 'corrupt') badge = { text: t('versionTimeline.corruptBadge'), variant: 'error' };
+      else if (n.kind === 'working_draft') badge = { text: t('versionTimeline.unsavedBadge'), variant: 'caution' };
+
+      let shortTime = formatShortTime(n.timestamp);
+      if (n.artifactStatus === 'absent') shortTime = t('versionTimeline.absentBadge');
+      else if (n.artifactStatus === 'corrupt') shortTime = t('versionTimeline.corruptBadge');
+      else if (n.kind === 'working_draft') shortTime = t('versionTimeline.unsavedBadge');
+
+      const tooltipParts = [VersionTimelineState.formatNodeLabel(n.key, t)];
+      if (n.timestamp) tooltipParts.push(formatVersionTimestamp(n.timestamp));
+      if (formatShareMeta(n)) tooltipParts.push(formatShareMeta(n));
+      if (n.artifactDetail) tooltipParts.push(n.artifactDetail);
+
+      return {
+        key: n.key,
+        shortTitle: formatShortTitle(n),
+        shortTime,
+        isDraft: n.kind === 'working_draft',
+        title: VersionTimelineState.formatNodeLabel(n.key, t),
+        timestamp: n.kind === 'working_draft' ? '' : formatVersionTimestamp(n.timestamp),
+        meta: formatShareMeta(n),
+        badge,
+        status: n.artifactStatus,
+        handoverBoundary: n.handoverBoundary ? { label: t('versionTimeline.handover') } : null,
+        selected: st.selectedKey === n.key,
+        compareRole,
+        rangeLeft: rangeStartIdx >= 0 && idx > rangeStartIdx && idx <= rangeEndIdx,
+        rangeRight: rangeStartIdx >= 0 && idx >= rangeStartIdx && idx < rangeEndIdx,
+        tooltip: tooltipParts.join(' · '),
+      };
+    });
+
+    let bar = null;
+    let selectedChangeBar = null;
+    if (st.mode === 'compare') {
+      const changes = Array.isArray(st.diff?.changes) ? st.diff.changes : [];
+      const fromLabel = VersionTimelineState.formatNodeLabel(st.compareFrom, t);
+      const toLabel = VersionTimelineState.formatNodeLabel(st.compareTo, t);
+      const counterText = changes.length
+        ? t('versionTimeline.changesCounter', { current: st.diffIndex + 1, total: changes.length })
+        : t('versionTimeline.noChanges');
+      const wide = isSideBySideViewport();
+      bar = {
+        readOnly: true,
+        readOnlyText: t('versionTimeline.readOnly'),
+        badgeVariant: 'info',
+        summaryText: t('versionTimeline.comparingSummary', { from: fromLabel, to: toLabel }),
+        diff: {
+          counterText,
+          canPrev: changes.length > 0 && st.diffIndex > 0,
+          canNext: changes.length > 0 && st.diffIndex < changes.length - 1,
+          onPrev: () => stepDiffChange(-1),
+          onNext: () => stepDiffChange(1),
+          sideBySideAvailable: wide,
+          sideBySide: Boolean(st.sideBySide),
+          sideBySideLabel: t('versionTimeline.sideBySide'),
+          onToggleSideBySide: () => handleToggleSideBySide(),
+        },
+        actions: {
+          ...(!st.timeline?.immutable ? {
+            explain: {
+              label: t('versionTimeline.explainChanges'),
+              onClick: () => explainCurrentComparison(),
+            },
+          } : {}),
+          ...(!st.timeline?.immutable ? {
+            returnToCurrent: {
+              label: t('versionTimeline.returnToCurrent'),
+              onClick: () => returnToWorkingDraft(),
+            },
+          } : {}),
+        },
+      };
+      if (versionChangeBarOpen && st.selectedChange && !st.sideBySide && !st.timeline?.immutable) {
+        selectedChangeBar = {
+          summary: VersionTimelineState.sanitizePlainText(st.selectedChange.summary || st.selectedChange.kind || ''),
+          askLabel: t('versionTimeline.askAboutChange'),
+          bringBackLabel: t('versionTimeline.bringBackOldVersion'),
+          closeLabel: t('versionTimeline.close'),
+          onAsk: () => targetDiffChangeInChat('ask'),
+          onBringBack: () => targetDiffChangeInChat('bring_back'),
+          onClose: () => {
+            versionChangeBarOpen = false;
+            renderVersionTimeline();
+          },
+        };
+      }
+    } else if (st.mode === 'preview' && selected && selected.kind === 'version') {
+      const label = VersionTimelineState.formatNodeLabel(selected.key, t);
+      const intact = selected.previewable;
+      const unavailableMessage = selected.artifactStatus === 'absent'
+        ? t('versionTimeline.unavailableAbsent')
+        : (selected.artifactStatus === 'corrupt' ? t('versionTimeline.unavailableCorrupt') : null);
+      const latestIsThis = st.timeline?.immutable && st.nodes.length && st.nodes[st.nodes.length - 1].key === selected.key;
+      bar = {
+        readOnly: true,
+        readOnlyText: t('versionTimeline.readOnly'),
+        badgeVariant: intact ? 'info' : 'error',
+        summaryText: st.timeline?.immutable
+          ? t('versionTimeline.viewingReceivedSummary', { label })
+          : t('versionTimeline.viewingSummary', { label }),
+        unavailableMessage,
+        actions: {
+          ...(!st.timeline?.immutable && intact ? {
+            explain: {
+              label: t('versionTimeline.explainChanges'),
+              onClick: () => explainCurrentComparison(),
+            },
+          } : {}),
+          proof: {
+            label: t('versionTimeline.inspectProof'),
+            active: st.proofOpen,
+            disabled: false,
+            onClick: () => {
+              versionTimelineState = { ...versionTimelineState, proofOpen: !versionTimelineState.proofOpen };
+              renderVersionTimeline();
+            },
+          },
+          download: {
+            label: t('versionTimeline.download'),
+            disabled: !selected.deliverable,
+            onClick: () => downloadHistoricalVersion(selected),
+          },
+          share: {
+            label: t('versionTimeline.share'),
+            disabled: !selected.deliverable,
+            onClick: () => shareHistoricalVersion(selected),
+          },
+          ...(!st.timeline?.immutable || !latestIsThis ? {
+            returnToCurrent: {
+              label: t('versionTimeline.returnToCurrent'),
+              onClick: () => returnToWorkingDraft(),
+            },
+          } : {}),
+        },
+      };
+    }
+
+    const comparableCount = (st.nodes || []).filter((n) => n.comparable).length;
+    const node = Signal.versionTimeline({
+      document,
+      open: true,
+      nodes: uiNodes,
+      loading: st.loading,
+      error: st.error,
+      immutable: Boolean(st.timeline?.immutable),
+      compareActive: st.mode === 'compare',
+      canCompare: comparableCount >= 2,
+      canStepOlder: VersionTimelineState.canStepOlder(st),
+      canStepNewer: VersionTimelineState.canStepNewer(st),
+      labels: {
+        region: t('versionTimeline.region'),
+        older: t('versionTimeline.older'),
+        newer: t('versionTimeline.newer'),
+        compare: t('versionTimeline.compare'),
+        close: t('versionTimeline.close'),
+        prevChange: t('versionTimeline.prevChange'),
+        nextChange: t('versionTimeline.nextChange'),
+        readOnly: t('versionTimeline.readOnly'),
+        handover: t('versionTimeline.handover'),
+      },
+      loadingText: t('versionTimeline.loading'),
+      emptyText: t('versionTimeline.empty'),
+      bar,
+      selectedChange: selectedChangeBar,
+      proof: buildProofModel(selected),
+      onSelectNode: (key) => handleSelectVersionNode(key),
+      onHoverNode: (key, anchorEl, fromFocus) => openVersionPopover(key, anchorEl, fromFocus),
+      onLeaveNode: () => scheduleCloseVersionPopover(),
+      onStepOlder: () => handleStepVersion('older'),
+      onStepNewer: () => handleStepVersion('newer'),
+      onToggleCompare: () => handleToggleCompare(),
+      onClose: () => closeVersionTimelinePanel(),
+    });
+
+    versionTimelineHost.hidden = false;
+    versionTimelineHost.replaceChildren(node);
+    if (versionPopoverEl && versionPopoverAnchor) {
+      positionVersionPopover(versionPopoverEl, versionPopoverAnchor);
+    }
+    if (anchorNewest) {
+      Signal.versionTimeline.anchorRight(node);
+    }
+  }
+
+  function handleSelectVersionNode(key) {
+    versionPopoverSuppressKey = String(key);
+    clearVersionPopover();
+    const next = VersionTimelineState.selectNode(versionTimelineState, key);
+    versionTimelineState = next;
+    if (next.mode === 'compare') {
+      if (next.sideBySide && isSideBySideViewport()) {
+        void renderSideBySideComparison(next.compareFrom, next.compareTo);
+      } else {
+        void renderVersionDiff(next.compareFrom, next.compareTo);
+      }
+      return;
+    }
+    if (next.mode === 'live') {
+      returnToWorkingDraft();
+      return;
+    }
+    const target = selectedVersionNode();
+    if (target) {
+      if (target.previewable) {
+        void renderHistoricalVersion(target);
+      } else {
+        versionChangeBarOpen = false;
+        hideSideBySidePanes();
+        renderVersionTimeline();
+      }
+    }
+  }
+
+  function handleStepVersion(direction) {
+    clearVersionPopover();
+    const next = VersionTimelineState.stepSelection(versionTimelineState, direction);
+    versionTimelineState = next;
+    if (next.mode === 'live') {
+      returnToWorkingDraft();
+      return;
+    }
+    const target = selectedVersionNode();
+    if (target && target.previewable) {
+      void renderHistoricalVersion(target);
+    } else {
+      versionChangeBarOpen = false;
+      hideSideBySidePanes();
+      renderVersionTimeline();
+    }
+  }
+
+  function handleToggleCompare() {
+    clearVersionPopover();
+    const next = VersionTimelineState.enterCompare(versionTimelineState);
+    versionTimelineState = next;
+    if (next.mode === 'compare') {
+      void renderVersionDiff(next.compareFrom, next.compareTo);
+    } else if (next.mode === 'live') {
+      returnToWorkingDraft();
+    } else {
+      const target = selectedVersionNode();
+      if (target && target.previewable) void renderHistoricalVersion(target);
+      else {
+        versionChangeBarOpen = false;
+        hideSideBySidePanes();
+        renderVersionTimeline();
+      }
+    }
+  }
+
+  function returnToWorkingDraft() {
+    clearVersionPopover();
+    versionRenderSeq += 1;
+    versionChangeBarOpen = false;
+    cachedLiveSnapshot = null;
+    hideSideBySidePanes();
+    versionTimelineState = VersionTimelineState.returnToCurrent(versionTimelineState);
+    invalidateVersionCanvasCache();
+    delete canvasEl.dataset.versionView;
+    if (current && current.immutable && typeof renderReceivedCanvas === 'function') {
+      const target = selectedVersionNode();
+      if (target && target.previewable) {
+        void renderHistoricalVersion(target);
+        return;
+      }
+      renderReceivedCanvas(current.source_html);
+    } else if (current) {
+      renderCanvas(false);
+    }
+    renderVersionTimeline();
+  }
+
+  function closeVersionTimelinePanel() {
+    clearVersionPopover();
+    versionRenderSeq += 1;
+    versionChangeBarOpen = false;
+    cachedLiveSnapshot = null;
+    hideSideBySidePanes();
+    const wasVersionView = isVersionViewActive() || Boolean(canvasEl && canvasEl.dataset && canvasEl.dataset.versionView);
+    if (wasVersionView) {
+      versionTimelineState = VersionTimelineState.closeTimeline(
+        VersionTimelineState.returnToCurrent(versionTimelineState),
+      );
+      invalidateVersionCanvasCache();
+      if (canvasEl && canvasEl.dataset) delete canvasEl.dataset.versionView;
+      if (current && current.immutable && typeof renderReceivedCanvas === 'function') {
+        renderReceivedCanvas(current.source_html);
+      } else if (current) {
+        renderCanvas(false);
+      }
+    } else {
+      versionTimelineState = VersionTimelineState.closeTimeline(versionTimelineState);
+    }
+    renderVersionTimeline();
+    syncVersionBadgeAttributes();
+    if (typeof refreshDocumentVersion === 'function') {
+      void refreshDocumentVersion().catch(() => {});
+    }
+  }
+
+  function resetVersionTimeline() {
+    clearVersionPopover();
+    versionThumbnailCache.clear();
+    versionRenderSeq += 1;
+    versionChangeBarOpen = false;
+    cachedLiveSnapshot = null;
+    hideSideBySidePanes();
+    versionTimelineState = VersionTimelineState.createInitialState();
+    invalidateVersionCanvasCache();
+    if (canvasEl && canvasEl.dataset) delete canvasEl.dataset.versionView;
+    renderVersionTimeline();
+  }
+
+  async function toggleVersionTimeline() {
+    if (!current) return;
+    if (versionTimelineState.open) {
+      closeVersionTimelinePanel();
+      return;
+    }
+    const docId = current.id;
+    versionTimelineState = {
+      ...versionTimelineState,
+      open: true,
+      loading: true,
+      error: null,
+    };
+    renderVersionTimeline();
+    try {
+      const data = await api('/documents/' + encodeURIComponent(docId) + '/versions');
+      if (!current || current.id !== docId) return;
+      versionTimelineState = VersionTimelineState.openTimeline(versionTimelineState, data);
+      renderVersionTimeline(true);
+    } catch (error) {
+      if (!current || current.id !== docId) return;
+      versionTimelineState = { ...versionTimelineState, loading: false, error: error.message };
+      renderVersionTimeline();
+      status(error.message, true);
+    }
+    syncVersionBadgeAttributes();
+    if (typeof refreshDocumentVersion === 'function') {
+      void refreshDocumentVersion().catch(() => {});
+    }
+  }
+
+  async function downloadHistoricalVersion(node) {
+    if (!current || !node || !node.deliverable) return;
+    if (typeof downloadExactPublication !== 'function') return;
+    await downloadExactPublication({ publication_index: node.index, version: node.version });
+  }
+
+  async function shareHistoricalVersion(node) {
+    if (!current || !node || !node.deliverable) return;
+    if (typeof openSendRecipientDialog !== 'function') return;
+    await openSendRecipientDialog('send', { publication_index: node.index, version: node.version });
+  }
+
+  async function explainCurrentComparison() {
+    if (!current || versionTimelineState.timeline?.immutable) return;
+    const prompt = VersionTimelineState.buildExplainChangesPrompt(versionTimelineState, t);
+    if (!document.body.classList.contains('chat-open') && typeof headerHooks?.chatToggle === 'function') {
+      if (window.matchMedia && window.matchMedia('(max-width: 760px)').matches) {
+        headerHooks.chatToggle();
+      }
+    }
+    if (typeof sendChat === 'function') {
+      await sendChat(prompt);
+    }
+  }
+
+  function badgeEligibleForTimeline() {
+    return Boolean(
+      current && (
+        Boolean(current.immutable)
+        || (typeof publicationVersion === 'function' && Number.isInteger(publicationVersion(currentPublication)))
+      ),
+    );
+  }
+
+  function syncVersionBadgeAttributes(headerRoot) {
+    const root = headerRoot || document;
+    if (!root || typeof root.querySelector !== 'function') return;
+    const badges = [
+      root.querySelector('.workspace-switcher__version .badge'),
+      root.querySelector('#document-version'),
+    ].filter(Boolean);
+    const eligible = badgeEligibleForTimeline();
+    for (const badgeEl of badges) {
+      if (!eligible) {
+        badgeEl.removeAttribute('role');
+        badgeEl.removeAttribute('tabindex');
+        badgeEl.removeAttribute('aria-controls');
+        badgeEl.removeAttribute('aria-expanded');
+        badgeEl.removeAttribute('data-action-tooltip');
+        badgeEl.classList?.remove('version-badge-toggle');
+        delete badgeEl.dataset.versionTimelineToggle;
+        continue;
+      }
+      badgeEl.setAttribute('role', 'button');
+      badgeEl.setAttribute('tabindex', '0');
+      badgeEl.setAttribute('aria-controls', 'version-timeline');
+      badgeEl.setAttribute('aria-expanded', String(isVersionTimelineOpen()));
+      badgeEl.setAttribute('data-action-tooltip', t('versionTimeline.region'));
+      badgeEl.classList?.add('version-badge-toggle');
+      badgeEl.dataset.versionTimelineToggle = 'true';
+    }
+  }
+
+  function bindVersionBadgeToggle(headerRoot) {
+    if (!headerRoot) return;
+    if (!headerRoot.dataset?.versionTimelineDelegated && typeof headerRoot.addEventListener === 'function') {
+      if (headerRoot.dataset) headerRoot.dataset.versionTimelineDelegated = 'true';
+      headerRoot.addEventListener('click', (event) => {
+        const hit = event?.target?.closest ? event.target.closest('.workspace-switcher__version .badge, #document-version') : null;
+        if (!hit || !badgeEligibleForTimeline()) return;
+        void toggleVersionTimeline();
+      });
+      headerRoot.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        const hit = event?.target?.closest ? event.target.closest('.workspace-switcher__version .badge, #document-version') : null;
+        if (!hit || !badgeEligibleForTimeline()) return;
+        event.preventDefault();
+        void toggleVersionTimeline();
+      });
+    }
+    if (typeof MutationObserver === 'function' && typeof headerRoot.querySelector === 'function') {
+      const mount = headerRoot.querySelector('.workspace-switcher__version');
+      if (mount) {
+        versionBadgeObserver?.disconnect();
+        versionBadgeObserver = new MutationObserver(() => syncVersionBadgeAttributes(headerRoot));
+        versionBadgeObserver.observe(mount, { childList: true });
+      }
+    }
+    syncVersionBadgeAttributes(headerRoot);
+    if (typeof queueMicrotask === 'function') {
+      queueMicrotask(() => syncVersionBadgeAttributes(headerRoot));
+    }
+  }
+
+  if (typeof addHeaderEnhancer === 'function') {
+    addHeaderEnhancer(bindVersionBadgeToggle);
+  }
+
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || typeof data.type !== 'string') return;
+    if (data.type === 'papyrus-sbs-scroll') {
+      if (versionPaneFromEl && event.source === versionPaneFromEl.contentWindow && versionPaneToEl && versionPaneToEl.contentWindow) {
+        versionPaneToEl.contentWindow.postMessage({ type: 'papyrus-sbs-scroll-to', ratio: data.ratio }, '*');
+      } else if (versionPaneToEl && event.source === versionPaneToEl.contentWindow && versionPaneFromEl && versionPaneFromEl.contentWindow) {
+        versionPaneFromEl.contentWindow.postMessage({ type: 'papyrus-sbs-scroll-to', ratio: data.ratio }, '*');
+      }
+      return;
+    }
+    if (!canvasEl || event.source !== canvasEl.contentWindow) return;
+    if (data.type !== 'papyrus-diff-select') return;
+    const changes = Array.isArray(versionTimelineState.diff?.changes) ? versionTimelineState.diff.changes : [];
+    const idx = changes.findIndex((c) => c.id === data.changeId);
+    const chosen = idx >= 0
+      ? changes[idx]
+      : {
+          id: data.changeId,
+          kind: data.kind || 'modified',
+          target_id: data.targetId || '',
+          summary: VersionTimelineState.sanitizePlainText(data.summary || ''),
+        };
+    versionChangeBarOpen = true;
+    versionTimelineState = {
+      ...versionTimelineState,
+      diffIndex: idx >= 0 ? idx : versionTimelineState.diffIndex,
+      selectedChange: chosen,
+    };
+    renderVersionTimeline();
+  });
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && versionPopoverEl) {
+        clearVersionPopover();
+      }
+    });
+    window.addEventListener('resize', () => {
+      clearVersionPopover();
+      if (versionTimelineState.mode === 'compare' && versionTimelineState.sideBySide && !isSideBySideViewport()) {
+        versionTimelineState = { ...versionTimelineState, sideBySide: false };
+        hideSideBySidePanes();
+        if (canvasEl && canvasEl.dataset && canvasEl.dataset.versionView === 'compare' && versionTimelineState.diff) {
+          canvasEl.hidden = false;
+          renderVersionTimeline();
+        } else {
+          void renderVersionDiff(versionTimelineState.compareFrom, versionTimelineState.compareTo);
+        }
+      }
+    });
+  }
   function documentDetail(doc, styleLabels) {
     // REQ-PAP-187 / DET-PAP-168: labels belong to the complete catalogue,
     // not the current picker selection or the document’s persistent key.
@@ -11243,6 +13225,7 @@ window.PapyrusApp = {
     workspaceState = DocumentWorkspace.reduce(workspaceState, { type: 'close', documentId: doc.id });
     delete documentProfiles[doc.id];
     delete documentZooms[doc.id];
+    if (typeof deleteDocumentFindState === 'function') deleteDocumentFindState(doc.id);
     persistWorkspace(); renderDocumentTabs();
     if (current && current.id === doc.id) {
       current = null; currentBody = ''; hideReviewPane();
@@ -11466,6 +13449,7 @@ window.PapyrusApp = {
     // synchronously to the document presentation's identity/ticket guard.
     if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible&&!hideLibraryWorkspace({restore:false}))return false;
     resetComposerDropState();
+    if (typeof resetVersionTimeline === 'function') resetVersionTimeline();
     const identity=activeFingerprint;
     let presentationTicket=null;
     const presentOwned=async()=>{
@@ -16400,6 +18384,11 @@ window.PapyrusApp = {
       endpointsRegionField: t('settings.endpointsRegionField'),
       providerEndpointHelp: t('settings.providerEndpointHelp'),
       sharedAi: t('settings.sharedAi'),
+      defaultStyle: t('settings.defaultStyle'),
+      defaultStyleHelp: t('settings.defaultStyleHelp'),
+      defaultStyleGroup: t('settings.defaultStyleGroup'),
+      defaultStyleField: t('settings.defaultStyleField'),
+      defaultStyleLoading: t('settings.defaultStyleLoading'),
       defaultModelTitle: t('settings.defaultModelTitle'),
       preparationEnabledRow: t('preparation.enabledRow'),
       preparationStatusTitle: t('preparation.statusTitle'),
@@ -21757,6 +23746,9 @@ window.PapyrusApp = {
           ...(turnSession.replacesFailure ? { replaces_failure: turnSession.replacesFailure } : {}),
           // REQ-PAP-423: Continue on a paused or stopped plan.
           ...(turnSession.continuePlan ? { continue_plan: true } : {}),
+          ...(!contentOwner && typeof activeVersionViewPayload === 'function' && activeVersionViewPayload()
+            ? { active_version_view: activeVersionViewPayload() }
+            : {}),
         }),
         signal: controller.signal,
       });

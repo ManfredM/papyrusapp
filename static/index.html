@@ -395,8 +395,20 @@
       <div id="web-font-consent" class="document-viewport__banner" hidden></div>
       <div id="drop-status-banner" class="document-viewport__banner" hidden></div>
       <div id="design-apply-progress" class="document-viewport__banner" hidden></div>
+      <div id="version-timeline-host" class="document-viewport__banner" hidden></div>
       <div id="canvas-stage" class="document-viewport__stage">
+        <div id="document-find-host" class="document-viewport__find" hidden></div>
         <iframe id="canvas" class="document-viewport__canvas" sandbox="allow-scripts allow-downloads allow-pointer-lock"></iframe>
+        <div id="version-side-by-side" class="version-side-by-side" hidden>
+          <div class="version-side-by-side__pane">
+            <div id="version-pane-from-label" class="version-side-by-side__header caption"></div>
+            <div id="version-pane-from-mount" class="version-side-by-side__frame"></div>
+          </div>
+          <div class="version-side-by-side__pane">
+            <div id="version-pane-to-label" class="version-side-by-side__header caption"></div>
+            <div id="version-pane-to-mount" class="version-side-by-side__frame"></div>
+          </div>
+        </div>
       </div>
     </section>
     <section id="design-workspace" class="design-workspace" hidden></section>
@@ -496,6 +508,7 @@
 <script src="/model-providers.js"></script>
 <script src="/model-choice.js"></script>
 <script src="/document-zoom.js"></script>
+<script src="/document-find.js"></script>
 <script src="/document-workspace.js"></script>
 <script src="/signal-components.js"></script>
 <script src="/startup.js"></script>
@@ -550,6 +563,7 @@
 <script src="/select-control.js"></script>
 <script src="/document-style.js"></script>
 <script src="/publication-state.js"></script>
+<script src="/version-timeline-state.js"></script>
 <script src="/identity-presentation.js"></script>
 <script src="/history-controls.js"></script>
 <script src="/image-drop.js"></script>

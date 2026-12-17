@@ -1315,7 +1315,7 @@ async fn it_pap_268_latest_auto_native_wire_and_refresh() {
         "gpt-6-luna".into(),
         "gpt-6.2-terra".into(),
         "gpt-6.1-sol".into(),
-        "gpt-6-astra".into(),
+        "gpt-6.3-astra".into(),
     ]));
     for (class, target) in [
         ("routine", "gpt-6-luna"),
@@ -1363,6 +1363,37 @@ async fn it_pap_268_latest_auto_native_wire_and_refresh() {
         assert!(calls[start].1.get("reasoning").is_none());
         assert_eq!(calls[start + 1].1["model"], target);
         assert!(calls[start + 1].1.get("reasoning").is_none());
+        // CONFORMANCE: REQ-PAP-247 / IT-PAP-268
+        // COUNTEREXAMPLE: routed successor models running at provider-default strip
+        // context_management compaction while fixed OpenAI requests omit it.
+        assert_eq!(
+            calls[start + 1].1["context_management"],
+            json!([{"type":"compaction","compact_threshold":100000}])
+        );
+    }
+    let astra_start = bodies.lock().unwrap().len();
+    let mut astra_req = request("Answer");
+    astra_req.selection = TurnSelection {
+        mode: "astra".into(),
+        reasoning_effort: None,
+    };
+    let astra_resolved = openai.resolve_turn(astra_req).await.unwrap().unwrap();
+    assert_eq!(astra_resolved.route.selected_model, "gpt-6.3-astra");
+    assert_eq!(astra_resolved.route.reasoning_effort, "provider-default");
+    astra_resolved
+        .client
+        .chat_tools(vec![ToolMessage::User("Answer".into())], &[])
+        .await
+        .unwrap();
+    {
+        let calls = bodies.lock().unwrap();
+        assert_eq!(calls.len(), astra_start + 1);
+        assert_eq!(calls[astra_start].1["model"], "gpt-6.3-astra");
+        assert!(calls[astra_start].1.get("reasoning").is_none());
+        assert_eq!(
+            calls[astra_start].1["context_management"],
+            json!([{"type":"compaction","compact_threshold":100000}])
+        );
     }
     c.provider = "anthropic".into();
     c.url = format!("{base}/anthropic");

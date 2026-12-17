@@ -60,6 +60,8 @@ struct PendingFolderSelection {
 struct PendingDownloadDestination {
     document_id: String,
     path: PathBuf,
+    #[allow(dead_code)]
+    publication: Option<(u64, u64)>,
     created_at: Instant,
 }
 
@@ -140,6 +142,15 @@ impl LocalSourceStore {
         document_id: &str,
         directory: &Path,
     ) -> Result<FolderSelectionPrompt, SourceError> {
+        self.begin_download_destination_for_publication(document_id, directory, None)
+    }
+
+    pub fn begin_download_destination_for_publication(
+        &self,
+        document_id: &str,
+        directory: &Path,
+        publication: Option<(u64, u64)>,
+    ) -> Result<FolderSelectionPrompt, SourceError> {
         self.document_dir(document_id)?;
         let canonical = directory.canonicalize().map_err(SourceError::Io)?;
         if !canonical.is_dir() {
@@ -175,6 +186,7 @@ impl LocalSourceStore {
             PendingDownloadDestination {
                 document_id: document_id.to_string(),
                 path: canonical,
+                publication,
                 created_at: now,
             },
         );
@@ -186,6 +198,16 @@ impl LocalSourceStore {
         document_id: &str,
         request_id: &str,
     ) -> Result<PathBuf, SourceError> {
+        Ok(self
+            .take_download_destination_with_publication(document_id, request_id)?
+            .0)
+    }
+
+    pub fn take_download_destination_with_publication(
+        &self,
+        document_id: &str,
+        request_id: &str,
+    ) -> Result<(PathBuf, Option<(u64, u64)>), SourceError> {
         self.document_dir(document_id)?;
         let now = Instant::now();
         let destination = {
@@ -209,7 +231,7 @@ impl LocalSourceStore {
                 "download destination changed after selection".into(),
             ));
         }
-        Ok(canonical)
+        Ok((canonical, destination.publication))
     }
 
     /// REQ-PAP-125: a completed download becomes a short-lived opaque offer.

@@ -4418,7 +4418,7 @@ mod tests {
     // CONFORMANCE: REQ-PAP-346 / UT-PAP-628
     // COUNTEREXAMPLE: a supposed outside mutation has our own PID and is
     // correctly suppressed by the production native IgnoreSelf stream.
-    fn external_changes(writes: &[(&Path, &[u8])], removals: &[&Path]) {
+    pub(super) fn external_changes(writes: &[(&Path, &[u8])], removals: &[&Path]) {
         // CONFORMANCE: REQ-PAP-346 / UT-PAP-524 / UT-PAP-525 / UT-PAP-526 / IT-PAP-202
         // COUNTEREXAMPLE: recovery starts before the OS event service has
         // reported an otherwise durable foreign write or deletion.
@@ -4519,6 +4519,27 @@ for parent in parents:
         assert!(error.to_string().contains("unchanged.html"));
         assert_eq!(fs::read(&source).unwrap(), b"unchanged source");
         assert!(!marker.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ut_pap_628_native_fixture_settles_historical_replay() {
+        // CONFORMANCE: REQ-PAP-293 / UT-PAP-628
+        // COUNTEREXAMPLE: NativeExternalFixture::settle returns after live
+        // delivery before macOS fseventsd persists the foreign write to its
+        // historical store, so an immediate single historical replay from a
+        // saved cursor misses the outside modification.
+        let root = tempfile::tempdir().unwrap();
+        let doc = root.path().join("document.html");
+        fs::write(&doc, b"<p>initial</p>").unwrap();
+        let cursor = crate::library_fs::current_event_cursor(root.path()).unwrap();
+        external_changes(&[(&doc, b"<p>outside-change</p>")], &[]);
+        let replayed = crate::library_fs::replay_paths_since(root.path(), cursor).unwrap();
+        let canonical = fs::canonicalize(root.path()).unwrap().join("document.html");
+        assert!(
+            replayed.contains(&canonical),
+            "immediate historical replay after external_changes missed {canonical:?}: {replayed:?}"
+        );
     }
 
     /// Issue #1309 / DET-PAP-364: a second device whose library is empty finds

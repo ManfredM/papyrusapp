@@ -28,6 +28,7 @@ pub(crate) const APP_RUNTIME_JS: &str = concat!(
     include_str!("../../static/features/agent-plugins.js"),
     include_str!("../../static/features/sharing.js"),
     include_str!("../../static/features/canvas.js"),
+    include_str!("../../static/features/versions.js"),
     include_str!("../../static/features/library.js"),
     include_str!("../../static/features/library-workspace.js"),
     include_str!("../../static/features/store.js"),
@@ -68,6 +69,7 @@ const REFERENCE_LAYOUT_JS: &str = include_str!("../../static/reference-layout.js
 const REFERENCE_COMPONENTS_JS: &str = include_str!("../../static/reference-components.js");
 const DOCUMENT_WORKSPACE_JS: &str = include_str!("../../static/document-workspace.js");
 const DOCUMENT_ZOOM_JS: &str = include_str!("../../static/document-zoom.js");
+const DOCUMENT_FIND_JS: &str = include_str!("../../static/document-find.js");
 const MODEL_PROVIDERS_JS: &str = include_str!("../../static/model-providers.js");
 const MODEL_CHOICE_JS: &str = include_str!("../../static/model-choice.js");
 const INLINE_NAME_EDIT_JS: &str = include_str!("../../static/inline-name-edit.js");
@@ -76,6 +78,7 @@ const SELECT_CONTROL_JS: &str = include_str!("../../static/select-control.js");
 const CONSTRUCTOR_SPECIMENS_JS: &str = include_str!("../../static/constructor-specimens.js");
 const DOCUMENT_STYLE_JS: &str = include_str!("../../static/document-style.js");
 const PUBLICATION_STATE_JS: &str = include_str!("../../static/publication-state.js");
+const VERSION_TIMELINE_STATE_JS: &str = include_str!("../../static/version-timeline-state.js");
 const IDENTITY_PRESENTATION_JS: &str = include_str!("../../static/identity-presentation.js");
 const IMAGE_DROP_JS: &str = include_str!("../../static/image-drop.js");
 const INLINE_EDITOR_JS: &str = include_str!("../../static/inline-document-editor.js");
@@ -405,6 +408,11 @@ javascript_handler!(
     "text/javascript; charset=utf-8"
 );
 javascript_handler!(
+    document_find_js,
+    DOCUMENT_FIND_JS,
+    "text/javascript; charset=utf-8"
+);
+javascript_handler!(
     inline_name_edit_js,
     INLINE_NAME_EDIT_JS,
     "text/javascript; charset=utf-8"
@@ -442,6 +450,11 @@ javascript_handler!(
 javascript_handler!(
     publication_state_js,
     PUBLICATION_STATE_JS,
+    "text/javascript; charset=utf-8"
+);
+javascript_handler!(
+    version_timeline_state_js,
+    VERSION_TIMELINE_STATE_JS,
     "text/javascript; charset=utf-8"
 );
 javascript_handler!(
@@ -747,6 +760,7 @@ where
         )
         .route("/document-workspace.js", get(document_workspace_js))
         .route("/document-zoom.js", get(document_zoom_js))
+        .route("/document-find.js", get(document_find_js))
         .route("/model-providers.js", get(model_providers_js))
         .route("/model-choice.js", get(model_choice_js))
         .route("/inline-name-edit.js", get(inline_name_edit_js))
@@ -755,6 +769,7 @@ where
         .route("/constructor-specimens.js", get(constructor_specimens_js))
         .route("/document-style.js", get(document_style_js))
         .route("/publication-state.js", get(publication_state_js))
+        .route("/version-timeline-state.js", get(version_timeline_state_js))
         .route("/identity-presentation.js", get(identity_presentation_js))
         .route("/image-drop.js", get(image_drop_js))
         .route("/inline-document-editor.js", get(inline_editor_js))

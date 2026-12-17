@@ -105,6 +105,8 @@ pub(crate) fn is_deferred(spec: &ToolSpec) -> bool {
                 | "inspect_website"
                 | "search_library"
                 | "read_library_context"
+                | "list_versions"
+                | "compare_versions"
         )
 }
 
@@ -189,6 +191,9 @@ fn synonym_bonus(word: &str, name: &str) -> usize {
         "listen" | "listening" | "mic" | "microphone" => name == "prepare_listening",
         "state" => name == "set_document_state",
         "library" => matches!(name, "search_library" | "read_library_context"),
+        "version" | "versions" | "history" | "diff" | "compare" | "changes" => {
+            matches!(name, "list_versions" | "compare_versions")
+        }
         _ => false,
     };
     if hit {

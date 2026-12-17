@@ -1191,7 +1191,23 @@
       });
     },
     disclosure: function () { return Signal.disclosure({ summary: 'Installation and runtime details', summaryTrailing: Signal.badge({ text: 'Configured', variant: 'success' }), content: Signal.node('p', { text: 'Secondary details stay inside the disclosure body.' }) }); },
-    floatingPanel: function () { return Signal.floatingPanel({ content: 'Delivery activity', hidden: true }); },
+    floatingPanel: function () {
+      var find = Signal.floatingPanel({
+        presentation: 'toolbar',
+        role: 'search',
+        attributes: { 'aria-label': 'Find in document', style: 'position:relative;inset:auto' },
+        content: [
+          Signal.field({ type: 'search', label: 'Find in document', placeholder: 'Find in document', value: 'report' }),
+          Signal.node('span', { className: 'caption', text: '1 of 4' }),
+          Signal.actionGroup({ layout: 'context', actions: [
+            Signal.iconButton({ symbol: 'keyboard_arrow_up', variant: 'quiet', label: 'Previous match' }),
+            Signal.iconButton({ symbol: 'keyboard_arrow_down', variant: 'quiet', label: 'Next match' }),
+            Signal.iconButton({ symbol: 'close', variant: 'quiet', label: 'Close find' })
+          ] })
+        ]
+      });
+      return Signal.node('div', { className: 'stack', content: [Signal.floatingPanel({ content: 'Delivery activity', hidden: true }), find] });
+    },
     // Issue #1146: words edited in place, with the inline editing toolbar beside them.
     inlineEditable: function () {
       var toolbar=Signal.floatingPanel({presentation:'toolbar',role:'toolbar',className:'inline-edit-toolbar',attributes:{'aria-label':'Editing tools'},content:Signal.actionGroup({layout:'toolbar',actions:[
@@ -1247,6 +1263,43 @@
     },
     timelineRow: function () {
       return Signal.node('div', { className: 'timeline', content: Signal.node('div', { className: 'timeline__rows', attributes: { role: 'list', 'aria-label': 'One appended moment' }, content: Signal.timelineRow({ id: 'appended', start: Signal.listTile({ title: 'Speaker 3', supporting: 'Doctors rotate, so a weekly rhythm will not line up.', stacked: true }), end: Signal.card({ surface: 'info', eyebrow: 'Feedback at 0:01:27', supporting: 'Which roles rotate, and how often?' }) }) }) });
+    },
+    versionTimeline: function () {
+      return Signal.versionTimeline({
+        open: true,
+        nodes: [
+          { key: '0', shortTitle: 'v0', shortTime: '09:15', title: 'Version 0', timestamp: 'Dec 10, 09:15', meta: 'Shared with 1 person', status: 'intact', compareRole: 'from', rangeRight: true, badge: { text: 'From', variant: 'info' } },
+          { key: '1', shortTitle: 'v1', shortTime: 'Not stored locally', title: 'Version 1', timestamp: 'Dec 10, 10:02', badge: { text: 'Not stored locally', variant: 'caution' }, rangeLeft: true, rangeRight: true, status: 'absent' },
+          { key: '2', shortTitle: 'v2', shortTime: '11:30', title: 'Version 2', timestamp: 'Dec 10, 11:30', status: 'intact', rangeLeft: true, rangeRight: true, handoverBoundary: { label: 'Handed over' } },
+          { key: 'current', shortTitle: 'Draft', shortTime: 'Unsaved', title: 'Working draft', timestamp: 'Unsaved changes', isDraft: true, badge: { text: 'To', variant: 'info' }, compareRole: 'to', rangeLeft: true, selected: true, status: 'intact' },
+        ],
+        compareActive: true,
+        canStepOlder: true,
+        canStepNewer: false,
+        bar: {
+          readOnly: true,
+          readOnlyText: 'Read-only',
+          summaryText: 'Comparing Version 0 to Working draft',
+          diff: { counterText: '1 of 3 changes', canPrev: false, canNext: true, sideBySideAvailable: false },
+          actions: {
+            explain: { label: 'Explain changes' },
+            proof: { label: 'Inspect proof', active: true },
+            download: { label: 'Download' },
+            share: { label: 'Share' },
+            returnToCurrent: { label: 'Return to current' },
+          },
+        },
+        proof: {
+          title: 'Version 0 · Cryptographic proof',
+          closeLabel: 'Close proof details',
+          facts: [
+            { label: 'Signed by', value: 'You' },
+            { label: 'Recorded', value: 'Dec 10, 2026 at 09:15' },
+            { label: 'Post-quantum proof', value: 'Ed25519 + ML-DSA-65' },
+            { label: 'Content fingerprint', value: '9b4f12e08a31c7d50f194b82e1a6c308', code: true },
+          ],
+        },
+      });
     },
     paneSeparator: function () {
       var handle = Signal.paneSeparator({ label: 'Resize library', valueMin: 280, valueMax: 640, valueNow: 360 });

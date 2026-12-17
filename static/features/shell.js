@@ -163,6 +163,7 @@
     designEl = next.querySelector('#design');
     for (const enhance of headerEnhancers) enhance(next);
     renderRail();
+    if (railStateReady && typeof syncDocumentFindUi === 'function') syncDocumentFindUi();
     if (active) {
       const successor = next.contains(active) ? active : active.id && next.querySelector('#' + CSS.escape(active.id));
       if (successor && !successor.disabled && !successor.closest('[hidden]')) {
@@ -1182,6 +1183,290 @@
     syncDocumentZoomUi();
     return group;
   }
+  // REQ-PAP-466 / DET-PAP-490 (issue #2357): ephemeral per-document Find state and floating toolbar.
+  const DocumentFind = typeof PapyrusDocumentFind !== 'undefined' ? PapyrusDocumentFind : null;
+  const documentFindStates = new Map();
+  let documentFindBtn = null, documentFindUi = null, documentFindDebounce = null, documentFindReturnFocus = null;
+  function documentFindState(docId = railStateReady && current ? current.id : null, create = false) {
+    if (!docId) return { open: false, query: '', activeIndex: -1, total: 0, eligible: false, generation: 0 };
+    if (!documentFindStates.has(docId)) {
+      const initial = { open: false, query: '', activeIndex: -1, total: 0, eligible: false, generation: 0 };
+      if (create) documentFindStates.set(docId, initial);
+      return initial;
+    }
+    return documentFindStates.get(docId);
+  }
+  function isDocumentFindOpen() {
+    return Boolean(railStateReady && current && documentFindState(current.id).open);
+  }
+  function deleteDocumentFindState(docId) {
+    if (docId) documentFindStates.delete(docId);
+  }
+  function clearAllDocumentFindStates() {
+    clearTimeout(documentFindDebounce); documentFindDebounce = null;
+    documentFindStates.clear();
+    syncDocumentFindUi();
+  }
+  function postToDocumentCanvas(payload) {
+    const target = typeof canvasEl !== 'undefined' && canvasEl ? canvasEl.contentWindow : null;
+    if (target) target.postMessage(payload, '*');
+  }
+  function syncCanvasFindState() {
+    if (!railStateReady || !current || !DocumentFind) return;
+    const state = documentFindState(current.id);
+    postToDocumentCanvas({ type: 'papyrus-find-state', open: Boolean(state.open) });
+    if (state.open && DocumentFind.queryLength(state.query) >= DocumentFind.MIN_QUERY_CHARS) {
+      postToDocumentCanvas({
+        type: 'papyrus-find-query',
+        query: state.query,
+        generation: state.generation,
+        activeIndex: state.activeIndex >= 0 ? state.activeIndex : 0,
+        scroll: false,
+      });
+    } else {
+      postToDocumentCanvas({ type: 'papyrus-find-clear', generation: state.generation, close: !state.open });
+    }
+  }
+  function ensureDocumentFindUi() {
+    const host = el('document-find-host');
+    if (!host) return null;
+    if (documentFindUi && documentFindUi.host === host) return documentFindUi;
+    const input = Signal.field({
+      document,
+      type: 'search',
+      label: t('find.inputLabel'),
+      placeholder: t('find.placeholder'),
+      attributes: { id: 'document-find-input' },
+      onInput: event => onDocumentFindInput(event.target.value),
+    });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.altKey && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        stepDocumentFind(event.shiftKey ? 'prev' : 'next');
+        return;
+      }
+      if (event.key === 'Escape' && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        closeDocumentFind({ restoreFocus: true });
+      }
+    });
+    const findStatusNode = Signal.node('span', {
+      document,
+      className: 'caption',
+      attributes: { id: 'document-find-status', role: 'status', 'aria-live': 'polite' },
+    });
+    const prevBtn = Signal.iconButton({
+      document,
+      symbol: 'keyboard_arrow_up',
+      variant: 'quiet',
+      label: t('find.previous'),
+      tooltip: true,
+      attributes: { id: 'document-find-prev' },
+      onClick: () => stepDocumentFind('prev'),
+    });
+    const nextBtn = Signal.iconButton({
+      document,
+      symbol: 'keyboard_arrow_down',
+      variant: 'quiet',
+      label: t('find.next'),
+      tooltip: true,
+      attributes: { id: 'document-find-next' },
+      onClick: () => stepDocumentFind('next'),
+    });
+    const closeBtn = Signal.iconButton({
+      document,
+      symbol: 'close',
+      variant: 'quiet',
+      label: t('find.close'),
+      tooltip: true,
+      attributes: { id: 'document-find-close' },
+      onClick: () => closeDocumentFind({ restoreFocus: true }),
+    });
+    const actions = Signal.actionGroup({
+      document,
+      layout: 'context',
+      actions: [prevBtn, nextBtn, closeBtn],
+    });
+    const panel = Signal.floatingPanel({
+      document,
+      presentation: 'toolbar',
+      role: 'search',
+      attributes: { id: 'document-find-bar', 'aria-label': t('find.label') },
+      content: [input, findStatusNode, actions],
+    });
+    host.replaceChildren(panel);
+    documentFindUi = { host, panel, input, findStatusNode, prevBtn, nextBtn, closeBtn };
+    return documentFindUi;
+  }
+  function documentFindStatusText(state) {
+    if (!DocumentFind) return '';
+    const len = DocumentFind.queryLength(state.query);
+    if (len === 0) return '';
+    if (len < DocumentFind.MIN_QUERY_CHARS) return t('find.minimum');
+    if (!state.eligible) {
+      return DocumentFind.parseQuery(state.query).clauses.length === 0 ? t('find.noMatches') : '';
+    }
+    if (state.total <= 0) return t('find.noMatches');
+    return t('find.count', { current: state.activeIndex + 1, total: state.total });
+  }
+  function syncDocumentFindUi() {
+    if (!railStateReady) return;
+    const ui = ensureDocumentFindUi();
+    const activeDoc = current || null;
+    const state = documentFindState(activeDoc ? activeDoc.id : null);
+    const viewportActive = Boolean(
+      activeDoc
+      && (typeof referenceVisible === 'undefined' || !referenceVisible)
+      && (typeof libraryWorkspaceVisible === 'undefined' || !libraryWorkspaceVisible)
+      && !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen())
+      && !settingsWorkspaceShown()
+      && !peopleWorkspaceShown()
+      && !sharingWorkspaceShown()
+      && !storeWorkspaceShown()
+    );
+    const shown = Boolean(viewportActive && state.open);
+    if (ui) {
+      ui.host.hidden = !shown;
+      if (ui.input.value !== state.query) ui.input.value = state.query;
+      const nextStatus = shown ? documentFindStatusText(state) : '';
+      if (ui.findStatusNode.textContent !== nextStatus) ui.findStatusNode.textContent = nextStatus;
+      const navDisabled = !shown || state.total <= 0;
+      ui.prevBtn.disabled = navDisabled;
+      ui.prevBtn.setAttribute('aria-disabled', String(navDisabled));
+      ui.nextBtn.disabled = navDisabled;
+      ui.nextBtn.setAttribute('aria-disabled', String(navDisabled));
+    }
+    if (documentFindBtn) {
+      const pressed = Boolean(activeDoc && state.open);
+      documentFindBtn.disabled = !activeDoc;
+      documentFindBtn.setAttribute('aria-disabled', String(!activeDoc));
+      documentFindBtn.setAttribute('aria-pressed', String(pressed));
+      documentFindBtn.classList.toggle('icon-btn--primary', pressed);
+      documentFindBtn.classList.toggle('icon-btn--ghost', !pressed);
+    }
+  }
+  function onDocumentFindInput(value) {
+    if (!railStateReady || !current || !DocumentFind) return;
+    const state = documentFindState(current.id, true);
+    state.query = String(value ?? '');
+    state.generation += 1;
+    clearTimeout(documentFindDebounce);
+    documentFindDebounce = null;
+    if (DocumentFind.queryLength(state.query) < DocumentFind.MIN_QUERY_CHARS
+      || DocumentFind.parseQuery(state.query).clauses.length === 0) {
+      state.total = 0;
+      state.activeIndex = -1;
+      state.eligible = false;
+      syncDocumentFindUi();
+      postToDocumentCanvas({ type: 'papyrus-find-clear', generation: state.generation, close: false });
+      return;
+    }
+    const docId = current.id, query = state.query, generation = state.generation;
+    documentFindDebounce = setTimeout(() => {
+      documentFindDebounce = null;
+      if (!current || current.id !== docId) return;
+      const curState = documentFindState(docId);
+      if (!curState.open || curState.generation !== generation) return;
+      postToDocumentCanvas({ type: 'papyrus-find-query', query, generation, activeIndex: 0, scroll: true });
+    }, DocumentFind.DEBOUNCE_MS);
+  }
+  function openDocumentFind({ focus = true, select = true } = {}) {
+    if (!railStateReady || !current) return false;
+    const state = documentFindState(current.id, true);
+    if (!state.open) {
+      const active = document.activeElement;
+      documentFindReturnFocus = active && active !== document.body && active !== document.documentElement
+        && !el('document-find-host')?.contains(active) ? active : documentFindBtn;
+    }
+    state.open = true;
+    syncDocumentFindUi();
+    postToDocumentCanvas({ type: 'papyrus-find-state', open: true });
+    if (DocumentFind && DocumentFind.queryLength(state.query) >= DocumentFind.MIN_QUERY_CHARS) {
+      postToDocumentCanvas({
+        type: 'papyrus-find-query',
+        query: state.query,
+        generation: ++state.generation,
+        activeIndex: state.activeIndex >= 0 ? state.activeIndex : 0,
+        scroll: false,
+      });
+    }
+    if (focus && documentFindUi?.input) {
+      documentFindUi.input.focus({ preventScroll: true });
+      if (select && typeof documentFindUi.input.select === 'function') documentFindUi.input.select();
+    }
+    return true;
+  }
+  function closeDocumentFind({ restoreFocus = false } = {}) {
+    clearTimeout(documentFindDebounce);
+    documentFindDebounce = null;
+    if (railStateReady && current) {
+      const state = documentFindState(current.id, true);
+      state.open = false;
+      state.generation += 1;
+      state.total = 0;
+      state.activeIndex = -1;
+      state.eligible = false;
+      postToDocumentCanvas({ type: 'papyrus-find-clear', generation: state.generation, close: true });
+    }
+    syncDocumentFindUi();
+    if (restoreFocus) {
+      const target = documentFindReturnFocus && document.contains(documentFindReturnFocus) ? documentFindReturnFocus : documentFindBtn;
+      documentFindReturnFocus = null;
+      if (target && !target.disabled && !target.closest('[hidden]')) target.focus({ preventScroll: true });
+    }
+  }
+  function toggleDocumentFind() {
+    if (!railStateReady || !current) return false;
+    if (isDocumentFindOpen()) closeDocumentFind({ restoreFocus: false });
+    else openDocumentFind({ focus: true, select: true });
+    return true;
+  }
+  function stepDocumentFind(direction = 'next') {
+    if (!railStateReady || !current || !DocumentFind) return false;
+    const state = documentFindState(current.id);
+    if (!state.open || state.total <= 0) return false;
+    state.generation += 1;
+    postToDocumentCanvas({
+      type: 'papyrus-find-step',
+      direction: direction === 'prev' ? 'prev' : 'next',
+      generation: state.generation,
+    });
+    return true;
+  }
+  function handleFindBridgeMessage(d) {
+    if (!railStateReady || !current || !d) return;
+    const state = documentFindState(current.id);
+    if (Number(d.generation) !== state.generation || String(d.query ?? '') !== state.query) return;
+    state.eligible = Boolean(d.eligible);
+    state.total = Number.isInteger(d.total) && d.total >= 0 ? d.total : 0;
+    state.activeIndex = Number.isInteger(d.activeIndex) ? d.activeIndex : -1;
+    syncDocumentFindUi();
+  }
+  function handleFindShortcutAction(action) {
+    if (action === 'open') openDocumentFind({ focus: true, select: true });
+    else if (action === 'next') {
+      if (!isDocumentFindOpen()) openDocumentFind({ focus: true, select: true });
+      else stepDocumentFind('next');
+    } else if (action === 'prev') {
+      if (!isDocumentFindOpen()) openDocumentFind({ focus: true, select: true });
+      else stepDocumentFind('prev');
+    } else if (action === 'close') {
+      if (isDocumentFindOpen()) closeDocumentFind({ restoreFocus: true });
+    }
+  }
+  function buildDocumentFindControl() {
+    const open = isDocumentFindOpen();
+    documentFindBtn = Signal.iconButton({
+      document,
+      symbol: 'search',
+      variant: open ? 'primary' : 'quiet',
+      label: t('find.open'),
+      tooltip: true,
+      attributes: { id: 'doc-find-btn', 'data-header-keep-enabled': 'true', 'aria-pressed': String(open) },
+      onClick: () => toggleDocumentFind(),
+    });
+    return documentFindBtn;
+  }
   function renderDocumentTabs() {
     for (const entry of workspaceState.entries) hydrateWorkspaceVersion(entry.documentId);
     const entries = workspaceState.entries.map(entry => ({ ...entry,
@@ -1210,6 +1495,7 @@
       || document.body.classList.contains('design-workspace-open');
     // REQ-PAP-367: the rail's Library count follows the same entries.
     renderRail();
+    if (railStateReady && typeof syncDocumentFindUi === 'function') syncDocumentFindUi();
     if (typeof refreshCurrentWork === 'function') refreshCurrentWork();
   }
   function activityText(entry) {
@@ -1233,6 +1519,7 @@
       ? legacyAuthoringChoice()
       : DocumentWorkspace.cleanChoice(legacyModelSelection);
     const restored = DocumentWorkspace.deserialize(key && preferences.get(key), documents, legacy);
+    if (typeof clearAllDocumentFindStates === 'function') clearAllDocumentFindStates();
     workspaceState = restored.state; documentProfiles = restored.profiles; documentZooms = restored.zooms || {}; newDocumentDefault = restored.newDocumentDefault;
     // Issue #1313: decided from what is stored on every start, so a page that closed
     // while the model list loaded still seeds on the next one.
@@ -1270,6 +1557,8 @@
     const closedKey = DocumentWorkspace.conversationKey(activeFingerprint, 'document', documentId);
     helperSubscriptions.get(closedKey)?.abort(); helperSubscriptions.delete(closedKey);
     conversationStates.delete(closedKey);
+    clearTimeout(documentFindDebounce); documentFindDebounce = null;
+    deleteDocumentFindState(documentId);
     workspaceState = next;
     if (wasActive && libraryOwnsView) {
       // The closed document's unsent draft does not return with the Library.
@@ -1695,7 +1984,9 @@
       onClick:()=>referenceVisible?hideReferenceWorkspace():showReferenceWorkspace()});
     const zoomControls = current && !referenceVisible ? buildDocumentZoomControls() : null;
     if (!zoomControls) documentZoomUi = null;
-    referenceHeaderActions = current ? Signal.actionGroup({document,actions:[referenceToggle,...(referenceVisible&&referenceController?[referenceController.toolbar]:[]),...(zoomControls?[zoomControls]:[])]}) : null;
+    const findControl = current && !referenceVisible ? buildDocumentFindControl() : null;
+    if (!findControl) documentFindBtn = null;
+    referenceHeaderActions = current ? Signal.actionGroup({document,actions:[referenceToggle,...(referenceVisible&&referenceController?[referenceController.toolbar]:[]),...(zoomControls?[zoomControls]:[]),...(findControl?[findControl]:[])]}) : null;
     renderHeader();
   }
   function hideReferenceWorkspace() {

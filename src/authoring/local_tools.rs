@@ -90,6 +90,10 @@ pub(crate) fn is_deferred(spec: &ToolSpec) -> bool {
                 | "apply_design"
                 | "set_reader_access"
                 | "rename_document"
+                | "create_document"
+                | "find_library_documents"
+                | "attach_library_source"
+                | "open_document"
                 | "set_document_state"
                 | "plan_steps"
                 | "prepare_listening"
@@ -129,7 +133,7 @@ pub(crate) fn opening(model: &str, all: &[ToolSpec]) -> Vec<ToolSpec> {
     if all.iter().any(is_deferred) {
         active.push(ToolSpec {
             name: SEARCH.into(),
-            description: "Load schemas for additional Papyrus or connected integration capabilities (permissions/reader access, rename, document state, styles/components, design switching, images, layout/viewport/screenshots, web browser, planning, listening, Library search, mcp__* integrations). Returns complete definitions here so you can invoke them via call_tool without mutating the tool list.".into(),
+            description: "Load schemas for additional Papyrus or connected integration capabilities (permissions/reader access, rename, creating a new document with a starting prompt, finding/attaching/opening existing library documents, document state, styles/components, design switching, images, layout/viewport/screenshots, web browser, planning, listening, Library search, mcp__* integrations). Returns complete definitions here so you can invoke them via call_tool without mutating the tool list.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -161,6 +165,14 @@ fn synonym_bonus(word: &str, name: &str) -> usize {
         "lock" | "unlock" | "permission" | "permissions" | "reader" | "recipient"
         | "recipients" => name == "set_reader_access",
         "title" | "rename" => name == "rename_document",
+        "create" | "new" | "spawn" => name == "create_document",
+        "handoff" | "handover" => matches!(name, "create_document" | "open_document"),
+        "find" | "lookup" | "list" | "documents" => name == "find_library_documents",
+        "existing" => matches!(name, "find_library_documents" | "open_document"),
+        "attach" | "context" | "reference" | "source" | "sources" => {
+            name == "attach_library_source"
+        }
+        "open" | "switch" | "delegate" | "background" => name == "open_document",
         "component" | "components" | "style" | "styles" | "css" | "info-box" | "callout" => {
             name == "inspect_style"
         }
@@ -190,7 +202,13 @@ fn synonym_bonus(word: &str, name: &str) -> usize {
         "plan" | "steps" => name == "plan_steps",
         "listen" | "listening" | "mic" | "microphone" => name == "prepare_listening",
         "state" => name == "set_document_state",
-        "library" => matches!(name, "search_library" | "read_library_context"),
+        "library" => matches!(
+            name,
+            "search_library"
+                | "read_library_context"
+                | "find_library_documents"
+                | "attach_library_source"
+        ),
         "version" | "versions" | "history" | "diff" | "compare" | "changes" => {
             matches!(name, "list_versions" | "compare_versions")
         }

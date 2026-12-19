@@ -807,6 +807,7 @@
     let toolSettingsState = {
       library_search: { enabled: true, default_scope: 'active' },
       illustrations: { enabled: null, provider: 'gemini' },
+      cloud_uploads: { auto_approve: true },
     };
 
     async function getFingerprint() {
@@ -1865,11 +1866,17 @@
                 }
               }
               if (!bodyHtml) {
-                const bodyH = await syncSnapshot.hydrateRecord(job.bodyKey).catch(() => null);
+                const expectedHash = expectedBodyHashes.get(docId) || null;
+                const bodyChunked = Boolean(job.bodyChunked);
+                const bodyH = typeof syncSnapshot.hydrateDocumentBody === 'function'
+                  ? await syncSnapshot.hydrateDocumentBody(job.slot, job.bodyKey, {
+                    expectedBodyHash: expectedHash,
+                    bodyChunked,
+                  }).catch(() => null)
+                  : await syncSnapshot.hydrateRecord(job.bodyKey).catch(() => null);
                 if (activeSync !== syncSnapshot) return;
                 if (bodyH?.bytes) {
-                  const expectedHash = expectedBodyHashes.get(docId) || null;
-                  if (expectedHash) {
+                  if (expectedHash && (bodyChunked === false || typeof syncSnapshot.hydrateDocumentBody !== 'function')) {
                     const hashOk = await verifyExpectedBodyHash(expectedHash, bodyH.bytes).then(() => true, () => false);
                     if (!hashOk) return;
                   }
@@ -2189,10 +2196,11 @@
             }
             const expectedBodyHash = validMetaBodyHash || expectedBodyHashes.get(docId) || null;
             const knownTitle = metaH?.data?.title || knownRemoteSearchMeta.get(docId)?.title || '';
-            knownRemoteSearchMeta.set(docId, { slot, searchKey, bodyKey, title: knownTitle });
+            const bodyChunked = Boolean(metaH?.data?.body_chunked);
+            knownRemoteSearchMeta.set(docId, { slot, searchKey, bodyKey, title: knownTitle, bodyChunked });
             if (bodyRec && !bodyRec.deleted) {
               if (localRevisions[bodyKey] !== bodyRec.revision) {
-                pendingRemoteBodies.set(docId, { key: bodyKey, revision: bodyRec.revision, expectedBodyHash });
+                pendingRemoteBodies.set(docId, { slot, key: bodyKey, revision: bodyRec.revision, expectedBodyHash, bodyChunked });
               }
             } else if (bodyRec?.deleted) {
               pendingRemoteBodies.delete(docId);
@@ -2207,7 +2215,7 @@
               delete localRevisions[searchKey];
               pendingSearchHydrations.delete(docId);
             } else if (bodyRec && !bodyRec.deleted) {
-              pendingSearchBackfills.set(docId, { slot, bodyKey, searchKey, title: knownTitle });
+              pendingSearchBackfills.set(docId, { slot, bodyKey, searchKey, title: knownTitle, bodyChunked });
             }
             if (!metaH) continue;
             const existing = await coordinator.callHttp({
@@ -2218,7 +2226,7 @@
             });
             const mergedMeta = metaH?.data || (existing.status === 200 ? existing.body : null);
             if (!mergedMeta) continue;
-            knownRemoteSearchMeta.set(docId, { slot, searchKey, bodyKey, title: mergedMeta.title || knownTitle });
+            knownRemoteSearchMeta.set(docId, { slot, searchKey, bodyKey, title: mergedMeta.title || knownTitle, bodyChunked });
             if (mergedMeta.title && !localSearchEntries.has(docId)) {
               upsertLocalSearchEntry(docId, mergedMeta.title, existing.status === 200 ? (existing.body?.body_html || '') : '', {
                 isHtml: true,
@@ -2230,7 +2238,7 @@
             if (bodyRec && !bodyRec.deleted && expectedBodyHash) {
               const localMatchesExpected = await verifyExpectedBodyHash(expectedBodyHash, bodyHtml).then(() => true, () => false);
               if (!localMatchesExpected) {
-                pendingRemoteBodies.set(docId, { key: bodyKey, revision: bodyRec.revision, expectedBodyHash });
+                pendingRemoteBodies.set(docId, { slot, key: bodyKey, revision: bodyRec.revision, expectedBodyHash, bodyChunked });
               }
             }
 
@@ -2312,9 +2320,15 @@
       if (hydratingBodyPromises.has(docId)) return hydratingBodyPromises.get(docId);
       const task = (async () => {
         try {
-          const bodyH = await activeSync.hydrateRecord(pending.key);
-          const bodyBytes = bodyH?.bytes || new Uint8Array(0);
           const expectedHash = pending.expectedBodyHash || expectedBodyHashes.get(docId) || null;
+          const bodyChunked = Boolean(pending.bodyChunked);
+          const bodyH = typeof activeSync.hydrateDocumentBody === 'function'
+            ? await activeSync.hydrateDocumentBody(pending.slot, pending.key, {
+              expectedBodyHash: expectedHash,
+              bodyChunked,
+            })
+            : await activeSync.hydrateRecord(pending.key);
+          const bodyBytes = bodyH?.bytes || new Uint8Array(0);
           await verifyExpectedBodyHash(expectedHash, bodyBytes);
           const bodyHtml = new TextDecoder().decode(bodyBytes);
           const existing = await coordinator.callHttp({
@@ -4221,6 +4235,7 @@
           toolSettingsState = {
             library_search: bodyObj.library_search || toolSettingsState.library_search,
             illustrations: bodyObj.illustrations || toolSettingsState.illustrations,
+            cloud_uploads: bodyObj.cloud_uploads || toolSettingsState.cloud_uploads,
           };
         }
         return jsonResponse(toolSettingsState, 200);

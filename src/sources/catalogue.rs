@@ -138,16 +138,44 @@ impl ChatSource {
             self.available = Some(available);
             self.unavailable_reason = (!available).then(|| "folder_missing".into());
         } else if self.is_disk_file() {
-            let available = std::fs::symlink_metadata(&self.path)
-                .map(|metadata| metadata.file_type().is_file())
-                .unwrap_or(false);
-            self.available = Some(available);
-            self.unavailable_reason = (!available).then(|| "file_missing".into());
+            match std::fs::symlink_metadata(&self.path) {
+                Ok(metadata) if metadata.file_type().is_file() => {
+                    self.available = Some(true);
+                    self.unavailable_reason = None;
+                    self.size = Some(metadata.len());
+                    if self.mime_type.is_none() {
+                        self.mime_type = crate::sources::managed_files::mime_from_path(
+                            std::path::Path::new(&self.path),
+                        )
+                        .map(str::to_owned);
+                    }
+                }
+                _ => {
+                    self.available = Some(false);
+                    self.unavailable_reason = Some("file_missing".into());
+                }
+            }
         }
     }
 
     pub fn is_managed_file(&self) -> bool {
         self.kind == "file" || self.kind == "image"
+    }
+
+    /// Returns true when this standalone attached source is a known binary
+    /// file (such as a PDF or non-SVG image) that plain-text readers cannot
+    /// meaningfully read.
+    pub fn is_known_binary_file(&self) -> bool {
+        if !(self.is_managed_file() || self.is_disk_file()) {
+            return false;
+        }
+        let mime = self.mime_type.as_deref().or_else(|| {
+            crate::sources::managed_files::mime_from_path(std::path::Path::new(&self.name))
+        });
+        match mime {
+            Some(mime) => crate::sources::managed_files::is_known_binary_mime(mime),
+            None => self.kind == "image",
+        }
     }
 
     /// REQ-PAP-153: a reference to another document of the same identity's

@@ -1591,6 +1591,7 @@
     } else if (page === 'tools') {
       const settings = model.tools && model.tools.library_search;
       const illSettings = (model.tools && model.tools.illustrations) || { enabled: null, provider: 'gemini' };
+      const uploadSettings = (model.tools && model.tools.cloud_uploads) || { auto_approve: true };
       const illEffectiveEnabled = illSettings.enabled === null
         ? (illSettings.provider === 'local' || Boolean(model.geminiConfigured))
         : Boolean(illSettings.enabled);
@@ -1637,6 +1638,9 @@
         group(text('illustrations', 'Document illustrations'), null, [rows([
           switchRow('settings-illustrations-row', text('illustrationsEnabled', 'Enable document illustrations'), text('illustrationsHelp', 'Let the AI create and revise illustrations directly inside your documents. Turns on with Google Gemini when a Gemini key is added; local writing sessions ask before sending to Google.'), illEffectiveEnabled, disabled,
             { id: 'settings-illustrations-enabled', 'data-dialog-action': 'set-illustrations-enabled' })]), providerField]),
+        group(text('cloudUploads', 'File uploads to cloud models'), null, [rows([
+          switchRow('settings-cloud-uploads-row', text('cloudUploadsAutoApprove', 'Auto-approve file uploads to cloud models'), text('cloudUploadsHelp', 'Automatically send attached files, document images, and document screenshots when a cloud model requests them. Turn this off to review and approve each upload before it is sent. Every upload is still recorded in the chat.'), uploadSettings.auto_approve !== false, disabled,
+            { id: 'settings-cloud-uploads-auto-approve', 'data-dialog-action': 'set-cloud-uploads-auto-approve' })])]),
         !settings ? ui.Signal.node('p', { document: ui.document, text: text('toolsLoading', 'Loading tool settings…'), attributes: { role: 'status' } }) : null,
       ].filter(Boolean);
     } else if (page === 'usage') {
@@ -1982,15 +1986,334 @@
       }
     } else if (page === 'appearance') {
       pageLead = text('appearanceHelp', 'How Papyrus looks on this computer.');
+      const customData = model.customThemes || null;
+      const activeCustomId = customData ? customData.activeId : null;
+      const swatchStrip = tokens => {
+        if (!tokens) return null;
+        return ui.Signal.node('span', {
+          document: ui.document,
+          className: 'custom-theme-swatches',
+          content: [tokens.workspace, tokens.panel, tokens.accent, tokens.ink].filter(Boolean).map(color =>
+            ui.Signal.node('span', { document: ui.document, className: 'custom-theme-swatch', attributes: { style: 'background:' + color } })),
+        });
+      };
       const modeContent = model.appearanceOptions
         ? rows(model.appearanceOptions.map(option => ({ ...option, selected: option.id === model.appearance, interactive: true, attributes: { 'data-dialog-action': 'set-appearance', 'data-appearance': option.id } })))
         : null;
-      detail = [
-        group(text('appearanceMode', 'Light and dark'), model.appearanceOptions ? null : (model.modeLabel || text('modeHelp', 'Switch the interface between light and dark.')), modeContent, model.appearanceOptions ? [] : [ui.action('toggle-mode', text('toggleMode', 'Switch light / dark'))]),
-        // REQ-PAP-280/359 / UT-PAP-507: Color scheme uses the canonical
-        // selectable records, independent of the light/dark preference.
-        model.paletteOptions ? group(text('libraryPalette', 'Color scheme'), null, rows(model.paletteOptions.map(option => ({ ...option, selected: option.id === model.palette, interactive: true,
-          attributes: { 'data-dialog-action': 'set-library-palette', 'data-library-palette': option.id } })))) : null,
+      const ed = customData ? (customData.editor || null) : null;
+      if (ed) {
+        pageLead = ed.editingId
+          ? text('customThemesStudioLeadEdit', 'Fine-tune colors directly or ask AI to refine them. Changes preview live.')
+          : text('customThemesStudioLeadNew', 'Pick colors directly or describe what you have in mind. Changes preview live.');
+        const edBusy = Boolean(model.busy || ed.busyPhase);
+        const studioMode = ed.editMode === 'dark' ? 'dark' : 'light';
+        const draft = ed.draft || null;
+        const modeTokens = draft ? (draft[studioMode] || draft.light) : null;
+        const contrast = ed.contrast || { issues: [] };
+        const issues = Array.isArray(contrast.issues) ? contrast.issues : [];
+        const hasIssues = issues.length > 0;
+        const roleLabels = {
+          workspace: text('customThemesRoleWorkspace', 'Workspace'),
+          panel: text('customThemesRolePanel', 'Panel'),
+          raised: text('customThemesRoleRaised', 'Raised surface'),
+          recessed: text('customThemesRoleRecessed', 'Recessed'),
+          ink: text('customThemesRoleInk', 'Primary text'),
+          secondary: text('customThemesRoleSecondary', 'Secondary text'),
+          muted: text('customThemesRoleMuted', 'Muted text'),
+          accent: text('customThemesRoleAccent', 'Accent'),
+          on_accent: text('customThemesRoleOnAccent', 'On accent'),
+          line: text('customThemesRoleLine', 'Border & hairline'),
+          info: text('customThemesRoleInfo', 'Info'),
+          live: text('customThemesRoleLive', 'Live'),
+          caution: text('customThemesRoleCaution', 'Caution'),
+          success: text('customThemesRoleSuccess', 'Success'),
+        };
+        const buildColorPickers = (roles) => roles.map(role => {
+          const picker = ui.Signal.colorPicker({
+            document: ui.document,
+            label: roleLabels[role] || role,
+            value: (modeTokens && modeTokens[role]) || '#165fa8',
+            disabled: edBusy || !modeTokens,
+            attributes: {
+              id: 'settings-custom-theme-color-' + role,
+              'data-studio-role': role,
+              'data-studio-mode': studioMode,
+            },
+            onChange: (hex) => {
+              const win = ui.document.defaultView;
+              const Ev = (win && typeof win.CustomEvent === 'function')
+                ? win.CustomEvent
+                : (typeof CustomEvent === 'function' ? CustomEvent : null);
+              if (Ev && typeof picker.dispatchEvent === 'function') {
+                picker.dispatchEvent(new Ev('papyrus-color-change', {
+                  bubbles: true,
+                  detail: { mode: studioMode, role, hex },
+                }));
+              }
+            },
+          });
+          return picker;
+        });
+        const buildRoleGroup = (titleText, roles) => ui.Signal.node('div', {
+          document: ui.document,
+          className: 'appearance-studio__role-group',
+          content: [
+            ui.Signal.node('h4', { document: ui.document, className: 'appearance-studio__role-title', text: titleText }),
+            ui.Signal.node('div', {
+              document: ui.document,
+              className: 'appearance-studio__grid',
+              content: buildColorPickers(roles),
+            }),
+          ],
+        });
+        const studioTitle = ed.editingId
+          ? text('customThemesStudioEditHeading', 'Edit: {name}').replace('{name}', ed.name || draft?.name || text('customThemesUntitled', 'Custom scheme'))
+          : text('customThemesStudioNewHeading', 'New custom color scheme');
+        const aiActionLabel = (ed.editingId || ed.hasGenerated)
+          ? text('customThemesRefineAction', 'Refine with AI')
+          : text('customThemesGenerateAction', 'Generate with AI');
+        const aiPlaceholder = (ed.editingId || ed.hasGenerated)
+          ? text('customThemesRefinePlaceholder', 'Make the dark surfaces slightly warmer and keep text crisp')
+          : text('customThemesPromptPlaceholder', 'Warm twilight library with slate panels and soft amber highlights');
+
+        const studioNodes = [
+          ui.Signal.node('div', {
+            document: ui.document,
+            className: 'appearance-studio__header',
+            content: [
+              ui.Signal.badge({ document: ui.document, text: text('customThemesPreviewing', 'Previewing'), variant: 'live' }),
+            ],
+          }),
+          ui.field(text('customThemesNameLabel', 'Scheme name'), ed.name != null ? ed.name : (draft ? draft.name : ''), null, {
+            type: 'text',
+            disabled: edBusy,
+            placeholder: text('customThemesNamePlaceholder', 'Winter dusk'),
+            attributes: { id: 'settings-custom-theme-name', 'data-dialog-action': 'update-custom-theme-field', 'data-custom-theme-field': 'name' },
+          }),
+          ui.Signal.node('div', {
+            document: ui.document,
+            className: 'appearance-studio__role-group',
+            content: [
+              ui.Signal.node('h4', { document: ui.document, className: 'appearance-studio__role-title', text: text('customThemesAiTitle', 'AI palette assistant') }),
+              ui.field(
+                text('customThemesPromptLabel', 'Describe your color scheme'),
+                ed.prompt || '',
+                null,
+                {
+                  tagName: 'textarea',
+                  rows: 3,
+                  disabled: edBusy,
+                  placeholder: aiPlaceholder,
+                  attributes: { id: 'settings-custom-theme-prompt', 'data-dialog-action': 'update-custom-theme-field', 'data-custom-theme-field': 'prompt' },
+                },
+              ),
+              ed.busyPhase === 'generating' ? ui.Signal.progress({
+                document: ui.document,
+                label: text('customThemesGeneratingProgress', 'Designing your color scheme…'),
+                variant: 'live',
+                attributes: { 'data-custom-theme-progress': 'generating' },
+              }) : null,
+              ui.Signal.actionGroup({
+                document: ui.document,
+                actions: [
+                  ui.action('generate-custom-theme', aiActionLabel, 'secondary', edBusy, { id: 'settings-custom-theme-generate' }),
+                ],
+              }),
+            ].filter(Boolean),
+          }),
+          ui.Signal.node('div', {
+            document: ui.document,
+            className: 'appearance-studio__mode-row',
+            content: [
+              ui.Signal.actionGroup({
+                document: ui.document,
+                actions: [
+                  ui.action(
+                    'studio-set-mode',
+                    text('customThemesLightLabel', 'Light'),
+                    studioMode === 'light' ? 'primary' : 'secondary',
+                    edBusy,
+                    { id: 'settings-custom-theme-mode-light', 'data-studio-mode': 'light', 'aria-pressed': String(studioMode === 'light') },
+                  ),
+                  ui.action(
+                    'studio-set-mode',
+                    text('customThemesDarkLabel', 'Dark'),
+                    studioMode === 'dark' ? 'primary' : 'secondary',
+                    edBusy,
+                    { id: 'settings-custom-theme-mode-dark', 'data-studio-mode': 'dark', 'aria-pressed': String(studioMode === 'dark') },
+                  ),
+                ],
+              }),
+              ui.Signal.node('div', {
+                document: ui.document,
+                className: 'appearance-studio__readability',
+                content: [
+                  ui.Signal.badge({
+                    document: ui.document,
+                    text: hasIssues
+                      ? text('customThemesReadabilityIssues', '{count} contrast issue(s)').replace('{count}', String(issues.length))
+                      : text('customThemesReadable', 'Readable'),
+                    variant: hasIssues ? 'caution' : 'success',
+                    attributes: { 'data-custom-theme-readability': hasIssues ? 'warn' : 'ok' },
+                  }),
+                  ui.action(
+                    'repair-custom-theme-contrast',
+                    text('customThemesFixReadability', 'Fix readability'),
+                    'secondary',
+                    edBusy,
+                    {
+                      id: 'settings-custom-theme-fix-contrast',
+                      'data-studio-contrast-fix': '',
+                      ...(hasIssues ? {} : { hidden: '' }),
+                    },
+                  ),
+                ],
+              }),
+            ],
+          }),
+          modeTokens ? buildRoleGroup(text('customThemesGroupSurfaces', 'Surfaces'), ['workspace', 'panel', 'raised', 'recessed']) : null,
+          modeTokens ? buildRoleGroup(text('customThemesGroupText', 'Text'), ['ink', 'secondary', 'muted']) : null,
+          modeTokens ? buildRoleGroup(text('customThemesGroupAccent', 'Accent'), ['accent', 'on_accent']) : null,
+          modeTokens ? ui.Signal.actionGroup({
+            document: ui.document,
+            actions: [
+              ui.action('studio-toggle-more-colors', text('customThemesMoreColors', 'More colors'), 'quiet', edBusy, {
+                id: 'settings-custom-theme-more-colors',
+                'aria-expanded': String(Boolean(ed.showMoreColors)),
+                'data-studio-more-colors': '',
+              }),
+            ],
+          }) : null,
+          (modeTokens && ed.showMoreColors) ? buildRoleGroup(text('customThemesMoreColors', 'More colors'), ['line', 'info', 'live', 'caution', 'success']) : null,
+          ui.Signal.node('div', {
+            document: ui.document,
+            className: 'appearance-studio__footer',
+            content: [
+              ui.action('cancel-custom-theme-editor', text('customThemesCancel', 'Cancel'), 'quiet', edBusy, { id: 'settings-custom-theme-discard' }),
+              ui.action('save-custom-theme', text('customThemesSave', 'Save & Apply'), 'primary', edBusy || !draft, { id: 'settings-custom-theme-save' }),
+            ],
+          }),
+        ].filter(Boolean);
+
+        detail = [
+          group(
+            studioTitle,
+            null,
+            [ui.Signal.node('div', { document: ui.document, className: 'appearance-studio', content: studioNodes })],
+            [],
+            { 'data-custom-theme-editor': '' },
+          ),
+        ];
+      } else {
+        let customGroup = null;
+        let workspaceBgGroup = null;
+        if (customData) {
+          const busyOverview = Boolean(model.busy);
+          const savedRows = rows((customData.themes || []).map(theme => ({
+            id: 'settings-custom-theme-' + theme.id,
+            title: theme.name,
+            detail: theme.description || null,
+            leading: swatchStrip(theme.light),
+            selected: theme.id === activeCustomId,
+            interactive: true,
+            attributes: { id: 'settings-custom-theme-' + theme.id, 'data-dialog-action': 'select-custom-theme', 'data-custom-theme-id': theme.id },
+            itemTrailing: ui.Signal.actionGroup({
+              document: ui.document,
+              actions: [
+                ui.Signal.iconButton({
+                  document: ui.document,
+                  symbol: 'edit',
+                  label: text('customThemesEdit', 'Edit') + ' ' + theme.name,
+                  variant: 'quiet',
+                  tooltip: true,
+                  disabled: busyOverview,
+                  attributes: { id: 'settings-custom-theme-edit-' + theme.id, 'data-dialog-action': 'edit-custom-theme', 'data-custom-theme-id': theme.id },
+                }),
+                ui.Signal.iconButton({
+                  document: ui.document,
+                  symbol: 'delete',
+                  label: text('customThemesDelete', 'Delete') + ' ' + theme.name,
+                  variant: 'quiet',
+                  tooltip: true,
+                  disabled: busyOverview,
+                  attributes: { id: 'settings-custom-theme-delete-' + theme.id, 'data-dialog-action': 'delete-custom-theme', 'data-custom-theme-id': theme.id },
+                }),
+              ],
+            }),
+          })), { title: text('customThemesEmpty', 'No custom color schemes yet.') });
+
+          customGroup = group(
+            text('customThemesGroup', 'Custom color schemes'),
+            text('customThemesHelp', 'Pick your own colors or generate a light and dark scheme from a description. Your documents keep their own colors.'),
+            [savedRows],
+            [ui.action('open-custom-theme-creator', text('customThemesCreate', 'Create custom scheme'), 'secondary', busyOverview, { id: 'settings-custom-theme-create' })],
+            { 'data-settings-custom-themes': '' },
+          );
+
+          const bg = customData.workspaceBackground || null;
+          if (bg) {
+            const bgBusy = Boolean(model.busy || bg.busyPhase);
+            const bgProgressLabel = bg.busyPhase === 'uploading_bg'
+              ? text('customThemesUploadingBgProgress', 'Uploading background image…')
+              : text('customThemesGeneratingBgProgress', 'Generating background image…');
+            const bgActions = bg.consentPrompt ? [] : [
+              ui.action('generate-workspace-background', text('customThemesGenerateBg', 'Generate with AI'), 'secondary', bgBusy, { id: 'settings-workspace-bg-generate' }),
+              ui.action('upload-workspace-background', text('customThemesUploadBg', 'Upload image'), 'secondary', bgBusy, { id: 'settings-workspace-bg-upload' }),
+              bg.hasBackground ? ui.action('remove-workspace-background', text('customThemesRemoveBg', 'Remove background'), 'quiet', bgBusy, { id: 'settings-workspace-bg-remove' }) : null,
+            ].filter(Boolean);
+            const bgContent = [
+              ui.Signal.node('div', {
+                document: ui.document,
+                className: 'workspace-backdrop-card',
+                content: [
+                  (bg.hasBackground && bg.previewUrl) ? ui.Signal.node('img', {
+                    document: ui.document,
+                    className: 'workspace-backdrop-card__preview',
+                    attributes: { src: bg.previewUrl, alt: text('customThemesBgPreviewAlt', 'Workspace background preview'), 'data-workspace-bg-preview': '' },
+                  }) : null,
+                  ui.field(text('customThemesBackgroundPromptLabel', 'Background image description'), bg.prompt || '', null, {
+                    tagName: 'textarea',
+                    rows: 2,
+                    disabled: bgBusy,
+                    placeholder: text('customThemesBackgroundPromptPlaceholder', 'Soft misty pine forest silhouette at dusk'),
+                    attributes: { id: 'settings-workspace-bg-prompt', 'data-dialog-action': 'update-custom-theme-field', 'data-custom-theme-field': 'backgroundPrompt' },
+                  }),
+                  bg.busyPhase ? ui.Signal.progress({
+                    document: ui.document,
+                    label: bgProgressLabel,
+                    variant: 'live',
+                    attributes: { 'data-workspace-bg-progress': bg.busyPhase },
+                  }) : null,
+                  bg.consentPrompt ? ui.notice({
+                    id: 'settings-workspace-bg-consent',
+                    title: text('customThemesConsentTitle', 'Confirm sending to Google Gemini'),
+                    detail: text('customThemesConsentBody', 'Your writing model runs locally on this computer. Allow sending this background description to Google Gemini once?'),
+                    status: { text: 'Gemini', variant: 'caution' },
+                    actions: [
+                      ui.action('approve-workspace-bg-consent', text('customThemesConsentAllow', 'Allow once'), 'primary', bgBusy, { id: 'settings-workspace-bg-consent-allow' }),
+                      ui.action('cancel-workspace-bg-consent', text('customThemesConsentCancel', 'Cancel'), 'quiet', bgBusy, { id: 'settings-workspace-bg-consent-cancel' }),
+                    ],
+                  }) : null,
+                ].filter(Boolean),
+              }),
+            ];
+            workspaceBgGroup = group(
+              text('workspaceBackgroundGroup', 'Workspace background'),
+              text('workspaceBackgroundHelp', 'Works with both built-in and custom color schemes until you remove it.'),
+              bgContent,
+              bgActions,
+              { 'data-settings-workspace-background': '' },
+            );
+          }
+        }
+        detail = [
+          group(text('appearanceMode', 'Light and dark'), model.appearanceOptions ? null : (model.modeLabel || text('modeHelp', 'Switch the interface between light and dark.')), modeContent, model.appearanceOptions ? [] : [ui.action('toggle-mode', text('toggleMode', 'Switch light / dark'))]),
+          // REQ-PAP-280/359 / UT-PAP-507: Color scheme uses the canonical
+          // selectable records, independent of the light/dark preference.
+          model.paletteOptions ? group(text('libraryPalette', 'Color scheme'), null, rows(model.paletteOptions.map(option => ({ ...option, selected: !activeCustomId && option.id === model.palette, interactive: true,
+            attributes: { 'data-dialog-action': 'set-library-palette', 'data-library-palette': option.id } })))) : null,
+          customGroup,
+          workspaceBgGroup,
         // REQ-PAP-388 / DET-PAP-385 (issue #1485): consent to web fonts in documents.
         model.webFonts ? group(text('webFontsGroup', 'Web fonts in documents'), text('webFontsHelp', 'Fonts a document links to are loaded from the web only with your consent, then kept on this computer.'), rows([
           switchRow('settings-web-fonts-always-row', text('webFontsAlways', 'Always allow web fonts in documents'), null, model.webFonts.always, model.busy,
@@ -2001,6 +2324,7 @@
               attributes: { id: 'settings-web-font-forget-' + source, 'data-dialog-action': 'forget-web-font-source', 'data-web-font-source': source } }) })),
         ]), [], { 'data-settings-web-fonts': '' }) : null,
       ].filter(Boolean);
+      }
     } else if (page === 'licenses') {
       // REQ-PAP-280 / UT-PAP-854 (issue #1395): Papyrus's own license, what it is built on and
       // the libraries it contains, from the generated notices. A license text opens in place.

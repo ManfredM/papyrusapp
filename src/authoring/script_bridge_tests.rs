@@ -422,6 +422,27 @@ async fn ut_pap_1103_shared_read_path_and_signatures() {
     assert!(!script_tool::tool_spec(&without_files)
         .description
         .contains("next_start_line"));
+    // CONFORMANCE: REQ-PAP-430 / UT-PAP-1103
+    assert!(
+        described.contains("PDFs") && described.contains("upload_file"),
+        "run_script must warn that PDFs/binary files use upload_file: {described}"
+    );
+    let without_source_readers: Vec<ToolSpec> = specs
+        .iter()
+        .filter(|spec| {
+            !matches!(
+                spec.name.as_str(),
+                "file_read" | "line_count" | "search_files"
+            )
+        })
+        .cloned()
+        .collect();
+    assert!(
+        !script_tool::tool_spec(&without_source_readers)
+            .description
+            .contains("cannot be read with file_read"),
+        "binary warning appears only when source readers are handed"
+    );
 
     let call = |name: &str, arguments: Value| ToolCall {
         id: "c".into(),

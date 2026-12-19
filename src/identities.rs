@@ -115,6 +115,7 @@ struct AdoptionJournal {
 pub struct IdentityRegistry {
     pub(crate) tool_settings: crate::tool_controls::ToolSettingsStore,
     pub(crate) ui_preferences: crate::ui_preferences::UiPreferenceStore,
+    pub(crate) custom_themes: crate::custom_themes::CustomThemeStore,
     /// REQ-PAP-363 (issue #1092): live ambient listening sessions.
     pub(crate) ambient: crate::ambient::registry::AmbientSessions,
     pub(crate) companion: tokio::sync::OnceCell<Arc<papyrus_companion::Server>>,

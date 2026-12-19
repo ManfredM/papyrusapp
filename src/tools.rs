@@ -2125,7 +2125,7 @@ mod reading_tests {
             .contains("script and style code and attribute values"));
         let prompt = crate::authoring::prompt::tool_system_prompt();
         assert!(prompt.contains(
-            "only for sources attached to this chat; to find something in the document being edited, including its script code and attribute values, use find_in_document."
+            "only for plain-text sources and referenced Papyrus documents attached to this chat; to find something in the document being edited, including its script code and attribute values, use find_in_document."
         ));
     }
 }

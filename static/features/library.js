@@ -878,6 +878,11 @@
   }
 
   async function openDoc(id, options = {}) {
+    openDoc._depth = (openDoc._depth || 0) + 1;
+    if (typeof document !== 'undefined' && document.documentElement?.toggleAttribute) {
+      document.documentElement.toggleAttribute('data-papyrus-document-loading', true);
+    }
+    try {
     // REQ-PAP-286 / UT-PAP-514: a caller that owns its origin keeps it through
     // every awaited preflight; its own presentation then owns the handoff ticket.
     const originCurrent=()=>!options.ownsOrigin||options.ownsOrigin();
@@ -933,6 +938,15 @@
     } finally {
       if(identity===activeFingerprint&&(presentationTicket===null||documentPresentationIsCurrent(presentationTicket)))dismissLibrary();
     }
+    } finally {
+      openDoc._depth = Math.max(0, (openDoc._depth || 1) - 1);
+      if (typeof document !== 'undefined' && document.documentElement?.toggleAttribute) {
+        document.documentElement.toggleAttribute(
+          'data-papyrus-document-loading',
+          openDoc._depth > 0 || (typeof documentPresentationPending !== 'undefined' && documentPresentationPending !== 0),
+        );
+      }
+    }
   }
 
   var documentPresentationPending = 0;
@@ -953,6 +967,9 @@
     const ticket = beginDocumentPresentation();
     const ownsPresentation=()=>identity===activeFingerprint&&documentPresentationIsCurrent(ticket);
     documentPresentationPending = ticket;
+    if (typeof document !== 'undefined' && document.documentElement?.toggleAttribute) {
+      document.documentElement.toggleAttribute('data-papyrus-document-loading', true);
+    }
     options.onPresentationOwner?.(activeConversationBinding());
     updateChatComposer({});
     updateHeader({designs:{enabled:false}});
@@ -1051,6 +1068,12 @@
     } finally {
       if (documentPresentationPending === ticket) {
         documentPresentationPending = 0;
+        if (typeof document !== 'undefined' && document.documentElement?.toggleAttribute) {
+          document.documentElement.toggleAttribute(
+            'data-papyrus-document-loading',
+            typeof openDoc === 'function' && openDoc._depth > 0,
+          );
+        }
         if (ownsPresentation()) {
           if (current && !current.immutable) { setChatEnabled(!selectedTurnActive()); setDocEnabled(!selectedTurnActive()); }
           reconcileTurnComposer();
@@ -1183,6 +1206,9 @@
     if (typeof startHelperEvents === 'function' && typeof helperJobsStillWorking === 'function'
         && helperJobsStillWorking()) {
       startHelperEvents(id,contentOwner);
+    }
+    if (!contentOwner && typeof renderBackgroundHandoffs === 'function') {
+      renderBackgroundHandoffs(id);
     }
   }
 

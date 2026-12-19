@@ -147,6 +147,7 @@
     ["field", ".field", ["INPUT", "SELECT", "TEXTAREA"]],
     ["fieldGroup", ".field-group", ["DIV"]],
     ["switchControl", ".switch", ["INPUT"]],
+    ["colorPicker", ".color-picker", ["DIV"]],
     ["card", ".card", ["ARTICLE", "DIV", "SECTION"]],
     ["summaryText", ".summary-text", ["DIV"]],
     ["turnNote", ".chat-turn-note", ["P"]],
@@ -2255,6 +2256,303 @@
       });
     }
     return node("label", { document, className: ["control", ...classes(options.className)], content: [labelText, input] });
+  }
+
+  function normalizeColorHex(raw) {
+    const s = String(raw == null ? "" : raw).trim();
+    const hex = s.startsWith("#") ? s.slice(1) : s;
+    if (/^[0-9a-f]{6}$/i.test(hex)) return "#" + hex.toLowerCase();
+    if (/^[0-9a-f]{3}$/i.test(hex)) return ("#" + hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2]).toLowerCase();
+    return null;
+  }
+
+  function hexToHsv(hex) {
+    const clean = normalizeColorHex(hex) || "#000000";
+    const r = parseInt(clean.slice(1, 3), 16) / 255;
+    const g = parseInt(clean.slice(3, 5), 16) / 255;
+    const b = parseInt(clean.slice(5, 7), 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    let h = 0;
+    if (d > 0) {
+      if (max === r) h = 60 * (((g - b) / d) % 6);
+      else if (max === g) h = 60 * ((b - r) / d + 2);
+      else h = 60 * ((r - g) / d + 4);
+    }
+    if (h < 0) h += 360;
+    const s = max === 0 ? 0 : d / max;
+    return { h, s, v: max };
+  }
+
+  function hsvToHex(h, s, v) {
+    const hue = ((Number(h) % 360) + 360) % 360;
+    const sat = Math.max(0, Math.min(1, Number(s)));
+    const val = Math.max(0, Math.min(1, Number(v)));
+    const c = val * sat;
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+    const m = val - c;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (hue < 60) { r = c; g = x; }
+    else if (hue < 120) { r = x; g = c; }
+    else if (hue < 180) { g = c; b = x; }
+    else if (hue < 240) { g = x; b = c; }
+    else if (hue < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    const ch = (n) => Math.round((n + m) * 255).toString(16).padStart(2, "0");
+    return "#" + ch(r) + ch(g) + ch(b);
+  }
+
+  // Canonical interactive color picker: swatch trigger opening a floating HSV +
+  // hex popover cleanly in top-layer above Settings modal dialogs (issue #2394).
+  const openColorPickers = new WeakMap();
+
+  function colorPicker(options = {}) {
+    const document = resolveDocument(options);
+    if (!options.label) throw new TypeError("color picker label is required");
+    const labelText = String(options.label);
+    let currentHex = normalizeColorHex(options.value) || "#165fa8";
+    let hsv = hexToHsv(currentHex);
+    const disabled = Boolean(options.disabled);
+
+    const swatch = node("span", { document, className: "color-picker__swatch" });
+    swatch.style.backgroundColor = currentHex;
+    const hexLabel = node("span", { document, className: "color-picker__hex", text: currentHex.toUpperCase() });
+    const meta = node("span", {
+      document,
+      className: "color-picker__meta",
+      content: [
+        node("span", { document, className: "color-picker__label", text: labelText }),
+        hexLabel,
+      ],
+    });
+    const caret = materialIcon({ document, symbol: "arrow_drop_down", size: 18 });
+    const triggerAttributes = {
+      type: "button",
+      "aria-haspopup": "dialog",
+      "aria-expanded": "false",
+      "aria-label": `${labelText}: ${currentHex.toUpperCase()}`,
+      ...(options.id ? { id: options.id } : {}),
+      ...(options.triggerAttributes || {}),
+    };
+    const trigger = node("button", {
+      document,
+      className: "color-picker__trigger",
+      content: [swatch, meta, caret],
+      attributes: triggerAttributes,
+    });
+    trigger.disabled = disabled;
+
+    const svThumb = node("span", { document, className: "color-picker__sv-thumb" });
+    const svPad = node("div", {
+      document,
+      className: "color-picker__sv",
+      content: [svThumb],
+      attributes: {
+        tabindex: disabled ? "-1" : "0",
+        role: "slider",
+        "aria-label": `${labelText} saturation and brightness`,
+      },
+    });
+    const hueThumb = node("span", { document, className: "color-picker__hue-thumb" });
+    const hueSlider = node("div", {
+      document,
+      className: "color-picker__hue",
+      content: [hueThumb],
+      attributes: {
+        tabindex: disabled ? "-1" : "0",
+        role: "slider",
+        "aria-label": `${labelText} hue`,
+        "aria-valuemin": "0",
+        "aria-valuemax": "360",
+        "aria-valuenow": String(Math.round(hsv.h)),
+      },
+    });
+    const hexInput = field({
+      document,
+      label: `${labelText} hex`,
+      value: currentHex.toUpperCase(),
+      disabled,
+      className: "color-picker__hex-input",
+      attributes: {
+        maxlength: "7",
+        spellcheck: "false",
+        autocomplete: "off",
+        "aria-label": `${labelText} hex color`,
+      },
+    });
+    const popover = floatingPanel({
+      document,
+      presentation: "standard",
+      role: "dialog",
+      className: "color-picker__popover",
+      attributes: { "aria-label": labelText },
+      content: [
+        svPad,
+        hueSlider,
+        node("div", { document, className: "color-picker__hex-row", content: [hexInput] }),
+      ],
+    });
+    popover.hidden = true;
+
+    const wrapper = node("div", {
+      document,
+      className: ["color-picker", ...classes(options.className)],
+      content: [trigger, popover],
+      attributes: {
+        "data-signal-owner": "colorPicker",
+        ...(options.attributes || {}),
+      },
+    });
+
+    const overlay = floatingOverlay(trigger, popover, { placement: options.placement || "down", align: options.align || "start" });
+
+    function syncVisuals(updateInput = true) {
+      const hueColor = hsvToHex(hsv.h, 1, 1);
+      svPad.style.backgroundColor = hueColor;
+      swatch.style.backgroundColor = currentHex;
+      svThumb.style.backgroundColor = currentHex;
+      svThumb.style.left = `${(hsv.s * 100).toFixed(1)}%`;
+      svThumb.style.top = `${((1 - hsv.v) * 100).toFixed(1)}%`;
+      hueThumb.style.left = `${((hsv.h / 360) * 100).toFixed(1)}%`;
+      hueThumb.style.backgroundColor = hueColor;
+      hueSlider.setAttribute("aria-valuenow", String(Math.round(hsv.h)));
+      hexLabel.textContent = currentHex.toUpperCase();
+      trigger.setAttribute("aria-label", `${labelText}: ${currentHex.toUpperCase()}`);
+      if (updateInput && hexInput.value !== currentHex.toUpperCase()) {
+        hexInput.value = currentHex.toUpperCase();
+      }
+    }
+
+    function commitHex(nextHex, emit = true, updateInput = true) {
+      const normalized = normalizeColorHex(nextHex);
+      if (!normalized) return;
+      currentHex = normalized;
+      hsv = hexToHsv(currentHex);
+      syncVisuals(updateInput);
+      if (emit && typeof options.onChange === "function") options.onChange(currentHex);
+    }
+
+    function commitHsv(nextH, nextS, nextV, emit = true) {
+      hsv = {
+        h: ((Number(nextH) % 360) + 360) % 360,
+        s: Math.max(0, Math.min(1, Number(nextS))),
+        v: Math.max(0, Math.min(1, Number(nextV))),
+      };
+      currentHex = hsvToHex(hsv.h, hsv.s, hsv.v);
+      syncVisuals(true);
+      if (emit && typeof options.onChange === "function") options.onChange(currentHex);
+    }
+
+    function outsidePointer(event) {
+      if (!wrapper.contains(event.target) && !popover.contains(event.target)) close(false);
+    }
+
+    function close(focusTrigger = false) {
+      if (popover.hidden) return;
+      overlay.hide();
+      trigger.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", outsidePointer, true);
+      if (openColorPickers.get(document)?.wrapper === wrapper) openColorPickers.delete(document);
+      if (focusTrigger && !trigger.disabled && typeof trigger.focus === "function") trigger.focus();
+    }
+
+    function open() {
+      if (trigger.disabled) return;
+      const previous = openColorPickers.get(document);
+      if (previous && previous.wrapper !== wrapper) previous.close(false);
+      overlay.show();
+      trigger.setAttribute("aria-expanded", "true");
+      openColorPickers.set(document, { wrapper, close });
+      document.addEventListener("pointerdown", outsidePointer, true);
+    }
+
+    function bindTrack(target, applyPoint) {
+      let dragging = false;
+      function updateFromEvent(event) {
+        if (typeof target.getBoundingClientRect !== "function") return;
+        const rect = target.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return;
+        const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+        const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+        applyPoint(x, y);
+      }
+      target.addEventListener("pointerdown", (event) => {
+        if (trigger.disabled) return;
+        dragging = true;
+        if (typeof target.setPointerCapture === "function" && event.pointerId != null) {
+          try { target.setPointerCapture(event.pointerId); } catch (_) {}
+        }
+        if (typeof target.focus === "function") target.focus();
+        updateFromEvent(event);
+      });
+      target.addEventListener("pointermove", (event) => {
+        if (dragging) updateFromEvent(event);
+      });
+      target.addEventListener("pointerup", () => { dragging = false; });
+      target.addEventListener("pointercancel", () => { dragging = false; });
+    }
+
+    bindTrack(svPad, (x, y) => commitHsv(hsv.h, x, 1 - y, true));
+    bindTrack(hueSlider, (x) => commitHsv(x * 360, hsv.s, hsv.v, true));
+
+    svPad.addEventListener("keydown", (event) => {
+      const step = event.shiftKey ? 0.1 : 0.03;
+      if (event.key === "ArrowLeft") { event.preventDefault(); commitHsv(hsv.h, hsv.s - step, hsv.v, true); }
+      else if (event.key === "ArrowRight") { event.preventDefault(); commitHsv(hsv.h, hsv.s + step, hsv.v, true); }
+      else if (event.key === "ArrowUp") { event.preventDefault(); commitHsv(hsv.h, hsv.s, hsv.v + step, true); }
+      else if (event.key === "ArrowDown") { event.preventDefault(); commitHsv(hsv.h, hsv.s, hsv.v - step, true); }
+      else if (event.key === "Escape") { event.preventDefault(); close(true); }
+    });
+
+    hueSlider.addEventListener("keydown", (event) => {
+      const step = event.shiftKey ? 18 : 6;
+      if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+        event.preventDefault();
+        commitHsv((hsv.h - step + 360) % 360, hsv.s, hsv.v, true);
+      } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+        event.preventDefault();
+        commitHsv((hsv.h + step) % 360, hsv.s, hsv.v, true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+      }
+    });
+
+    hexInput.addEventListener("input", () => {
+      const parsed = normalizeColorHex(hexInput.value);
+      if (parsed) commitHex(parsed, true, false);
+    });
+    hexInput.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+      } else if (event.key === "Enter") {
+        const parsed = normalizeColorHex(hexInput.value);
+        if (parsed) commitHex(parsed, true, true);
+        close(true);
+      }
+    });
+
+    trigger.addEventListener("click", () => {
+      if (popover.hidden) open();
+      else close(true);
+    });
+    wrapper.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !popover.hidden) {
+        event.preventDefault();
+        close(true);
+      }
+    });
+
+    wrapper.setColor = (nextHex) => commitHex(nextHex, false, true);
+    wrapper.getColor = () => currentHex;
+    wrapper.openPicker = open;
+    wrapper.closePicker = close;
+    syncVisuals(true);
+    return wrapper;
   }
 
   function listReorderHandle(document, reorder, reorderLabel) {
@@ -6351,6 +6649,7 @@
     field,
     fieldGroup,
     switchControl,
+    colorPicker,
     card,
     summaryText,
     turnNote,

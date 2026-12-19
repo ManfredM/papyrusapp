@@ -181,6 +181,7 @@ impl IdentityRegistry {
         let registry = Self {
             tool_settings: crate::tool_controls::ToolSettingsStore::open(data_dir),
             ui_preferences: crate::ui_preferences::UiPreferenceStore::open(data_dir),
+            custom_themes: crate::custom_themes::CustomThemeStore::open(data_dir),
             ambient: Default::default(),
             companion: tokio::sync::OnceCell::new(),
             data_dir: data_dir.to_path_buf(),

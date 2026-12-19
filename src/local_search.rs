@@ -980,11 +980,13 @@ fn read_bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The grep heuristic: a NUL byte near the front means this is not text. It is
-/// what keeps a picture from producing nonsense matches, and it correctly
-/// classifies UTF-16 as unsearchable rather than mangling it.
+/// Binary sniff over the leading 8 KiB window: detects NUL bytes, `%PDF-`, and
+/// raster image headers so pictures and uncompressed PDFs are skipped unread.
 fn is_binary(bytes: &[u8]) -> bool {
-    bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
+    crate::sources::managed_files::is_binary_sniff(
+        true,
+        &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)],
+    )
 }
 
 /// Byte offset and content of every line, `\n`-separated with a trailing `\r`
@@ -1079,7 +1081,7 @@ pub fn result_json(
     }
     if outcome.skipped.binary > 0 || outcome.skipped.too_large > 0 {
         notes.push(
-            "Files that are not text, or larger than the inspection limit, were passed over unread.".to_string(),
+            "Files that are not text (such as PDFs or images), or larger than the inspection limit, were passed over unread; use upload_file to inspect PDFs or images.".to_string(),
         );
     }
     if !notes.is_empty() {
@@ -1578,6 +1580,31 @@ mod tests {
             found.matches.iter().any(|m| m.path == "latin1.txt"),
             "a Latin-1 file is ordinary text and is searched: {:?}",
             paths(&found)
+        );
+    }
+
+    #[test]
+    fn ut_pap_163_uncompressed_pdf_is_skipped_as_binary_with_upload_guidance() {
+        // CONFORMANCE: REQ-PAP-152 / UT-PAP-163
+        // COUNTEREXAMPLE: an uncompressed %PDF- file returns PDF syntax matches
+        // or the skipped-binary note fails to mention upload_file.
+        let dir = tempfile::tempdir().unwrap();
+        crate::library_fs::write(
+            dir.path().join("report.pdf"),
+            "%PDF-1.4\n1 0 obj << /Type /Catalog /Note (budget) >> endobj\n%%EOF\n",
+        )
+        .unwrap();
+        crate::library_fs::write(dir.path().join("notes.txt"), "quarterly budget summary\n")
+            .unwrap();
+        let request = ask(Some("budget"), MatchMode::Literal);
+        let found = search(dir.path(), &request, &limits()).unwrap();
+        assert_eq!(found.skipped.binary, 1, "the PDF is skipped unread");
+        assert_eq!(paths(&found), vec!["notes.txt:1"]);
+        let body = result_json(Some("src-1"), "", &request, &found);
+        let note = body["note"].as_str().unwrap_or("");
+        assert!(
+            note.contains("upload_file"),
+            "skipped binary note must direct to upload_file: {note}"
         );
     }
 

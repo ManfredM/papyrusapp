@@ -4891,6 +4891,7 @@ for parent in parents:
     // it accepts real outside bytes that arrive during the audit.
     #[test]
     fn ut_pap_1090_verify_after_failed_request_ignores_its_own_restore() {
+        let _environment = environment();
         let failed_request = |outside: Option<&[u8]>| {
             let root = tempfile::tempdir().unwrap();
             let cache = root.path().join("cache");
@@ -5035,6 +5036,13 @@ for parent in parents:
         // legacy recovery, repeats an inventory, or cannot resume HEAD selection.
         let _environment = environment();
         let (_root, support, cache, package) = fixture();
+        external_changes(
+            &[(
+                &cache.join("identities/me/documents/d1/document.html"),
+                b"<p>kept</p>",
+            )],
+            &[],
+        );
         let (old_authority, legacy) = legacy_fixture(&support, &cache, &package);
         let old_bytes = fs::read(
             package
@@ -5186,6 +5194,13 @@ for parent in parents:
         // corruption or replay; the fallback quietly scans every payload again.
         let _environment = environment();
         let (_root, support, cache, package) = fixture();
+        external_changes(
+            &[(
+                &cache.join("identities/me/documents/d1/document.html"),
+                b"<p>kept</p>",
+            )],
+            &[],
+        );
         let (_, legacy) = legacy_fixture(&support, &cache, &package);
         drop(
             ProtectedLibrary::prepare_declared(&cache, &support, Some(package.clone()), "icloud")

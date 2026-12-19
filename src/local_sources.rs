@@ -1266,10 +1266,30 @@ impl LocalSourceStore {
                 .filter_map(Result::ok)
                 .filter_map(|entry| {
                     let file_type = entry.file_type().ok()?;
-                    Some(serde_json::json!({
-                        "name": entry.file_name().to_string_lossy(),
-                        "type": if file_type.is_dir() { "directory" } else if file_type.is_file() { "file" } else { "other" },
-                    }))
+                    let mut object = serde_json::Map::new();
+                    object.insert(
+                        "name".into(),
+                        serde_json::json!(entry.file_name().to_string_lossy()),
+                    );
+                    object.insert(
+                        "type".into(),
+                        serde_json::json!(if file_type.is_dir() {
+                            "directory"
+                        } else if file_type.is_file() {
+                            "file"
+                        } else {
+                            "other"
+                        }),
+                    );
+                    if file_type.is_file() {
+                        if let Ok(metadata) = entry.metadata() {
+                            object.insert("size".into(), serde_json::json!(metadata.len()));
+                        }
+                        if let Some(mime) = mime_from_path(&entry.path()) {
+                            object.insert("mime_type".into(), serde_json::json!(mime));
+                        }
+                    }
+                    Some(serde_json::Value::Object(object))
                 })
                 .collect::<Vec<_>>();
             entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

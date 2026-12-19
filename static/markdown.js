@@ -1100,6 +1100,25 @@
   ]);
   const COMPOSER_STRUCTURAL = new Set(['#root', 'ul', 'ol', 'table', 'thead', 'tbody', 'tr']);
   const COMPOSER_BLOCK_WRAPPERS = new Set(['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+  const COMPOSER_BLOCK_DESCENDANTS = new Set(['div', 'p', 'ul', 'ol', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table', 'hr']);
+
+  function hasComposerBlockDescendant(node) {
+    for (const child of Array.from((node && node.childNodes) || [])) {
+      if (child.nodeType === 1) {
+        const tag = String(child.tagName || '').toLowerCase();
+        if (COMPOSER_BLOCK_DESCENDANTS.has(tag) || hasComposerBlockDescendant(child)) return true;
+      }
+    }
+    return false;
+  }
+
+  function removeComposerChild(parent, node) {
+    if (typeof parent.removeChild === 'function') parent.removeChild(node);
+    else if (Array.isArray(parent.childNodes)) {
+      const idx = parent.childNodes.indexOf(node);
+      if (idx !== -1) parent.childNodes.splice(idx, 1);
+    }
+  }
 
   function normalizeComposerNewlines(text) {
     return String(text == null ? '' : text).replace(/\r\n?|\u2028|\u2029/g, '\n');
@@ -1484,13 +1503,22 @@
   function sanitizeComposerHtml(doc, html) {
     const frag = doc.createDocumentFragment();
     if (!html) return { fragment: frag, hasFormatting: false, plainText: '' };
-    let source = String(html).replace(/<!--[\s\S]*?-->/g, '');
+    let source = String(html)
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<!doctype\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '')
+      .replace(/<\?[\s\S]*?\?>/g, '');
     let stripped;
     do {
       stripped = source;
       source = source.replace(/<(head|title|style|script|noscript|template|svg|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
     } while (source !== stripped);
     source = source.replace(/<(head|title|style|script|noscript|template|svg|iframe|object|embed)\b[^>]*>[\s\S]*$/gi, '');
+    const bodyMatch = /<body\b[^>]*>([\s\S]*?)(?:<\/body\s*>|$)/i.exec(source);
+    if (bodyMatch) {
+      source = bodyMatch[1]
+        .replace(/^[ \t]*\r?\n[ \t\r\n]*/, '')
+        .replace(/[ \t\r\n]*\r?\n[ \t]*$/, '');
+    }
 
     const stack = [{ tag: '#root', el: frag, depth: 0, inPre: false, dropSubtree: false }];
     const currentParent = () => {
@@ -1667,6 +1695,25 @@
       }
     }
     if (lastIndex < source.length) appendText(source.slice(lastIndex));
+
+    const rootKids = Array.from(frag.childNodes || []);
+    const nonEmptyKids = rootKids.filter((child) => !(child.nodeType === 3 && /^[ \t\n]*$/.test(child.nodeValue ?? child.data ?? '')));
+    if (nonEmptyKids.length === 1 && nonEmptyKids[0].nodeType === 1) {
+      const onlyEl = nonEmptyKids[0];
+      const onlyTag = String(onlyEl.tagName || '').toLowerCase();
+      if ((onlyTag === 'p' || onlyTag === 'div') && !hasComposerBlockDescendant(onlyEl)) {
+        for (const child of rootKids) {
+          if (child !== onlyEl) removeComposerChild(frag, child);
+        }
+        const innerKids = Array.from(onlyEl.childNodes || []);
+        removeComposerChild(frag, onlyEl);
+        for (const child of innerKids) {
+          removeComposerChild(onlyEl, child);
+          frag.appendChild(child);
+        }
+        blockCount = Math.max(0, blockCount - 1);
+      }
+    }
 
     const plainText = composerPlainTextOf(frag, null);
     const hasFormatting = semanticCount > 0 || blockCount > 1;

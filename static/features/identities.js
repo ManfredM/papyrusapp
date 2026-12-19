@@ -746,7 +746,6 @@
       keyLeasesState.busy = null;
       sharedAiNotice();
       await refreshKeyLeases();
-      renderKeyLeases();
     },
   };
 

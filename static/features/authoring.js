@@ -5,6 +5,57 @@
   let helperEventsController = null;
   const helperSubscriptions = new Map();
   let helperOccupancy = [];
+  // Issue #2380 / REQ-PAP-471 / DET-PAP-495: keep active and recently settled
+  // background handoff progress cards visible across originating #chatlog reloads.
+  const backgroundHandoffsByOrigin = new Map();
+  function buildBackgroundHandoffCard(record) {
+    const card = document.createElement('div');
+    card.className = 'msg assistant';
+    card.setAttribute('data-background-handoff-doc', record.targetId);
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.style.gap = 'var(--space-2)';
+    card.style.alignItems = 'flex-start';
+    if (record.status === 'working') {
+      const label = record.step
+        ? t('chat.backgroundWorkingStep', { title: record.title, step: record.step })
+        : t('chat.backgroundWorking', { title: record.title });
+      record.progressEl = Signal.progress({ document, variant: 'live', label });
+      card.appendChild(record.progressEl);
+    } else {
+      record.progressEl = null;
+      const statusSpan = document.createElement('span');
+      statusSpan.setAttribute('data-background-handoff-status', record.status === 'done' ? 'done' : 'failed');
+      statusSpan.textContent = record.status === 'done'
+        ? t('chat.backgroundDone', { title: record.title })
+        : t('chat.backgroundFailed', { title: record.title, message: record.error || t('chat.openDocumentRefused') });
+      card.appendChild(statusSpan);
+    }
+    const openBtn = Signal.button({
+      document,
+      variant: 'secondary',
+      text: t('chat.backgroundOpen'),
+      onClick: () => {
+        void openDoc(record.targetId).catch(error => status(error.message, true));
+      },
+    });
+    card.appendChild(openBtn);
+    record.cardEl = card;
+    return card;
+  }
+  function renderBackgroundHandoffs(originDocId) {
+    if (!originDocId || !current || current.id !== originDocId) return;
+    if (activeConversationBinding().kind !== 'document') return;
+    if (typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) return;
+    if (typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) return;
+    const records = backgroundHandoffsByOrigin.get(documentTurnKey(activeFingerprint, originDocId));
+    if (!records || !records.length) return;
+    for (const record of records) {
+      if (!record.cardEl || !record.cardEl.isConnected || record.cardEl.parentElement !== chatlog) {
+        chatlog.appendChild(buildBackgroundHandoffCard(record));
+      }
+    }
+  }
 
   // ---- The composer as a rich text field (DD-102, DET-PAP-135) -------------
   //
@@ -954,7 +1005,7 @@
             }
             continue;
           }
-          if (ev.type === 'tool' && composePending) {
+          if (ev.type === 'tool' && composePending && !researchTurn()?.researchWaiting?.() && ev.name !== 'submit_report') {
             composeSteps += 1;
             setComposerActivity(t('chatflow.toolStep', {
               activity: toolLabel(ev.name),
@@ -1239,7 +1290,8 @@
     const size = Number.isFinite(upload.size) ? formatFileSize(upload.size) : '';
     const destination = local ? t('sources.stayedOnThisMachine') : upload.provider;
     const scope = local ? '' : upload.scope;
-    detail.textContent = [upload.mime_type, size, upload.model_label || upload.model_id, destination, scope, upload.detail].filter(Boolean).join(' · ');
+    const scopeLabel = scope === 'auto' ? t('sources.autoApproved') : scope;
+    detail.textContent = [upload.mime_type, size, upload.model_label || upload.model_id, destination, scopeLabel, upload.detail].filter(Boolean).join(' · ');
     record.append(head, path, detail);
     if (existing) existing.replaceWith(record);
     else if (before && before.parentNode === chatlog) chatlog.insertBefore(record, before);
@@ -2307,27 +2359,34 @@
         skills: skillsList,
       };
     }
-    if (typeof documentPresentationPending !== 'undefined' && documentPresentationPending) return;
+    const backgroundTarget = !contentOwner && richOptions?.backgroundTarget ? richOptions.backgroundTarget : null;
+    const isBackgroundTurn = Boolean(backgroundTarget);
+    const delegatedHandoff = richOptions?.delegatedHandoff === true;
+    if (!isBackgroundTurn && typeof documentPresentationPending !== 'undefined' && documentPresentationPending) return;
     // REQ-PAP-362 / DET-PAP-355: a confirmed scope keeps its captured token
     // through continuation; admission never refreshes an expired approval.
-    if (turnOptions && (contentOwner || reviewAction || !PapyrusParallelPassages.admitted(turnOptions, parallelPassageBinding()))) {
+    if (turnOptions && (contentOwner || isBackgroundTurn || reviewAction || !PapyrusParallelPassages.admitted(turnOptions, parallelPassageBinding()))) {
       status(t('parallelPassages.stale'), true); return;
     }
-    const restoreComposerAfterTurn = document.activeElement === chatinput;
+    const restoreComposerAfterTurn = !isBackgroundTurn && document.activeElement === chatinput;
     originalRequest = originalRequest || message;
-    const turnDocumentId = contentOwner ? contentOwner.id : current && current.id;
+    const turnDocumentId = backgroundTarget ? backgroundTarget.documentId : (contentOwner ? contentOwner.id : current && current.id);
     const turnRegistryKey = documentTurnKey(activeFingerprint, turnDocumentId);
     const turnAlreadyActive = contentOwner ? Boolean(contentTurnSession || documentTurns.size)
+      : isBackgroundTurn ? documentTurns.has(turnRegistryKey)
       : Boolean(contentTurnSession || documentTurns.has(turnRegistryKey));
-    console.log('[papyrus] sendChat called', { current: current && current.id, streaming, message, commentTarget, skill });
-    if ((!current && !contentOwner) || turnAlreadyActive) {
+    console.log('[papyrus] sendChat called', { current: current && current.id, turnDocumentId, isBackgroundTurn, streaming, message, commentTarget, skill });
+    if ((!turnDocumentId && !contentOwner) || turnAlreadyActive) {
       console.warn('[papyrus] sendChat aborted early', { hasCurrent: !!current, turnAlreadyActive });
+      if (isBackgroundTurn) backgroundTarget.onSettled?.({ ok: false, changed: false, error: t('chat.openDocumentRefusedBusy') });
       return;
     }
     // REQ-PAP-285 / ST-PAP-229: comments, review actions and retries share
     // admission with the composer before any turn state or transport changes.
     if (!selectedModelIsAvailable()) {
-      status(t('load.labelKeyMissing', { label: currentModel || '' }), true);
+      const missingMsg = t('load.labelKeyMissing', { label: currentModel || '' });
+      if (isBackgroundTurn) backgroundTarget.onSettled?.({ ok: false, changed: false, error: missingMsg });
+      else status(missingMsg, true);
       return;
     }
     // REQ-PAP-195 / REQ-PAP-427: capture the visible choice now; a later UI change
@@ -2339,22 +2398,38 @@
     const turnModelId = capturedChoice ? capturedChoice.model : currentModel;
     const selectedModel = availableModels.find(entry => entry.id === turnModelId) || modelCatalogue.find(entry => entry.id === turnModelId);
     const turnApiBase = contentOwner ? contentOwner.apiBase : '/documents/' + turnDocumentId;
-    const ownsTurnView = () => activeFingerprint === turnOwner.identityId && (contentOwner ? contentOwner.ownsView() : Boolean(activeConversationBinding().kind==='document' && current && current.id === turnDocumentId));
+    const ownsTurnView = () => !isBackgroundTurn && activeFingerprint === turnOwner.identityId && (contentOwner ? contentOwner.ownsView() : Boolean(activeConversationBinding().kind==='document' && current && current.id === turnDocumentId));
     const updateTurnEntry = patch => { if (!contentOwner) updateWorkspaceEntry(turnDocumentId, patch); };
     const turnOwner = DocumentWorkspace.turnOwner({ identityId: activeFingerprint, documentId: turnDocumentId, conversationId: turnDocumentId,
-      choice: capturedChoice || turnModelId, generation: documentPresentation });
+      choice: capturedChoice || turnModelId, generation: isBackgroundTurn ? 0 : documentPresentation });
     const admissionView = activeConversationBinding();
     // REQ-PAP-361 / DET-PAP-354: retain the clicked owner and choices across
     // draft settlement, then admit once against that same live conversation.
-    if (!contentOwner && typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return;
-    if (!contentOwner && (!admissionView.ownsView() || documentPresentation !== turnOwner.generation
+    if (!contentOwner && !isBackgroundTurn && typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return;
+    if (!contentOwner && !isBackgroundTurn && (!admissionView.ownsView() || documentPresentation !== turnOwner.generation
         || documentPresentationPending || contentTurnSession || documentTurns.has(turnRegistryKey))) return;
+    if (isBackgroundTurn && (activeFingerprint !== turnOwner.identityId || documentTurns.has(turnRegistryKey))) {
+      backgroundTarget.onSettled?.({ ok: false, changed: false, error: t('chat.openDocumentRefusedBusy') });
+      return;
+    }
     if (turnOptions && !PapyrusParallelPassages.admitted(turnOptions, parallelPassageBinding())) {
       status(t('parallelPassages.stale'), true); return;
     }
-    invalidateOpenAiRetry();
-    clearTurnActions();
-    const viewState = conversationState();
+    if (isBackgroundTurn) {
+      workspaceState = DocumentWorkspace.reduce(workspaceState, {
+        type: 'ensure-background',
+        documentId: turnDocumentId,
+        entry: { title: backgroundTarget.title || 'Untitled', activity: 'busy' },
+      });
+      persistWorkspace();
+      renderDocumentTabs();
+    } else {
+      invalidateOpenAiRetry();
+      clearTurnActions();
+    }
+    const viewState = isBackgroundTurn
+      ? conversationState({ kind: 'document', identity: activeFingerprint, id: turnDocumentId })
+      : conversationState();
     // REQ-PAP-402: Try again's instruction takes the place of the failed
     // attempt it replaces, two stored turns earlier.
     const turnHistoryCount = recovery?.replacesFailure ? Math.max(0, viewState.historyCount - 2) : viewState.historyCount;
@@ -2376,6 +2451,13 @@
     let planEntry = null;
     let libraryItemsState = null;
     let libraryItemsEntry = null;
+    let createdDocumentHandoff = null;
+    let createdDocumentHandoffTicket = null;
+    let openedDocumentHandoff = null;
+    let openedDocumentHandoffTicket = null;
+    let refusedNoticeKeys = [];
+    let backgroundErrorMessage = null;
+    let backgroundReloadIfOpen = false;
     const planActivity = () => {
       if (!planState || !planLive) return null;
       const progress = PapyrusDeliveryPlan.project(planState, { live: true, t }).progress;
@@ -2411,6 +2493,10 @@
     let turnProgressTimer = null;
     const applyTurnActivity = text => {
       turnSession.activityLabel = text;
+      if (isBackgroundTurn) {
+        backgroundTarget.onActivity?.(text);
+        return;
+      }
       if (ownsTurnView() && activeFingerprint === turnSession.identityId) {
         turnActivityLabel = text;
         updateChatComposer({ activity: { active: Boolean(text), label: text } });
@@ -2446,7 +2532,7 @@
       setTurnMessage(label);
     };
     reconcileTurnComposer();
-    updateTurnEntry( { activity: 'busy' });
+    if (!isBackgroundTurn) updateTurnEntry({ activity: 'busy' });
     let pending = null;
     let openAiExecutionStarted = false;
     let openAiRoute = null;
@@ -2476,17 +2562,23 @@
     // Everything that mutates the UI for this turn lives inside the try, so a
     // throw while setting up still reaches the finally that hands the header
     // and the composer back (REQ-PAP-120 / DET-PAP-092 3).
+    const foregroundLockHeader = lockHeader;
     try {
       turnExecution: {
-        if (typeof onAdmitted === 'function') onAdmitted();
+      const lockHeader = isBackgroundTurn ? () => {} : foregroundLockHeader;
+      if (typeof onAdmitted === 'function') onAdmitted();
       // Snapshot the true pre-turn header before anything below disables
-      // pieces of it.
+      // pieces of it (background turns shadow lockHeader to a no-op above).
       lockHeader();
-      setChatEnabled(false);
-      if (!contentOwner) setDocEnabled(false);
-      // Stop control (REQ-PAP-047): the Send button becomes Stop while a turn runs.
-      updateChatComposer({ busy: true, disabled: false });
-      setTurnComposerActivity(t('chat.preparing'));
+      const turnIsBackground = typeof isBackgroundTurn !== 'undefined' && isBackgroundTurn;
+      const turnIsDelegated = typeof delegatedHandoff !== 'undefined' && delegatedHandoff;
+      if (!turnIsBackground) {
+        setChatEnabled(false);
+        if (!contentOwner) setDocEnabled(false);
+        // Stop control (REQ-PAP-047): the Send button becomes Stop while a turn runs.
+        updateChatComposer({ busy: true, disabled: false });
+        setTurnComposerActivity(t('chat.preparing'));
+      }
       if (contentOwner && !await contentOwner.prepare(message, turnOwner.choice, controller.signal)) {
         admissionRefused = true;
         break turnExecution;
@@ -2495,7 +2587,7 @@
       // Stop and navigation remain authoritative before the captured POST.
       controller.signal.throwIfAborted();
       if (contentOwner && !ownsTurnView()) { admissionRefused = true; break turnExecution; }
-      if (!contentOwner && turnDocumentId) {
+      if (!contentOwner && !turnIsBackground && typeof turnDocumentId !== 'undefined' && turnDocumentId) {
         viewState.suppressNextStoppedHistory = false;
         if (typeof conversationFollowState !== 'undefined') {
           const followEntry = conversationFollowState.get(turnDocumentId);
@@ -2507,16 +2599,20 @@
         }
       }
       const turnRich = typeof richOptions !== 'undefined' ? richOptions : null;
-      const turnReferences = typeof buildOptimisticTurnReferences === 'function'
-        ? buildOptimisticTurnReferences(commentTarget, skill, turnRich)
-        : { comment_reference: null, mentions: [], skills: skill ? [skill] : [] };
-      chatMsg('user', message, false, null, turnReferences);
-      pending = chatMsg('assistant', t('chat.preparing'), true);
+      const turnReferences = turnIsBackground
+        ? { comment_reference: null, mentions: [], skills: skill ? [skill] : [] }
+        : (typeof buildOptimisticTurnReferences === 'function'
+            ? buildOptimisticTurnReferences(commentTarget, skill, turnRich)
+            : { comment_reference: null, mentions: [], skills: skill ? [skill] : [] });
+      if (!turnIsBackground) {
+        chatMsg('user', message, false, null, turnReferences);
+        pending = chatMsg('assistant', t('chat.preparing'), true);
+      }
       turnSession.liveTurn = { controller, pending, silentModelChange: false, contentOwner };
       if (ownsTurnView()) liveTurn = turnSession.liveTurn;
       const sendSkills = turnReferences.skills;
-      const sendMentions = Array.isArray(turnRich?.mentions) ? turnRich.mentions.filter(Boolean) : [];
-      console.log('[papyrus] POST /api/documents/' + turnOwner.documentId + '/chat', { message, commentTarget });
+      const sendMentions = (!turnIsBackground && Array.isArray(turnRich?.mentions)) ? turnRich.mentions.filter(Boolean) : [];
+      console.log('[papyrus] POST /api/documents/' + turnOwner.documentId + '/chat', { message, commentTarget, delegatedHandoff: turnIsDelegated });
       const res = await fetch('/api' + turnApiBase + '/chat', {
         method: 'POST',
         headers: {
@@ -2528,7 +2624,7 @@
           // server then guards the commit with the state it read at turn
           // start, which still cannot lose a concurrent change.
           ...(turnOptions ? { 'If-Match': turnOptions.expectedVersion }
-            : !contentOwner && versionTokens.has(turnOwner.documentId) ? { 'If-Match': versionTokens.get(turnOwner.documentId) } : {}),
+            : !contentOwner && !turnIsBackground && versionTokens.has(turnOwner.documentId) ? { 'If-Match': versionTokens.get(turnOwner.documentId) } : {}),
         },
         body: JSON.stringify({
           ...(contentOwner ? contentOwner.requestFields() : {}),
@@ -2540,20 +2636,21 @@
           ...(sendSkills.length ? { skills: sendSkills } : {}),
           ...(sendMentions.length ? { mentions: sendMentions } : {}),
           review_action: reviewAction || null,
-          native_website_browser: nativeWebsiteBrowserHost(),
-          ...(typeof nativeDocumentScreenshotHost === 'function' && nativeDocumentScreenshotHost()
+          native_website_browser: turnIsBackground ? null : nativeWebsiteBrowserHost(),
+          ...(!turnIsBackground && typeof nativeDocumentScreenshotHost === 'function' && nativeDocumentScreenshotHost()
             ? { native_document_screenshot: nativeDocumentScreenshotHost() }
             : {}),
-          ...(!contentOwner && typeof canvasEl !== 'undefined' && canvasEl && canvasEl.contentWindow
+          ...(!contentOwner && !turnIsBackground && typeof canvasEl !== 'undefined' && canvasEl && canvasEl.contentWindow
             ? { live_canvas: true }
             : {}),
           // REQ-PAP-402: Try again replaces the failed attempt it names.
           ...(turnSession.replacesFailure ? { replaces_failure: turnSession.replacesFailure } : {}),
           // REQ-PAP-423: Continue on a paused or stopped plan.
           ...(turnSession.continuePlan ? { continue_plan: true } : {}),
-          ...(!contentOwner && typeof activeVersionViewPayload === 'function' && activeVersionViewPayload()
+          ...(!contentOwner && !turnIsBackground && typeof activeVersionViewPayload === 'function' && activeVersionViewPayload()
             ? { active_version_view: activeVersionViewPayload() }
             : {}),
+          ...(turnIsDelegated ? { delegated_handoff: true } : {}),
         }),
         signal: controller.signal,
       });
@@ -2628,9 +2725,18 @@
           // REQ-PAP-366: while the Library (My current work) is the view, the
           // current document's turn reports like any other background document.
           const visibleDocumentId = activeConversationBinding().kind === 'document' ? current && current.id : null;
-          if (contentOwner ? !ownsTurnView() : DocumentWorkspace.eventProjection(turnOwner, visibleDocumentId, false, false).surface === 'tab') {
+          if (isBackgroundTurn || (contentOwner ? !ownsTurnView() : DocumentWorkspace.eventProjection(turnOwner, visibleDocumentId, false, false).surface === 'tab')) {
             updateTurnEntry( { activity: 'busy' });
-            if (ev.type === 'source_consent_required') {
+            if (ev.type === 'phase') {
+              const loading = ev.phase === 'loading';
+              const routing = ev.phase === 'routing';
+              const routingKey = selectedModel && selectedModel.family === 'gemini' ? 'gemini.routing' : selectedModel && selectedModel.family === 'anthropic'
+                ? 'anthropic.routing' : 'openai.routing';
+              const phaseLabel = loading ? t('chatflow.loadingModel') : routing ? t(routingKey) : t('chatflow.generating');
+              applyTurnActivity(phaseLabel);
+            } else if (ev.type === 'tool') {
+              applyTurnActivity(t('chatflow.working', { activity: toolLabel(ev.name).toLowerCase() }));
+            } else if (ev.type === 'source_consent_required') {
               const decision = await requestSymlinkConsent(ev);
               await api(turnApiBase + '/source-consents/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision }) });
               setTurnMessage(decision === 'deny' ? t('consent.symlinkDeclined') : t('consent.symlinkApproved'));
@@ -2648,9 +2754,12 @@
               setTurnMessage(decision === 'deny' ? t('illustrations.declinedPending') : t('illustrations.approvedPending'));
             } else if (ev.type === 'illustration_progress') {
               const label = illustrationProgressLabel(ev);
-              if (label) setTurnMessage(label);
+              if (label) {
+                setTurnMessage(label);
+                applyTurnActivity(label);
+              }
             } else if (ev.type === 'website_browser_request') {
-              if (!postNativeWebsiteBrowser({ type: 'request', request: ev.request })) throw new Error(t('website.nativeUnavailable'));
+              if (!isBackgroundTurn && !postNativeWebsiteBrowser({ type: 'request', request: ev.request })) throw new Error(t('website.nativeUnavailable'));
             } else if (ev.type === 'loop_limit_reached') {
               const setting = 'tool_loop.' + ev.setting + ': ' + ev.limit;
               const approved = await askLoopLimitApproval(t('chatflow.watchdogDetail', { setting, limit: ev.proposed_limit }));
@@ -2665,13 +2774,19 @@
               if (ev.exchange) presentation.records.push({ type: 'user_question_resolved', exchange: ev.exchange });
               applyTurnActivity(t('chat.questions.continuing'));
               setTurnMessage(t('chat.questions.continuing'));
-            } else if (ev.type === 'canvas_inspect_required') {
+            } else if (!isBackgroundTurn && ev.type === 'canvas_inspect_required') {
               requestInspection(ev);
-            } else if (ev.type === 'canvas_screenshot_required') {
+            } else if (!isBackgroundTurn && ev.type === 'canvas_screenshot_required') {
               requestScreenshot(ev);
             } else if (['done'].includes(ev.type)) {
               terminalOutcome = { changed: Boolean(ev.changed) };
-              updateTurnEntry( { ...(ev.changed ? { modified: true } : {}), activity: 'completed' });
+              const currentlyViewingTarget = isBackgroundTurn && activeConversationBinding().kind === 'document' && current && current.id === turnDocumentId;
+              if (currentlyViewingTarget) {
+                backgroundReloadIfOpen = true;
+                updateTurnEntry({ ...(ev.changed ? { modified: true } : {}), activity: 'idle' });
+              } else {
+                updateTurnEntry({ ...(ev.changed ? { modified: true } : {}), activity: 'completed' });
+              }
             } else if (ev.type === 'error') {
               const failure = new Error(ev.message);
               failure.papyrusCause = ev.cause;
@@ -2993,6 +3108,20 @@
             if (!contentOwner && ev.rename_refused) chatMsg('assistant', t('chat.renameRefused'));
             // Issue #1533 / DET-PAP-409: the document's saved values could not be updated.
             if (!contentOwner && ev.state_refused) chatMsg('assistant', t('chat.stateRefused'));
+            // Issue #2372 / REQ-PAP-470: the requested new document could not be created.
+            if (!contentOwner && ev.create_document_refused) refusedNoticeKeys.push('chat.createDocumentRefused');
+            if (!contentOwner && ev.created_document) createdDocumentHandoff = ev.created_document;
+            // Issue #2380 / REQ-PAP-471: attached-source or open-document outcome.
+            if (!contentOwner && ev.attach_source_refused) refusedNoticeKeys.push('chat.attachSourceRefused');
+            if (!contentOwner && ev.open_document_refused) {
+              const reasonKey = ev.open_document_refused_reason === 'busy'
+                ? 'chat.openDocumentRefusedBusy'
+                : ev.open_document_refused_reason === 'read_only'
+                  ? 'chat.openDocumentRefusedReadOnly'
+                  : 'chat.openDocumentRefused';
+              refusedNoticeKeys.push(reasonKey);
+            }
+            if (!contentOwner && ev.opened_document) openedDocumentHandoff = ev.opened_document;
             if (contentOwner) {
               const finalItems = ev.library_items || libraryItemsState;
               if (finalItems && typeof contentOwner.renderLibraryItems === 'function') {
@@ -3054,6 +3183,15 @@
               if (activeFingerprint === turnOwner.identityId) updateTurnEntry( { activity: 'completed' });
               continue;
             }
+            if (createdDocumentHandoff && activeConversationBinding().kind === 'document') {
+              createdDocumentHandoffTicket = refreshTicket;
+            }
+            if (openedDocumentHandoff && activeConversationBinding().kind === 'document') {
+              openedDocumentHandoffTicket = refreshTicket;
+            }
+            for (const key of refusedNoticeKeys) {
+              chatMsg('assistant', t(key));
+            }
             // REQ-PAP-273 / ST-PAP-217: the terminal event states whether
             // openDoc already rendered durable usage. Provider identity is not
             // a persistence capability.
@@ -3086,6 +3224,7 @@
       const kind = PapyrusModelTurn.abortKind(err, { silentModelChange: !!turnSession.liveTurn?.silentModelChange });
       const visible = kind === 'stop' ? t('chat.notice.stopped')
         : PapyrusTransportFailure.classifyRequestFailure(err) === 'transport' ? t('error.unreachable') : err.message;
+      backgroundErrorMessage = visible;
       presentation.terminal = { ...presentation.terminal, type: 'error', visible: kind === 'stop' ? visible : '⚠ ' + visible };
       if (kind === 'model-change') { viewState.turn = null; }
       else {
@@ -3217,9 +3356,155 @@
           && active.matches('a[href], button, input, textarea, select, [contenteditable="true"], [tabindex]:not([tabindex="-1"])');
         if (!meaningful) el('chatinput').focus();
       }
+      if (isBackgroundTurn) {
+        backgroundTarget.onSettled?.({
+          ok: completed,
+          changed: terminalOutcome.changed,
+          error: completed ? null : backgroundErrorMessage,
+        });
+      }
     }
     if (draftSettlementError) throw draftSettlementError;
     if (admissionRefused) return;
+    if (backgroundReloadIfOpen && current && current.id === turnDocumentId && activeConversationBinding().kind === 'document') {
+      await openDoc(turnDocumentId);
+    }
+    const buildOwnsHandoffOrigin = ticket => () =>
+      activeFingerprint === turnOwner.identityId &&
+      activeConversationBinding().kind === 'document' &&
+      Boolean(current && current.id === turnDocumentId) &&
+      documentPresentationIsCurrent(ticket) &&
+      !(typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) &&
+      !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) &&
+      !(typeof settingsVisible !== 'undefined' && settingsVisible) &&
+      !(typeof peopleVisible !== 'undefined' && peopleVisible) &&
+      !(typeof sharingVisible !== 'undefined' && sharingVisible) &&
+      !(typeof storeVisible !== 'undefined' && storeVisible);
+    // Issue #2372 / REQ-PAP-470 / DET-PAP-494: after the originating turn has
+    // left documentTurns and restored header/composer state, open the newly
+    // created document and start its conversation on the injected prompt —
+    // only while the author is still viewing the originating document.
+    if (completed && !contentOwner && createdDocumentHandoff && createdDocumentHandoffTicket != null) {
+      const originOk = buildOwnsHandoffOrigin(createdDocumentHandoffTicket);
+      const ownsHandoffOrigin = () => originOk() && documentSwitchAllowed(createdDocumentHandoff.document_id);
+      if (ownsHandoffOrigin() && createdDocumentHandoff.kind === 'document' && createdDocumentHandoff.identity_ref === activeFingerprint) {
+        const opened = await openDoc(createdDocumentHandoff.document_id, { ownsOrigin: ownsHandoffOrigin });
+        const request = opened
+          ? DocumentWorkspace.createdDocumentHandoff(createdDocumentHandoff, {
+              identity: activeFingerprint,
+              current: Boolean(
+                current &&
+                current.id === createdDocumentHandoff.document_id &&
+                activeConversationBinding().kind === 'document' &&
+                !(typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) &&
+                !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen())
+              ),
+            })
+          : null;
+        if (request) await sendChat(request, null, null, null, null, null, null, null, null, null, { delegatedHandoff: true });
+      }
+    }
+    // Issue #2380 / REQ-PAP-471 / DET-PAP-495: handle foreground ("open") and
+    // delegated concurrent ("background") existing-document handoffs after the
+    // originating turn has cleanly settled.
+    if (completed && !contentOwner && openedDocumentHandoff && openedDocumentHandoffTicket != null) {
+      const originOk = buildOwnsHandoffOrigin(openedDocumentHandoffTicket);
+      if (openedDocumentHandoff.mode === 'background') {
+        const handoff = DocumentWorkspace.existingDocumentHandoff(openedDocumentHandoff, {
+          identity: activeFingerprint,
+          current: originOk(),
+        });
+        if (handoff && originOk()) {
+          const targetKey = documentTurnKey(activeFingerprint, handoff.documentId);
+          if (documentTurns.has(targetKey)) {
+            chatMsg('assistant', t('chat.openDocumentRefusedBusy'));
+          } else {
+            const originDocId = turnDocumentId;
+            const originKey = documentTurnKey(activeFingerprint, originDocId);
+            const existingList = backgroundHandoffsByOrigin.get(originKey) || [];
+            const prior = existingList.filter(r => r.targetId === handoff.documentId);
+            for (const r of prior) {
+              if (r.cardEl && r.cardEl.isConnected) r.cardEl.remove();
+            }
+            const nextList = existingList.filter(r => r.targetId !== handoff.documentId);
+            const record = {
+              targetId: handoff.documentId,
+              title: handoff.title,
+              status: 'working',
+              step: '',
+              error: '',
+              cardEl: null,
+              progressEl: null,
+            };
+            nextList.push(record);
+            backgroundHandoffsByOrigin.set(originKey, nextList);
+            renderBackgroundHandoffs(originDocId);
+            chatFollow.stick();
+            void sendChat(handoff.request, null, null, null, null, null, null, null, null, null, {
+              delegatedHandoff: true,
+              backgroundTarget: {
+                documentId: handoff.documentId,
+                identityId: activeFingerprint,
+                title: handoff.title,
+                onActivity: step => {
+                  record.step = step || '';
+                  if (record.status !== 'working') return;
+                  const nextLabel = record.step
+                    ? t('chat.backgroundWorkingStep', { title: record.title, step: record.step })
+                    : t('chat.backgroundWorking', { title: record.title });
+                  if (record.progressEl && record.progressEl.isConnected) {
+                    if (!Signal.progress.update(record.progressEl, { variant: 'live', label: nextLabel })) {
+                      const replacement = Signal.progress({ document, variant: 'live', label: nextLabel });
+                      record.progressEl.replaceWith(replacement);
+                      record.progressEl = replacement;
+                    }
+                  } else {
+                    renderBackgroundHandoffs(originDocId);
+                  }
+                },
+                onSettled: outcome => {
+                  record.status = outcome?.ok ? 'done' : 'failed';
+                  record.error = outcome?.error || '';
+                  if (record.cardEl && record.cardEl.isConnected) {
+                    const statusSpan = document.createElement('span');
+                    statusSpan.setAttribute('data-background-handoff-status', record.status === 'done' ? 'done' : 'failed');
+                    statusSpan.textContent = record.status === 'done'
+                      ? t('chat.backgroundDone', { title: record.title })
+                      : t('chat.backgroundFailed', { title: record.title, message: record.error || t('chat.openDocumentRefused') });
+                    if (record.progressEl && record.progressEl.isConnected) record.progressEl.replaceWith(statusSpan);
+                    else record.cardEl.prepend(statusSpan);
+                    record.progressEl = null;
+                  } else {
+                    renderBackgroundHandoffs(originDocId);
+                    chatFollow.stick();
+                  }
+                },
+              },
+            });
+          }
+        }
+      } else {
+        const ownsHandoffOrigin = () => originOk() && documentSwitchAllowed(openedDocumentHandoff.document_id);
+        if (ownsHandoffOrigin() && openedDocumentHandoff.kind === 'document' && openedDocumentHandoff.identity_ref === activeFingerprint) {
+          const opened = await openDoc(openedDocumentHandoff.document_id, { ownsOrigin: ownsHandoffOrigin });
+          const handoff = opened
+            ? DocumentWorkspace.existingDocumentHandoff(openedDocumentHandoff, {
+                identity: activeFingerprint,
+                current: Boolean(
+                  current &&
+                  current.id === openedDocumentHandoff.document_id &&
+                  activeConversationBinding().kind === 'document' &&
+                  !(typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) &&
+                  !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen())
+                ),
+              })
+            : null;
+          if (handoff?.request) {
+            await sendChat(handoff.request, null, null, null, null, null, null, null, null, null, { delegatedHandoff: true });
+          }
+        }
+      }
+    }
     return {...terminalOutcome,completed};
   }
 

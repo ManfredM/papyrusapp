@@ -5,56 +5,156 @@ use serde::Deserialize;
 pub const GEMINI_AUTHORING_MINIMUM_ERROR: &str =
     "Gemini authoring models require Gemini 4 or newer.";
 
-/// REQ-PAP-354 / DET-PAP-347: one numeric admission rule for discovery,
-/// Auto snapshots and concrete execution. Issue #1637 / UT-PAP-991: Google
-/// is offered only as the Gemini 4 family, so the floor is 4.0. An absent minor means zero;
-/// unknown aliases and specialist endpoints do not establish eligibility.
-/// Issue #1509 / UT-PAP-922: the family is whatever name Google publishes;
-/// only specialist (non-authoring) words are refused.
-pub(crate) fn gemini_authoring_family(id: &str) -> Option<&str> {
-    const SPECIALIST: [&str; 13] = [
-        "image",
-        "tts",
-        "live",
-        "audio",
-        "native",
-        "transcribe",
-        "translate",
-        "embedding",
-        "robotics",
-        "computer",
-        "customtools",
-        "preview",
-        "latest",
-    ];
-    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let parts = PATTERN
+/// REQ-PAP-354 / DET-PAP-347: parsed Gemini authoring model identity and rank components.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedGeminiAuthoring<'a> {
+    pub family: &'a str,
+    pub version: Vec<u64>,
+    pub canonical: bool,
+}
+
+const GEMINI_LEGACY_UNVERSIONED: [&str; 8] = [
+    "pro",
+    "flash",
+    "flash-lite",
+    "ultra",
+    "nano",
+    "thinking",
+    "pro-vision",
+    "flash-exp",
+];
+
+const GEMINI_AUTHORING_SPECIALIST: [&str; 23] = [
+    "image",
+    "tts",
+    "live",
+    "audio",
+    "native",
+    "transcribe",
+    "translate",
+    "embedding",
+    "robotics",
+    "computer",
+    "customtools",
+    "preview",
+    "latest",
+    "video",
+    "vision",
+    "exp",
+    "experimental",
+    "learnlm",
+    "research",
+    "deep-research",
+    "aqa",
+    "bison",
+    "gecko",
+];
+
+fn is_valid_gemini_authoring_family(family: &str, allow_legacy_unversioned: bool) -> bool {
+    if !allow_legacy_unversioned
+        && (GEMINI_LEGACY_UNVERSIONED.contains(&family)
+            || family == "nano-banana"
+            || family.starts_with("nano-banana-"))
+    {
+        return false;
+    }
+    if GEMINI_AUTHORING_SPECIALIST.contains(&family) {
+        return false;
+    }
+    !family
+        .split('-')
+        .any(|word| GEMINI_AUTHORING_SPECIALIST.contains(&word))
+}
+
+/// REQ-PAP-354 / DET-PAP-347: one numeric & post-4 named admission rule for discovery,
+/// Auto snapshots and concrete execution. Issue #1637 / UT-PAP-991: prefix-versioned
+/// Gemini releases require version >= 4.0. Issue #2393 / UT-PAP-1266: unversioned and
+/// suffix-versioned post-4 authoring releases (such as `gemini-helium`) are also admitted
+/// while legacy pre-4 unversioned aliases and specialist variants stay excluded.
+pub(crate) fn parse_gemini_authoring_id(id: &str) -> Option<ParsedGeminiAuthoring<'_>> {
+    static PREFIX_VERSIONED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static SUFFIX_VERSIONED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static UNVERSIONED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
+    if let Some(parts) = PREFIX_VERSIONED
         .get_or_init(|| {
             regex::Regex::new(
-                r"^gemini-([0-9]+)(?:\.([0-9]+))?-([a-z]+(?:-[a-z]+)*?)(?:-preview(?:-[0-9-]+)?)?$",
+                r"^gemini-([0-9]+)(?:\.([0-9]+))?-([a-z]+(?:-[a-z]+)*?)(?:-(preview)(?:-[0-9-]+)?|-([0-9]{4}-[0-9]{2}(?:-[0-9]{2})?|[0-9]{8}))?$",
             )
-            .expect("Gemini authoring family")
+            .expect("Gemini prefix-versioned authoring family")
+        })
+        .captures(id)
+    {
+        let major = parts.get(1)?.as_str().parse::<u64>().ok()?;
+        let minor = parts
+            .get(2)
+            .map_or(Some(0), |part| part.as_str().parse::<u64>().ok())?;
+        if (major, minor) < (4, 0) {
+            return None;
+        }
+        let family = parts.get(3)?.as_str();
+        if !is_valid_gemini_authoring_family(family, true) {
+            return None;
+        }
+        return Some(ParsedGeminiAuthoring {
+            family,
+            version: vec![0, major, minor],
+            canonical: parts.get(4).is_none() && parts.get(5).is_none(),
+        });
+    }
+
+    if let Some(parts) = SUFFIX_VERSIONED
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"^gemini-([a-z]+(?:-[a-z]+)*?)-([0-9]+)(?:\.([0-9]+))?(?:-(preview)(?:-[0-9-]+)?|-([0-9]{4}-[0-9]{2}(?:-[0-9]{2})?|[0-9]{8}))?$",
+            )
+            .expect("Gemini suffix-versioned authoring family")
+        })
+        .captures(id)
+    {
+        let family = parts.get(1)?.as_str();
+        if !is_valid_gemini_authoring_family(family, false) {
+            return None;
+        }
+        let major = parts.get(2)?.as_str().parse::<u64>().ok()?;
+        let minor = parts
+            .get(3)
+            .map_or(Some(0), |part| part.as_str().parse::<u64>().ok())?;
+        return Some(ParsedGeminiAuthoring {
+            family,
+            version: vec![1, major, minor],
+            canonical: parts.get(4).is_none() && parts.get(5).is_none(),
+        });
+    }
+
+    let parts = UNVERSIONED
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"^gemini-([a-z]+(?:-[a-z]+)*?)(?:-(preview)(?:-[0-9-]+)?|-([0-9]{4}-[0-9]{2}(?:-[0-9]{2})?|[0-9]{8}))?$",
+            )
+            .expect("Gemini unversioned authoring family")
         })
         .captures(id)?;
-    let major = parts.get(1)?.as_str().parse::<u64>().ok()?;
-    let minor = parts
-        .get(2)
-        .map_or(Some(0), |part| part.as_str().parse::<u64>().ok())?;
-    if (major, minor) < (4, 0) {
+    let family = parts.get(1)?.as_str();
+    if !is_valid_gemini_authoring_family(family, false) {
         return None;
     }
-    let family = parts.get(3)?.as_str();
-    if family.split('-').any(|word| SPECIALIST.contains(&word)) {
-        return None;
-    }
-    Some(family)
+    Some(ParsedGeminiAuthoring {
+        family,
+        version: vec![2],
+        canonical: parts.get(2).is_none() && parts.get(3).is_none(),
+    })
+}
+
+pub(crate) fn gemini_authoring_family(id: &str) -> Option<&str> {
+    parse_gemini_authoring_id(id).map(|parsed| parsed.family)
 }
 
 /// REQ-PAP-439 / DET-PAP-455: rank eligible Google Gemini native image
 /// generation models discovered from `/v1beta/models` (`generateContent`),
 /// rejecting retired `imagen-*` and non-image models while leaving
 /// `gemini_authoring_family` untouched so image models never enter text routing.
-pub(crate) fn gemini_image_model_rank(id: &str) -> Option<(bool, u8, u64, u64, u8, &str)> {
+pub(crate) fn gemini_image_model_rank(id: &str) -> Option<(bool, u8, u8, u64, u64, u8, &str)> {
     const EXCLUDED: [&str; 10] = [
         "tts",
         "audio",
@@ -69,6 +169,9 @@ pub(crate) fn gemini_image_model_rank(id: &str) -> Option<(bool, u8, u64, u64, u
     ];
     static STANDARD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static NANO_BANANA: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static NANO_BANANA_UNVERSIONED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static SUFFIX_IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static UNVERSIONED_IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 
     if let Some(parts) = NANO_BANANA
         .get_or_init(|| {
@@ -84,33 +187,90 @@ pub(crate) fn gemini_image_model_rank(id: &str) -> Option<(bool, u8, u64, u64, u
             .get(2)
             .map_or(Some(0), |part| part.as_str().parse::<u64>().ok())?;
         let stable = u8::from(parts.get(3).is_none());
-        return Some((major >= 4, 3, major, minor, stable, id));
+        return Some((major >= 4, 0, 3, major, minor, stable, id));
     }
 
-    let parts = STANDARD
+    if let Some(parts) = NANO_BANANA_UNVERSIONED
+        .get_or_init(|| {
+            regex::Regex::new(r"^gemini-nano-banana(?:-(preview|exp)(?:-[0-9-]+)?)?$")
+                .expect("Gemini unversioned nano-banana image pattern")
+        })
+        .captures(id)
+    {
+        let stable = u8::from(parts.get(1).is_none());
+        return Some((true, 2, 3, 0, 0, stable, id));
+    }
+
+    let image_tier = |family: &str| match family {
+        "argon" | "pro" | "ultra" => 4,
+        "flash" => 2,
+        "flash-lite" => 1,
+        _ => 2,
+    };
+
+    if let Some(parts) = STANDARD
         .get_or_init(|| {
             regex::Regex::new(
                 r"^gemini-([0-9]+)(?:\.([0-9]+))?-([a-z]+(?:-[a-z]+)*)-image(?:-(preview|exp)(?:-[0-9-]+)?)?$",
             )
             .expect("Gemini image model pattern")
         })
+        .captures(id)
+    {
+        let major = parts.get(1)?.as_str().parse::<u64>().ok()?;
+        let minor = parts
+            .get(2)
+            .map_or(Some(0), |part| part.as_str().parse::<u64>().ok())?;
+        let family = parts.get(3)?.as_str();
+        if family.split('-').any(|word| EXCLUDED.contains(&word)) {
+            return None;
+        }
+        let tier = image_tier(family);
+        let stable = u8::from(parts.get(4).is_none());
+        return Some((major >= 4, 0, tier, major, minor, stable, id));
+    }
+
+    if let Some(parts) = SUFFIX_IMAGE
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"^gemini-([a-z]+(?:-[a-z]+)*)-([0-9]+)(?:\.([0-9]+))?-image(?:-(preview|exp)(?:-[0-9-]+)?)?$",
+            )
+            .expect("Gemini suffix-versioned image pattern")
+        })
+        .captures(id)
+    {
+        let family = parts.get(1)?.as_str();
+        if GEMINI_LEGACY_UNVERSIONED.contains(&family)
+            || family.split('-').any(|word| EXCLUDED.contains(&word))
+        {
+            return None;
+        }
+        let major = parts.get(2)?.as_str().parse::<u64>().ok()?;
+        let minor = parts
+            .get(3)
+            .map_or(Some(0), |part| part.as_str().parse::<u64>().ok())?;
+        let tier = image_tier(family);
+        let stable = u8::from(parts.get(4).is_none());
+        return Some((true, 1, tier, major, minor, stable, id));
+    }
+
+    let parts = UNVERSIONED_IMAGE
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"^gemini-([a-z]+(?:-[a-z]+)*)-image(?:-(preview|exp)(?:-[0-9-]+)?)?$",
+            )
+            .expect("Gemini unversioned image pattern")
+        })
         .captures(id)?;
-    let major = parts.get(1)?.as_str().parse::<u64>().ok()?;
-    let minor = parts
-        .get(2)
-        .map_or(Some(0), |part| part.as_str().parse::<u64>().ok())?;
-    let family = parts.get(3)?.as_str();
-    if family.split('-').any(|word| EXCLUDED.contains(&word)) {
+    let family = parts.get(1)?.as_str();
+    if GEMINI_LEGACY_UNVERSIONED.contains(&family)
+        || family.split('-').any(|word| EXCLUDED.contains(&word))
+    {
         return None;
     }
-    let tier = match family {
-        "argon" | "pro" | "ultra" => 4,
-        "flash" => 2,
-        "flash-lite" => 1,
-        _ => 2,
-    };
-    let stable = u8::from(parts.get(4).is_none());
-    Some((major >= 4, tier, major, minor, stable, id))
+    let tier = image_tier(family);
+    let stable = u8::from(parts.get(2).is_none());
+    Some((true, 2, tier, 0, 0, stable, id))
 }
 
 /// Select the highest-ranked Gemini image model from discovered `/v1beta/models` IDs.

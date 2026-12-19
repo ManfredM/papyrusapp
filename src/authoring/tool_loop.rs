@@ -35,6 +35,20 @@ pub struct ToolLoopResult {
     /// recorded through `set_document_state`, written by the caller after the
     /// body against the stored state. Empty for every other turn.
     pub(crate) state_operations: Vec<crate::document_state::StateOperation>,
+    /// Issue #2372 / REQ-PAP-470 / DET-PAP-494: request to create a new document
+    /// and inject a starting prompt, committed when the turn finishes cleanly.
+    pub created_document: Option<CreatedDocumentRequest>,
+    /// Issue #2380 / REQ-PAP-471 / DET-PAP-495: validated request to attach
+    /// existing library sources to the current document at turn completion.
+    pub attached_sources: Option<AttachLibrarySourcesRequest>,
+    /// Issue #2380 / REQ-PAP-471 / DET-PAP-495: validated request to open or
+    /// delegate work to an existing document at turn completion.
+    pub opened_document: Option<OpenDocumentRequest>,
+    /// Issue #2380 / REQ-PAP-471 / DET-PAP-495: normalized refusal reason
+    /// (`"busy"`, `"read_only"`, `"unavailable"`) when `open_document` was
+    /// refused inside the tool loop, so its explanation survives the generic
+    /// unapplied-edit override and surfaces a localized notice.
+    pub open_document_refused_reason: Option<&'static str>,
     /// DET-PAP-020 4a (DD-132): the turn stopped on a failed model call after
     /// work had already landed. The edits below are real and are committed;
     /// the reply says the answer stopped early. False for every ordinary
@@ -85,6 +99,9 @@ pub(crate) fn live_document_mutation_effect(name: &str) -> bool {
             | "cut_and_paste"
             | "apply_design"
             | "rename_document"
+            | "create_document"
+            | "attach_library_source"
+            | "open_document"
             | "set_reader_access"
             | "set_document_state"
             | "submit_changes"
@@ -359,6 +376,10 @@ pub(crate) async fn monitored_exit(
         design,
         title: None,
         state_operations: Vec::new(),
+        created_document: None,
+        attached_sources: None,
+        opened_document: None,
+        open_document_refused_reason: None,
         interrupted: false,
         failed: None,
         failed_cause: None,

@@ -1218,6 +1218,9 @@ async fn ledger(
             if body.is_empty() {
                 return error(StatusCode::BAD_REQUEST, "bad_request");
             }
+            if body.len() > 16 * 1024 * 1024 {
+                return error(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large");
+            }
             let if_match = headers
                 .get("if-match")
                 .and_then(|v| v.to_str().ok())

@@ -73,12 +73,31 @@ impl IllustrationSettings {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CloudUploadSettings {
+    #[serde(default = "default_true")]
+    pub auto_approve: bool,
+}
+
+impl Default for CloudUploadSettings {
+    fn default() -> Self {
+        Self { auto_approve: true }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolSettings {
     pub library_search: LibrarySearchSettings,
     #[serde(default)]
     pub illustrations: IllustrationSettings,
+    #[serde(default)]
+    pub cloud_uploads: CloudUploadSettings,
 }
 impl Default for ToolSettings {
     fn default() -> Self {
@@ -88,6 +107,7 @@ impl Default for ToolSettings {
                 default_scope: SearchScope::Active,
             },
             illustrations: IllustrationSettings::default(),
+            cloud_uploads: CloudUploadSettings::default(),
         }
     }
 }
@@ -120,6 +140,14 @@ impl ToolSettingsStore {
             .map_err(|e| e.to_string())?;
         *value = Ok(candidate.clone());
         Ok(candidate)
+    }
+
+    /// REQ-PAP-084 / REQ-PAP-335: external upload auto-approval defaults on,
+    /// and fails closed (`false`) whenever `tools.json` cannot be read or parsed.
+    pub(crate) fn auto_approve_cloud_uploads(&self) -> bool {
+        self.get()
+            .map(|settings| settings.cloud_uploads.auto_approve)
+            .unwrap_or(false)
     }
 }
 
@@ -307,5 +335,60 @@ mod tests {
             .effective_provider(false),
             None
         );
+    }
+
+    #[test]
+    fn ut_pap_606_cloud_upload_settings_defaults_migration_and_fail_closed() {
+        // CONFORMANCE: REQ-PAP-335 / UT-PAP-606
+        // COUNTEREXAMPLE: cloud_uploads defaults to false, legacy tools.json drops auto_approve,
+        // corrupt tools.json fails open (true), or invalid payloads are accepted.
+        let root = tempfile::tempdir().unwrap();
+        let store = ToolSettingsStore::open(root.path());
+        let initial = store.get().unwrap();
+        assert!(initial.cloud_uploads.auto_approve);
+        assert!(store.auto_approve_cloud_uploads());
+
+        for auto_approve in [false, true] {
+            let candidate = ToolSettings {
+                cloud_uploads: CloudUploadSettings { auto_approve },
+                ..ToolSettings::default()
+            };
+            let saved = store.put(candidate).unwrap();
+            assert_eq!(saved.cloud_uploads.auto_approve, auto_approve);
+            let encoded = serde_json::to_value(&saved).unwrap();
+            assert_eq!(encoded["cloud_uploads"]["auto_approve"], auto_approve);
+            let reopened = ToolSettingsStore::open(root.path());
+            assert_eq!(
+                reopened.get().unwrap().cloud_uploads.auto_approve,
+                auto_approve
+            );
+            assert_eq!(reopened.auto_approve_cloud_uploads(), auto_approve);
+        }
+
+        // Legacy tools.json without cloud_uploads defaults auto_approve to true.
+        crate::library_fs::write(
+            root.path().join("tools.json"),
+            r#"{"library_search":{"enabled":true,"default_scope":"active"}}"#,
+        )
+        .unwrap();
+        let migrated = ToolSettingsStore::open(root.path());
+        assert!(migrated.get().unwrap().cloud_uploads.auto_approve);
+        assert!(migrated.auto_approve_cloud_uploads());
+
+        for invalid in [
+            r#"{"library_search":{"enabled":true,"default_scope":"active"},"cloud_uploads":{"auto_approve":"yes"}}"#,
+            r#"{"library_search":{"enabled":true,"default_scope":"active"},"cloud_uploads":{"auto_approve":true,"extra":1}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ToolSettings>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+
+        // Corrupt tools.json fails closed: auto_approve_cloud_uploads() returns false.
+        crate::library_fs::write(root.path().join("tools.json"), b"{corrupt").unwrap();
+        let corrupt = ToolSettingsStore::open(root.path());
+        assert!(corrupt.get().is_err());
+        assert!(!corrupt.auto_approve_cloud_uploads());
     }
 }

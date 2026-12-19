@@ -11,9 +11,17 @@ const POLICY: &str = "papyrus-gemini-auto-v1";
 // Issue #1509 / UT-PAP-923: guided families keep their order; any other
 // current family Google publishes follows by name.
 const FAMILIES: [&str; 4] = ["flash-lite", "flash", "pro", "argon"];
-// Issue #1637 / UT-PAP-991: Gemini 4 Hydrogen decides Automatic turns; the
-// older preference order applies only when Google no longer offers Hydrogen.
-const CLASSIFIERS: [&str; 6] = ["neon", "hydrogen", "flash", "flash-lite", "pro", "argon"];
+// Issue #1637 / UT-PAP-991 / Issue #2393 / UT-PAP-1266: Neon at high thinking decides
+// when offered; Helium, Hydrogen, Flash, Flash Lite, Pro, and Argon follow in order.
+const CLASSIFIERS: [&str; 7] = [
+    "neon",
+    "helium",
+    "hydrogen",
+    "flash",
+    "flash-lite",
+    "pro",
+    "argon",
+];
 // Issue #1637 / UT-PAP-991: guidance is given only for families on offer.
 const GUIDANCE: [(&str, &str); 4] = [
     ("flash-lite", "Flash Lite suits simple fast work"),

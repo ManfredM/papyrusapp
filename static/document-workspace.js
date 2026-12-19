@@ -121,6 +121,19 @@
       if ((next.activity === "completed" || next.activity === "attention") && !(op.entry && "activity" in op.entry)) next.activity = "idle";
       if (index < 0) entries.push(next); else entries[index] = next;
       activeDocumentId = documentId;
+    } else if (op.type === "ensure-background") {
+      if (!documentId) return before;
+      const index = entries.findIndex(entry => entry.documentId === documentId);
+      const base = index >= 0 ? entries[index] : { activity: "idle" };
+      const patch = op.entry || {};
+      const next = normalizeEntry({
+        ...base,
+        ...(typeof patch.title === "string" && patch.title ? { title: patch.title } : {}),
+        ...(patch.modified == null ? {} : { modified: Boolean(patch.modified) }),
+        ...(ACTIVITY.has(patch.activity) ? { activity: patch.activity } : {}),
+        documentId,
+      });
+      if (index < 0) entries.push(next); else entries[index] = next;
     } else if (op.type === "activate") {
       if (!entries.some(entry => entry.documentId === documentId)) return before;
       activeDocumentId = documentId;
@@ -281,5 +294,38 @@
     const needsDocumentRecovery = !stored || (ids.length > 0 && entries.length === 0);
     return { state, profiles, newDocumentDefault, zooms, migrated: !stored, needsInitialSeed, needsDocumentRecovery };
   }
-  root.PapyrusDocumentWorkspace = { hiddenProviders, modelProvider, providerExclusions, cloudModelSelection, cloudModelIncluded, visibleModels, conversationKey, conversationState, rememberThinking, recallThinking, turnPresentation, reduceTurn, historyProjection, VERSION, empty, restore, reduce, storageKey, serialize, deserialize, cleanChoice, seedInitialChoices, navigationDecision, turnOwner, turnKey, eventProjection };
+  // Issue #2372 / REQ-PAP-470: the starting prompt a completed document-chat
+  // `create_document` turn hands to the newly opened document's chat, or null.
+  function createdDocumentHandoff(destination, owns) {
+    if (!owns || !destination || destination.kind !== "document") return null;
+    if (!cleanId(destination.document_id) || destination.identity_ref !== owns.identity) return null;
+    if (owns.current !== true) return null;
+    const request = destination.handoff && typeof destination.handoff.request === "string"
+      ? destination.handoff.request.trim()
+      : "";
+    return request || null;
+  }
+  // Issue #2380 / REQ-PAP-471: admission and normalized payload for a completed
+  // document-chat `open_document` handoff in either `open` (foreground) or
+  // `background` (delegated) mode, or null.
+  function existingDocumentHandoff(destination, owns) {
+    if (!owns || !destination || destination.kind !== "document") return null;
+    const documentId = cleanId(destination.document_id);
+    if (!documentId || destination.identity_ref !== owns.identity) return null;
+    const mode = destination.mode === "background" ? "background"
+      : destination.mode === "open" ? "open" : null;
+    if (!mode) return null;
+    if (mode === "open" && owns.current !== true) return null;
+    const request = destination.handoff && typeof destination.handoff.request === "string"
+      ? destination.handoff.request.trim()
+      : "";
+    if (mode === "background" && !request) return null;
+    return {
+      documentId,
+      title: typeof destination.title === "string" && destination.title ? destination.title : "Untitled",
+      mode,
+      request: request || null,
+    };
+  }
+  root.PapyrusDocumentWorkspace = { hiddenProviders, modelProvider, providerExclusions, cloudModelSelection, cloudModelIncluded, visibleModels, conversationKey, conversationState, rememberThinking, recallThinking, turnPresentation, reduceTurn, historyProjection, VERSION, empty, restore, reduce, storageKey, serialize, deserialize, cleanChoice, seedInitialChoices, navigationDecision, turnOwner, turnKey, eventProjection, createdDocumentHandoff, existingDocumentHandoff };
 })(typeof window !== "undefined" ? window : globalThis);

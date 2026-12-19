@@ -3022,7 +3022,6 @@ window.PapyrusApp = {
       keyLeasesState.busy = null;
       sharedAiNotice();
       await refreshKeyLeases();
-      renderKeyLeases();
     },
   };
 
@@ -13425,6 +13424,11 @@ window.PapyrusApp = {
   }
 
   async function openDoc(id, options = {}) {
+    openDoc._depth = (openDoc._depth || 0) + 1;
+    if (typeof document !== 'undefined' && document.documentElement?.toggleAttribute) {
+      document.documentElement.toggleAttribute('data-papyrus-document-loading', true);
+    }
+    try {
     // REQ-PAP-286 / UT-PAP-514: a caller that owns its origin keeps it through
     // every awaited preflight; its own presentation then owns the handoff ticket.
     const originCurrent=()=>!options.ownsOrigin||options.ownsOrigin();
@@ -13480,6 +13484,15 @@ window.PapyrusApp = {
     } finally {
       if(identity===activeFingerprint&&(presentationTicket===null||documentPresentationIsCurrent(presentationTicket)))dismissLibrary();
     }
+    } finally {
+      openDoc._depth = Math.max(0, (openDoc._depth || 1) - 1);
+      if (typeof document !== 'undefined' && document.documentElement?.toggleAttribute) {
+        document.documentElement.toggleAttribute(
+          'data-papyrus-document-loading',
+          openDoc._depth > 0 || (typeof documentPresentationPending !== 'undefined' && documentPresentationPending !== 0),
+        );
+      }
+    }
   }
 
   var documentPresentationPending = 0;
@@ -13500,6 +13513,9 @@ window.PapyrusApp = {
     const ticket = beginDocumentPresentation();
     const ownsPresentation=()=>identity===activeFingerprint&&documentPresentationIsCurrent(ticket);
     documentPresentationPending = ticket;
+    if (typeof document !== 'undefined' && document.documentElement?.toggleAttribute) {
+      document.documentElement.toggleAttribute('data-papyrus-document-loading', true);
+    }
     options.onPresentationOwner?.(activeConversationBinding());
     updateChatComposer({});
     updateHeader({designs:{enabled:false}});
@@ -13598,6 +13614,12 @@ window.PapyrusApp = {
     } finally {
       if (documentPresentationPending === ticket) {
         documentPresentationPending = 0;
+        if (typeof document !== 'undefined' && document.documentElement?.toggleAttribute) {
+          document.documentElement.toggleAttribute(
+            'data-papyrus-document-loading',
+            typeof openDoc === 'function' && openDoc._depth > 0,
+          );
+        }
         if (ownsPresentation()) {
           if (current && !current.immutable) { setChatEnabled(!selectedTurnActive()); setDocEnabled(!selectedTurnActive()); }
           reconcileTurnComposer();
@@ -13730,6 +13752,9 @@ window.PapyrusApp = {
     if (typeof startHelperEvents === 'function' && typeof helperJobsStillWorking === 'function'
         && helperJobsStillWorking()) {
       startHelperEvents(id,contentOwner);
+    }
+    if (!contentOwner && typeof renderBackgroundHandoffs === 'function') {
+      renderBackgroundHandoffs(id);
     }
   }
 
@@ -17594,6 +17619,663 @@ window.PapyrusApp = {
   };
 
   designWorkspaceHost = document.getElementById('design-workspace');
+// REQ-PAP-472 / DET-PAP-496 (issues #2381, #2394): custom color schemes & independent workspace backdrops.
+const customThemesStore = (() => {
+  const STYLE_ID = 'papyrus-custom-theme-style';
+  const HEX_RE = /^#[0-9a-f]{6}$/i;
+  const RGBA_RE = /^rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+|1\.0+)\s*\)$/i;
+
+  let activeObjectUrl = null;
+  let stagedPreviewUrls = new Map();
+  let backdropGeneration = 0;
+  let loadedBackdropFilename = null;
+  let state = {
+    loaded: false,
+    activeId: null,
+    themes: [],
+    workspaceBackground: null,
+    workspaceBackgroundPrompt: '',
+    capabilities: {
+      ai_available: false,
+      ai_model_label: null,
+      local_writing_model: false,
+      illustration_provider: null,
+      illustration_available: false,
+    },
+  };
+
+  function safeColor(value, fallback) {
+    const str = String(value || '').trim();
+    if (HEX_RE.test(str) || RGBA_RE.test(str)) return str;
+    return fallback;
+  }
+
+  function parseHex(raw) {
+    if (typeof raw !== 'string') return null;
+    const s = raw.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{6}$/i.test(s)) {
+      return {
+        r: parseInt(s.slice(0, 2), 16),
+        g: parseInt(s.slice(2, 4), 16),
+        b: parseInt(s.slice(4, 6), 16),
+      };
+    }
+    if (/^[0-9a-f]{3}$/i.test(s)) {
+      return {
+        r: parseInt(s[0] + s[0], 16),
+        g: parseInt(s[1] + s[1], 16),
+        b: parseInt(s[2] + s[2], 16),
+      };
+    }
+    return null;
+  }
+
+  function toHex(rgb) {
+    const ch = n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+    return '#' + ch(rgb.r) + ch(rgb.g) + ch(rgb.b);
+  }
+
+  function toRgba(rgb, alpha) {
+    return `rgba(${Math.round(rgb.r)}, ${Math.round(rgb.g)}, ${Math.round(rgb.b)}, ${alpha.toFixed(2)})`;
+  }
+
+  function mixRgb(a, b, targetWeight) {
+    const t = Math.max(0, Math.min(1, targetWeight));
+    const s = 1 - t;
+    return {
+      r: Math.round(a.r * s + b.r * t),
+      g: Math.round(a.g * s + b.g * t),
+      b: Math.round(a.b * s + b.b * t),
+    };
+  }
+
+  function luminance(rgb) {
+    const lin = c => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+  }
+
+  function contrast(a, b) {
+    const l1 = luminance(a);
+    const l2 = luminance(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  const WHITE_RGB = { r: 255, g: 255, b: 255 };
+  const BLACK_RGB = { r: 8, g: 10, b: 14 };
+  const INK_DARK_RGB = { r: 12, g: 16, b: 22 };
+
+  function bestOnColor(preferred, fill, minRatio = 4.6) {
+    if (preferred && contrast(preferred, fill) >= minRatio) return preferred;
+    return contrast(WHITE_RGB, fill) >= contrast(INK_DARK_RGB, fill) ? WHITE_RGB : INK_DARK_RGB;
+  }
+
+  // Deterministic manual token derivation mirroring Rust's derive_manual_palette:
+  // keeps every user-picked role exact while re-deriving dependent shades/badges/glass.
+  function deriveManualTokens(seed, dark) {
+    const s = seed || {};
+    const fallbacks = dark
+      ? {
+          workspace: '#141923',
+          panel: '#1c2330',
+          raised: '#252e3f',
+          recessed: '#10151d',
+          ink: '#eef3fa',
+          secondary: '#c4d0e0',
+          muted: '#98a7bc',
+          accent: '#6ec4ff',
+          line: '#2c3749',
+          info: '#7ac4ff',
+          live: '#4ed6cc',
+          caution: '#f5b942',
+          success: '#5ed48a',
+        }
+      : {
+          workspace: '#eff3f8',
+          panel: '#ffffff',
+          raised: '#e2e9f2',
+          recessed: '#dfe7f0',
+          ink: '#131a24',
+          secondary: '#334155',
+          muted: '#536278',
+          accent: '#165fa8',
+          line: '#d2dce8',
+          info: '#1e5fa2',
+          live: '#0c7c7a',
+          caution: '#a8660a',
+          success: '#187d48',
+        };
+    const pick = (key) => parseHex(s[key]) || parseHex(fallbacks[key]);
+    const workspace = pick('workspace');
+    const panel = pick('panel');
+    const raised = parseHex(s.raised) || (dark ? mixRgb(panel, WHITE_RGB, 0.08) : mixRgb(panel, workspace, 0.45));
+    const accent = pick('accent');
+    const recessed = parseHex(s.recessed) || (dark ? mixRgb(workspace, BLACK_RGB, 0.15) : mixRgb(workspace, accent, 0.07));
+    const ink = pick('ink');
+    const secondary = parseHex(s.secondary) || mixRgb(ink, panel, 0.28);
+    const muted = parseHex(s.muted) || mixRgb(ink, panel, 0.45);
+    const onAccent = parseHex(s.on_accent) || bestOnColor(null, accent, 4.6);
+    const accentHover = dark ? mixRgb(accent, WHITE_RGB, 0.16) : mixRgb(accent, BLACK_RGB, 0.18);
+    const accentSoft = dark ? mixRgb(accent, workspace, 0.72) : mixRgb(accent, panel, 0.84);
+    const focus = accent;
+    const line = parseHex(s.line) || mixRgb(panel, ink, dark ? 0.18 : 0.14);
+    const line2 = mixRgb(line, ink, dark ? 0.18 : 0.14);
+    const rule = mixRgb(line2, ink, dark ? 0.18 : 0.16);
+
+    const makeStatus = (key) => {
+      const fill = pick(key);
+      const onFill = bestOnColor(null, fill, 4.6);
+      const soft = dark ? mixRgb(fill, workspace, 0.74) : mixRgb(fill, panel, 0.86);
+      return [fill, onFill, soft];
+    };
+    const [info, onInfo, infoSoft] = makeStatus('info');
+    const [live, onLive, liveSoft] = makeStatus('live');
+    const [caution, onCaution, cautionSoft] = makeStatus('caution');
+    const [success, onSuccess, successSoft] = makeStatus('success');
+
+    const makeBadge = (tone) => {
+      const fill = dark ? mixRgb(tone, workspace, 0.64) : mixRgb(tone, panel, 0.76);
+      const content = bestOnColor(
+        dark ? mixRgb(tone, WHITE_RGB, 0.72) : mixRgb(tone, BLACK_RGB, 0.35),
+        fill,
+        4.8,
+      );
+      return [fill, content];
+    };
+    const [badgePrimaryFill, badgePrimaryContent] = makeBadge(accent);
+    const [badgeNeutralFill, badgeNeutralContent] = makeBadge(secondary);
+    const [badgeInfoFill, badgeInfoContent] = makeBadge(info);
+    const [badgeLiveFill, badgeLiveContent] = makeBadge(live);
+    const [badgeCautionFill, badgeCautionContent] = makeBadge(caution);
+    const [badgeSuccessFill, badgeSuccessContent] = makeBadge(success);
+
+    const chromeShade = dark ? mixRgb(workspace, BLACK_RGB, 0.35) : mixRgb(workspace, ink, 0.14);
+    const note = dark ? mixRgb(accent, panel, 0.70) : mixRgb(accent, panel, 0.80);
+
+    return {
+      workspace: toHex(workspace),
+      panel: toHex(panel),
+      raised: toHex(raised),
+      recessed: toHex(recessed),
+      chrome_shade: toHex(chromeShade),
+      note: toHex(note),
+      ink: toHex(ink),
+      secondary: toHex(secondary),
+      muted: toHex(muted),
+      accent: toHex(accent),
+      accent_hover: toHex(accentHover),
+      on_accent: toHex(onAccent),
+      accent_soft: toHex(accentSoft),
+      focus: toHex(focus),
+      line: toHex(line),
+      line_2: toHex(line2),
+      rule: toHex(rule),
+      info: toHex(info),
+      on_info: toHex(onInfo),
+      info_soft: toHex(infoSoft),
+      live: toHex(live),
+      on_live: toHex(onLive),
+      live_soft: toHex(liveSoft),
+      caution: toHex(caution),
+      on_caution: toHex(onCaution),
+      caution_soft: toHex(cautionSoft),
+      success: toHex(success),
+      on_success: toHex(onSuccess),
+      success_soft: toHex(successSoft),
+      badge_primary_fill: toHex(badgePrimaryFill),
+      badge_primary_content: toHex(badgePrimaryContent),
+      badge_neutral_fill: toHex(badgeNeutralFill),
+      badge_neutral_content: toHex(badgeNeutralContent),
+      badge_info_fill: toHex(badgeInfoFill),
+      badge_info_content: toHex(badgeInfoContent),
+      badge_live_fill: toHex(badgeLiveFill),
+      badge_live_content: toHex(badgeLiveContent),
+      badge_caution_fill: toHex(badgeCautionFill),
+      badge_caution_content: toHex(badgeCautionContent),
+      badge_success_fill: toHex(badgeSuccessFill),
+      badge_success_content: toHex(badgeSuccessContent),
+      glass: toRgba(panel, dark ? 0.92 : 0.88),
+      glass_edge: toRgba(ink, dark ? 0.16 : 0.12),
+      scrim: toRgba(chromeShade, dark ? 0.50 : 0.30),
+    };
+  }
+
+  function checkPaletteContrast(tokens, mode = 'light') {
+    if (!tokens || typeof tokens !== 'object') return { ok: true, issues: [] };
+    const ws = parseHex(tokens.workspace);
+    const panel = parseHex(tokens.panel);
+    const raised = parseHex(tokens.raised);
+    const recessed = parseHex(tokens.recessed);
+    if (!ws || !panel || !recessed || !raised) return { ok: true, issues: [] };
+    const issues = [];
+    for (const [textName, textHex] of [['ink', tokens.ink], ['secondary', tokens.secondary], ['muted', tokens.muted]]) {
+      const fg = parseHex(textHex);
+      if (!fg) continue;
+      for (const [bgName, bg] of [['workspace', ws], ['panel', panel], ['recessed', recessed]]) {
+        const ratio = contrast(fg, bg);
+        if (ratio < 4.5) issues.push({ mode, pair: `${textName} / ${bgName}`, ratio: Math.round(ratio * 100) / 100, required: 4.5 });
+      }
+    }
+    for (const [label, fgHex, bgHex] of [
+      ['on_accent / accent', tokens.on_accent, tokens.accent],
+      ['on_info / info', tokens.on_info, tokens.info],
+      ['on_live / live', tokens.on_live, tokens.live],
+      ['on_caution / caution', tokens.on_caution, tokens.caution],
+      ['on_success / success', tokens.on_success, tokens.success],
+      ['badge_primary', tokens.badge_primary_content, tokens.badge_primary_fill],
+      ['badge_neutral', tokens.badge_neutral_content, tokens.badge_neutral_fill],
+    ]) {
+      const fg = parseHex(fgHex);
+      const bg = parseHex(bgHex);
+      if (!fg || !bg) continue;
+      const ratio = contrast(fg, bg);
+      if (ratio < 4.5) issues.push({ mode, pair: label, ratio: Math.round(ratio * 100) / 100, required: 4.5 });
+    }
+    const focus = parseHex(tokens.focus);
+    if (focus) {
+      for (const [bgName, bg] of [['workspace', ws], ['panel', panel], ['recessed', recessed], ['raised', raised]]) {
+        const ratio = contrast(focus, bg);
+        if (ratio < 3.0) issues.push({ mode, pair: `focus / ${bgName}`, ratio: Math.round(ratio * 100) / 100, required: 3.0 });
+      }
+    }
+    return { ok: issues.length === 0, issues };
+  }
+
+  const BUILTIN_STARTER_PALETTES = Object.freeze({
+    classic: {
+      name: 'Custom Classic',
+      description: 'Warm editorial paper and sand tones.',
+      light: deriveManualTokens({ workspace: '#f6f2e9', panel: '#fcfaf5', raised: '#ece5d6', recessed: '#e6dfd0', ink: '#26231c', secondary: '#4d4637', muted: '#756b57', accent: '#ab4028', on_accent: '#ffffff', line: '#ddd5c5' }, false),
+      dark: deriveManualTokens({ workspace: '#24221b', panel: '#2e2b22', raised: '#38342a', recessed: '#1b1914', ink: '#f4efe2', secondary: '#dbd1b5', muted: '#a99d7c', accent: '#c8542f', on_accent: '#ffffff', line: '#3c3930' }, true),
+    },
+    grey: {
+      name: 'Custom Neutral',
+      description: 'Calm balanced stone neutrals.',
+      light: deriveManualTokens({ workspace: '#eceae4', panel: '#f8f7f4', raised: '#dad6cd', recessed: '#e3e0d8', ink: '#302e29', secondary: '#57534c', muted: '#68635a', accent: '#ab4028', on_accent: '#ffffff', line: '#d4cfc5' }, false),
+      dark: deriveManualTokens({ workspace: '#24221d', panel: '#312e28', raised: '#3f3b34', recessed: '#2b2823', ink: '#f0ede4', secondary: '#e0dace', muted: '#d0c9bb', accent: '#c8542f', on_accent: '#ffffff', line: '#454139' }, true),
+    },
+    blue: {
+      name: 'Custom Blue',
+      description: 'Cool slate blue chrome with maritime accents.',
+      light: deriveManualTokens({ workspace: '#eff6fb', panel: '#ffffff', raised: '#d7e2e9', recessed: '#e0f5fa', ink: '#101214', secondary: '#30383c', muted: '#3f484d', accent: '#005172', on_accent: '#ffffff', line: '#d9e0e4', info: '#005172', live: '#00b0ca', caution: '#ff8200', success: '#008750' }, false),
+      dark: deriveManualTokens({ workspace: '#081b28', panel: '#0d2536', raised: '#163448', recessed: '#0a2030', ink: '#f2f9fd', secondary: '#e0f5fa', muted: '#c1ecf6', accent: '#83d9ee', on_accent: '#01324b', line: '#214c62', info: '#83d9ee', live: '#00b0ca', caution: '#ff8200', success: '#4ac365' }, true),
+    },
+  });
+
+  function starterDraftForPalette(paletteId) {
+    const base = BUILTIN_STARTER_PALETTES[paletteId] || BUILTIN_STARTER_PALETTES.grey;
+    return {
+      name: base.name,
+      description: base.description,
+      prompt: '',
+      background_prompt: state.workspaceBackgroundPrompt || '',
+      light: { ...base.light },
+      dark: { ...base.dark },
+    };
+  }
+
+  function tokenBlock(tokens, dark) {
+    const t = tokens || {};
+    const ws = safeColor(t.workspace, dark ? '#141923' : '#eff3f8');
+    const panel = safeColor(t.panel, dark ? '#1c2330' : '#ffffff');
+    const raised = safeColor(t.raised, dark ? '#252e3f' : '#e2e9f2');
+    const recessed = safeColor(t.recessed, dark ? '#10151d' : '#dfe7f0');
+    const chromeShade = safeColor(t.chrome_shade, dark ? '#000000' : '#cfd8e3');
+    const note = safeColor(t.note, dark ? '#223348' : '#dcecf9');
+    const ink = safeColor(t.ink, dark ? '#eef3fa' : '#131a24');
+    const secondary = safeColor(t.secondary, dark ? '#c4d0e0' : '#334155');
+    const muted = safeColor(t.muted, dark ? '#98a7bc' : '#536278');
+    const accent = safeColor(t.accent, dark ? '#6ec4ff' : '#165fa8');
+    const accentHover = safeColor(t.accent_hover, dark ? '#90d2ff' : '#114a84');
+    const onAccent = safeColor(t.on_accent, dark ? '#0a1929' : '#ffffff');
+    const accentSoft = safeColor(t.accent_soft, dark ? '#18344e' : '#dbeafe');
+    const focus = safeColor(t.focus, accent);
+    const line = safeColor(t.line, dark ? '#2c3749' : '#d2dce8');
+    const line2 = safeColor(t.line_2, dark ? '#3c4a61' : '#b7c6d8');
+    const rule = safeColor(t.rule, dark ? '#4d5d77' : '#94a7be');
+    const info = safeColor(t.info, accent);
+    const onInfo = safeColor(t.on_info, onAccent);
+    const infoSoft = safeColor(t.info_soft, accentSoft);
+    const live = safeColor(t.live, dark ? '#4cd4c7' : '#0f766e');
+    const onLive = safeColor(t.on_live, dark ? '#08211f' : '#ffffff');
+    const liveSoft = safeColor(t.live_soft, dark ? '#123834' : '#d5f3ef');
+    const caution = safeColor(t.caution, dark ? '#f0b849' : '#a86508');
+    const onCaution = safeColor(t.on_caution, dark ? '#221806' : '#ffffff');
+    const cautionSoft = safeColor(t.caution_soft, dark ? '#3b2e12' : '#fef3c7');
+    const success = safeColor(t.success, dark ? '#62cc86' : '#167948');
+    const onSuccess = safeColor(t.on_success, dark ? '#082112' : '#ffffff');
+    const successSoft = safeColor(t.success_soft, dark ? '#153422' : '#dcfce7');
+    const glass = safeColor(t.glass, dark ? 'rgba(22, 28, 38, 0.92)' : 'rgba(255, 255, 255, 0.88)');
+    const glassEdge = safeColor(t.glass_edge, dark ? 'rgba(238, 243, 250, 0.16)' : 'rgba(19, 26, 36, 0.12)');
+    const scrim = safeColor(t.scrim, dark ? 'rgba(0, 0, 0, 0.50)' : 'rgba(19, 26, 36, 0.30)');
+    const badgePrimaryFill = safeColor(t.badge_primary_fill, accentSoft);
+    const badgePrimaryContent = safeColor(t.badge_primary_content, accent);
+    const badgeNeutralFill = safeColor(t.badge_neutral_fill, recessed);
+    const badgeNeutralContent = safeColor(t.badge_neutral_content, secondary);
+    const badgeInfoFill = safeColor(t.badge_info_fill, infoSoft);
+    const badgeInfoContent = safeColor(t.badge_info_content, info);
+    const badgeLiveFill = safeColor(t.badge_live_fill, liveSoft);
+    const badgeLiveContent = safeColor(t.badge_live_content, live);
+    const badgeCautionFill = safeColor(t.badge_caution_fill, cautionSoft);
+    const badgeCautionContent = safeColor(t.badge_caution_content, caution);
+    const badgeSuccessFill = safeColor(t.badge_success_fill, successSoft);
+    const badgeSuccessContent = safeColor(t.badge_success_content, success);
+
+    const rootVars = [
+      `color-scheme: ${dark ? 'dark' : 'light'};`,
+      `--bg: ${ws};`,
+      `--panel: ${panel};`,
+      `--panel-2: ${raised};`,
+      `--sunk: ${recessed};`,
+      `--ink: ${ink};`,
+      `--ink-2: ${secondary};`,
+      `--dim: ${muted};`,
+      `--line: ${line};`,
+      `--line-2: ${line2};`,
+      `--rule: ${rule};`,
+      `--primary: ${accent};`,
+      `--primary-hover: ${accentHover};`,
+      `--on-primary: ${onAccent};`,
+      `--primary-soft: ${accentSoft};`,
+      `--focus: ${focus};`,
+      `--info: ${info};`,
+      `--on-info: ${onInfo};`,
+      `--info-soft: ${infoSoft};`,
+      `--live: ${live};`,
+      `--on-live: ${onLive};`,
+      `--live-soft: ${liveSoft};`,
+      `--caution: ${caution};`,
+      `--on-caution: ${onCaution};`,
+      `--caution-soft: ${cautionSoft};`,
+      `--success: ${success};`,
+      `--on-success: ${onSuccess};`,
+      `--success-soft: ${successSoft};`,
+      `--badge-primary-fill: ${badgePrimaryFill};`,
+      `--badge-primary-content: ${badgePrimaryContent};`,
+      `--badge-neutral-fill: ${badgeNeutralFill};`,
+      `--badge-neutral-content: ${badgeNeutralContent};`,
+      `--badge-info-fill: ${badgeInfoFill};`,
+      `--badge-info-content: ${badgeInfoContent};`,
+      `--badge-live-fill: ${badgeLiveFill};`,
+      `--badge-live-content: ${badgeLiveContent};`,
+      `--badge-caution-fill: ${badgeCautionFill};`,
+      `--badge-caution-content: ${badgeCautionContent};`,
+      `--badge-success-fill: ${badgeSuccessFill};`,
+      `--badge-success-content: ${badgeSuccessContent};`,
+      `--glass: ${glass};`,
+      `--glass-edge: ${glassEdge};`,
+      `--scrim: ${scrim};`,
+      `--chrome-shade: ${chromeShade};`,
+      '--workspace-grid: none;',
+      '--surface-workspace: var(--bg);',
+      '--surface-panel: var(--panel);',
+      '--surface-raised: var(--panel-2);',
+      '--surface-selected: var(--sunk);',
+      '--surface-recessed: var(--sunk);',
+      '--surface-text-field: var(--surface-panel);',
+      '--surface-chrome: color-mix(in srgb, var(--chrome-shade) var(--chrome-shade-share), var(--surface-panel));',
+      '--content-primary: var(--ink);',
+      '--content-secondary: var(--ink-2);',
+      '--content-muted: var(--dim);',
+      '--surface-hover: var(--panel-2);',
+      `--surface-preview-insight-paper: ${note};`,
+      '--surface-preview-insight: color-mix(in srgb, var(--surface-preview-insight-paper) 92%, transparent);',
+      '--surface-insight-connection: color-mix(in srgb, var(--info) 8%, var(--panel));',
+      '--overlay-surface: var(--glass);',
+      '--overlay-edge: var(--glass-edge);',
+      '--overlay-scrim: var(--scrim);',
+    ].join(' ');
+
+    const bodyVars = [
+      `--bg: ${ws};`,
+      `--panel: ${panel};`,
+      `--panel-2: ${raised};`,
+      `--sunk: ${recessed};`,
+      `--ink: ${ink};`,
+      `--ink-2: ${secondary};`,
+      `--dim: ${muted};`,
+      '--surface-workspace: var(--bg);',
+      '--surface-panel: var(--panel);',
+      '--surface-raised: var(--panel-2);',
+      '--surface-selected: var(--sunk);',
+      '--surface-recessed: var(--sunk);',
+      '--surface-text-field: var(--surface-panel);',
+      '--surface-chrome: color-mix(in srgb, var(--chrome-shade) var(--chrome-shade-share), var(--surface-panel));',
+      '--content-primary: var(--ink);',
+      '--content-secondary: var(--ink-2);',
+      '--content-muted: var(--dim);',
+      '--surface-hover: var(--panel-2);',
+      `--overlay-surface: ${glass};`,
+      '--control-context-surface-workspace: var(--bg);',
+      '--control-context-surface-panel: var(--panel);',
+      '--control-context-surface-raised: var(--panel-2);',
+      '--control-context-surface-recessed: var(--sunk);',
+      '--control-context-content-primary: var(--ink);',
+      '--control-context-content-secondary: var(--ink-2);',
+      '--control-context-content-muted: var(--dim);',
+      '--control-context-surface-hover: var(--panel-2);',
+      '--control-button-surface: var(--surface-raised);',
+      '--control-button-content: var(--content-primary);',
+      '--control-button-hover-edge: var(--content-secondary);',
+      `--control-primary-icon-content: color-mix(in srgb, var(--primary) ${dark ? '40%' : '100%'}, ${dark ? 'var(--content-primary)' : 'var(--primary)'});`,
+      `--control-primary-icon-hover-fill: color-mix(in srgb, var(--primary) ${dark ? '40%' : '16%'}, var(--surface-raised));`,
+      `--control-primary-icon-hover-content: color-mix(in srgb, var(--primary) ${dark ? '25%' : '100%'}, ${dark ? 'var(--content-primary)' : 'var(--primary)'});`,
+      `--control-primary-icon-disabled-content: color-mix(in srgb, var(--primary) ${dark ? '55%' : '45%'}, var(--content-primary));`,
+    ].join(' ');
+
+    return { rootVars, bodyVars };
+  }
+
+  function buildCustomThemeCss(theme) {
+    if (!theme || typeof theme !== 'object') return '';
+    const light = tokenBlock(theme.light, false);
+    const dark = tokenBlock(theme.dark, true);
+    return [
+      `html:root[data-library-palette][data-custom-theme] { ${light.rootVars} }`,
+      `html[data-library-palette][data-custom-theme] body { ${light.bodyVars} }`,
+      `html:root[data-library-palette][data-custom-theme][data-mode="dark"] { ${dark.rootVars} }`,
+      `html[data-library-palette][data-custom-theme][data-mode="dark"] body { ${dark.bodyVars} }`,
+      '@media (prefers-color-scheme: dark) {',
+      `  html:root[data-library-palette][data-custom-theme]:not([data-mode="light"]) { ${dark.rootVars} }`,
+      `  html[data-library-palette][data-custom-theme]:not([data-mode="light"]) body { ${dark.bodyVars} }`,
+      '}',
+    ].join('\n');
+  }
+
+  function ensureStyleNode(doc) {
+    let style = doc.getElementById(STYLE_ID);
+    if (!style) {
+      style = doc.createElement('style');
+      style.id = STYLE_ID;
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+    return style;
+  }
+
+  function setBackdropUrl(doc, url, ownedBlobUrl, filename = null) {
+    const root = doc.documentElement;
+    if (activeObjectUrl && activeObjectUrl !== ownedBlobUrl) {
+      try { URL.revokeObjectURL(activeObjectUrl); } catch (_) {}
+      activeObjectUrl = null;
+    }
+    if (!url) {
+      delete root.dataset.workspaceBackdrop;
+      root.style.removeProperty('--workspace-backdrop-image');
+      loadedBackdropFilename = null;
+      return;
+    }
+    activeObjectUrl = ownedBlobUrl || null;
+    loadedBackdropFilename = filename;
+    root.dataset.workspaceBackdrop = 'true';
+    root.style.setProperty('--workspace-backdrop-image', 'url("' + String(url).replace(/["\\]/g, '\\$&') + '")');
+  }
+
+  async function fetchAuthorizedBlobUrl(apiUrl, signal) {
+    if (typeof fetch !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return null;
+    }
+    const headers = typeof token === 'string' && token ? { Authorization: 'Bearer ' + token } : {};
+    const res = await fetch(apiUrl, { headers, signal });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  }
+
+  // Removes ONLY custom scheme overrides — independent workspace backdrop stays intact (issue #2394).
+  function clearCustomTheme(options = {}) {
+    const doc = options.document || document;
+    const root = doc.documentElement;
+    delete root.dataset.customTheme;
+    const style = doc.getElementById(STYLE_ID);
+    if (style && style.parentNode) style.parentNode.removeChild(style);
+  }
+
+  function clearWorkspaceBackground(options = {}) {
+    const doc = options.document || document;
+    backdropGeneration += 1;
+    setBackdropUrl(doc, null, null, null);
+  }
+
+  async function applyWorkspaceBackground(metaOrOptions = null, options = {}) {
+    const doc = options.document || document;
+    const opts = (metaOrOptions && (metaOrOptions.blobUrl || metaOrOptions.apiUrl))
+      ? metaOrOptions
+      : options;
+    const meta = (metaOrOptions && !metaOrOptions.blobUrl && !metaOrOptions.apiUrl)
+      ? metaOrOptions
+      : null;
+
+    if (!meta && !opts.blobUrl && !opts.apiUrl) {
+      clearWorkspaceBackground({ document: doc });
+      return null;
+    }
+    if (opts.blobUrl) {
+      backdropGeneration += 1;
+      setBackdropUrl(doc, opts.blobUrl, opts.ownsBlobUrl ? opts.blobUrl : null, meta?.filename || null);
+      return opts.blobUrl;
+    }
+    const filename = meta?.filename || null;
+    if (filename && loadedBackdropFilename === filename && activeObjectUrl && doc.documentElement.dataset.workspaceBackdrop === 'true') {
+      return activeObjectUrl;
+    }
+    const apiUrl = opts.apiUrl || '/api/appearance/workspace-background';
+    const gen = ++backdropGeneration;
+    try {
+      const blobUrl = await fetchAuthorizedBlobUrl(apiUrl);
+      if (gen !== backdropGeneration) {
+        if (blobUrl) try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+        return null;
+      }
+      if (blobUrl) {
+        setBackdropUrl(doc, blobUrl, blobUrl, filename);
+        return blobUrl;
+      }
+      setBackdropUrl(doc, null, null, null);
+      return null;
+    } catch (_) {
+      if (gen === backdropGeneration) setBackdropUrl(doc, null, null, null);
+      return null;
+    }
+  }
+
+  async function applyCustomTheme(theme, options = {}) {
+    if (!theme) {
+      clearCustomTheme(options);
+      return;
+    }
+    const doc = options.document || document;
+    const root = doc.documentElement;
+    const style = ensureStyleNode(doc);
+    style.textContent = buildCustomThemeCss(theme);
+    root.dataset.customTheme = options.preview ? 'preview' : (theme.id || 'custom');
+
+    if (options.backgroundBlobUrl) {
+      await applyWorkspaceBackground(null, {
+        document: doc,
+        blobUrl: options.backgroundBlobUrl,
+        ownsBlobUrl: Boolean(options.ownsBlobUrl),
+      });
+    } else if (options.backgroundApiUrl) {
+      await applyWorkspaceBackground(null, {
+        document: doc,
+        apiUrl: options.backgroundApiUrl,
+      });
+    }
+  }
+
+  async function loadCustomThemes() {
+    if (typeof api !== 'function') return state;
+    const payload = await api('/appearance/custom-themes');
+    await applyStatePayload(payload);
+    return state;
+  }
+
+  async function applyStatePayload(payload, options = {}) {
+    const hasWorkspaceBg = Boolean(payload && Object.prototype.hasOwnProperty.call(payload, 'workspace_background'));
+    state = {
+      ...state,
+      loaded: true,
+      activeId: Object.prototype.hasOwnProperty.call(payload || {}, 'active_theme_id') ? (payload.active_theme_id ?? null) : state.activeId,
+      themes: Array.isArray(payload?.themes) ? payload.themes : state.themes,
+      workspaceBackground: hasWorkspaceBg ? (payload.workspace_background || null) : state.workspaceBackground,
+      workspaceBackgroundPrompt: Object.prototype.hasOwnProperty.call(payload || {}, 'workspace_background_prompt')
+        ? (payload.workspace_background_prompt || '')
+        : state.workspaceBackgroundPrompt,
+      capabilities: payload?.capabilities || state.capabilities,
+    };
+    const jobs = [];
+    if (options.applyActive !== false) {
+      const active = state.activeId ? state.themes.find(t => t.id === state.activeId) : null;
+      jobs.push(applyCustomTheme(active || null));
+    }
+    if (options.applyBackdrop !== false) {
+      jobs.push(applyWorkspaceBackground(state.workspaceBackground));
+    }
+    await Promise.all(jobs);
+  }
+
+  async function fetchPreviewBlobUrl(tokenKey, apiUrl) {
+    if (stagedPreviewUrls.has(tokenKey)) return stagedPreviewUrls.get(tokenKey);
+    const blobUrl = await fetchAuthorizedBlobUrl(apiUrl);
+    if (blobUrl) stagedPreviewUrls.set(tokenKey, blobUrl);
+    return blobUrl;
+  }
+
+  function revokeStagedPreviews(keepKey = null) {
+    for (const [key, url] of stagedPreviewUrls.entries()) {
+      if (key === keepKey) continue;
+      if (url !== activeObjectUrl) {
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      }
+      stagedPreviewUrls.delete(key);
+    }
+  }
+
+  const exported = Object.freeze({
+    STYLE_ID,
+    BUILTIN_STARTER_PALETTES,
+    starterDraftForPalette,
+    deriveManualTokens,
+    checkPaletteContrast,
+    buildCustomThemeCss,
+    applyCustomTheme,
+    clearCustomTheme,
+    applyWorkspaceBackground,
+    clearWorkspaceBackground,
+    load: loadCustomThemes,
+    applyStatePayload,
+    fetchPreviewBlobUrl,
+    revokeStagedPreviews,
+    snapshot: () => ({ ...state, themes: [...state.themes] }),
+  });
+
+  if (typeof window !== 'undefined') {
+    window.PapyrusCustomThemes = exported;
+  }
+  return exported;
+})();
   // REQ-PAP-363 (issue #1092): set from /api/node at startup.
   let ambientListeningAdmitted = false;
   // REQ-PAP-441 (issue #1936): runtime host capabilities from /api/node.
@@ -17688,6 +18370,532 @@ window.PapyrusApp = {
         licensePage.data = await response.json();
         Object.assign(licensePage, { loaded: true, error: false });
       } catch (error) { Object.assign(licensePage, { loaded: false, error: true }); }
+    },
+  };
+  // Issue #2381 / #2394 (REQ-PAP-472 / UT-PAP-1267): Settings -> Appearance studio & workspace background.
+  const customThemesApi = () => (typeof customThemesStore !== 'undefined' ? customThemesStore : window.PapyrusCustomThemes) || null;
+  let customThemeEditor = null;
+  let customThemeFeedback = null;
+  const workspaceBgState = {
+    prompt: '',
+    promptDirty: false,
+    busyPhase: null,
+    consentPrompt: null,
+    previewUrl: null,
+    previewLoadedKey: null,
+  };
+  function currentResolvedMode() {
+    if (typeof effectiveMode === 'function') return effectiveMode() === 'dark' ? 'dark' : 'light';
+    return document.documentElement.dataset.mode === 'dark' ? 'dark' : 'light';
+  }
+  function activeBuiltInPaletteId() {
+    const p = localStorage.getItem('papyrus-library-palette') || document.documentElement.dataset.libraryPalette;
+    return ['grey', 'classic', 'blue'].includes(p) ? p : 'grey';
+  }
+  function cloneTokensMap(tokens) {
+    return tokens ? { ...tokens } : {};
+  }
+  function cloneThemeDraft(source) {
+    if (!source) return null;
+    return {
+      name: String(source.name || ''),
+      description: String(source.description || ''),
+      prompt: String(source.prompt || ''),
+      background_prompt: String(source.background_prompt || ''),
+      light: cloneTokensMap(source.light),
+      dark: cloneTokensMap(source.dark),
+    };
+  }
+  function readCustomEditorInputs() {
+    const promptEl = document.getElementById('settings-custom-theme-prompt');
+    const nameEl = document.getElementById('settings-custom-theme-name');
+    const bgPromptEl = document.getElementById('settings-workspace-bg-prompt');
+    if (customThemeEditor) {
+      if (promptEl) customThemeEditor.prompt = promptEl.value;
+      if (nameEl) customThemeEditor.name = nameEl.value;
+    }
+    if (bgPromptEl) {
+      workspaceBgState.prompt = bgPromptEl.value;
+      workspaceBgState.promptDirty = true;
+    }
+  }
+  function restoreStudioMode() {
+    if (!customThemeEditor) return;
+    if (customThemeEditor.originalDatasetMode === 'light' || customThemeEditor.originalDatasetMode === 'dark') {
+      document.documentElement.dataset.mode = customThemeEditor.originalDatasetMode;
+    } else {
+      delete document.documentElement.dataset.mode;
+    }
+  }
+  function createStudioEditor(store, theme) {
+    const originalDatasetMode = document.documentElement.dataset.mode === 'light' || document.documentElement.dataset.mode === 'dark'
+      ? document.documentElement.dataset.mode
+      : null;
+    const editMode = currentResolvedMode();
+    if (!theme) {
+      const starter = store && typeof store.starterDraftForPalette === 'function'
+        ? store.starterDraftForPalette(activeBuiltInPaletteId())
+        : null;
+      return {
+        editingId: null,
+        editMode,
+        originalDatasetMode,
+        prompt: '',
+        basePrompt: '',
+        name: starter ? starter.name : 'Custom scheme',
+        nameEdited: false,
+        hasGenerated: false,
+        showMoreColors: false,
+        draft: starter ? cloneThemeDraft(starter) : null,
+        busyPhase: null,
+      };
+    }
+    return {
+      editingId: theme.id,
+      editMode,
+      originalDatasetMode,
+      prompt: '',
+      basePrompt: theme.prompt || '',
+      name: theme.name || '',
+      nameEdited: true,
+      hasGenerated: true,
+      showMoreColors: false,
+      draft: cloneThemeDraft(theme),
+      busyPhase: null,
+    };
+  }
+  async function syncWorkspaceBgPreview(store, force) {
+    if (!store) return;
+    const snap = store.snapshot();
+    const bg = snap.workspaceBackground || null;
+    if (!workspaceBgState.promptDirty && typeof snap.workspaceBackgroundPrompt === 'string') {
+      workspaceBgState.prompt = snap.workspaceBackgroundPrompt;
+    }
+    if (!bg || !bg.filename) {
+      workspaceBgState.previewUrl = null;
+      workspaceBgState.previewLoadedKey = null;
+      return;
+    }
+    const key = bg.filename;
+    if (!force && workspaceBgState.previewLoadedKey === key && workspaceBgState.previewUrl) return;
+    const url = await store.fetchPreviewBlobUrl(
+      'workspace:' + key,
+      bg.url || '/api/appearance/workspace-background',
+    ).catch(() => null);
+    const currentBg = store.snapshot().workspaceBackground;
+    if (currentBg && currentBg.filename === key && url) {
+      workspaceBgState.previewUrl = url;
+      workspaceBgState.previewLoadedKey = key;
+    }
+  }
+  async function commitWorkspaceBackgroundToken(store, bgToken, bgPrompt) {
+    const payload = await api('/appearance/workspace-background', {
+      method: 'PUT',
+      body: JSON.stringify({ background_token: bgToken, prompt: String(bgPrompt || '') }),
+    });
+    workspaceBgState.promptDirty = false;
+    workspaceBgState.prompt = typeof payload.workspace_background_prompt === 'string'
+      ? payload.workspace_background_prompt
+      : String(bgPrompt || '');
+    await store.applyStatePayload(payload);
+    await syncWorkspaceBgPreview(store, true);
+  }
+  async function runWorkspaceBgGeneration(consentApproved) {
+    const store = customThemesApi();
+    if (!store) return;
+    readCustomEditorInputs();
+    const bgPrompt = String(workspaceBgState.prompt || '').trim();
+    if (!bgPrompt) {
+      customThemeFeedback = { kind: 'error', text: t('customThemes.bgPromptRequired') };
+      settingsPages.rerender('appearance');
+      return;
+    }
+    customThemeFeedback = null;
+    workspaceBgState.consentPrompt = null;
+    workspaceBgState.busyPhase = 'generating_bg';
+    settingsPages.rerender('appearance');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (typeof token === 'string' && token) headers.Authorization = 'Bearer ' + token;
+      const res = await fetch('/api/appearance/custom-themes/generate-background', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ prompt: bgPrompt, consent_approved: Boolean(consentApproved) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.consent_required) {
+        workspaceBgState.busyPhase = null;
+        workspaceBgState.consentPrompt = {
+          provider: data.provider || 'gemini',
+          promptPreview: data.prompt_preview || bgPrompt,
+        };
+        settingsPages.rerender('appearance');
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || t('customThemes.bgGenerateFailed'));
+      }
+      await commitWorkspaceBackgroundToken(store, data.background_token, bgPrompt);
+      workspaceBgState.busyPhase = null;
+      settingsPages.rerender('appearance');
+    } catch (error) {
+      workspaceBgState.busyPhase = null;
+      customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.bgGenerateFailed') };
+      settingsPages.rerender('appearance');
+    }
+  }
+  async function uploadWorkspaceBackgroundFile(file) {
+    const store = customThemesApi();
+    if (!store || !file) return;
+    readCustomEditorInputs();
+    customThemeFeedback = null;
+    workspaceBgState.consentPrompt = null;
+    workspaceBgState.busyPhase = 'uploading_bg';
+    settingsPages.rerender('appearance');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const headers = {};
+      if (typeof token === 'string' && token) headers.Authorization = 'Bearer ' + token;
+      const res = await fetch('/api/appearance/custom-themes/upload-background', {
+        method: 'POST',
+        headers,
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || t('customThemes.uploadFailed'));
+      }
+      await commitWorkspaceBackgroundToken(store, data.background_token, workspaceBgState.prompt || '');
+      workspaceBgState.busyPhase = null;
+      settingsPages.rerender('appearance');
+    } catch (error) {
+      workspaceBgState.busyPhase = null;
+      customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.uploadFailed') };
+      settingsPages.rerender('appearance');
+    }
+  }
+  settingsPages.owners.appearance = {
+    open: async () => {
+      const store = customThemesApi();
+      if (!store) return;
+      customThemeFeedback = null;
+      await store.load().catch(() => null);
+      await syncWorkspaceBgPreview(store, false);
+    },
+    close: async () => {
+      const store = customThemesApi();
+      customThemeFeedback = null;
+      workspaceBgState.consentPrompt = null;
+      restoreStudioMode();
+      if (!store) {
+        customThemeEditor = null;
+        return;
+      }
+      if (customThemeEditor) {
+        customThemeEditor = null;
+        store.revokeStagedPreviews();
+        await store.applyStatePayload(store.snapshot());
+      }
+    },
+    model: () => {
+      const store = customThemesApi();
+      if (!store) return {};
+      const snap = store.snapshot();
+      let editorView = null;
+      if (customThemeEditor) {
+        const mode = customThemeEditor.editMode === 'dark' ? 'dark' : 'light';
+        const modeTokens = customThemeEditor.draft?.[mode] || null;
+        const contrast = modeTokens && typeof store.checkPaletteContrast === 'function'
+          ? store.checkPaletteContrast(modeTokens, mode)
+          : { ok: true, issues: [] };
+        editorView = { ...customThemeEditor, contrast };
+      }
+      return {
+        customThemes: {
+          activeId: snap.activeId,
+          themes: snap.themes,
+          capabilities: snap.capabilities,
+          editor: editorView,
+          workspaceBackground: {
+            hasBackground: Boolean(snap.workspaceBackground),
+            previewUrl: workspaceBgState.previewUrl,
+            prompt: workspaceBgState.prompt,
+            busyPhase: workspaceBgState.busyPhase,
+            consentPrompt: workspaceBgState.consentPrompt,
+          },
+        },
+        feedback: customThemeFeedback,
+      };
+    },
+    actions: {
+      async 'open-custom-theme-creator'() {
+        const store = customThemesApi();
+        customThemeFeedback = null;
+        customThemeEditor = createStudioEditor(store, null);
+        settingsPages.rerender('appearance');
+        if (store && customThemeEditor.draft) {
+          await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+        }
+      },
+      async 'edit-custom-theme'({ dataset }) {
+        const store = customThemesApi();
+        if (!store) return;
+        const theme = store.snapshot().themes.find(entry => entry.id === dataset.customThemeId);
+        if (!theme) return;
+        customThemeFeedback = null;
+        customThemeEditor = createStudioEditor(store, theme);
+        settingsPages.rerender('appearance');
+        await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+      },
+      async 'cancel-custom-theme-editor'() {
+        const store = customThemesApi();
+        customThemeFeedback = null;
+        restoreStudioMode();
+        customThemeEditor = null;
+        if (store) {
+          store.revokeStagedPreviews();
+          await store.applyStatePayload(store.snapshot());
+        }
+        settingsPages.rerender('appearance');
+      },
+      'update-custom-theme-field'({ dataset, value }) {
+        const field = dataset.customThemeField;
+        if (field === 'backgroundPrompt') {
+          workspaceBgState.prompt = String(value || '');
+          workspaceBgState.promptDirty = true;
+          return;
+        }
+        if (!customThemeEditor) return;
+        if (field === 'prompt') {
+          customThemeEditor.prompt = String(value || '');
+        } else if (field === 'name') {
+          customThemeEditor.name = String(value || '');
+          customThemeEditor.nameEdited = true;
+        }
+      },
+      async 'studio-set-mode'({ dataset }) {
+        const store = customThemesApi();
+        if (!customThemeEditor) return;
+        readCustomEditorInputs();
+        const nextMode = dataset.studioMode === 'dark' ? 'dark' : 'light';
+        customThemeEditor.editMode = nextMode;
+        document.documentElement.dataset.mode = nextMode;
+        if (store && customThemeEditor.draft) {
+          await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+        }
+        settingsPages.rerender('appearance');
+      },
+      'studio-toggle-more-colors'() {
+        if (!customThemeEditor) return;
+        readCustomEditorInputs();
+        customThemeEditor.showMoreColors = !customThemeEditor.showMoreColors;
+        settingsPages.rerender('appearance');
+      },
+      async 'generate-custom-theme'() {
+        const store = customThemesApi();
+        if (!store || !customThemeEditor) return;
+        readCustomEditorInputs();
+        const inputPrompt = String(customThemeEditor.prompt || '').trim();
+        const isRefine = Boolean(customThemeEditor.editingId || customThemeEditor.hasGenerated);
+        if (!inputPrompt) {
+          customThemeFeedback = { kind: 'error', text: t('customThemes.promptRequired') };
+          settingsPages.rerender('appearance');
+          return;
+        }
+        customThemeFeedback = null;
+        customThemeEditor.busyPhase = 'generating';
+        settingsPages.rerender('appearance');
+        try {
+          const res = await api('/appearance/custom-themes/generate', {
+            method: 'POST',
+            body: JSON.stringify({
+              prompt: isRefine ? (customThemeEditor.basePrompt || inputPrompt) : inputPrompt,
+              base_theme_id: customThemeEditor.editingId || null,
+              base_draft: isRefine && customThemeEditor.draft ? customThemeEditor.draft : null,
+              refinement: isRefine ? inputPrompt : null,
+            }),
+          });
+          if (!customThemeEditor) return;
+          if (!isRefine) customThemeEditor.basePrompt = inputPrompt;
+          customThemeEditor.draft = cloneThemeDraft(res.draft);
+          if (!customThemeEditor.nameEdited || !String(customThemeEditor.name || '').trim()) {
+            customThemeEditor.name = res.draft.name;
+          }
+          customThemeEditor.prompt = '';
+          customThemeEditor.hasGenerated = true;
+          customThemeEditor.busyPhase = null;
+          await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          if (customThemeEditor) customThemeEditor.busyPhase = null;
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.generateFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      async 'repair-custom-theme-contrast'() {
+        const store = customThemesApi();
+        if (!store || !customThemeEditor || !customThemeEditor.draft) return;
+        readCustomEditorInputs();
+        customThemeFeedback = null;
+        customThemeEditor.busyPhase = 'generating';
+        settingsPages.rerender('appearance');
+        try {
+          const res = await api('/appearance/custom-themes/repair', {
+            method: 'POST',
+            body: JSON.stringify({
+              light: customThemeEditor.draft.light,
+              dark: customThemeEditor.draft.dark,
+            }),
+          });
+          if (!customThemeEditor || !customThemeEditor.draft) return;
+          customThemeEditor.draft.light = res.light;
+          customThemeEditor.draft.dark = res.dark;
+          customThemeEditor.busyPhase = null;
+          await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          if (customThemeEditor) customThemeEditor.busyPhase = null;
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.generateFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      'generate-workspace-background': () => runWorkspaceBgGeneration(false),
+      'approve-workspace-bg-consent': () => runWorkspaceBgGeneration(true),
+      'cancel-workspace-bg-consent'() {
+        workspaceBgState.consentPrompt = null;
+        settingsPages.rerender('appearance');
+      },
+      'upload-workspace-background'() {
+        const chooser = document.createElement('input');
+        chooser.type = 'file';
+        chooser.accept = 'image/png,image/jpeg,image/webp';
+        chooser.onchange = () => {
+          const file = chooser.files && chooser.files[0];
+          if (file) void uploadWorkspaceBackgroundFile(file);
+        };
+        chooser.click();
+      },
+      async 'remove-workspace-background'() {
+        const store = customThemesApi();
+        if (!store) return;
+        customThemeFeedback = null;
+        workspaceBgState.busyPhase = 'uploading_bg';
+        settingsPages.rerender('appearance');
+        try {
+          const payload = await api('/appearance/workspace-background', { method: 'DELETE' });
+          workspaceBgState.previewUrl = null;
+          workspaceBgState.previewLoadedKey = null;
+          workspaceBgState.busyPhase = null;
+          await store.applyStatePayload(payload);
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          workspaceBgState.busyPhase = null;
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.saveFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      async 'save-custom-theme'() {
+        const store = customThemesApi();
+        if (!store || !customThemeEditor || !customThemeEditor.draft) return;
+        readCustomEditorInputs();
+        const name = String(
+          customThemeEditor.name != null ? customThemeEditor.name : customThemeEditor.draft.name,
+        ).trim();
+        if (!name) {
+          customThemeFeedback = { kind: 'error', text: t('customThemes.nameRequired') };
+          settingsPages.rerender('appearance');
+          return;
+        }
+        customThemeFeedback = null;
+        customThemeEditor.busyPhase = 'saving';
+        settingsPages.rerender('appearance');
+        try {
+          const draft = customThemeEditor.draft;
+          let payload;
+          if (customThemeEditor.editingId) {
+            const id = customThemeEditor.editingId;
+            await api('/appearance/custom-themes/' + encodeURIComponent(id), {
+              method: 'PUT',
+              body: JSON.stringify({
+                name,
+                description: draft.description || '',
+                prompt: String(customThemeEditor.basePrompt || customThemeEditor.prompt || ''),
+                background_prompt: draft.background_prompt || '',
+                light: draft.light,
+                dark: draft.dark,
+                preserve_manual_colors: true,
+              }),
+            });
+            payload = await api('/appearance/custom-themes/active', {
+              method: 'PUT',
+              body: JSON.stringify({ theme_id: id }),
+            });
+          } else {
+            payload = await api('/appearance/custom-themes', {
+              method: 'POST',
+              body: JSON.stringify({
+                name,
+                description: draft.description || '',
+                prompt: String(customThemeEditor.basePrompt || customThemeEditor.prompt || ''),
+                background_prompt: draft.background_prompt || '',
+                light: draft.light,
+                dark: draft.dark,
+                preserve_manual_colors: true,
+                activate: true,
+              }),
+            });
+          }
+          restoreStudioMode();
+          customThemeEditor = null;
+          store.revokeStagedPreviews();
+          await store.applyStatePayload(payload);
+          await syncWorkspaceBgPreview(store, false);
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          if (customThemeEditor) customThemeEditor.busyPhase = null;
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.saveFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      async 'select-custom-theme'({ dataset }) {
+        const store = customThemesApi();
+        if (!store || !dataset.customThemeId) return;
+        customThemeFeedback = null;
+        try {
+          const payload = await api('/appearance/custom-themes/active', {
+            method: 'PUT',
+            body: JSON.stringify({ theme_id: dataset.customThemeId }),
+          });
+          customThemeEditor = null;
+          store.revokeStagedPreviews();
+          await store.applyStatePayload(payload);
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.selectFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      async 'delete-custom-theme'({ dataset }) {
+        const store = customThemesApi();
+        if (!store || !dataset.customThemeId) return;
+        customThemeFeedback = null;
+        try {
+          const payload = await api('/appearance/custom-themes/' + encodeURIComponent(dataset.customThemeId), {
+            method: 'DELETE',
+          });
+          if (customThemeEditor && customThemeEditor.editingId === dataset.customThemeId) {
+            restoreStudioMode();
+            customThemeEditor = null;
+          }
+          store.revokeStagedPreviews();
+          await store.applyStatePayload(payload);
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.deleteFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
     },
   };
   // Issue #2305: Settings › Usage. In-place drill-down and script filter state.
@@ -18166,6 +19374,9 @@ window.PapyrusApp = {
       illustrationsProviderHelp: t('settings.illustrationsProviderHelp'),
       illustrationsProviderGemini: t('settings.illustrationsProviderGemini'),
       illustrationsProviderLocal: t('settings.illustrationsProviderLocal'),
+      cloudUploads: t('settings.cloudUploads'),
+      cloudUploadsAutoApprove: t('settings.cloudUploadsAutoApprove'),
+      cloudUploadsHelp: t('settings.cloudUploadsHelp'),
       usageHelp: t('settings.usageHelp'),
       usageScope: t('settings.usageScope'),
       usageInput: t('settings.usageInput'),
@@ -18397,6 +19608,66 @@ window.PapyrusApp = {
       toolsHelp: t('settings.toolsHelp'),
       appearanceHelp: t('settings.appearanceHelp'),
       appearanceMode: t('settings.appearanceMode'),
+      customThemesGroup: t('settings.customThemesGroup'),
+      customThemesHelp: t('settings.customThemesHelp'),
+      customThemesCreate: t('settings.customThemesCreate'),
+      customThemesEmpty: t('settings.customThemesEmpty'),
+      customThemesPreviewing: t('settings.customThemesPreviewing'),
+      customThemesEdit: t('settings.customThemesEdit'),
+      customThemesDelete: t('settings.customThemesDelete'),
+      customThemesStudioLeadEdit: t('settings.customThemesStudioLeadEdit'),
+      customThemesStudioLeadNew: t('settings.customThemesStudioLeadNew'),
+      customThemesStudioEditHeading: t('settings.customThemesStudioEditHeading', { name: '{name}' }),
+      customThemesStudioNewHeading: t('settings.customThemesStudioNewHeading'),
+      customThemesUntitled: t('settings.customThemesUntitled'),
+      customThemesNameLabel: t('settings.customThemesNameLabel'),
+      customThemesNamePlaceholder: t('settings.customThemesNamePlaceholder'),
+      customThemesAiTitle: t('settings.customThemesAiTitle'),
+      customThemesPromptLabel: t('settings.customThemesPromptLabel'),
+      customThemesPromptPlaceholder: t('settings.customThemesPromptPlaceholder'),
+      customThemesRefinePlaceholder: t('settings.customThemesRefinePlaceholder'),
+      customThemesGenerateAction: t('settings.customThemesGenerateAction'),
+      customThemesRefineAction: t('settings.customThemesRefineAction'),
+      customThemesGeneratingProgress: t('settings.customThemesGeneratingProgress'),
+      customThemesLightLabel: t('settings.customThemesLightLabel'),
+      customThemesDarkLabel: t('settings.customThemesDarkLabel'),
+      customThemesReadable: t('settings.customThemesReadable'),
+      customThemesReadabilityIssues: t('settings.customThemesReadabilityIssues', { count: '{count}' }),
+      customThemesFixReadability: t('settings.customThemesFixReadability'),
+      customThemesGroupSurfaces: t('settings.customThemesGroupSurfaces'),
+      customThemesGroupText: t('settings.customThemesGroupText'),
+      customThemesGroupAccent: t('settings.customThemesGroupAccent'),
+      customThemesMoreColors: t('settings.customThemesMoreColors'),
+      customThemesRoleWorkspace: t('settings.customThemesRoleWorkspace'),
+      customThemesRolePanel: t('settings.customThemesRolePanel'),
+      customThemesRoleRaised: t('settings.customThemesRoleRaised'),
+      customThemesRoleRecessed: t('settings.customThemesRoleRecessed'),
+      customThemesRoleInk: t('settings.customThemesRoleInk'),
+      customThemesRoleSecondary: t('settings.customThemesRoleSecondary'),
+      customThemesRoleMuted: t('settings.customThemesRoleMuted'),
+      customThemesRoleAccent: t('settings.customThemesRoleAccent'),
+      customThemesRoleOnAccent: t('settings.customThemesRoleOnAccent'),
+      customThemesRoleLine: t('settings.customThemesRoleLine'),
+      customThemesRoleInfo: t('settings.customThemesRoleInfo'),
+      customThemesRoleLive: t('settings.customThemesRoleLive'),
+      customThemesRoleCaution: t('settings.customThemesRoleCaution'),
+      customThemesRoleSuccess: t('settings.customThemesRoleSuccess'),
+      workspaceBackgroundGroup: t('settings.workspaceBackgroundGroup'),
+      workspaceBackgroundHelp: t('settings.workspaceBackgroundHelp'),
+      customThemesBackgroundPromptLabel: t('settings.customThemesBackgroundPromptLabel'),
+      customThemesBackgroundPromptPlaceholder: t('settings.customThemesBackgroundPromptPlaceholder'),
+      customThemesGenerateBg: t('settings.customThemesGenerateBg'),
+      customThemesUploadBg: t('settings.customThemesUploadBg'),
+      customThemesRemoveBg: t('settings.customThemesRemoveBg'),
+      customThemesGeneratingBgProgress: t('settings.customThemesGeneratingBgProgress'),
+      customThemesUploadingBgProgress: t('settings.customThemesUploadingBgProgress'),
+      customThemesBgPreviewAlt: t('settings.customThemesBgPreviewAlt'),
+      customThemesConsentTitle: t('settings.customThemesConsentTitle'),
+      customThemesConsentBody: t('settings.customThemesConsentBody'),
+      customThemesConsentAllow: t('settings.customThemesConsentAllow'),
+      customThemesConsentCancel: t('settings.customThemesConsentCancel'),
+      customThemesSave: t('settings.customThemesSave'),
+      customThemesCancel: t('settings.customThemesCancel'),
       webFontsGroup: t('settings.webFontsGroup'),
       webFontsHelp: t('settings.webFontsHelp'),
       webFontsAlways: t('settings.webFontsAlways'),
@@ -18424,6 +19695,36 @@ window.PapyrusApp = {
     let closing = null;
     const settingsHost = el('settings-workspace');
     if (!dialog || !settingsHost) throw new Error('Settings mount is missing');
+    settingsHost.addEventListener('papyrus-color-change', (event) => {
+      const store = customThemesApi();
+      const detail = event && event.detail ? event.detail : null;
+      if (!store || !detail || !customThemeEditor || !customThemeEditor.draft) return;
+      const mode = detail.mode === 'dark' ? 'dark' : 'light';
+      const role = String(detail.role || '');
+      const hex = String(detail.hex || '');
+      if (!role || !hex || !customThemeEditor.draft[mode]) return;
+      const nextTokens = store.deriveManualTokens({ ...customThemeEditor.draft[mode], [role]: hex }, mode === 'dark');
+      customThemeEditor.draft[mode] = nextTokens;
+      for (const picker of settingsHost.querySelectorAll('[data-studio-role]')) {
+        const pickerRole = picker.dataset.studioRole;
+        if (pickerRole && pickerRole !== role && typeof picker.setColor === 'function' && nextTokens[pickerRole]) {
+          picker.setColor(nextTokens[pickerRole]);
+        }
+      }
+      void store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+      const contrast = store.checkPaletteContrast(nextTokens, mode);
+      const hasIssues = Boolean(contrast && contrast.issues && contrast.issues.length > 0);
+      const badge = settingsHost.querySelector('[data-custom-theme-readability]');
+      if (badge) {
+        badge.textContent = hasIssues
+          ? String(copy.customThemesReadabilityIssues || '{count} contrast issue(s)').replace('{count}', String(contrast.issues.length))
+          : String(copy.customThemesReadable || 'Readable');
+        badge.dataset.customThemeReadability = hasIssues ? 'warn' : 'ok';
+        badge.className = hasIssues ? 'badge badge--caution' : 'badge badge--success';
+      }
+      const fixBtn = settingsHost.querySelector('[data-studio-contrast-fix]');
+      if (fixBtn) fixBtn.hidden = !hasIssues;
+    });
     // At 960px and below the workspace shows the page list or one page.
     let compactView = 'list';
     // REQ-PAP-364 / DET-PAP-358 (issue #1092): a refused duration that stays visible until the next valid change.
@@ -18572,6 +19873,7 @@ window.PapyrusApp = {
       'set-library-scope': ({ value }) => controller.setLibrarySearch({ default_scope: value }),
       'set-illustrations-enabled': ({ checked }) => controller.setIllustrations({ enabled: checked }),
       'set-illustrations-provider': ({ value }) => controller.setIllustrations({ provider: value }),
+      'set-cloud-uploads-auto-approve': ({ checked }) => controller.setCloudUploads({ auto_approve: Boolean(checked) }),
       // The page renders at once; an in-place owner then loads and re-renders it.
       'settings-pages': () => { compactView = 'list'; render(controller.snapshot()); },
       navigate: async ({ dataset }) => {
@@ -18633,6 +19935,19 @@ window.PapyrusApp = {
         // Issue #1764: the tab icon follows the scheme; Blue has its own colours.
         const icon=document.querySelector('link[rel="icon"]');
         if(icon)icon.href=palette==='blue'?'/favicon-blue.svg':'/favicon.svg';
+        const store = customThemesApi();
+        if (store) {
+          customThemeEditor = null;
+          const hadActive = Boolean(store.snapshot().activeId);
+          store.clearCustomTheme();
+          store.revokeStagedPreviews();
+          if (hadActive) {
+            void store.applyStatePayload({ active_theme_id: null }, { applyActive: false });
+            api('/appearance/custom-themes/active', { method: 'PUT', body: JSON.stringify({ theme_id: null }) })
+              .then(payload => store.applyStatePayload(payload, { applyActive: false }))
+              .catch(() => {});
+          }
+        }
         render(controller.snapshot());
       },
       'set-language': async ({ dataset }) => {
@@ -21200,6 +22515,57 @@ window.PapyrusApp = {
   let helperEventsController = null;
   const helperSubscriptions = new Map();
   let helperOccupancy = [];
+  // Issue #2380 / REQ-PAP-471 / DET-PAP-495: keep active and recently settled
+  // background handoff progress cards visible across originating #chatlog reloads.
+  const backgroundHandoffsByOrigin = new Map();
+  function buildBackgroundHandoffCard(record) {
+    const card = document.createElement('div');
+    card.className = 'msg assistant';
+    card.setAttribute('data-background-handoff-doc', record.targetId);
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.style.gap = 'var(--space-2)';
+    card.style.alignItems = 'flex-start';
+    if (record.status === 'working') {
+      const label = record.step
+        ? t('chat.backgroundWorkingStep', { title: record.title, step: record.step })
+        : t('chat.backgroundWorking', { title: record.title });
+      record.progressEl = Signal.progress({ document, variant: 'live', label });
+      card.appendChild(record.progressEl);
+    } else {
+      record.progressEl = null;
+      const statusSpan = document.createElement('span');
+      statusSpan.setAttribute('data-background-handoff-status', record.status === 'done' ? 'done' : 'failed');
+      statusSpan.textContent = record.status === 'done'
+        ? t('chat.backgroundDone', { title: record.title })
+        : t('chat.backgroundFailed', { title: record.title, message: record.error || t('chat.openDocumentRefused') });
+      card.appendChild(statusSpan);
+    }
+    const openBtn = Signal.button({
+      document,
+      variant: 'secondary',
+      text: t('chat.backgroundOpen'),
+      onClick: () => {
+        void openDoc(record.targetId).catch(error => status(error.message, true));
+      },
+    });
+    card.appendChild(openBtn);
+    record.cardEl = card;
+    return card;
+  }
+  function renderBackgroundHandoffs(originDocId) {
+    if (!originDocId || !current || current.id !== originDocId) return;
+    if (activeConversationBinding().kind !== 'document') return;
+    if (typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) return;
+    if (typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) return;
+    const records = backgroundHandoffsByOrigin.get(documentTurnKey(activeFingerprint, originDocId));
+    if (!records || !records.length) return;
+    for (const record of records) {
+      if (!record.cardEl || !record.cardEl.isConnected || record.cardEl.parentElement !== chatlog) {
+        chatlog.appendChild(buildBackgroundHandoffCard(record));
+      }
+    }
+  }
 
   // ---- The composer as a rich text field (DD-102, DET-PAP-135) -------------
   //
@@ -22149,7 +23515,7 @@ window.PapyrusApp = {
             }
             continue;
           }
-          if (ev.type === 'tool' && composePending) {
+          if (ev.type === 'tool' && composePending && !researchTurn()?.researchWaiting?.() && ev.name !== 'submit_report') {
             composeSteps += 1;
             setComposerActivity(t('chatflow.toolStep', {
               activity: toolLabel(ev.name),
@@ -22434,7 +23800,8 @@ window.PapyrusApp = {
     const size = Number.isFinite(upload.size) ? formatFileSize(upload.size) : '';
     const destination = local ? t('sources.stayedOnThisMachine') : upload.provider;
     const scope = local ? '' : upload.scope;
-    detail.textContent = [upload.mime_type, size, upload.model_label || upload.model_id, destination, scope, upload.detail].filter(Boolean).join(' · ');
+    const scopeLabel = scope === 'auto' ? t('sources.autoApproved') : scope;
+    detail.textContent = [upload.mime_type, size, upload.model_label || upload.model_id, destination, scopeLabel, upload.detail].filter(Boolean).join(' · ');
     record.append(head, path, detail);
     if (existing) existing.replaceWith(record);
     else if (before && before.parentNode === chatlog) chatlog.insertBefore(record, before);
@@ -23502,27 +24869,34 @@ window.PapyrusApp = {
         skills: skillsList,
       };
     }
-    if (typeof documentPresentationPending !== 'undefined' && documentPresentationPending) return;
+    const backgroundTarget = !contentOwner && richOptions?.backgroundTarget ? richOptions.backgroundTarget : null;
+    const isBackgroundTurn = Boolean(backgroundTarget);
+    const delegatedHandoff = richOptions?.delegatedHandoff === true;
+    if (!isBackgroundTurn && typeof documentPresentationPending !== 'undefined' && documentPresentationPending) return;
     // REQ-PAP-362 / DET-PAP-355: a confirmed scope keeps its captured token
     // through continuation; admission never refreshes an expired approval.
-    if (turnOptions && (contentOwner || reviewAction || !PapyrusParallelPassages.admitted(turnOptions, parallelPassageBinding()))) {
+    if (turnOptions && (contentOwner || isBackgroundTurn || reviewAction || !PapyrusParallelPassages.admitted(turnOptions, parallelPassageBinding()))) {
       status(t('parallelPassages.stale'), true); return;
     }
-    const restoreComposerAfterTurn = document.activeElement === chatinput;
+    const restoreComposerAfterTurn = !isBackgroundTurn && document.activeElement === chatinput;
     originalRequest = originalRequest || message;
-    const turnDocumentId = contentOwner ? contentOwner.id : current && current.id;
+    const turnDocumentId = backgroundTarget ? backgroundTarget.documentId : (contentOwner ? contentOwner.id : current && current.id);
     const turnRegistryKey = documentTurnKey(activeFingerprint, turnDocumentId);
     const turnAlreadyActive = contentOwner ? Boolean(contentTurnSession || documentTurns.size)
+      : isBackgroundTurn ? documentTurns.has(turnRegistryKey)
       : Boolean(contentTurnSession || documentTurns.has(turnRegistryKey));
-    console.log('[papyrus] sendChat called', { current: current && current.id, streaming, message, commentTarget, skill });
-    if ((!current && !contentOwner) || turnAlreadyActive) {
+    console.log('[papyrus] sendChat called', { current: current && current.id, turnDocumentId, isBackgroundTurn, streaming, message, commentTarget, skill });
+    if ((!turnDocumentId && !contentOwner) || turnAlreadyActive) {
       console.warn('[papyrus] sendChat aborted early', { hasCurrent: !!current, turnAlreadyActive });
+      if (isBackgroundTurn) backgroundTarget.onSettled?.({ ok: false, changed: false, error: t('chat.openDocumentRefusedBusy') });
       return;
     }
     // REQ-PAP-285 / ST-PAP-229: comments, review actions and retries share
     // admission with the composer before any turn state or transport changes.
     if (!selectedModelIsAvailable()) {
-      status(t('load.labelKeyMissing', { label: currentModel || '' }), true);
+      const missingMsg = t('load.labelKeyMissing', { label: currentModel || '' });
+      if (isBackgroundTurn) backgroundTarget.onSettled?.({ ok: false, changed: false, error: missingMsg });
+      else status(missingMsg, true);
       return;
     }
     // REQ-PAP-195 / REQ-PAP-427: capture the visible choice now; a later UI change
@@ -23534,22 +24908,38 @@ window.PapyrusApp = {
     const turnModelId = capturedChoice ? capturedChoice.model : currentModel;
     const selectedModel = availableModels.find(entry => entry.id === turnModelId) || modelCatalogue.find(entry => entry.id === turnModelId);
     const turnApiBase = contentOwner ? contentOwner.apiBase : '/documents/' + turnDocumentId;
-    const ownsTurnView = () => activeFingerprint === turnOwner.identityId && (contentOwner ? contentOwner.ownsView() : Boolean(activeConversationBinding().kind==='document' && current && current.id === turnDocumentId));
+    const ownsTurnView = () => !isBackgroundTurn && activeFingerprint === turnOwner.identityId && (contentOwner ? contentOwner.ownsView() : Boolean(activeConversationBinding().kind==='document' && current && current.id === turnDocumentId));
     const updateTurnEntry = patch => { if (!contentOwner) updateWorkspaceEntry(turnDocumentId, patch); };
     const turnOwner = DocumentWorkspace.turnOwner({ identityId: activeFingerprint, documentId: turnDocumentId, conversationId: turnDocumentId,
-      choice: capturedChoice || turnModelId, generation: documentPresentation });
+      choice: capturedChoice || turnModelId, generation: isBackgroundTurn ? 0 : documentPresentation });
     const admissionView = activeConversationBinding();
     // REQ-PAP-361 / DET-PAP-354: retain the clicked owner and choices across
     // draft settlement, then admit once against that same live conversation.
-    if (!contentOwner && typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return;
-    if (!contentOwner && (!admissionView.ownsView() || documentPresentation !== turnOwner.generation
+    if (!contentOwner && !isBackgroundTurn && typeof settleInlineEdits === 'function' && !await settleInlineEdits()) return;
+    if (!contentOwner && !isBackgroundTurn && (!admissionView.ownsView() || documentPresentation !== turnOwner.generation
         || documentPresentationPending || contentTurnSession || documentTurns.has(turnRegistryKey))) return;
+    if (isBackgroundTurn && (activeFingerprint !== turnOwner.identityId || documentTurns.has(turnRegistryKey))) {
+      backgroundTarget.onSettled?.({ ok: false, changed: false, error: t('chat.openDocumentRefusedBusy') });
+      return;
+    }
     if (turnOptions && !PapyrusParallelPassages.admitted(turnOptions, parallelPassageBinding())) {
       status(t('parallelPassages.stale'), true); return;
     }
-    invalidateOpenAiRetry();
-    clearTurnActions();
-    const viewState = conversationState();
+    if (isBackgroundTurn) {
+      workspaceState = DocumentWorkspace.reduce(workspaceState, {
+        type: 'ensure-background',
+        documentId: turnDocumentId,
+        entry: { title: backgroundTarget.title || 'Untitled', activity: 'busy' },
+      });
+      persistWorkspace();
+      renderDocumentTabs();
+    } else {
+      invalidateOpenAiRetry();
+      clearTurnActions();
+    }
+    const viewState = isBackgroundTurn
+      ? conversationState({ kind: 'document', identity: activeFingerprint, id: turnDocumentId })
+      : conversationState();
     // REQ-PAP-402: Try again's instruction takes the place of the failed
     // attempt it replaces, two stored turns earlier.
     const turnHistoryCount = recovery?.replacesFailure ? Math.max(0, viewState.historyCount - 2) : viewState.historyCount;
@@ -23571,6 +24961,13 @@ window.PapyrusApp = {
     let planEntry = null;
     let libraryItemsState = null;
     let libraryItemsEntry = null;
+    let createdDocumentHandoff = null;
+    let createdDocumentHandoffTicket = null;
+    let openedDocumentHandoff = null;
+    let openedDocumentHandoffTicket = null;
+    let refusedNoticeKeys = [];
+    let backgroundErrorMessage = null;
+    let backgroundReloadIfOpen = false;
     const planActivity = () => {
       if (!planState || !planLive) return null;
       const progress = PapyrusDeliveryPlan.project(planState, { live: true, t }).progress;
@@ -23606,6 +25003,10 @@ window.PapyrusApp = {
     let turnProgressTimer = null;
     const applyTurnActivity = text => {
       turnSession.activityLabel = text;
+      if (isBackgroundTurn) {
+        backgroundTarget.onActivity?.(text);
+        return;
+      }
       if (ownsTurnView() && activeFingerprint === turnSession.identityId) {
         turnActivityLabel = text;
         updateChatComposer({ activity: { active: Boolean(text), label: text } });
@@ -23641,7 +25042,7 @@ window.PapyrusApp = {
       setTurnMessage(label);
     };
     reconcileTurnComposer();
-    updateTurnEntry( { activity: 'busy' });
+    if (!isBackgroundTurn) updateTurnEntry({ activity: 'busy' });
     let pending = null;
     let openAiExecutionStarted = false;
     let openAiRoute = null;
@@ -23671,17 +25072,23 @@ window.PapyrusApp = {
     // Everything that mutates the UI for this turn lives inside the try, so a
     // throw while setting up still reaches the finally that hands the header
     // and the composer back (REQ-PAP-120 / DET-PAP-092 3).
+    const foregroundLockHeader = lockHeader;
     try {
       turnExecution: {
-        if (typeof onAdmitted === 'function') onAdmitted();
+      const lockHeader = isBackgroundTurn ? () => {} : foregroundLockHeader;
+      if (typeof onAdmitted === 'function') onAdmitted();
       // Snapshot the true pre-turn header before anything below disables
-      // pieces of it.
+      // pieces of it (background turns shadow lockHeader to a no-op above).
       lockHeader();
-      setChatEnabled(false);
-      if (!contentOwner) setDocEnabled(false);
-      // Stop control (REQ-PAP-047): the Send button becomes Stop while a turn runs.
-      updateChatComposer({ busy: true, disabled: false });
-      setTurnComposerActivity(t('chat.preparing'));
+      const turnIsBackground = typeof isBackgroundTurn !== 'undefined' && isBackgroundTurn;
+      const turnIsDelegated = typeof delegatedHandoff !== 'undefined' && delegatedHandoff;
+      if (!turnIsBackground) {
+        setChatEnabled(false);
+        if (!contentOwner) setDocEnabled(false);
+        // Stop control (REQ-PAP-047): the Send button becomes Stop while a turn runs.
+        updateChatComposer({ busy: true, disabled: false });
+        setTurnComposerActivity(t('chat.preparing'));
+      }
       if (contentOwner && !await contentOwner.prepare(message, turnOwner.choice, controller.signal)) {
         admissionRefused = true;
         break turnExecution;
@@ -23690,7 +25097,7 @@ window.PapyrusApp = {
       // Stop and navigation remain authoritative before the captured POST.
       controller.signal.throwIfAborted();
       if (contentOwner && !ownsTurnView()) { admissionRefused = true; break turnExecution; }
-      if (!contentOwner && turnDocumentId) {
+      if (!contentOwner && !turnIsBackground && typeof turnDocumentId !== 'undefined' && turnDocumentId) {
         viewState.suppressNextStoppedHistory = false;
         if (typeof conversationFollowState !== 'undefined') {
           const followEntry = conversationFollowState.get(turnDocumentId);
@@ -23702,16 +25109,20 @@ window.PapyrusApp = {
         }
       }
       const turnRich = typeof richOptions !== 'undefined' ? richOptions : null;
-      const turnReferences = typeof buildOptimisticTurnReferences === 'function'
-        ? buildOptimisticTurnReferences(commentTarget, skill, turnRich)
-        : { comment_reference: null, mentions: [], skills: skill ? [skill] : [] };
-      chatMsg('user', message, false, null, turnReferences);
-      pending = chatMsg('assistant', t('chat.preparing'), true);
+      const turnReferences = turnIsBackground
+        ? { comment_reference: null, mentions: [], skills: skill ? [skill] : [] }
+        : (typeof buildOptimisticTurnReferences === 'function'
+            ? buildOptimisticTurnReferences(commentTarget, skill, turnRich)
+            : { comment_reference: null, mentions: [], skills: skill ? [skill] : [] });
+      if (!turnIsBackground) {
+        chatMsg('user', message, false, null, turnReferences);
+        pending = chatMsg('assistant', t('chat.preparing'), true);
+      }
       turnSession.liveTurn = { controller, pending, silentModelChange: false, contentOwner };
       if (ownsTurnView()) liveTurn = turnSession.liveTurn;
       const sendSkills = turnReferences.skills;
-      const sendMentions = Array.isArray(turnRich?.mentions) ? turnRich.mentions.filter(Boolean) : [];
-      console.log('[papyrus] POST /api/documents/' + turnOwner.documentId + '/chat', { message, commentTarget });
+      const sendMentions = (!turnIsBackground && Array.isArray(turnRich?.mentions)) ? turnRich.mentions.filter(Boolean) : [];
+      console.log('[papyrus] POST /api/documents/' + turnOwner.documentId + '/chat', { message, commentTarget, delegatedHandoff: turnIsDelegated });
       const res = await fetch('/api' + turnApiBase + '/chat', {
         method: 'POST',
         headers: {
@@ -23723,7 +25134,7 @@ window.PapyrusApp = {
           // server then guards the commit with the state it read at turn
           // start, which still cannot lose a concurrent change.
           ...(turnOptions ? { 'If-Match': turnOptions.expectedVersion }
-            : !contentOwner && versionTokens.has(turnOwner.documentId) ? { 'If-Match': versionTokens.get(turnOwner.documentId) } : {}),
+            : !contentOwner && !turnIsBackground && versionTokens.has(turnOwner.documentId) ? { 'If-Match': versionTokens.get(turnOwner.documentId) } : {}),
         },
         body: JSON.stringify({
           ...(contentOwner ? contentOwner.requestFields() : {}),
@@ -23735,20 +25146,21 @@ window.PapyrusApp = {
           ...(sendSkills.length ? { skills: sendSkills } : {}),
           ...(sendMentions.length ? { mentions: sendMentions } : {}),
           review_action: reviewAction || null,
-          native_website_browser: nativeWebsiteBrowserHost(),
-          ...(typeof nativeDocumentScreenshotHost === 'function' && nativeDocumentScreenshotHost()
+          native_website_browser: turnIsBackground ? null : nativeWebsiteBrowserHost(),
+          ...(!turnIsBackground && typeof nativeDocumentScreenshotHost === 'function' && nativeDocumentScreenshotHost()
             ? { native_document_screenshot: nativeDocumentScreenshotHost() }
             : {}),
-          ...(!contentOwner && typeof canvasEl !== 'undefined' && canvasEl && canvasEl.contentWindow
+          ...(!contentOwner && !turnIsBackground && typeof canvasEl !== 'undefined' && canvasEl && canvasEl.contentWindow
             ? { live_canvas: true }
             : {}),
           // REQ-PAP-402: Try again replaces the failed attempt it names.
           ...(turnSession.replacesFailure ? { replaces_failure: turnSession.replacesFailure } : {}),
           // REQ-PAP-423: Continue on a paused or stopped plan.
           ...(turnSession.continuePlan ? { continue_plan: true } : {}),
-          ...(!contentOwner && typeof activeVersionViewPayload === 'function' && activeVersionViewPayload()
+          ...(!contentOwner && !turnIsBackground && typeof activeVersionViewPayload === 'function' && activeVersionViewPayload()
             ? { active_version_view: activeVersionViewPayload() }
             : {}),
+          ...(turnIsDelegated ? { delegated_handoff: true } : {}),
         }),
         signal: controller.signal,
       });
@@ -23823,9 +25235,18 @@ window.PapyrusApp = {
           // REQ-PAP-366: while the Library (My current work) is the view, the
           // current document's turn reports like any other background document.
           const visibleDocumentId = activeConversationBinding().kind === 'document' ? current && current.id : null;
-          if (contentOwner ? !ownsTurnView() : DocumentWorkspace.eventProjection(turnOwner, visibleDocumentId, false, false).surface === 'tab') {
+          if (isBackgroundTurn || (contentOwner ? !ownsTurnView() : DocumentWorkspace.eventProjection(turnOwner, visibleDocumentId, false, false).surface === 'tab')) {
             updateTurnEntry( { activity: 'busy' });
-            if (ev.type === 'source_consent_required') {
+            if (ev.type === 'phase') {
+              const loading = ev.phase === 'loading';
+              const routing = ev.phase === 'routing';
+              const routingKey = selectedModel && selectedModel.family === 'gemini' ? 'gemini.routing' : selectedModel && selectedModel.family === 'anthropic'
+                ? 'anthropic.routing' : 'openai.routing';
+              const phaseLabel = loading ? t('chatflow.loadingModel') : routing ? t(routingKey) : t('chatflow.generating');
+              applyTurnActivity(phaseLabel);
+            } else if (ev.type === 'tool') {
+              applyTurnActivity(t('chatflow.working', { activity: toolLabel(ev.name).toLowerCase() }));
+            } else if (ev.type === 'source_consent_required') {
               const decision = await requestSymlinkConsent(ev);
               await api(turnApiBase + '/source-consents/' + ev.request_id, { method: 'POST', body: JSON.stringify({ decision }) });
               setTurnMessage(decision === 'deny' ? t('consent.symlinkDeclined') : t('consent.symlinkApproved'));
@@ -23843,9 +25264,12 @@ window.PapyrusApp = {
               setTurnMessage(decision === 'deny' ? t('illustrations.declinedPending') : t('illustrations.approvedPending'));
             } else if (ev.type === 'illustration_progress') {
               const label = illustrationProgressLabel(ev);
-              if (label) setTurnMessage(label);
+              if (label) {
+                setTurnMessage(label);
+                applyTurnActivity(label);
+              }
             } else if (ev.type === 'website_browser_request') {
-              if (!postNativeWebsiteBrowser({ type: 'request', request: ev.request })) throw new Error(t('website.nativeUnavailable'));
+              if (!isBackgroundTurn && !postNativeWebsiteBrowser({ type: 'request', request: ev.request })) throw new Error(t('website.nativeUnavailable'));
             } else if (ev.type === 'loop_limit_reached') {
               const setting = 'tool_loop.' + ev.setting + ': ' + ev.limit;
               const approved = await askLoopLimitApproval(t('chatflow.watchdogDetail', { setting, limit: ev.proposed_limit }));
@@ -23860,13 +25284,19 @@ window.PapyrusApp = {
               if (ev.exchange) presentation.records.push({ type: 'user_question_resolved', exchange: ev.exchange });
               applyTurnActivity(t('chat.questions.continuing'));
               setTurnMessage(t('chat.questions.continuing'));
-            } else if (ev.type === 'canvas_inspect_required') {
+            } else if (!isBackgroundTurn && ev.type === 'canvas_inspect_required') {
               requestInspection(ev);
-            } else if (ev.type === 'canvas_screenshot_required') {
+            } else if (!isBackgroundTurn && ev.type === 'canvas_screenshot_required') {
               requestScreenshot(ev);
             } else if (['done'].includes(ev.type)) {
               terminalOutcome = { changed: Boolean(ev.changed) };
-              updateTurnEntry( { ...(ev.changed ? { modified: true } : {}), activity: 'completed' });
+              const currentlyViewingTarget = isBackgroundTurn && activeConversationBinding().kind === 'document' && current && current.id === turnDocumentId;
+              if (currentlyViewingTarget) {
+                backgroundReloadIfOpen = true;
+                updateTurnEntry({ ...(ev.changed ? { modified: true } : {}), activity: 'idle' });
+              } else {
+                updateTurnEntry({ ...(ev.changed ? { modified: true } : {}), activity: 'completed' });
+              }
             } else if (ev.type === 'error') {
               const failure = new Error(ev.message);
               failure.papyrusCause = ev.cause;
@@ -24188,6 +25618,20 @@ window.PapyrusApp = {
             if (!contentOwner && ev.rename_refused) chatMsg('assistant', t('chat.renameRefused'));
             // Issue #1533 / DET-PAP-409: the document's saved values could not be updated.
             if (!contentOwner && ev.state_refused) chatMsg('assistant', t('chat.stateRefused'));
+            // Issue #2372 / REQ-PAP-470: the requested new document could not be created.
+            if (!contentOwner && ev.create_document_refused) refusedNoticeKeys.push('chat.createDocumentRefused');
+            if (!contentOwner && ev.created_document) createdDocumentHandoff = ev.created_document;
+            // Issue #2380 / REQ-PAP-471: attached-source or open-document outcome.
+            if (!contentOwner && ev.attach_source_refused) refusedNoticeKeys.push('chat.attachSourceRefused');
+            if (!contentOwner && ev.open_document_refused) {
+              const reasonKey = ev.open_document_refused_reason === 'busy'
+                ? 'chat.openDocumentRefusedBusy'
+                : ev.open_document_refused_reason === 'read_only'
+                  ? 'chat.openDocumentRefusedReadOnly'
+                  : 'chat.openDocumentRefused';
+              refusedNoticeKeys.push(reasonKey);
+            }
+            if (!contentOwner && ev.opened_document) openedDocumentHandoff = ev.opened_document;
             if (contentOwner) {
               const finalItems = ev.library_items || libraryItemsState;
               if (finalItems && typeof contentOwner.renderLibraryItems === 'function') {
@@ -24249,6 +25693,15 @@ window.PapyrusApp = {
               if (activeFingerprint === turnOwner.identityId) updateTurnEntry( { activity: 'completed' });
               continue;
             }
+            if (createdDocumentHandoff && activeConversationBinding().kind === 'document') {
+              createdDocumentHandoffTicket = refreshTicket;
+            }
+            if (openedDocumentHandoff && activeConversationBinding().kind === 'document') {
+              openedDocumentHandoffTicket = refreshTicket;
+            }
+            for (const key of refusedNoticeKeys) {
+              chatMsg('assistant', t(key));
+            }
             // REQ-PAP-273 / ST-PAP-217: the terminal event states whether
             // openDoc already rendered durable usage. Provider identity is not
             // a persistence capability.
@@ -24281,6 +25734,7 @@ window.PapyrusApp = {
       const kind = PapyrusModelTurn.abortKind(err, { silentModelChange: !!turnSession.liveTurn?.silentModelChange });
       const visible = kind === 'stop' ? t('chat.notice.stopped')
         : PapyrusTransportFailure.classifyRequestFailure(err) === 'transport' ? t('error.unreachable') : err.message;
+      backgroundErrorMessage = visible;
       presentation.terminal = { ...presentation.terminal, type: 'error', visible: kind === 'stop' ? visible : '⚠ ' + visible };
       if (kind === 'model-change') { viewState.turn = null; }
       else {
@@ -24412,9 +25866,155 @@ window.PapyrusApp = {
           && active.matches('a[href], button, input, textarea, select, [contenteditable="true"], [tabindex]:not([tabindex="-1"])');
         if (!meaningful) el('chatinput').focus();
       }
+      if (isBackgroundTurn) {
+        backgroundTarget.onSettled?.({
+          ok: completed,
+          changed: terminalOutcome.changed,
+          error: completed ? null : backgroundErrorMessage,
+        });
+      }
     }
     if (draftSettlementError) throw draftSettlementError;
     if (admissionRefused) return;
+    if (backgroundReloadIfOpen && current && current.id === turnDocumentId && activeConversationBinding().kind === 'document') {
+      await openDoc(turnDocumentId);
+    }
+    const buildOwnsHandoffOrigin = ticket => () =>
+      activeFingerprint === turnOwner.identityId &&
+      activeConversationBinding().kind === 'document' &&
+      Boolean(current && current.id === turnDocumentId) &&
+      documentPresentationIsCurrent(ticket) &&
+      !(typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) &&
+      !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) &&
+      !(typeof settingsVisible !== 'undefined' && settingsVisible) &&
+      !(typeof peopleVisible !== 'undefined' && peopleVisible) &&
+      !(typeof sharingVisible !== 'undefined' && sharingVisible) &&
+      !(typeof storeVisible !== 'undefined' && storeVisible);
+    // Issue #2372 / REQ-PAP-470 / DET-PAP-494: after the originating turn has
+    // left documentTurns and restored header/composer state, open the newly
+    // created document and start its conversation on the injected prompt —
+    // only while the author is still viewing the originating document.
+    if (completed && !contentOwner && createdDocumentHandoff && createdDocumentHandoffTicket != null) {
+      const originOk = buildOwnsHandoffOrigin(createdDocumentHandoffTicket);
+      const ownsHandoffOrigin = () => originOk() && documentSwitchAllowed(createdDocumentHandoff.document_id);
+      if (ownsHandoffOrigin() && createdDocumentHandoff.kind === 'document' && createdDocumentHandoff.identity_ref === activeFingerprint) {
+        const opened = await openDoc(createdDocumentHandoff.document_id, { ownsOrigin: ownsHandoffOrigin });
+        const request = opened
+          ? DocumentWorkspace.createdDocumentHandoff(createdDocumentHandoff, {
+              identity: activeFingerprint,
+              current: Boolean(
+                current &&
+                current.id === createdDocumentHandoff.document_id &&
+                activeConversationBinding().kind === 'document' &&
+                !(typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) &&
+                !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen())
+              ),
+            })
+          : null;
+        if (request) await sendChat(request, null, null, null, null, null, null, null, null, null, { delegatedHandoff: true });
+      }
+    }
+    // Issue #2380 / REQ-PAP-471 / DET-PAP-495: handle foreground ("open") and
+    // delegated concurrent ("background") existing-document handoffs after the
+    // originating turn has cleanly settled.
+    if (completed && !contentOwner && openedDocumentHandoff && openedDocumentHandoffTicket != null) {
+      const originOk = buildOwnsHandoffOrigin(openedDocumentHandoffTicket);
+      if (openedDocumentHandoff.mode === 'background') {
+        const handoff = DocumentWorkspace.existingDocumentHandoff(openedDocumentHandoff, {
+          identity: activeFingerprint,
+          current: originOk(),
+        });
+        if (handoff && originOk()) {
+          const targetKey = documentTurnKey(activeFingerprint, handoff.documentId);
+          if (documentTurns.has(targetKey)) {
+            chatMsg('assistant', t('chat.openDocumentRefusedBusy'));
+          } else {
+            const originDocId = turnDocumentId;
+            const originKey = documentTurnKey(activeFingerprint, originDocId);
+            const existingList = backgroundHandoffsByOrigin.get(originKey) || [];
+            const prior = existingList.filter(r => r.targetId === handoff.documentId);
+            for (const r of prior) {
+              if (r.cardEl && r.cardEl.isConnected) r.cardEl.remove();
+            }
+            const nextList = existingList.filter(r => r.targetId !== handoff.documentId);
+            const record = {
+              targetId: handoff.documentId,
+              title: handoff.title,
+              status: 'working',
+              step: '',
+              error: '',
+              cardEl: null,
+              progressEl: null,
+            };
+            nextList.push(record);
+            backgroundHandoffsByOrigin.set(originKey, nextList);
+            renderBackgroundHandoffs(originDocId);
+            chatFollow.stick();
+            void sendChat(handoff.request, null, null, null, null, null, null, null, null, null, {
+              delegatedHandoff: true,
+              backgroundTarget: {
+                documentId: handoff.documentId,
+                identityId: activeFingerprint,
+                title: handoff.title,
+                onActivity: step => {
+                  record.step = step || '';
+                  if (record.status !== 'working') return;
+                  const nextLabel = record.step
+                    ? t('chat.backgroundWorkingStep', { title: record.title, step: record.step })
+                    : t('chat.backgroundWorking', { title: record.title });
+                  if (record.progressEl && record.progressEl.isConnected) {
+                    if (!Signal.progress.update(record.progressEl, { variant: 'live', label: nextLabel })) {
+                      const replacement = Signal.progress({ document, variant: 'live', label: nextLabel });
+                      record.progressEl.replaceWith(replacement);
+                      record.progressEl = replacement;
+                    }
+                  } else {
+                    renderBackgroundHandoffs(originDocId);
+                  }
+                },
+                onSettled: outcome => {
+                  record.status = outcome?.ok ? 'done' : 'failed';
+                  record.error = outcome?.error || '';
+                  if (record.cardEl && record.cardEl.isConnected) {
+                    const statusSpan = document.createElement('span');
+                    statusSpan.setAttribute('data-background-handoff-status', record.status === 'done' ? 'done' : 'failed');
+                    statusSpan.textContent = record.status === 'done'
+                      ? t('chat.backgroundDone', { title: record.title })
+                      : t('chat.backgroundFailed', { title: record.title, message: record.error || t('chat.openDocumentRefused') });
+                    if (record.progressEl && record.progressEl.isConnected) record.progressEl.replaceWith(statusSpan);
+                    else record.cardEl.prepend(statusSpan);
+                    record.progressEl = null;
+                  } else {
+                    renderBackgroundHandoffs(originDocId);
+                    chatFollow.stick();
+                  }
+                },
+              },
+            });
+          }
+        }
+      } else {
+        const ownsHandoffOrigin = () => originOk() && documentSwitchAllowed(openedDocumentHandoff.document_id);
+        if (ownsHandoffOrigin() && openedDocumentHandoff.kind === 'document' && openedDocumentHandoff.identity_ref === activeFingerprint) {
+          const opened = await openDoc(openedDocumentHandoff.document_id, { ownsOrigin: ownsHandoffOrigin });
+          const handoff = opened
+            ? DocumentWorkspace.existingDocumentHandoff(openedDocumentHandoff, {
+                identity: activeFingerprint,
+                current: Boolean(
+                  current &&
+                  current.id === openedDocumentHandoff.document_id &&
+                  activeConversationBinding().kind === 'document' &&
+                  !(typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) &&
+                  !(typeof designWorkspaceOpen === 'function' && designWorkspaceOpen())
+                ),
+              })
+            : null;
+          if (handoff?.request) {
+            await sendChat(handoff.request, null, null, null, null, null, null, null, null, null, { delegatedHandoff: true });
+          }
+        }
+      }
+    }
     return {...terminalOutcome,completed};
   }
 
@@ -24950,6 +26550,9 @@ window.PapyrusApp = {
     // REQ-PAP-116 / DET-PAP-356: server-held preferences before any model or
     // workspace value is used.
     await preferences.load(activeFingerprint);
+    if (typeof customThemesStore !== 'undefined') {
+      await customThemesStore.load().catch(() => {});
+    }
     legacyModelSelection = preferences.get('papyrus-model') || (typeof localStorage !== 'undefined' ? localStorage.getItem('papyrus-model') : null) || null;
     currentModel = legacyModelSelection;
     hiddenModelProviders = DocumentWorkspace.providerExclusions(DocumentWorkspace.hiddenProviders(preferences.get('papyrus-hidden-model-providers')));

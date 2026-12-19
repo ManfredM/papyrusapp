@@ -75,6 +75,49 @@ pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Returns whether a known MIME type represents a binary format that plain-text
+/// readers (`file_read`, `line_count`, `search_files`) cannot meaningfully read.
+/// Textual types (`text/*`, JSON, XML, YAML, JS, SVG) and unknown types return `false`.
+pub(crate) fn is_known_binary_mime(mime: &str) -> bool {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base.is_empty() {
+        return false;
+    }
+    if base == "application/pdf" {
+        return true;
+    }
+    if base.starts_with("image/") {
+        return base != "image/svg+xml";
+    }
+    if base.starts_with("audio/") || base.starts_with("video/") {
+        return true;
+    }
+    matches!(
+        base.as_str(),
+        "application/octet-stream"
+            | "application/zip"
+            | "application/gzip"
+            | "application/x-tar"
+            | "application/wasm"
+            | "application/msword"
+            | "application/vnd.ms-excel"
+            | "application/vnd.ms-powerpoint"
+    ) || base.starts_with("application/vnd.openxmlformats-officedocument.")
+}
+
+/// Shared binary-file sniff over the leading 8 KiB window: detects NUL bytes,
+/// `%PDF-` headers (including uncompressed PDFs without NUL bytes), and raster
+/// image magic headers.
+pub(crate) fn is_binary_sniff(first_chunk: bool, bytes: &[u8]) -> bool {
+    bytes.contains(&0)
+        || (first_chunk && (bytes.starts_with(b"%PDF-") || sniff_image_mime(bytes).is_some()))
+}
+
 /// A bounded byte range of whatever the caller opened: a file on disk, or a
 /// cursor over a referenced document's projection (REQ-PAP-153). One
 /// implementation, so the range, encoding, `eof`, and continuation rules cannot
@@ -153,6 +196,8 @@ pub(crate) fn read_lines<R: Read>(
     let mut output = Vec::new();
     let mut lines_read = 0usize;
     let mut eof = false;
+    let mut sniffed = 0usize;
+    let mut bytes_seen = 0u64;
 
     'outer: loop {
         let read = source.read(&mut buffer)?;
@@ -171,6 +216,16 @@ pub(crate) fn read_lines<R: Read>(
             }
             break;
         }
+        if sniffed < BINARY_SNIFF_BYTES {
+            let sniff_end = (BINARY_SNIFF_BYTES - sniffed).min(read);
+            if is_binary_sniff(bytes_seen == 0, &buffer[..sniff_end]) {
+                return Err(SourceError::InvalidRange(
+                    "file is binary, not readable text; use upload_file instead of file_read for PDFs, images, and other binary files".into(),
+                ));
+            }
+            sniffed += sniff_end;
+        }
+        bytes_seen = bytes_seen.saturating_add(read as u64);
         for byte in &buffer[..read] {
             if line_number >= start && line_number < end_requested {
                 current.push(*byte);
@@ -236,9 +291,9 @@ pub(crate) fn count_lines<R: Read>(
             break;
         }
         let sniff_end = (BINARY_SNIFF_BYTES - sniffed).min(read);
-        if buffer[..sniff_end].contains(&0) {
+        if is_binary_sniff(bytes_seen == 0, &buffer[..sniff_end]) {
             return Err(SourceError::InvalidRange(
-                "file is binary, not readable text".into(),
+                "file is binary, not readable text; use upload_file instead of line_count for PDFs, images, and other binary files".into(),
             ));
         }
         sniffed += sniff_end;

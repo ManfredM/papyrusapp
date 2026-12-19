@@ -895,7 +895,7 @@ fn openai_tool_description(tool: &ToolSpec) -> String {
         "get_outline" => "UTF-8 outline lines containing element id, tag, depth, and preview text.",
         "read_element" => "UTF-8 serialized HTML for the requested element and its bounded content.",
         "read_chat_history" => "UTF-8 chat-history text with the requested bounded entries.",
-        "list_directory" => "UTF-8 directory-entry lines containing path and entry kind.",
+        "list_directory" => "UTF-8 JSON directory listing containing entry name, kind, and file size/MIME type when known.",
         "file_read" => "UTF-8 file content for the requested path and range.",
         "line_count" => "UTF-8 JSON object with exact `path`, `line_count`, and `encoding` fields and no file content.",
         "search_files" => "UTF-8 match lines containing source path, position, and matching text.",
@@ -920,6 +920,10 @@ fn openai_tool_description(tool: &ToolSpec) -> String {
         | "append_child" | "append_document" | "delete_element" | "insert_image"
         | "insert_image_from_url" | "generate_illustration" | "cut_and_paste" | "replace_document"
         | "apply_design" | "rename_document" | "set_document_state" => "UTF-8 ok: acknowledgement describing the applied document mutation.",
+        "create_document" => "UTF-8 ok: acknowledgement describing the new document and starting prompt queued for turn completion.",
+        "find_library_documents" => "UTF-8 JSON object with active-library folders (`folder_id`, `name`, `parent_id`, `path`), `current_document_id`, and `documents` (`document_id`, `title`, `folder_id`, `folder_path`, `archived`, `editable`, `read_only_reason`).",
+        "attach_library_source" => "UTF-8 ok: acknowledgement listing existing library document/folder sources queued for attachment to this document at turn completion.",
+        "open_document" => "UTF-8 ok: acknowledgement describing the target existing document, mode (open or background), optional prompt, and optional source attachments queued for turn completion.",
         _ => "plugin-defined UTF-8 text whose fields and payload meaning are defined by the plugin description above.",
     };
     format!(
@@ -1373,6 +1377,9 @@ fn is_write_tool(name: &str) -> bool {
             | "cut_and_paste"
             | "apply_design"
             | "rename_document"
+            | "create_document"
+            | "attach_library_source"
+            | "open_document"
             | "set_document_state"
     )
 }

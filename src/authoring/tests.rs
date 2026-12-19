@@ -1526,6 +1526,46 @@ fn ut_pap_061_file_read_contract_is_exact_and_executable() {
     assert!(source_prompt.contains("do not inspect unrelated sources"));
     assert!(source_prompt.contains("use upload_file to actually see it"));
     assert!(source_prompt.contains("file_read does not reveal its appearance"));
+
+    // CONFORMANCE: REQ-PAP-083 / UT-PAP-061
+    // COUNTEREXAMPLE: multimodal upload_file hides PDF guidance, plain-text
+    // tools omit PDF exclusions, or source_prompt_section lacks PDF routing.
+    let multimodal_upload =
+        upload_tool_spec(&["application/pdf".into(), "image/png".into()], false);
+    assert!(
+        multimodal_upload.description.contains("PDF"),
+        "multimodal upload_file must mention PDFs: {}",
+        multimodal_upload.description
+    );
+    assert!(
+        multimodal_upload
+            .description
+            .contains("actually see an attached image"),
+        "{}",
+        multimodal_upload.description
+    );
+    for tool_name in ["file_read", "line_count", "search_files"] {
+        let tool = specs.iter().find(|s| s.name == tool_name).unwrap();
+        assert!(
+            tool.description.contains("PDF") && tool.description.contains("upload_file"),
+            "{tool_name} must warn against PDFs and point to upload_file: {}",
+            tool.description
+        );
+    }
+    let list_dir = specs.iter().find(|s| s.name == "list_directory").unwrap();
+    assert!(
+        list_dir.description.contains("size") && list_dir.description.contains("MIME"),
+        "list_directory must advertise size/MIME metadata: {}",
+        list_dir.description
+    );
+    assert!(
+        prompt.contains("PDF") && prompt.contains("upload_file"),
+        "tool_system_prompt must mention PDFs and upload_file: {prompt}"
+    );
+    assert!(
+        source_prompt.contains("PDF") && source_prompt.contains("upload_file"),
+        "source_prompt_section must mention PDFs and upload_file: {source_prompt}"
+    );
     for private in [
         "document://managed/image-1",
         "/Users/example/private/pool_control",
@@ -3067,6 +3107,7 @@ async fn ut_pap_062_upload_tool_revalidates_and_discloses() {
             model_label: "Gemini",
             destination,
             provider: "gemini",
+            auto_approve_uploads: false,
         }),
         None,
         None,
@@ -3172,6 +3213,7 @@ async fn ut_pap_117_local_destination_skips_the_gate_and_still_discloses() {
             model_label: "Gemma 4 31B",
             destination: "mistralrs/gemma",
             provider: "mistralrs",
+            auto_approve_uploads: false,
         }),
         None,
         None,
@@ -3291,6 +3333,7 @@ async fn ut_pap_117_hosted_destination_still_asks() {
             model_label: "Gemini",
             destination: "gemini/test",
             provider: "gemini",
+            auto_approve_uploads: false,
         }),
         None,
         None,
@@ -3311,6 +3354,303 @@ async fn ut_pap_117_hosted_destination_still_asks() {
             .any(|message| matches!(message, ToolMessage::FileResult { .. })),
         "a denied upload delivers nothing"
     );
+}
+
+#[tokio::test]
+async fn ut_pap_062_auto_approve_uploads_skips_prompt_and_discloses_auto_scope() {
+    // CONFORMANCE: REQ-PAP-084 / UT-PAP-062, REQ-PAP-163 / UT-PAP-062
+    // COUNTEREXAMPLE: auto_approve_uploads=true still emits file_upload_consent_required,
+    // writes model-upload-consents.json, drops scope:"auto" on cloud uploads, skips
+    // symlink consent, or overwrites scope:"local" on a local Prism handoff.
+    let temp = tempfile::tempdir().unwrap();
+    let document_id = "doc-auto-approve";
+    let (sources, source_id, document_dir) =
+        upload_fixture(&temp, document_id, "brief.pdf", b"auto-approved-pdf-bytes");
+    let capability = crate::config::FileUploadCapability {
+        mime_types: vec!["application/pdf".into(), "image/png".into()],
+    };
+    let client = ScriptedClient::with_tools(vec![ToolChatResponse::Message("done".into())]);
+    let specs = vec![upload_tool_spec(&capability.mime_types, false)];
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        run_tool_loop_with_sources(
+            &client,
+            vec![ToolMessage::User("use the PDF".into())],
+            &specs,
+            "<p>unchanged</p>".into(),
+            ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+                "upload_file",
+                json!({ "source_id": source_id, "path": "brief.pdf" }),
+            )])),
+            &tx,
+            test_loop_config(),
+            false,
+            &[],
+            &[],
+            &PluginAuthoringSnapshot::default(),
+            Some((&sources, document_id, &SearchLimits::shipped())),
+            true,
+            Some(UploadContext {
+                sources: &sources,
+                document_id,
+                turn_id: "turn-auto",
+                capability: &capability,
+                model_id: "m1",
+                model_label: "Gemini",
+                destination: "gemini/test",
+                provider: "gemini",
+                auto_approve_uploads: true,
+            }),
+            None,
+            None,
+            None,
+            true,
+            None,
+        ),
+    )
+    .await
+    .expect("auto-approved upload must not block waiting for consent")
+    .unwrap();
+    assert_eq!(result.reply, "done");
+    assert!(client.requests()[0].iter().any(|message| matches!(
+        message,
+        ToolMessage::FileResult { file, .. } if file.bytes.as_slice() == b"auto-approved-pdf-bytes"
+    )));
+    drop(tx);
+    let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(!events
+        .iter()
+        .any(|event| event["type"] == "file_upload_consent_required"));
+    assert!(!document_dir.join("model-upload-consents.json").exists());
+    let records = sources.uploads().disclosures(document_id).unwrap();
+    let pdf_record = records
+        .iter()
+        .find(|entry| entry.name == "brief.pdf")
+        .expect("upload_file disclosure recorded");
+    assert!(!pdf_record.local);
+    assert_eq!(pdf_record.scope, crate::model_uploads::AUTO_APPROVED_SCOPE);
+    assert_eq!(pdf_record.status, "success");
+
+    // view_image with auto_approve_uploads=true also skips the prompt and records scope:"auto".
+    let uri = png_data_uri();
+    let handle = crate::doc_images::handle_of(&uri);
+    let img_body = format!("<p><img src=\"{uri}\" alt=\"chart\"></p>");
+    let img_client = ScriptedClient::with_tools(vec![ToolChatResponse::Message("viewed".into())]);
+    let (tx_img, mut rx_img) = tokio::sync::mpsc::unbounded_channel();
+    let img_result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        run_tool_loop_with_sources(
+            &img_client,
+            vec![ToolMessage::User("look".into())],
+            &[],
+            img_body,
+            ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+                "view_image",
+                json!({ "handle": handle }),
+            )])),
+            &tx_img,
+            test_loop_config(),
+            false,
+            &[],
+            &[],
+            &PluginAuthoringSnapshot::default(),
+            Some((&sources, document_id, &SearchLimits::shipped())),
+            true,
+            Some(UploadContext {
+                sources: &sources,
+                document_id,
+                turn_id: "turn-auto-img",
+                capability: &capability,
+                model_id: "m1",
+                model_label: "Gemini",
+                destination: "gemini/test",
+                provider: "gemini",
+                auto_approve_uploads: true,
+            }),
+            None,
+            None,
+            None,
+            true,
+            None,
+        ),
+    )
+    .await
+    .expect("auto-approved view_image must not block")
+    .unwrap();
+    assert_eq!(img_result.reply, "viewed");
+    assert!(img_client.requests()[0].iter().any(|message| matches!(
+        message,
+        ToolMessage::FileResult { file, .. } if file.bytes.as_slice() == noisy_png().as_slice()
+    )));
+    drop(tx_img);
+    let img_events: Vec<_> = std::iter::from_fn(|| rx_img.try_recv().ok()).collect();
+    assert!(!img_events
+        .iter()
+        .any(|event| event["type"] == "file_upload_consent_required"));
+    let img_record = sources
+        .uploads()
+        .disclosures(document_id)
+        .unwrap()
+        .into_iter()
+        .rfind(|entry| entry.mime_type == "image/png")
+        .expect("view_image disclosure recorded");
+    assert!(!img_record.local);
+    assert_eq!(img_record.scope, crate::model_uploads::AUTO_APPROVED_SCOPE);
+    assert_eq!(img_record.status, "success");
+
+    // Local Prism destination keeps scope:"local" and local:true even when auto_approve_uploads=true.
+    let (_, prism_source_id, prism_doc_dir) = upload_fixture(
+        &temp,
+        "doc-prism-auto",
+        "diagram.png",
+        b"\x89PNG\r\n\x1a\nprism",
+    );
+    let prism_client = ScriptedClient::with_tools(vec![ToolChatResponse::Message("local".into())]);
+    let (tx_prism, mut rx_prism) = tokio::sync::mpsc::unbounded_channel();
+    run_tool_loop_with_sources(
+        &prism_client,
+        vec![ToolMessage::User("look".into())],
+        &specs,
+        "<p>unchanged</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "upload_file",
+            json!({ "source_id": prism_source_id, "path": "diagram.png" }),
+        )])),
+        &tx_prism,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &PluginAuthoringSnapshot::default(),
+        Some((&sources, "doc-prism-auto", &SearchLimits::shipped())),
+        true,
+        Some(UploadContext {
+            sources: &sources,
+            document_id: "doc-prism-auto",
+            turn_id: "turn-prism",
+            capability: &capability,
+            model_id: "bonsai",
+            model_label: "Bonsai 2 27B",
+            destination: "prism/local",
+            provider: "prism",
+            auto_approve_uploads: true,
+        }),
+        None,
+        None,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    drop(tx_prism);
+    assert!(!std::iter::from_fn(|| rx_prism.try_recv().ok())
+        .any(|event| event["type"] == "file_upload_consent_required"));
+    let prism_record = sources
+        .uploads()
+        .disclosures("doc-prism-auto")
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(prism_record.local);
+    assert_eq!(
+        prism_record.scope,
+        crate::model_uploads::LOCAL_HANDOFF_SCOPE
+    );
+    assert!(!prism_doc_dir.join("model-upload-consents.json").exists());
+
+    // Symlink consent is STILL requested and enforced when auto_approve_uploads=true.
+    #[cfg(unix)]
+    {
+        let sym_doc = "doc-auto-symlink";
+        let doc_dir = temp.path().join(sym_doc);
+        crate::library_fs::create_dir(&doc_dir).unwrap();
+        crate::library_fs::write(doc_dir.join("meta.json"), "{}").unwrap();
+        let sym_source_dir = temp.path().join("sym-source");
+        let target_dir = temp.path().join("sym-target");
+        crate::library_fs::create_dir(&sym_source_dir).unwrap();
+        crate::library_fs::create_dir(&target_dir).unwrap();
+        crate::library_fs::write(target_dir.join("secret.pdf"), b"symlinked-pdf").unwrap();
+        std::os::unix::fs::symlink(
+            target_dir.join("secret.pdf"),
+            sym_source_dir.join("link.pdf"),
+        )
+        .unwrap();
+        let sym_source = sources
+            .add(sym_doc, &sym_source_dir)
+            .unwrap()
+            .sources
+            .remove(0);
+
+        let sym_client =
+            ScriptedClient::with_tools(vec![ToolChatResponse::Message("denied".into())]);
+        let (tx_sym, mut rx_sym) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let sources_ref = &sources;
+        let sym_waiter = async {
+            while let Some(ev) = rx_sym.recv().await {
+                if ev["type"] == "source_consent_required" {
+                    let req_id = ev["request_id"].as_str().unwrap();
+                    sources_ref
+                        .decide_symlink_consent(
+                            sym_doc,
+                            req_id,
+                            crate::local_sources::SymlinkConsentDecision::Deny,
+                        )
+                        .unwrap();
+                    return true;
+                }
+            }
+            false
+        };
+        let sym_plugins = PluginAuthoringSnapshot::default();
+        let sym_limits = SearchLimits::shipped();
+        let sym_run = run_tool_loop_with_sources(
+            &sym_client,
+            vec![ToolMessage::User("read link".into())],
+            &specs,
+            "<p>unchanged</p>".into(),
+            ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+                "upload_file",
+                json!({ "source_id": sym_source.id, "path": "link.pdf" }),
+            )])),
+            &tx_sym,
+            test_loop_config(),
+            false,
+            &[],
+            &[],
+            &sym_plugins,
+            Some((&sources, sym_doc, &sym_limits)),
+            true,
+            Some(UploadContext {
+                sources: &sources,
+                document_id: sym_doc,
+                turn_id: "turn-sym",
+                capability: &capability,
+                model_id: "m1",
+                model_label: "Gemini",
+                destination: "gemini/test",
+                provider: "gemini",
+                auto_approve_uploads: true,
+            }),
+            None,
+            None,
+            None,
+            true,
+            None,
+        );
+        let (asked_symlink, sym_res) = tokio::join!(sym_waiter, sym_run);
+        assert!(
+            asked_symlink,
+            "symlink consent must still prompt even with auto_approve_uploads=true"
+        );
+        assert_eq!(sym_res.unwrap().reply, "denied");
+        assert!(!sym_client
+            .requests()
+            .into_iter()
+            .flatten()
+            .any(|m| matches!(m, ToolMessage::FileResult { .. })));
+    }
 }
 
 /// A picture that cannot compress under the placeholder threshold, so the
@@ -4379,6 +4719,7 @@ async fn ut_pap_189_view_image_consents_delivers_and_refuses() {
         model_label: "Gemini",
         destination: "gemini/test",
         provider: "gemini",
+        auto_approve_uploads: false,
     };
     let (asked, result) = tokio::join!(
         waiter,
@@ -4585,6 +4926,7 @@ async fn ut_pap_189_view_image_consents_delivers_and_refuses() {
             model_label: "Gemma 4",
             destination: "mistralrs/gemma",
             provider: "mistralrs",
+            auto_approve_uploads: false,
         }),
         true,
         body.clone(),
@@ -5258,6 +5600,7 @@ async fn ut_pap_619_prism_local_image_handoffs_keep_source_authority() {
                     model_label: "Bonsai 2 27B",
                     destination: "prism/prism-ml/Ternary-Bonsai-2-27B-gguf",
                     provider: "prism",
+                    auto_approve_uploads: false,
                 }),
                 None,
                 None,
@@ -6370,6 +6713,631 @@ fn ut_pap_879_rename_document_validates_records_and_is_document_only() {
     assert!(is_write_tool("rename_document"));
 }
 
+/// UT-PAP-1257 (DET-PAP-494, issue #2372): `create_document` schema, scope
+/// gating, progressive discovery, explicit-only prompt rule, and validation.
+#[tokio::test]
+async fn ut_pap_1257_create_document_schema_gating_and_validation() {
+    // CONFORMANCE: REQ-PAP-470 / UT-PAP-1257
+    // COUNTEREXAMPLE: `create_document` is exposed to helpers/compose or un-deferred,
+    // `null` optional fields fail OpenAI strict mode, archived or invalid sources/
+    // folders/designs pass validation, or invalid titles/prompts are accepted.
+    let spec = tool_specs()
+        .into_iter()
+        .find(|s| s.name == "create_document")
+        .expect("create_document offered in document tool_specs");
+    assert_eq!(spec.parameters["additionalProperties"], json!(false));
+    assert_eq!(spec.parameters["required"], json!(["title", "prompt"]));
+    let props = spec.parameters["properties"].as_object().unwrap();
+    assert_eq!(props.len(), 7);
+    for key in [
+        "title",
+        "prompt",
+        "design",
+        "folder_id",
+        "attach_current_document",
+        "source_document_ids",
+        "source_folder_ids",
+    ] {
+        assert!(props.contains_key(key), "missing property {key}");
+    }
+    assert!(
+        spec.description
+            .contains("ONLY call this tool when the user explicitly asks to create a new document"),
+        "{}",
+        spec.description
+    );
+    assert!(!helper_tool_specs()
+        .iter()
+        .any(|s| s.name == "create_document"));
+    assert!(!compose_tool_specs(true)
+        .iter()
+        .any(|s| s.name == "create_document"));
+    assert!(live_document_mutation_effect("create_document"));
+    assert!(is_write_tool("create_document"));
+    assert!(local_tools::is_deferred(&spec));
+    assert_eq!(
+        crate::conversation_live::human_tool_label("create_document"),
+        "Creating new document"
+    );
+
+    let prompt = tool_system_prompt();
+    assert!(
+        prompt.contains("create_document")
+            && prompt.contains("ONLY when the user explicitly asks to create a new document"),
+        "Rule 10 must guard create_document: {prompt}"
+    );
+
+    let all = tool_specs();
+    for query in ["create document", "new document", "handoff"] {
+        let mut discovered = std::collections::HashSet::new();
+        let found: serde_json::Value = serde_json::from_str(&local_tools::discover(
+            &call("find_tools", json!({ "query": query })),
+            &all,
+            &mut discovered,
+        ))
+        .expect("discover JSON");
+        assert!(
+            found["loaded_tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "create_document"),
+            "query {query:?} must discover create_document: {found}"
+        );
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let registry = crate::identities::IdentityRegistry::start(
+        root.path(),
+        crate::identities::Transport::Disabled,
+    )
+    .await
+    .unwrap();
+    let runtime = registry.current();
+    let catalog = crate::designs::DesignCatalog::load(std::path::Path::new("static/designs"))
+        .or_else(|_| crate::designs::DesignCatalog::load(std::path::Path::new("designs")))
+        .unwrap();
+    let design_key = catalog.default_design().to_string();
+    let css = catalog.css(&design_key).unwrap();
+    let current_meta = runtime.store.create("Origin", &design_key, css).unwrap();
+    let active_src = runtime
+        .store
+        .create("Active source", &design_key, css)
+        .unwrap();
+    let archived_src = runtime
+        .store
+        .create("Archived source", &design_key, css)
+        .unwrap();
+    runtime
+        .store
+        .set_archived(&archived_src.id, true, None)
+        .unwrap();
+    let folder = runtime.folders.create(None, "Briefs").unwrap();
+
+    // Unavailable context refuses cleanly.
+    let mut choice = None;
+    let out = run_create_document(
+        &call("create_document", json!({ "title": "T", "prompt": "P" })),
+        None,
+        &mut choice,
+    );
+    assert!(out.starts_with("error:") && choice.is_none(), "{out}");
+
+    let ctx = Some((&catalog, runtime.as_ref(), current_meta.id.as_str()));
+
+    // Invalid inputs and unknown/archived resources refuse without recording turn state.
+    let overlong = "x".repeat(201);
+    for bad in [
+        json!({ "title": "T", "prompt": "P", "extra": 1 }),
+        json!({ "title": "   ", "prompt": "P" }),
+        json!({ "title": overlong, "prompt": "P" }),
+        json!({ "title": "Line1\nLine2", "prompt": "P" }),
+        json!({ "title": "T", "prompt": "   " }),
+        json!({ "title": "T", "prompt": "bad\0prompt" }),
+        json!({ "title": "T", "prompt": "P", "design": "no-such-design" }),
+        json!({ "title": "T", "prompt": "P", "folder_id": "no-such-folder" }),
+        json!({ "title": "T", "prompt": "P", "attach_current_document": "yes" }),
+        json!({ "title": "T", "prompt": "P", "source_document_ids": ["bad-id"] }),
+        json!({ "title": "T", "prompt": "P", "source_document_ids": [archived_src.id.clone()] }),
+        json!({ "title": "T", "prompt": "P", "source_folder_ids": ["no-such-folder"] }),
+    ] {
+        let mut refused = None;
+        let out = run_create_document(&call("create_document", bad.clone()), ctx, &mut refused);
+        assert!(
+            out.starts_with("error:") && refused.is_none(),
+            "{bad}: {out}"
+        );
+    }
+
+    // Archived current document cannot be attached.
+    let archived_origin = runtime.store.create("Old", &design_key, css).unwrap();
+    runtime
+        .store
+        .set_archived(&archived_origin.id, true, None)
+        .unwrap();
+    let mut archived_choice = None;
+    let out = run_create_document(
+        &call(
+            "create_document",
+            json!({ "title": "Next", "prompt": "Write", "attach_current_document": true }),
+        ),
+        Some((&catalog, runtime.as_ref(), archived_origin.id.as_str())),
+        &mut archived_choice,
+    );
+    assert!(
+        out.starts_with("error:") && archived_choice.is_none(),
+        "{out}"
+    );
+
+    // OpenAI strict mode sends `null` for omitted optional fields.
+    let doc_count_before = runtime.store.list().unwrap().len();
+    let mut strict_choice = None;
+    let out = run_create_document(
+        &call(
+            "create_document",
+            json!({
+                "title": "  Strict summary  ",
+                "prompt": "  Draft an executive brief.  ",
+                "design": null,
+                "folder_id": null,
+                "attach_current_document": null,
+                "source_document_ids": null,
+                "source_folder_ids": null
+            }),
+        ),
+        ctx,
+        &mut strict_choice,
+    );
+    assert!(out.starts_with("ok:"), "{out}");
+    assert_eq!(
+        strict_choice,
+        Some(CreatedDocumentRequest {
+            title: "Strict summary".into(),
+            prompt: "Draft an executive brief.".into(),
+            design: None,
+            folder_id: None,
+            attach_current_document: false,
+            source_document_ids: Vec::new(),
+            source_folder_ids: Vec::new(),
+        })
+    );
+
+    // Full valid call with deduplicated sources; last valid call wins; nothing written on disk.
+    let out = run_create_document(
+        &call(
+            "create_document",
+            json!({
+                "title": "Final brief",
+                "prompt": "Summarize the key findings.",
+                "design": design_key,
+                "folder_id": folder.id,
+                "attach_current_document": true,
+                "source_document_ids": [active_src.id.clone(), active_src.id.clone()],
+                "source_folder_ids": [folder.id.clone(), folder.id.clone()]
+            }),
+        ),
+        ctx,
+        &mut strict_choice,
+    );
+    assert!(
+        out.starts_with("ok:") && out.contains("Final brief"),
+        "{out}"
+    );
+    assert_eq!(
+        strict_choice,
+        Some(CreatedDocumentRequest {
+            title: "Final brief".into(),
+            prompt: "Summarize the key findings.".into(),
+            design: Some(design_key),
+            folder_id: Some(folder.id.clone()),
+            attach_current_document: true,
+            source_document_ids: vec![active_src.id],
+            source_folder_ids: vec![folder.id],
+        })
+    );
+    assert_eq!(
+        runtime.store.list().unwrap().len(),
+        doc_count_before,
+        "run_create_document must not write to disk mid-turn"
+    );
+}
+
+/// UT-PAP-1260 (DET-PAP-495, issue #2380): schema, gating, discovery, Rule 10,
+/// labels, and validation for `find_library_documents`, `attach_library_source`,
+/// and `open_document`.
+#[tokio::test]
+async fn ut_pap_1260_existing_document_tools_schema_and_validation() {
+    // CONFORMANCE: REQ-PAP-471 / UT-PAP-1260
+    // COUNTEREXAMPLE: `find_library_documents`, `attach_library_source`, or `open_document`
+    // leaks to helpers/compose, self/archived/read-only/busy targets pass validation with a
+    // prompt, background mode succeeds without a prompt, or disk state changes during tool execution.
+    let all = tool_specs();
+    for name in [
+        "find_library_documents",
+        "attach_library_source",
+        "open_document",
+    ] {
+        let spec = all
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("{name} missing from tool_specs"));
+        assert_eq!(
+            spec.parameters["additionalProperties"],
+            json!(false),
+            "{name}"
+        );
+        assert!(local_tools::is_deferred(spec), "{name} must be deferred");
+        assert!(
+            !helper_tool_specs().iter().any(|s| s.name == name),
+            "{name} excluded from helpers"
+        );
+        assert!(
+            !compose_tool_specs(true).iter().any(|s| s.name == name),
+            "{name} excluded from compose"
+        );
+    }
+
+    let find_spec = all
+        .iter()
+        .find(|s| s.name == "find_library_documents")
+        .unwrap();
+    assert_eq!(find_spec.parameters["required"], json!([]));
+    assert!(!live_document_mutation_effect("find_library_documents"));
+    assert!(!is_write_tool("find_library_documents"));
+    assert_eq!(
+        crate::conversation_live::human_tool_label("find_library_documents"),
+        "Looking up library documents"
+    );
+
+    let attach_spec = all
+        .iter()
+        .find(|s| s.name == "attach_library_source")
+        .unwrap();
+    assert_eq!(attach_spec.parameters["required"], json!([]));
+    assert!(attach_spec
+        .description
+        .contains("ONLY call this tool when the user explicitly asks"));
+    assert!(live_document_mutation_effect("attach_library_source"));
+    assert!(is_write_tool("attach_library_source"));
+    assert_eq!(
+        crate::conversation_live::human_tool_label("attach_library_source"),
+        "Attaching library sources"
+    );
+
+    let open_spec = all.iter().find(|s| s.name == "open_document").unwrap();
+    assert_eq!(open_spec.parameters["required"], json!(["document_id"]));
+    assert_eq!(
+        open_spec.parameters["properties"]["mode"]["enum"],
+        json!(["open", "background"])
+    );
+    assert!(open_spec
+        .description
+        .contains("ONLY call this tool when the user explicitly asks"));
+    assert!(live_document_mutation_effect("open_document"));
+    assert!(is_write_tool("open_document"));
+    assert_eq!(
+        crate::conversation_live::human_tool_label("open_document"),
+        "Opening another document"
+    );
+
+    let prompt = tool_system_prompt();
+    for clause in [
+        "find_library_documents",
+        "attach_library_source",
+        "open_document",
+        "mode=\"background\"",
+    ] {
+        assert!(
+            prompt.contains(clause),
+            "Rule 10 missing {clause}: {prompt}"
+        );
+    }
+
+    for (query, expected_tool) in [
+        ("find documents", "find_library_documents"),
+        ("attach source", "attach_library_source"),
+        ("open document", "open_document"),
+        ("background document", "open_document"),
+    ] {
+        let mut discovered = std::collections::HashSet::new();
+        let found: serde_json::Value = serde_json::from_str(&local_tools::discover(
+            &call("find_tools", json!({ "query": query })),
+            &all,
+            &mut discovered,
+        ))
+        .expect("discover JSON");
+        assert!(
+            found["loaded_tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == expected_tool),
+            "query {query:?} must discover {expected_tool}: {found}"
+        );
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let registry = crate::identities::IdentityRegistry::start(
+        root.path(),
+        crate::identities::Transport::Disabled,
+    )
+    .await
+    .unwrap();
+    let runtime = registry.current();
+    let catalog = crate::designs::DesignCatalog::load(std::path::Path::new("static/designs"))
+        .or_else(|_| crate::designs::DesignCatalog::load(std::path::Path::new("designs")))
+        .unwrap();
+    let design_key = catalog.default_design().to_string();
+    let css = catalog.css(&design_key).unwrap();
+
+    let origin = runtime
+        .store
+        .create("Current Plan", &design_key, css)
+        .unwrap();
+    let parent_folder = runtime.folders.create(None, "Projects").unwrap();
+    let child_folder = runtime
+        .folders
+        .create(Some(&parent_folder.id), "Q4")
+        .unwrap();
+
+    let mut placed_ids = Vec::new();
+    for idx in 1..=6 {
+        let meta = runtime
+            .store
+            .create(&format!("Target Note {idx}"), &design_key, css)
+            .unwrap();
+        if idx <= 3 {
+            runtime
+                .folders
+                .assign(&meta.id, Some(&child_folder.id))
+                .unwrap();
+        }
+        placed_ids.push(meta.id);
+    }
+    let target_editable = placed_ids[0].clone();
+    let target_extra = placed_ids[1].clone();
+    let archived_doc = runtime
+        .store
+        .create("Archived Memo", &design_key, css)
+        .unwrap();
+    runtime
+        .store
+        .set_archived(&archived_doc.id, true, None)
+        .unwrap();
+    let immutable_doc = runtime
+        .store
+        .create("Waiting ReadOnly", &design_key, css)
+        .unwrap();
+    runtime
+        .store
+        .set_waiting_drop(
+            &immutable_doc.id,
+            Some(crate::document_store::model::DocumentDropWait {
+                drop_id: "drop-test-1".into(),
+                recipient_label: "Alice".into(),
+                sent_at: crate::store::now_rfc3339(),
+                edit_mode: "free".into(),
+                expires_ms: 9_999_999_999_999,
+            }),
+        )
+        .unwrap();
+
+    let ctx = Some((runtime.as_ref(), origin.id.as_str()));
+
+    // find_library_documents: unavailable ctx & bad args
+    assert!(
+        run_find_library_documents(&call("find_library_documents", json!({})), None)
+            .starts_with("error:")
+    );
+    assert!(run_find_library_documents(
+        &call("find_library_documents", json!({ "extra": 1 })),
+        ctx
+    )
+    .starts_with("error:"));
+
+    // Uncapped return with folder paths, strict-mode nulls, editability flags
+    let found_all: serde_json::Value = serde_json::from_str(&run_find_library_documents(
+        &call(
+            "find_library_documents",
+            json!({ "query": null, "folder_id": null, "include_archived": null }),
+        ),
+        ctx,
+    ))
+    .unwrap();
+    assert_eq!(found_all["current_document_id"], origin.id);
+    let docs = found_all["documents"].as_array().unwrap();
+    assert!(docs.len() >= 8, "no artificial cap: {found_all}");
+    assert!(!docs.iter().any(|d| d["document_id"] == archived_doc.id));
+    let ro = docs
+        .iter()
+        .find(|d| d["document_id"] == immutable_doc.id)
+        .unwrap();
+    assert_eq!(ro["editable"], false);
+    assert_eq!(ro["read_only_reason"], "waiting_for_drop");
+    let nested = docs
+        .iter()
+        .find(|d| d["document_id"] == target_editable)
+        .unwrap();
+    assert_eq!(nested["folder_id"], child_folder.id);
+    assert_eq!(nested["folder_path"], "Projects / Q4");
+    assert_eq!(nested["editable"], true);
+
+    let found_arch: serde_json::Value = serde_json::from_str(&run_find_library_documents(
+        &call(
+            "find_library_documents",
+            json!({ "query": "Archived", "include_archived": true }),
+        ),
+        ctx,
+    ))
+    .unwrap();
+    assert_eq!(found_arch["documents"].as_array().unwrap().len(), 1);
+    assert_eq!(found_arch["documents"][0]["read_only_reason"], "archived");
+
+    // attach_library_source validation, merge/dedup, and zero disk writes
+    let mut pending_attach = None;
+    assert!(run_attach_library_source(
+        &call("attach_library_source", json!({})),
+        None,
+        &mut pending_attach
+    )
+    .starts_with("error:"));
+    for bad in [
+        json!({ "extra": 1 }),
+        json!({}),
+        json!({ "source_document_ids": null, "source_folder_ids": null }),
+        json!({ "source_document_ids": [origin.id.clone()] }),
+        json!({ "source_document_ids": [archived_doc.id.clone()] }),
+        json!({ "source_document_ids": ["no-such-doc"] }),
+        json!({ "source_folder_ids": ["no-such-folder"] }),
+    ] {
+        let mut refused = None;
+        let out = run_attach_library_source(
+            &call("attach_library_source", bad.clone()),
+            ctx,
+            &mut refused,
+        );
+        assert!(
+            out.starts_with("error:") && refused.is_none(),
+            "{bad}: {out}"
+        );
+    }
+    let out1 = run_attach_library_source(
+        &call(
+            "attach_library_source",
+            json!({ "source_document_ids": [target_editable.clone(), target_editable.clone()], "source_folder_ids": null }),
+        ),
+        ctx,
+        &mut pending_attach,
+    );
+    let out2 = run_attach_library_source(
+        &call(
+            "attach_library_source",
+            json!({ "source_document_ids": [target_editable.clone(), target_extra.clone()], "source_folder_ids": [child_folder.id.clone()] }),
+        ),
+        ctx,
+        &mut pending_attach,
+    );
+    assert!(out1.starts_with("ok:") && out2.starts_with("ok:"));
+    assert_eq!(
+        pending_attach,
+        Some(AttachLibrarySourcesRequest {
+            source_document_ids: vec![target_editable.clone(), target_extra.clone()],
+            source_folder_ids: vec![child_folder.id.clone()],
+        })
+    );
+    assert!(
+        runtime.sources.list(&origin.id).unwrap().sources.is_empty(),
+        "run_attach_library_source must not write to disk mid-turn"
+    );
+
+    // open_document validation, busy check, read-only check, null handling, last wins
+    let tracker = crate::conversation_live::LiveConversationTracker::default();
+    let mut pending_open = None;
+    for bad in [
+        json!({ "document_id": target_editable.clone(), "extra": 1 }),
+        json!({ "document_id": origin.id.clone() }),
+        json!({ "document_id": "missing-id" }),
+        json!({ "document_id": archived_doc.id.clone() }),
+        json!({ "document_id": target_editable.clone(), "mode": "sideways" }),
+        json!({ "document_id": target_editable.clone(), "mode": "background" }),
+        json!({ "document_id": target_editable.clone(), "mode": "background", "prompt": "   " }),
+        json!({ "document_id": target_editable.clone(), "prompt": "bad\0prompt" }),
+        json!({ "document_id": immutable_doc.id.clone(), "prompt": "Edit this" }),
+        json!({ "document_id": target_editable.clone(), "source_document_ids": [target_editable.clone()] }),
+        json!({ "document_id": target_editable.clone(), "source_document_ids": [archived_doc.id.clone()] }),
+        json!({ "document_id": target_editable.clone(), "source_folder_ids": ["no-such-folder"] }),
+    ] {
+        let mut refused = None;
+        let out = run_open_document(
+            &call("open_document", bad.clone()),
+            ctx,
+            Some(&tracker),
+            &mut refused,
+        );
+        assert!(
+            out.starts_with("error:") && refused.is_none(),
+            "{bad}: {out}"
+        );
+    }
+
+    // Active turn on target refuses prompt injection cleanly
+    tracker.begin_turn(
+        &runtime.fingerprint,
+        &target_editable,
+        "live-turn-1",
+        papyrus_companion::ConversationSendOrigin::Composer,
+        "Busy turn",
+        None,
+    );
+    let mut busy_refused = None;
+    let busy_out = run_open_document(
+        &call(
+            "open_document",
+            json!({ "document_id": target_editable.clone(), "prompt": "Wait please", "mode": "background" }),
+        ),
+        ctx,
+        Some(&tracker),
+        &mut busy_refused,
+    );
+    assert!(
+        busy_out.starts_with("error:") && busy_refused.is_none(),
+        "{busy_out}"
+    );
+    tracker.finish_if_active(&runtime.fingerprint, &target_editable, "live-turn-1", false);
+
+    // Immutable doc can still open WITHOUT a prompt
+    let ro_open = run_open_document(
+        &call(
+            "open_document",
+            json!({ "document_id": immutable_doc.id.clone(), "prompt": null, "mode": null }),
+        ),
+        ctx,
+        Some(&tracker),
+        &mut pending_open,
+    );
+    assert!(ro_open.starts_with("ok:"), "{ro_open}");
+
+    // Last valid call wins; strict-mode nulls accepted; no disk changes
+    let bg_out = run_open_document(
+        &call(
+            "open_document",
+            json!({
+                "document_id": target_editable.clone(),
+                "prompt": "  Add the Q4 summary.  ",
+                "mode": "background",
+                "attach_current_document": true,
+                "source_document_ids": [target_extra.clone(), target_extra.clone()],
+                "source_folder_ids": null
+            }),
+        ),
+        ctx,
+        Some(&tracker),
+        &mut pending_open,
+    );
+    assert!(bg_out.starts_with("ok:"), "{bg_out}");
+    assert_eq!(
+        pending_open,
+        Some(OpenDocumentRequest {
+            document_id: target_editable.clone(),
+            title: "Target Note 1".into(),
+            prompt: Some("Add the Q4 summary.".into()),
+            mode: OpenDocumentMode::Background,
+            attach_current_document: true,
+            source_document_ids: vec![target_extra],
+            source_folder_ids: Vec::new(),
+        })
+    );
+    assert!(
+        runtime
+            .sources
+            .list(&target_editable)
+            .unwrap()
+            .sources
+            .is_empty(),
+        "run_open_document must not write to disk mid-turn"
+    );
+}
+
 /// UT-PAP-990 (DET-PAP-409, issue #1533): every authoring instruction teaches
 /// the document-to-conversation interaction, beside the state rule.
 #[test]
@@ -6478,6 +7446,18 @@ fn ut_pap_1195_guides_and_compact_opening_prompt() {
     assert!(!prompt.contains(DOCUMENT_STATE_RULE));
     assert!(!prompt.contains(PARALLEL_LANGUAGE_RULE));
     assert!(prompt.contains("find_tools") && prompt.contains("call_tool"));
+    let opening_json = serde_json::to_string(
+        &local_tools::opening("llamacpp/qwen", &tool_specs())
+            .iter()
+            .map(|s| json!({"name": s.name, "description": s.description, "parameters": s.parameters}))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(
+        opening_json.len() < 20_000,
+        "opening local tool_specs JSON too large: {}",
+        opening_json.len()
+    );
     let specs_json = serde_json::to_string(
         &tool_specs()
             .iter()
@@ -6486,7 +7466,7 @@ fn ut_pap_1195_guides_and_compact_opening_prompt() {
     )
     .unwrap();
     assert!(
-        specs_json.len() < 24_000,
+        specs_json.len() < 32_000,
         "tool_specs JSON too large: {}",
         specs_json.len()
     );

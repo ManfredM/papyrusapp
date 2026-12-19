@@ -132,9 +132,14 @@
       if ((illustEnabled !== null && typeof illustEnabled !== 'boolean') || !['gemini', 'local'].includes(illustProvider)) {
         throw new Error(say('invalidTools', 'Invalid tool settings response'));
       }
+      const rawUploads = value.cloud_uploads === undefined ? { auto_approve: true } : value.cloud_uploads;
+      if (!rawUploads || typeof rawUploads !== 'object' || Array.isArray(rawUploads)) throw new Error(say('invalidTools', 'Invalid tool settings response'));
+      const autoApprove = rawUploads.auto_approve === undefined ? true : rawUploads.auto_approve;
+      if (typeof autoApprove !== 'boolean') throw new Error(say('invalidTools', 'Invalid tool settings response'));
       return {
         library_search: { enabled: search.enabled, default_scope: search.default_scope },
         illustrations: { enabled: illustEnabled, provider: illustProvider },
+        cloud_uploads: { auto_approve: autoApprove },
       };
     }
     const setLibrarySearch = patch => {
@@ -142,6 +147,7 @@
       const candidate = toolSettings({
         library_search: { ...state.tools.library_search, ...patch },
         illustrations: state.tools.illustrations,
+        cloud_uploads: state.tools.cloud_uploads,
       });
       return mutate(() => api('/settings/tools', { method: 'PUT', body: JSON.stringify(candidate) }), value => { state.tools = toolSettings(value); });
     };
@@ -154,6 +160,16 @@
       const candidate = toolSettings({
         library_search: state.tools.library_search,
         illustrations: next,
+        cloud_uploads: state.tools.cloud_uploads,
+      });
+      return mutate(() => api('/settings/tools', { method: 'PUT', body: JSON.stringify(candidate) }), value => { state.tools = toolSettings(value); });
+    };
+    const setCloudUploads = patch => {
+      if (!state.tools) return Promise.reject(new Error(say('toolsLoading', 'Loading tool settings…')));
+      const candidate = toolSettings({
+        library_search: state.tools.library_search,
+        illustrations: state.tools.illustrations,
+        cloud_uploads: { ...(state.tools.cloud_uploads || { auto_approve: true }), ...patch },
       });
       return mutate(() => api('/settings/tools', { method: 'PUT', body: JSON.stringify(candidate) }), value => { state.tools = toolSettings(value); });
     };
@@ -232,7 +248,7 @@
       speechTail = task.catch(() => {});
       return task;
     };
-    return { open, close, navigate, refresh, setSpeechModel, setPreparation, retryPreparation, setAmbient, setLibrarySearch, setIllustrations, pair, cancelPairing, disconnect, snapshot: () => ({ ...state, devices: state.devices.map(d => ({ ...d })) }) };
+    return { open, close, navigate, refresh, setSpeechModel, setPreparation, retryPreparation, setAmbient, setLibrarySearch, setIllustrations, setCloudUploads, pair, cancelPairing, disconnect, snapshot: () => ({ ...state, devices: state.devices.map(d => ({ ...d })) }) };
   }
   return Object.freeze({ create, routes });
 });

@@ -70,6 +70,10 @@ pub struct UploadDisclosure {
 /// does not collide with `UploadConsentDecision::scope()`.
 pub const LOCAL_HANDOFF_SCOPE: &str = "local";
 
+/// REQ-PAP-084 / DET-PAP-054 (issue #2371): the scope recorded when
+/// `ToolSettings.cloud_uploads.auto_approve` is enabled for a cloud upload.
+pub const AUTO_APPROVED_SCOPE: &str = "auto";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 struct ApprovalKey {
     document_id: String,

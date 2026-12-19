@@ -33,6 +33,7 @@ pub(crate) const APP_RUNTIME_JS: &str = concat!(
     include_str!("../../static/features/library-workspace.js"),
     include_str!("../../static/features/store.js"),
     include_str!("../../static/features/design-workspace.js"),
+    include_str!("../../static/features/custom-themes.js"),
     include_str!("../../static/features/settings.js"),
     include_str!("../../static/features/ambient-workspace.js"),
     include_str!("../../static/features/rich-composer.js"),

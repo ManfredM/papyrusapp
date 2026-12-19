@@ -106,12 +106,31 @@ pub struct CoreIllustrationSettings {
     pub provider: CoreIllustrationProvider,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CoreCloudUploadSettings {
+    #[serde(default = "default_true")]
+    pub auto_approve: bool,
+}
+
+impl Default for CoreCloudUploadSettings {
+    fn default() -> Self {
+        Self { auto_approve: true }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CoreToolSettings {
     pub library_search: CoreLibrarySearchSettings,
     #[serde(default)]
     pub illustrations: CoreIllustrationSettings,
+    #[serde(default)]
+    pub cloud_uploads: CoreCloudUploadSettings,
 }
 
 impl Default for CoreToolSettings {
@@ -122,6 +141,7 @@ impl Default for CoreToolSettings {
                 default_scope: CoreSearchScope::Active,
             },
             illustrations: CoreIllustrationSettings::default(),
+            cloud_uploads: CoreCloudUploadSettings::default(),
         }
     }
 }

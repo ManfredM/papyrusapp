@@ -536,9 +536,13 @@ async fn it_pap_268_gemini_auto_native_branch_matrix() {
             }
         }
     }
-    // Issue #1637 / #1914: the fixture has no Neon or Hydrogen, so this walks
-    // the fallback order after them; UT-PAP-991 owns Neon high deciding first.
-    for omitted in 2..CLASSIFIERS.len() {
+    // Issue #1637 / #1914 / #2393: the fixture has no Neon, Helium, or Hydrogen, so
+    // walk the guided fallback order starting from Flash.
+    let guided_start = CLASSIFIERS
+        .iter()
+        .position(|mode| *mode == "flash")
+        .unwrap();
+    for omitted in guided_start..CLASSIFIERS.len() {
         let present = CLASSIFIERS[omitted..]
             .iter()
             .map(|mode| client.targets().unwrap()[*mode].clone())
@@ -1198,5 +1202,76 @@ async fn ut_pap_1130_gemini_neon_high_classifier() {
     let argon_body = bodies.lock().unwrap()[2].clone();
     assert_eq!(argon_body["model"], "gemini-4-argon");
     assert!(argon_body.get("generation_config").is_none());
+    server.abort();
+}
+
+// CONFORMANCE: REQ-PAP-354 / UT-PAP-1266
+// COUNTEREXAMPLE: `gemini-helium` is absent from Gemini Auto capabilities, fails
+// explicit `gemini_mode: "helium"` routing, or automatic mode picks `gemini-4-hydrogen`
+// ahead of `gemini-helium`.
+#[tokio::test]
+async fn ut_pap_1266_gemini_auto_helium_route_and_classifier() {
+    let reply = Arc::new(Mutex::new(response(r#"{"selection":"gemini-helium"}"#)));
+    let bodies = Arc::new(Mutex::new(vec![]));
+    let (base, server) = fixture(reply.clone(), bodies.clone()).await;
+    let client = GeminiAutoClient::new(base, "synthetic".into(), false);
+
+    // 1. With Neon + Helium + Hydrogen present, Helium is advertised and Neon decides at high.
+    client.set_current_model_catalogue(&BTreeSet::from([
+        "gemini-4-hydrogen".to_owned(),
+        "gemini-helium".into(),
+        "gemini-neon".into(),
+    ]));
+    let caps = client.routed_capabilities().await.unwrap().unwrap();
+    assert!(caps
+        .models
+        .iter()
+        .any(|m| m.mode == "helium" && m.model == "gemini-helium"));
+
+    let explicit = client
+        .resolve_turn(request("helium"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_resolved(&explicit, "helium", "gemini-helium", None, false);
+
+    let auto_neon = client
+        .resolve_turn(request("automatic"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_resolved(
+        &auto_neon,
+        "automatic",
+        "gemini-helium",
+        Some("gemini-neon"),
+        true,
+    );
+    assert_eq!(
+        bodies.lock().unwrap()[0]["generation_config"],
+        json!({"thinking_level": "high", "thinking_summaries": "auto"})
+    );
+
+    // 2. Without Neon, Helium decides ahead of Hydrogen at provider-default thinking.
+    client.set_current_model_catalogue(&BTreeSet::from([
+        "gemini-4-hydrogen".to_owned(),
+        "gemini-helium".into(),
+    ]));
+    let auto_helium = client
+        .resolve_turn(request("automatic"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_resolved(
+        &auto_helium,
+        "automatic",
+        "gemini-helium",
+        Some("gemini-helium"),
+        true,
+    );
+    let helium_body = bodies.lock().unwrap()[1].clone();
+    assert_eq!(helium_body["model"], "gemini-helium");
+    assert!(helium_body.get("generation_config").is_none());
+
     server.abort();
 }

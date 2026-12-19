@@ -106,6 +106,7 @@ fn ut_pap_1141_desktop_fs_blob_store_layout_parity() {
     let mut updated_tools = tool_store.get().unwrap();
     updated_tools.illustrations.provider = IllustrationProvider::Local;
     updated_tools.illustrations.enabled = Some(true);
+    updated_tools.cloud_uploads.auto_approve = false;
     tool_store.put(updated_tools).unwrap();
 
     desktop_shield::set_document_choice(root, "doc-sample", Some(Choice::ReplaceAll)).unwrap();
@@ -145,6 +146,7 @@ fn ut_pap_1141_desktop_fs_blob_store_layout_parity() {
         let core_tools = BlobToolSettingsStore::new(blob_store.clone());
         let tools_snap = core_tools.get().await.unwrap();
         assert_eq!(tools_snap.value.illustrations.enabled, Some(true));
+        assert!(!tools_snap.value.cloud_uploads.auto_approve);
 
         let core_shield = BlobShieldChoicesStore::new(blob_store.clone());
         let shield_snap = core_shield.load_all().await.unwrap();
@@ -226,14 +228,9 @@ fn ut_pap_1141_desktop_fs_blob_store_layout_parity() {
             .map(String::as_str),
         Some("list")
     );
-    assert_eq!(
-        ToolSettingsStore::open(root)
-            .get()
-            .unwrap()
-            .illustrations
-            .enabled,
-        None
-    );
+    let desktop_tools = ToolSettingsStore::open(root).get().unwrap();
+    assert_eq!(desktop_tools.illustrations.enabled, None);
+    assert!(desktop_tools.cloud_uploads.auto_approve);
     assert_eq!(
         desktop_shield::document_choice(root, "doc-sample").unwrap(),
         Some(Choice::KeepNames)

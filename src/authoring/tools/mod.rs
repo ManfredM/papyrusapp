@@ -18,9 +18,11 @@ pub use catalogue::{
 pub(crate) use execution::run_cut_and_paste;
 pub(crate) use execution::{
     arg_str, await_symlink_consent, file_read_range, normalize_handle, outline_part,
-    run_apply_design, run_cut_and_paste_guarded, run_generate_illustration_guarded,
-    run_insert_image, run_insert_image_from_url_guarded, run_rename_document,
-    run_set_document_state, search_request,
+    run_apply_design, run_attach_library_source, run_create_document, run_cut_and_paste_guarded,
+    run_find_library_documents, run_generate_illustration_guarded, run_insert_image,
+    run_insert_image_from_url_guarded, run_open_document, run_rename_document,
+    run_set_document_state, search_request, AttachLibrarySourcesRequest, CreatedDocumentRequest,
+    OpenDocumentMode, OpenDocumentRequest,
 };
 pub use execution::{dispatch, dispatch_with_images, ToolOutcome};
 #[cfg(test)]

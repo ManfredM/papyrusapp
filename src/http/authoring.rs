@@ -60,6 +60,11 @@ pub(crate) struct ChatDialogRequest {
     /// REQ-PAP-467 / DET-PAP-491 (issue #2359): read-only active version or comparison view.
     #[serde(default)]
     active_version_view: Option<crate::authoring::ActiveVersionView>,
+    /// Issue #2380 / REQ-PAP-471 / DET-PAP-495: true when this turn was triggered by
+    /// a handoff/injection from another chat; enforces depth-1 recursion limits and
+    /// busy-turn refusal.
+    #[serde(default)]
+    delegated_handoff: bool,
 }
 
 #[derive(Deserialize)]
@@ -1197,6 +1202,10 @@ async fn run_helper_fill(
                         model_label,
                         destination: destination.as_str(),
                         provider,
+                        auto_approve_uploads: state
+                            .identities
+                            .tool_settings
+                            .auto_approve_cloud_uploads(),
                     }),
                 Some(authoring::InspectContext {
                     store: canvas_inspect.as_ref(),
@@ -1523,6 +1532,10 @@ async fn run_compose(
                     model_label: model_label.as_str(),
                     destination: destination.as_str(),
                     provider: provider.as_str(),
+                    auto_approve_uploads: state
+                        .identities
+                        .tool_settings
+                        .auto_approve_cloud_uploads(),
                 }),
             Some(authoring::InspectContext {
                 store: canvas_inspect.as_ref(),
@@ -2558,6 +2571,385 @@ pub(crate) fn commit_turn_title(
     ))
 }
 
+fn collect_valid_source_docs(
+    ctx: &crate::identities::IdentityRuntime,
+    prepended_doc_id: Option<&str>,
+    source_document_ids: &[String],
+) -> Result<Vec<String>, String> {
+    let mut doc_sources = Vec::new();
+    let mut seen_docs = std::collections::HashSet::new();
+    if let Some(doc_id) = prepended_doc_id {
+        if seen_docs.insert(doc_id.to_string()) {
+            doc_sources.push(doc_id.to_string());
+        }
+    }
+    for doc_id in source_document_ids {
+        if seen_docs.insert(doc_id.clone()) {
+            doc_sources.push(doc_id.clone());
+        }
+    }
+    for doc_id in &doc_sources {
+        let meta = ctx
+            .store
+            .read_meta(doc_id)
+            .map_err(|_| format!("document '{doc_id}' is not in this library"))?;
+        if meta.archived {
+            return Err(format!("archived document '{doc_id}' cannot be attached"));
+        }
+    }
+    Ok(doc_sources)
+}
+
+fn collect_valid_source_folders(
+    ctx: &crate::identities::IdentityRuntime,
+    source_folder_ids: &[String],
+) -> Result<Vec<String>, String> {
+    let mut folder_sources = Vec::new();
+    let mut seen_folders = std::collections::HashSet::new();
+    for fid in source_folder_ids {
+        if seen_folders.insert(fid.clone()) {
+            match ctx.folders.folder(fid) {
+                Ok(Some(_)) => folder_sources.push(fid.clone()),
+                Ok(None) => return Err(format!("folder '{fid}' is not in this library")),
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+    Ok(folder_sources)
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: attach only not-yet-attached
+/// documents and folders to `target_document_id`; roll back only the sources
+/// added by this call if any step fails so pre-existing sources stay untouched.
+fn attach_sources_atomically_to_existing(
+    ctx: &crate::identities::IdentityRuntime,
+    target_document_id: &str,
+    doc_sources: &[String],
+    folder_sources: &[String],
+) -> Result<(), String> {
+    let existing = ctx
+        .sources
+        .list(target_document_id)
+        .map_err(|error| error.to_string())?;
+    let existing_docs: std::collections::HashSet<String> = existing
+        .sources
+        .iter()
+        .filter_map(|s| s.referenced_document().map(str::to_string))
+        .collect();
+    let existing_folders: std::collections::HashSet<String> = existing
+        .sources
+        .iter()
+        .filter_map(|s| s.referenced_library_folder().map(str::to_string))
+        .collect();
+    let mut added_source_ids: Vec<String> = Vec::new();
+    let rollback = |added: &[String]| {
+        for source_id in added {
+            let _ = ctx.sources.remove(target_document_id, source_id);
+        }
+    };
+    for doc_id in doc_sources {
+        if existing_docs.contains(doc_id) {
+            continue;
+        }
+        match ctx.sources.reference_document(target_document_id, doc_id) {
+            Ok(updated) => {
+                if let Some(added) = updated
+                    .sources
+                    .iter()
+                    .find(|s| s.referenced_document() == Some(doc_id.as_str()))
+                {
+                    added_source_ids.push(added.id.clone());
+                }
+            }
+            Err(error) => {
+                rollback(&added_source_ids);
+                return Err(error.to_string());
+            }
+        }
+    }
+    for fid in folder_sources {
+        if existing_folders.contains(fid) {
+            continue;
+        }
+        match ctx
+            .sources
+            .reference_library_folder(target_document_id, fid)
+        {
+            Ok(updated) => {
+                if let Some(added) = updated
+                    .sources
+                    .iter()
+                    .find(|s| s.referenced_library_folder() == Some(fid.as_str()))
+                {
+                    added_source_ids.push(added.id.clone());
+                }
+            }
+            Err(error) => {
+                rollback(&added_source_ids);
+                return Err(error.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Issue #2372 / REQ-PAP-470 / DET-PAP-494: create the requested empty document,
+/// place it in the target folder, attach deduplicated read-only context sources,
+/// and return the terminal handoff descriptor. Any placement or attachment failure
+/// rolls back the created package completely.
+fn commit_created_document(
+    state: &AppState,
+    ctx: &crate::identities::IdentityRuntime,
+    current_document_id: &str,
+    req: &authoring::CreatedDocumentRequest,
+) -> Result<serde_json::Value, String> {
+    if let Some(folder_id) = req.folder_id.as_deref() {
+        match ctx.folders.folder(folder_id) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(format!("folder '{folder_id}' is not in this library")),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let catalogue = ctx
+        .style_workspaces
+        .published_catalogue_snapshot(&state.designs)
+        .map_err(|error| error.to_string())?;
+    let design = match req.design.as_deref() {
+        Some(key) => key.to_string(),
+        None => ctx
+            .style_workspaces
+            .default_design_key(&catalogue)
+            .map_err(|error| error.to_string())?,
+    };
+    let css = catalogue.css(&design).map_err(|error| error.to_string())?;
+    let doc_sources = collect_valid_source_docs(
+        ctx,
+        req.attach_current_document.then_some(current_document_id),
+        &req.source_document_ids,
+    )?;
+    let folder_sources = collect_valid_source_folders(ctx, &req.source_folder_ids)?;
+    let meta = ctx
+        .store
+        .create(&req.title, &design, css)
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = place_created(&ctx.store, &ctx.folders, &meta.id, req.folder_id.as_deref())
+    {
+        return Err(match error {
+            ApiError::Folders(fe) => fe.to_string(),
+            ApiError::Store(se) => se.to_string(),
+            _ => "could not place created document".to_string(),
+        });
+    }
+    if let Err(error) =
+        attach_sources_atomically_to_existing(ctx, &meta.id, &doc_sources, &folder_sources)
+    {
+        let _ = ctx.folders.remove_document(&meta.id);
+        let _ = ctx.store.abandon_create(&meta.id);
+        return Err(error);
+    }
+    ctx.document_search.schedule_upsert(meta.id.clone());
+    crate::library_thumbnails::invalidate(&ctx.store.dir(&meta.id));
+    Ok(json!({
+        "kind": "document",
+        "identity_ref": ctx.fingerprint,
+        "document_id": meta.id,
+        "title": meta.title,
+        "design": meta.design,
+        "folder_id": req.folder_id,
+        "handoff": { "request": req.prompt },
+    }))
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: attach existing library sources
+/// to the originating document atomically at turn completion.
+fn commit_attached_sources(
+    ctx: &crate::identities::IdentityRuntime,
+    current_document_id: &str,
+    req: &authoring::AttachLibrarySourcesRequest,
+) -> Result<serde_json::Value, String> {
+    if req
+        .source_document_ids
+        .iter()
+        .any(|id| id == current_document_id)
+    {
+        return Err("cannot attach a document as a source of itself".into());
+    }
+    let doc_sources = collect_valid_source_docs(ctx, None, &req.source_document_ids)?;
+    let folder_sources = collect_valid_source_folders(ctx, &req.source_folder_ids)?;
+    attach_sources_atomically_to_existing(ctx, current_document_id, &doc_sources, &folder_sources)?;
+    Ok(json!({
+        "document_id": current_document_id,
+        "source_document_ids": doc_sources,
+        "source_folder_ids": folder_sources,
+    }))
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: re-validate the target existing
+/// document (existence, non-archived, editability & idleness when a prompt is
+/// requested), attach any requested sources cleanly, and return the handoff.
+fn commit_opened_document(
+    state: &AppState,
+    ctx: &crate::identities::IdentityRuntime,
+    current_document_id: &str,
+    req: &authoring::OpenDocumentRequest,
+) -> Result<serde_json::Value, (String, &'static str)> {
+    if req.document_id == current_document_id {
+        return Err((
+            "document_id names the currently open document".into(),
+            "unavailable",
+        ));
+    }
+    let target_meta = ctx.store.read_meta(&req.document_id).map_err(|_| {
+        (
+            format!("document '{}' is not in this library", req.document_id),
+            "unavailable",
+        )
+    })?;
+    if target_meta.archived {
+        return Err((
+            format!("archived document '{}' cannot be opened", target_meta.title),
+            "unavailable",
+        ));
+    }
+    if req.prompt.is_some() {
+        if target_meta.immutable || target_meta.waiting_drop.is_some() {
+            return Err((
+                format!(
+                    "'{}' is read-only and cannot accept a chat prompt",
+                    target_meta.title
+                ),
+                "read_only",
+            ));
+        }
+        if state
+            .identities
+            .live_conversations
+            .is_active(&ctx.fingerprint, &req.document_id)
+        {
+            return Err((
+                format!(
+                    "'{}' already has an active conversation turn",
+                    target_meta.title
+                ),
+                "busy",
+            ));
+        }
+    }
+    if req
+        .source_document_ids
+        .iter()
+        .any(|id| id == &req.document_id)
+    {
+        return Err((
+            "cannot attach target document as a source of itself".into(),
+            "unavailable",
+        ));
+    }
+    let doc_sources = collect_valid_source_docs(
+        ctx,
+        req.attach_current_document.then_some(current_document_id),
+        &req.source_document_ids,
+    )
+    .map_err(|err| (err, "unavailable"))?;
+    let folder_sources = collect_valid_source_folders(ctx, &req.source_folder_ids)
+        .map_err(|err| (err, "unavailable"))?;
+    attach_sources_atomically_to_existing(ctx, &req.document_id, &doc_sources, &folder_sources)
+        .map_err(|err| (err, "unavailable"))?;
+    let mut payload = json!({
+        "kind": "document",
+        "identity_ref": ctx.fingerprint,
+        "document_id": target_meta.id,
+        "title": target_meta.title,
+        "mode": req.mode,
+    });
+    if let Some(ref prompt) = req.prompt {
+        payload["handoff"] = json!({ "request": prompt });
+    }
+    Ok(payload)
+}
+
+async fn apply_deferred_library_handoffs(
+    state: &AppState,
+    ctx: &std::sync::Arc<crate::identities::IdentityRuntime>,
+    document_id: &str,
+    outcome: &authoring::ToolLoopResult,
+    event: &mut serde_json::Value,
+) {
+    if let Some(attach_req) = outcome.attached_sources.clone() {
+        let ctx_bg = ctx.clone();
+        let doc_id_bg = document_id.to_string();
+        let attach_result = tokio::task::spawn_blocking(move || {
+            commit_attached_sources(&ctx_bg, &doc_id_bg, &attach_req)
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        match attach_result {
+            Ok(attached) => {
+                event["attached_sources"] = attached;
+            }
+            Err(error) => {
+                if crate::debug_enabled() {
+                    eprintln!(
+                        "[papyrus-debug] chat_with_tools: attach_library_source refused: {error}"
+                    );
+                }
+                event["attach_source_refused"] = json!(true);
+            }
+        }
+    }
+    if let Some(created_req) = outcome.created_document.clone() {
+        let state_bg = state.clone();
+        let ctx_bg = ctx.clone();
+        let doc_id_bg = document_id.to_string();
+        let created_result = tokio::task::spawn_blocking(move || {
+            commit_created_document(&state_bg, &ctx_bg, &doc_id_bg, &created_req)
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        match created_result {
+            Ok(created) => {
+                event["created_document"] = created;
+            }
+            Err(error) => {
+                if crate::debug_enabled() {
+                    eprintln!(
+                        "[papyrus-debug] chat_with_tools: create_document commit refused: {error}"
+                    );
+                }
+                event["create_document_refused"] = json!(true);
+            }
+        }
+    }
+    if let Some(open_req) = outcome.opened_document.clone() {
+        let state_bg = state.clone();
+        let ctx_bg = ctx.clone();
+        let doc_id_bg = document_id.to_string();
+        let open_result = tokio::task::spawn_blocking(move || {
+            commit_opened_document(&state_bg, &ctx_bg, &doc_id_bg, &open_req)
+        })
+        .await
+        .map_err(|error| (error.to_string(), "unavailable"))
+        .and_then(|result| result);
+        match open_result {
+            Ok(opened) => {
+                event["opened_document"] = opened;
+            }
+            Err((error, reason)) => {
+                if crate::debug_enabled() {
+                    eprintln!("[papyrus-debug] chat_with_tools: open_document commit refused ({reason}): {error}");
+                }
+                event["open_document_refused"] = json!(true);
+                event["open_document_refused_reason"] = json!(reason);
+            }
+        }
+    } else if let Some(reason) = outcome.open_document_refused_reason {
+        event["open_document_refused"] = json!(true);
+        event["open_document_refused_reason"] = json!(reason);
+    }
+}
+
 async fn commit_review_scoped_blocking(
     state: AppState,
     ctx: std::sync::Arc<crate::identities::IdentityRuntime>,
@@ -2967,6 +3359,16 @@ async fn chat_document_stream(
                 current: Box::new(turn_token),
             }));
         }
+    }
+    // Issue #2380 / REQ-PAP-471 / DET-PAP-495: refuse delegated injections if the
+    // target document already has a live conversation turn before admitting history.
+    if req.delegated_handoff
+        && state
+            .identities
+            .live_conversations
+            .is_active(&ctx.fingerprint, &id)
+    {
+        return Err(ApiError::TurnActive);
     }
     let (history, mut recorder, prepared) =
         admit_conversation(&state, ctx.store.clone(), &id, &req, fallback_choice, None).await?;
@@ -3669,6 +4071,22 @@ async fn chat_with_tools_stream(
     if !questions_eligible {
         specs.retain(|spec| spec.name != authoring::questions::TOOL);
     }
+    if adapter.is_some() || parallel_scope.is_some() || req.review_action.is_some() {
+        specs.retain(|spec| {
+            !matches!(
+                spec.name.as_str(),
+                "create_document"
+                    | "find_library_documents"
+                    | "attach_library_source"
+                    | "open_document"
+            )
+        });
+    }
+    // Issue #2380 / REQ-PAP-471 / DET-PAP-495: delegated turns run at depth 1 and
+    // cannot chain into another document handoff or creation.
+    if req.delegated_handoff {
+        specs.retain(|spec| !matches!(spec.name.as_str(), "create_document" | "open_document"));
+    }
     let resume = if delivery_eligible && req.continue_plan {
         authoring::delivery_plan::latest_unfinished_plan(&history).and_then(|mut plan| {
             let step = plan.resume_point()?;
@@ -4160,6 +4578,10 @@ async fn chat_with_tools_stream(
         let mut chosen_design = None;
         let mut chosen_title = None;
         let mut chosen_states = Vec::new();
+        let mut chosen_created_document = None;
+        let mut chosen_attached_sources: Option<authoring::AttachLibrarySourcesRequest> = None;
+        let mut chosen_opened_document = None;
+        let mut chosen_open_document_refused_reason: Option<&'static str> = None;
         loop {
         let result = authoring::turn::run_conversation_tool_loop_with_versions(
             llm.as_ref(),
@@ -4190,6 +4612,10 @@ async fn chat_with_tools_stream(
                 model_label: model_label.as_str(),
                 destination: destination.as_str(),
                 provider: provider.as_str(),
+                auto_approve_uploads: state
+                    .identities
+                    .tool_settings
+                    .auto_approve_cloud_uploads(),
             }),
             Some(authoring::InspectContext {
                 store: canvas_inspect.as_ref(),
@@ -4236,6 +4662,7 @@ async fn chat_with_tools_stream(
             doc.as_ref().map(|_| authoring::turn::VersionContext {
                 runtime: routing_ctx.as_ref(),
                 document_id: document_id.as_str(),
+                live_conversations: Some(state.identities.live_conversations.as_ref()),
             }),
         ).await;
         let phase = {
@@ -4268,6 +4695,10 @@ async fn chat_with_tools_stream(
                 design,
                 title,
                 state_operations: states,
+                created_document: None,
+                attached_sources: None,
+                opened_document: None,
+                open_document_refused_reason: None,
                 interrupted: false,
                 failed: None,
                 failed_cause: None,
@@ -4290,6 +4721,29 @@ async fn chat_with_tools_stream(
         spent_runs.append(&mut outcome.code_mode_runs);
         if outcome.design.is_some() { chosen_design = outcome.design.take(); }
         if outcome.title.is_some() { chosen_title = outcome.title.take(); }
+        if outcome.created_document.is_some() { chosen_created_document = outcome.created_document.take(); }
+        if let Some(attached) = outcome.attached_sources.take() {
+            let entry = chosen_attached_sources.get_or_insert(authoring::AttachLibrarySourcesRequest {
+                source_document_ids: Vec::new(),
+                source_folder_ids: Vec::new(),
+            });
+            for doc_id in attached.source_document_ids {
+                if !entry.source_document_ids.contains(&doc_id) {
+                    entry.source_document_ids.push(doc_id);
+                }
+            }
+            for fid in attached.source_folder_ids {
+                if !entry.source_folder_ids.contains(&fid) {
+                    entry.source_folder_ids.push(fid);
+                }
+            }
+        }
+        if outcome.opened_document.is_some() {
+            chosen_opened_document = outcome.opened_document.take();
+            chosen_open_document_refused_reason = None;
+        } else if outcome.open_document_refused_reason.is_some() {
+            chosen_open_document_refused_reason = outcome.open_document_refused_reason.take();
+        }
         chosen_states.append(&mut outcome.state_operations);
         let next = match phase {
             authoring::delivery_plan::Phase::Opening => {
@@ -4320,6 +4774,10 @@ async fn chat_with_tools_stream(
                     outcome.code_mode_runs = spent_runs;
                     outcome.design = chosen_design;
                     outcome.title = chosen_title;
+                    outcome.created_document = chosen_created_document;
+                    outcome.attached_sources = chosen_attached_sources;
+                    outcome.opened_document = chosen_opened_document;
+                    outcome.open_document_refused_reason = chosen_open_document_refused_reason;
                     outcome.state_operations = chosen_states;
                     return Ok(outcome);
                 }
@@ -4329,7 +4787,7 @@ async fn chat_with_tools_stream(
         };
         let Some(step) = next else {
             // A plan whose steps are all done already (nothing to carry out).
-            return Ok(authoring::ToolLoopResult { body, reply: String::new(), write_attempted: false, locked_refused: false, watchdog_stopped: false, changes: Default::default(), usage: spent, usage_calls: spent_calls, design: chosen_design, title: chosen_title, state_operations: chosen_states, interrupted: false, failed: None, failed_cause: None, failed_retryable: false, tool_observations: spent_tools, code_mode_runs: spent_runs });
+            return Ok(authoring::ToolLoopResult { body, reply: String::new(), write_attempted: false, locked_refused: false, watchdog_stopped: false, changes: Default::default(), usage: spent, usage_calls: spent_calls, design: chosen_design, title: chosen_title, state_operations: chosen_states, created_document: chosen_created_document, attached_sources: chosen_attached_sources, opened_document: chosen_opened_document, open_document_refused_reason: chosen_open_document_refused_reason, interrupted: false, failed: None, failed_cause: None, failed_retryable: false, tool_observations: spent_tools, code_mode_runs: spent_runs });
         };
         // DET-PAP-427 rule 5: a finished step that changed the document is
         // saved as its own version before the next step starts.
@@ -4623,16 +5081,21 @@ async fn chat_with_tools_stream(
         // DD-122: a turn that chose a design changed the document even when
         // no body byte moved — the design-only turn commits and reveals.
         let changed = adapter.as_ref().is_some_and(|a| a.domain().has_changes()) || outcome.body != original_body || outcome.design.is_some() || outcome.title.is_some() || !outcome.state_operations.is_empty();
-        // Honesty guard: if the model tried to edit but the document did not
-        // actually change, do NOT show its (often falsely confident) success
-        // claim — tell the user the truth. Pure Q&A (no write attempted) keeps
-        // the model's reply.
-        // Watchdog replies are already honest changed/unchanged verdicts; keep
-        // their explanation instead of replacing it with the generic no-op text.
-        let honesty_fired = !changed
+        let any_effect = changed
+            || outcome.created_document.is_some()
+            || outcome.attached_sources.is_some()
+            || outcome.opened_document.is_some();
+        // Honesty guard: if the model tried to edit but nothing actually took
+        // effect, do NOT show its (often falsely confident) success claim —
+        // tell the user the truth. Pure Q&A (no write attempted) keeps the
+        // model's reply. Watchdog replies are already honest changed/unchanged
+        // verdicts; keep their explanation instead of replacing it with the
+        // generic no-op text.
+        let honesty_fired = !any_effect
             && outcome.write_attempted
             && !outcome.watchdog_stopped
-            && !outcome.locked_refused;
+            && !outcome.locked_refused
+            && outcome.open_document_refused_reason.is_none();
         let reply = if honesty_fired {
             authoring::UNAPPLIED_REPLY.to_string()
         } else if !changed && outcome.locked_refused && outcome.reply.trim().is_empty() {
@@ -4711,8 +5174,11 @@ async fn chat_with_tools_stream(
                 yield Ok(ndjson_line(json!({ "type": "error", "message": error.to_string() })));
                 return;
             }
-            crate::provider_runtime::after_turn(provider_host.clone(),ctx.clone(),document_id.clone(),&provider,&selection);
             let mut done = json!({ "type": "done", "changed": false, "reply": reply, "notice": notice, "usage": usage, "usage_persisted": usage_persisted });
+            if adapter.is_none() {
+                apply_deferred_library_handoffs(&state, &ctx, &document_id, &outcome, &mut done).await;
+            }
+            crate::provider_runtime::after_turn(provider_host.clone(),ctx.clone(),document_id.clone(),&provider,&selection);
             // REQ-PAP-422: steps saved earlier in the turn changed the document.
             if delivery_saved { done["changed"] = json!(true); }
             if let Some(items) = &presented_library_items { done["library_items"] = json!(items); }
@@ -4869,6 +5335,9 @@ async fn chat_with_tools_stream(
                     });
                 if let Some(fields) = content_result.as_object() { for (key, value) in fields { event[key] = value.clone(); } }
                 if let Some(items) = &presented_library_items { event["library_items"] = json!(items); }
+                if adapter.is_none() {
+                    apply_deferred_library_handoffs(&state, &ctx, &document_id, &outcome, &mut event).await;
+                }
                 yield Ok(ndjson_line(event));
             }
             Ok(ConversationCommit::Conflict(proposal)) => {
@@ -4997,15 +5466,11 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
         let Some(state) = self.state.upgrade() else {
             return Ok(refuse("unavailable", "Server is shutting down."));
         };
-        if let Some(turn_id) = state
-            .identities
-            .live_conversations
-            .lookup_recent_admission(
-                &request.identity,
-                &request.document_id,
-                &request.client_message_id,
-            )
-        {
+        if let Some(turn_id) = state.identities.live_conversations.lookup_recent_admission(
+            &request.identity,
+            &request.document_id,
+            &request.client_message_id,
+        ) {
             return Ok(papyrus_companion::Response::ConversationSent {
                 document: doc_ref,
                 accepted: true,
@@ -5129,6 +5594,7 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             several_helpers: None,
             active_version_view: None,
             acknowledge_shield_downgrade: false,
+            delegated_handoff: false,
         };
         match chat_document_stream(
             bound_state,

@@ -313,6 +313,648 @@ pub(crate) fn run_rename_document(
     )
 }
 
+/// Issue #2372 / REQ-PAP-470 / DET-PAP-494: validated request to create a new
+/// document in the active identity and hand off a starting prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedDocumentRequest {
+    pub title: String,
+    pub prompt: String,
+    pub design: Option<String>,
+    pub folder_id: Option<String>,
+    pub attach_current_document: bool,
+    pub source_document_ids: Vec<String>,
+    pub source_folder_ids: Vec<String>,
+}
+
+/// Issue #2372 / REQ-PAP-470 / DET-PAP-494: validate `create_document`
+/// arguments and record turn state. Nothing is written to disk here; the HTTP
+/// turn boundary creates and attaches sources atomically when the turn finishes.
+pub(crate) fn run_create_document(
+    call: &ToolCall,
+    context: Option<(
+        &crate::designs::DesignCatalog,
+        &crate::identities::IdentityRuntime,
+        &str,
+    )>,
+    choice: &mut Option<CreatedDocumentRequest>,
+) -> String {
+    let Some((catalog, runtime, current_doc_id)) = context else {
+        return "error: creating a new document is unavailable in this context".into();
+    };
+    let Some(object) = call.arguments.as_object() else {
+        return "error: arguments must be a JSON object".into();
+    };
+    const ALLOWED: [&str; 7] = [
+        "title",
+        "prompt",
+        "design",
+        "folder_id",
+        "attach_current_document",
+        "source_document_ids",
+        "source_folder_ids",
+    ];
+    for key in object.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return format!("error: unknown argument '{key}'");
+        }
+    }
+    let requested_title = match arg_str(call, "title") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    let title = match crate::store::chat_title(&requested_title) {
+        Ok(title) => title,
+        Err(reason) => return format!("error: {reason}"),
+    };
+    let raw_prompt = match arg_str(call, "prompt") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    let prompt = raw_prompt.trim().to_string();
+    if prompt.is_empty() || prompt.contains('\0') {
+        return "error: prompt must be non-empty text without NUL bytes".into();
+    }
+    // Treat None and Value::Null identically as omitted (OpenAI strict mode).
+    let design = match optional_nonempty_str_arg(object, "design") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    if let Some(ref key) = design {
+        if catalog.css(key).is_err() {
+            let entries = catalog.list();
+            let known: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+            return format!(
+                "error: unknown design '{key}'; available designs: {}",
+                known.join(", ")
+            );
+        }
+    }
+    let folder_id = match optional_nonempty_str_arg(object, "folder_id") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    if let Some(ref fid) = folder_id {
+        match runtime.folders.folder(fid) {
+            Ok(Some(_)) => {}
+            Ok(None) => return format!("error: folder '{fid}' is not in this library"),
+            Err(error) => return format!("error: {error}"),
+        }
+    }
+    let attach_current_document = match optional_bool_arg(object, "attach_current_document") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    if attach_current_document {
+        match runtime.store.read_meta(current_doc_id) {
+            Ok(meta) if !meta.archived => {}
+            Ok(_) => return "error: an archived document cannot be attached as a source".into(),
+            Err(error) => return format!("error: {error}"),
+        }
+    }
+    let source_document_ids = match dedup_string_list_arg(object, "source_document_ids") {
+        Ok(ids) => ids,
+        Err(message) => return format!("error: {message}"),
+    };
+    if let Err(message) = validate_source_document_ids(runtime, &source_document_ids, None) {
+        return format!("error: {message}");
+    }
+    let source_folder_ids = match dedup_string_list_arg(object, "source_folder_ids") {
+        Ok(ids) => ids,
+        Err(message) => return format!("error: {message}"),
+    };
+    if let Err(message) = validate_source_folder_ids(runtime, &source_folder_ids) {
+        return format!("error: {message}");
+    }
+    let total_sources = usize::from(attach_current_document)
+        + source_document_ids
+            .iter()
+            .filter(|id| !attach_current_document || id.as_str() != current_doc_id)
+            .count()
+        + source_folder_ids.len();
+    *choice = Some(CreatedDocumentRequest {
+        title: title.clone(),
+        prompt,
+        design: design.clone(),
+        folder_id: folder_id.clone(),
+        attach_current_document,
+        source_document_ids,
+        source_folder_ids,
+    });
+    let mut notes = Vec::new();
+    if let Some(design) = design {
+        notes.push(format!("design '{design}'"));
+    }
+    if folder_id.is_some() {
+        notes.push("placed in requested folder".into());
+    }
+    if total_sources > 0 {
+        notes.push(format!(
+            "{total_sources} context {}",
+            if total_sources == 1 {
+                "source"
+            } else {
+                "sources"
+            }
+        ));
+    }
+    if notes.is_empty() {
+        format!("ok: a new document titled '{title}' will be created when this turn completes and its conversation will start with the provided prompt.")
+    } else {
+        format!(
+            "ok: a new document titled '{title}' ({}) will be created when this turn completes and its conversation will start with the provided prompt.",
+            notes.join(", ")
+        )
+    }
+}
+
+/// Treat `None` and `Some(Value::Null)` identically as omitted (OpenAI strict mode).
+fn optional_nonempty_str_arg(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.contains('\0') {
+                Err(format!("{key} must not contain NUL bytes"))
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => Err(format!("{key} must be a string or null")),
+    }
+}
+
+fn optional_bool_arg(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<bool, String> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(format!("{key} must be a boolean or null")),
+    }
+}
+
+fn dedup_string_list_arg(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::Array(items)) => {
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(raw) = item.as_str() else {
+                    return Err(format!("{key} entries must be strings"));
+                };
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.contains('\0') {
+                    return Err(format!("{key} entries must be non-empty strings"));
+                }
+                if seen.insert(trimmed.to_string()) {
+                    out.push(trimmed.to_string());
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!("{key} must be an array of strings or null")),
+    }
+}
+
+fn validate_source_document_ids(
+    runtime: &crate::identities::IdentityRuntime,
+    ids: &[String],
+    disallow_self_id: Option<&str>,
+) -> Result<(), String> {
+    for doc_id in ids {
+        if disallow_self_id.is_some_and(|id| id == doc_id.as_str()) {
+            return Err("cannot attach a document as a source of itself".into());
+        }
+        if !crate::store::valid_id(doc_id) {
+            return Err(format!("document '{doc_id}' is not in this library"));
+        }
+        match runtime.store.read_meta(doc_id) {
+            Ok(meta) if !meta.archived => {}
+            Ok(_) => return Err(format!("archived document '{doc_id}' cannot be attached")),
+            Err(_) => return Err(format!("document '{doc_id}' is not in this library")),
+        }
+    }
+    Ok(())
+}
+
+fn validate_source_folder_ids(
+    runtime: &crate::identities::IdentityRuntime,
+    ids: &[String],
+) -> Result<(), String> {
+    for fid in ids {
+        match runtime.folders.folder(fid) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(format!("folder '{fid}' is not in this library")),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn compute_folder_path(
+    folder_id: &str,
+    folder_map: &std::collections::HashMap<String, crate::library_folders::FolderRecord>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = Some(folder_id);
+    while let Some(id) = cursor {
+        if !seen.insert(id.to_string()) {
+            break;
+        }
+        let rec = folder_map.get(id)?;
+        parts.push(rec.name.clone());
+        cursor = rec.parent_id.as_deref();
+    }
+    parts.reverse();
+    Some(parts.join(" / "))
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: validated request to attach
+/// existing library documents and folders to the current document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachLibrarySourcesRequest {
+    pub source_document_ids: Vec<String>,
+    pub source_folder_ids: Vec<String>,
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: presentation mode for opening or
+/// delegating work to an existing library document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenDocumentMode {
+    Open,
+    Background,
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: validated request to open or
+/// delegate work to an existing document in the active library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenDocumentRequest {
+    pub document_id: String,
+    pub title: String,
+    pub prompt: Option<String>,
+    pub mode: OpenDocumentMode,
+    pub attach_current_document: bool,
+    pub source_document_ids: Vec<String>,
+    pub source_folder_ids: Vec<String>,
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: read-only lookup of documents and
+/// folders in the active identity's library (no artificial result cap).
+pub(crate) fn run_find_library_documents(
+    call: &ToolCall,
+    context: Option<(&crate::identities::IdentityRuntime, &str)>,
+) -> String {
+    let Some((runtime, current_doc_id)) = context else {
+        return "error: library document lookup is unavailable in this context".into();
+    };
+    let Some(object) = call.arguments.as_object() else {
+        return "error: arguments must be a JSON object".into();
+    };
+    const ALLOWED: [&str; 3] = ["query", "folder_id", "include_archived"];
+    for key in object.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return format!("error: unknown argument '{key}'");
+        }
+    }
+    let query = match optional_nonempty_str_arg(object, "query") {
+        Ok(value) => value.map(|s| s.to_lowercase()),
+        Err(message) => return format!("error: {message}"),
+    };
+    let folder_filter = match optional_nonempty_str_arg(object, "folder_id") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    let include_archived = match optional_bool_arg(object, "include_archived") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    if let Some(ref fid) = folder_filter {
+        if fid != "root" {
+            match runtime.folders.folder(fid) {
+                Ok(Some(_)) => {}
+                Ok(None) => return format!("error: folder '{fid}' is not in this library"),
+                Err(error) => return format!("error: {error}"),
+            }
+        }
+    }
+    let folders = match runtime.folders.folders() {
+        Ok(folders) => folders,
+        Err(error) => return format!("error: {error}"),
+    };
+    let folder_map: std::collections::HashMap<String, crate::library_folders::FolderRecord> =
+        folders
+            .iter()
+            .map(|folder| (folder.id.clone(), folder.clone()))
+            .collect();
+    let folder_paths: std::collections::HashMap<String, String> = folders
+        .iter()
+        .filter_map(|folder| {
+            compute_folder_path(&folder.id, &folder_map).map(|path| (folder.id.clone(), path))
+        })
+        .collect();
+    let mut metas = match runtime.store.list() {
+        Ok(metas) => metas,
+        Err(error) => return format!("error: {error}"),
+    };
+    metas.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let doc_folders = match runtime
+        .folders
+        .folders_for(metas.iter().map(|meta| meta.id.as_str()))
+    {
+        Ok(map) => map,
+        Err(error) => return format!("error: {error}"),
+    };
+    let mut folder_entries = Vec::new();
+    for folder in &folders {
+        let path = folder_paths
+            .get(&folder.id)
+            .cloned()
+            .unwrap_or_else(|| folder.name.clone());
+        if let Some(ref q) = query {
+            if !path.to_lowercase().contains(q) && !folder.name.to_lowercase().contains(q) {
+                continue;
+            }
+        }
+        folder_entries.push(serde_json::json!({
+            "folder_id": folder.id,
+            "name": folder.name,
+            "parent_id": folder.parent_id,
+            "path": path,
+        }));
+    }
+    folder_entries.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    let mut document_entries = Vec::new();
+    for meta in metas {
+        if !include_archived && meta.archived {
+            continue;
+        }
+        let assigned_folder_id = doc_folders.get(&meta.id).cloned().flatten();
+        if let Some(ref fid) = folder_filter {
+            if fid == "root" {
+                if assigned_folder_id.is_some() {
+                    continue;
+                }
+            } else if assigned_folder_id.as_deref() != Some(fid.as_str()) {
+                continue;
+            }
+        }
+        let folder_path = assigned_folder_id
+            .as_deref()
+            .and_then(|fid| folder_paths.get(fid))
+            .cloned()
+            .unwrap_or_else(|| "Library".to_string());
+        if let Some(ref q) = query {
+            let title_hit = meta.title.to_lowercase().contains(q);
+            let folder_hit = folder_path.to_lowercase().contains(q);
+            if !title_hit && !folder_hit {
+                continue;
+            }
+        }
+        let read_only_reason = if meta.archived {
+            Some("archived")
+        } else if meta.immutable {
+            Some("received_read_only")
+        } else if meta.waiting_drop.is_some() {
+            Some("waiting_for_drop")
+        } else {
+            None
+        };
+        document_entries.push(serde_json::json!({
+            "document_id": meta.id,
+            "title": meta.title,
+            "folder_id": assigned_folder_id,
+            "folder_path": folder_path,
+            "archived": meta.archived,
+            "editable": read_only_reason.is_none(),
+            "read_only_reason": read_only_reason,
+            "is_current": meta.id == current_doc_id,
+        }));
+    }
+    serde_json::json!({
+        "current_document_id": current_doc_id,
+        "folders": folder_entries,
+        "documents": document_entries,
+    })
+    .to_string()
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: validate `attach_library_source`
+/// arguments and record turn state without writing to disk mid-turn.
+pub(crate) fn run_attach_library_source(
+    call: &ToolCall,
+    context: Option<(&crate::identities::IdentityRuntime, &str)>,
+    pending: &mut Option<AttachLibrarySourcesRequest>,
+) -> String {
+    let Some((runtime, current_doc_id)) = context else {
+        return "error: attaching library sources is unavailable in this context".into();
+    };
+    let Some(object) = call.arguments.as_object() else {
+        return "error: arguments must be a JSON object".into();
+    };
+    const ALLOWED: [&str; 2] = ["source_document_ids", "source_folder_ids"];
+    for key in object.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return format!("error: unknown argument '{key}'");
+        }
+    }
+    let doc_ids = match dedup_string_list_arg(object, "source_document_ids") {
+        Ok(ids) => ids,
+        Err(message) => return format!("error: {message}"),
+    };
+    let folder_ids = match dedup_string_list_arg(object, "source_folder_ids") {
+        Ok(ids) => ids,
+        Err(message) => return format!("error: {message}"),
+    };
+    if doc_ids.is_empty() && folder_ids.is_empty() {
+        return "error: specify at least one document_id or folder_id to attach".into();
+    }
+    if let Err(message) = validate_source_document_ids(runtime, &doc_ids, Some(current_doc_id)) {
+        return format!("error: {message}");
+    }
+    if let Err(message) = validate_source_folder_ids(runtime, &folder_ids) {
+        return format!("error: {message}");
+    }
+    let mut merged = pending.clone().unwrap_or(AttachLibrarySourcesRequest {
+        source_document_ids: Vec::new(),
+        source_folder_ids: Vec::new(),
+    });
+    for id in &doc_ids {
+        if !merged.source_document_ids.contains(id) {
+            merged.source_document_ids.push(id.clone());
+        }
+    }
+    for id in &folder_ids {
+        if !merged.source_folder_ids.contains(id) {
+            merged.source_folder_ids.push(id.clone());
+        }
+    }
+    *pending = Some(merged);
+    format!(
+        "ok: queued {} document(s) and {} folder(s) to attach to this document's In context sources when this turn completes.",
+        doc_ids.len(),
+        folder_ids.len()
+    )
+}
+
+/// Issue #2380 / REQ-PAP-471 / DET-PAP-495: validate `open_document`
+/// arguments and record turn state without writing to disk mid-turn.
+pub(crate) fn run_open_document(
+    call: &ToolCall,
+    context: Option<(&crate::identities::IdentityRuntime, &str)>,
+    live_conversations: Option<&crate::conversation_live::LiveConversationTracker>,
+    pending: &mut Option<OpenDocumentRequest>,
+) -> String {
+    let Some((runtime, current_doc_id)) = context else {
+        return "error: opening another document is unavailable in this context".into();
+    };
+    let Some(object) = call.arguments.as_object() else {
+        return "error: arguments must be a JSON object".into();
+    };
+    const ALLOWED: [&str; 6] = [
+        "document_id",
+        "prompt",
+        "mode",
+        "attach_current_document",
+        "source_document_ids",
+        "source_folder_ids",
+    ];
+    for key in object.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return format!("error: unknown argument '{key}'");
+        }
+    }
+    let raw_target_id = match arg_str(call, "document_id") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    let document_id = raw_target_id.trim().to_string();
+    if document_id.is_empty() || document_id.contains('\0') || !crate::store::valid_id(&document_id)
+    {
+        return format!("error: document '{document_id}' is not in this library");
+    }
+    if document_id == current_doc_id {
+        return "error: document_id names the currently open document".into();
+    }
+    let target_meta = match runtime.store.read_meta(&document_id) {
+        Ok(meta) => meta,
+        Err(_) => return format!("error: document '{document_id}' is not in this library"),
+    };
+    if target_meta.archived {
+        return format!(
+            "error: archived document '{}' cannot be opened from chat",
+            target_meta.title
+        );
+    }
+    let mode = match optional_nonempty_str_arg(object, "mode") {
+        Ok(None) => OpenDocumentMode::Open,
+        Ok(Some(value)) => match value.as_str() {
+            "open" => OpenDocumentMode::Open,
+            "background" => OpenDocumentMode::Background,
+            _ => return "error: mode must be 'open' or 'background'".into(),
+        },
+        Err(message) => return format!("error: {message}"),
+    };
+    let prompt = match object.get("prompt") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(raw)) => {
+            if raw.contains('\0') {
+                return "error: prompt must not contain NUL bytes".into();
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Some(_) => return "error: prompt must be a string or null".into(),
+    };
+    if mode == OpenDocumentMode::Background && prompt.is_none() {
+        return "error: background mode requires a non-empty prompt".into();
+    }
+    if prompt.is_some() {
+        if target_meta.immutable || target_meta.waiting_drop.is_some() {
+            return format!(
+                "error: '{}' is read-only and cannot accept a chat prompt",
+                target_meta.title
+            );
+        }
+        if live_conversations
+            .is_some_and(|tracker| tracker.is_active(&runtime.fingerprint, &document_id))
+        {
+            return format!(
+                "error: '{}' already has an active conversation turn; wait until it finishes before sending another prompt",
+                target_meta.title
+            );
+        }
+    }
+    let attach_current_document = match optional_bool_arg(object, "attach_current_document") {
+        Ok(value) => value,
+        Err(message) => return format!("error: {message}"),
+    };
+    if attach_current_document {
+        match runtime.store.read_meta(current_doc_id) {
+            Ok(meta) if !meta.archived => {}
+            Ok(_) => return "error: an archived document cannot be attached as a source".into(),
+            Err(error) => return format!("error: {error}"),
+        }
+    }
+    let source_document_ids = match dedup_string_list_arg(object, "source_document_ids") {
+        Ok(ids) => ids,
+        Err(message) => return format!("error: {message}"),
+    };
+    if let Err(message) =
+        validate_source_document_ids(runtime, &source_document_ids, Some(&document_id))
+    {
+        return format!("error: {message}");
+    }
+    let source_folder_ids = match dedup_string_list_arg(object, "source_folder_ids") {
+        Ok(ids) => ids,
+        Err(message) => return format!("error: {message}"),
+    };
+    if let Err(message) = validate_source_folder_ids(runtime, &source_folder_ids) {
+        return format!("error: {message}");
+    }
+    let title = target_meta.title.clone();
+    *pending = Some(OpenDocumentRequest {
+        document_id,
+        title: title.clone(),
+        prompt: prompt.clone(),
+        mode,
+        attach_current_document,
+        source_document_ids,
+        source_folder_ids,
+    });
+    match (mode, prompt.is_some()) {
+        (OpenDocumentMode::Background, _) => format!(
+            "ok: '{title}' will run the delegated prompt in the background when this turn completes."
+        ),
+        (OpenDocumentMode::Open, true) => format!(
+            "ok: '{title}' will open and start its conversation with the provided prompt when this turn completes."
+        ),
+        (OpenDocumentMode::Open, false) => format!(
+            "ok: '{title}' will open when this turn completes."
+        ),
+    }
+}
+
 /// Issue #1533 / REQ-PAP-406 / DET-PAP-409 (DD-196): validate the operations
 /// against the working state with the turn's earlier operations applied, and
 /// record them as turn state. The working body is not changed: the caller

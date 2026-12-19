@@ -231,6 +231,19 @@ impl DocumentStore {
         }
     }
 
+    /// Read metadata without racing an in-flight `create` or `write_document` publication
+    /// between `document.html` and `meta.json` (REQ-PAP-360 / DET-PAP-353, issue #2397).
+    pub(crate) fn read_meta_published(&self, id: &str) -> Result<DocumentMeta, StoreError> {
+        match self.read_meta(id) {
+            Err(StoreError::Corrupt(_)) => {
+                let guard = self.lock_doc(id);
+                let _guard = guard.lock().unwrap_or_else(PoisonError::into_inner);
+                self.read_meta(id)
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn write_document(
         &self,
         meta: &DocumentMeta,

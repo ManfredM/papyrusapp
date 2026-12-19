@@ -2427,3 +2427,101 @@ fn ut_pap_1131_hosted_catalogues_skip_absent_capability_metadata() {
     assert_eq!(models.len(), 1);
     assert_eq!(models[0].id, "gpt-5");
 }
+
+// CONFORMANCE: REQ-PAP-354 / UT-PAP-1266
+// COUNTEREXAMPLE: `gemini-helium` or `gemini-helium-preview` is rejected by
+// `gemini_authoring_family` or `latest::select`, a legacy unversioned alias like
+// `gemini-pro`/`gemini-flash` enters the catalogue, `gemini-4-helium` beats
+// `gemini-helium`, or `gemini-helium-image` enters writing-model routing.
+#[test]
+fn ut_pap_1266_smart_gemini_discovery_and_helium() {
+    use crate::config::{gemini_authoring_family, select_gemini_image_model};
+
+    for (id, expected_family) in [
+        ("gemini-helium", Some("helium")),
+        ("gemini-helium-preview", Some("helium")),
+        ("gemini-helium-preview-2026-12-18", Some("helium")),
+        ("gemini-helium-2026-12", Some("helium")),
+        ("gemini-helium-2", Some("helium")),
+        ("gemini-4-helium", Some("helium")),
+        ("gemini-neon", Some("neon")),
+        ("gemini-lithium", Some("lithium")),
+        ("gemini-4.5-pro", Some("pro")),
+        // Legacy pre-4 unversioned aliases stay excluded
+        ("gemini-pro", None),
+        ("gemini-pro-vision", None),
+        ("gemini-flash", None),
+        ("gemini-flash-lite", None),
+        ("gemini-ultra", None),
+        ("gemini-nano", None),
+        ("gemini-exp-1206", None),
+        // Below-floor versioned and specialist/research variants stay excluded
+        ("gemini-3.5-flash", None),
+        ("gemini-3.1-pro-preview", None),
+        ("gemini-nano-banana", None),
+        ("gemini-nano-banana-2.1", None),
+        ("gemini-helium-image", None),
+        ("gemini-helium-tts", None),
+        ("gemini-helium-live", None),
+        ("gemini-carbon-latest", None),
+        ("gemini-deep-research-pro-preview", None),
+    ] {
+        assert_eq!(gemini_authoring_family(id), expected_family, "{id}");
+    }
+
+    let raw = [
+        "gemini-4-neon",
+        "gemini-neon",
+        "gemini-helium-preview",
+        "gemini-helium",
+        "gemini-helium-2026-12",
+        "gemini-helium-2",
+        "gemini-helium-1.5",
+        "gemini-4-helium",
+        "gemini-4.8-flash",
+        "gemini-4.8-flash-preview",
+        "gemini-4.7-flash",
+        "gemini-pro",
+        "gemini-flash",
+        "gemini-helium-image",
+    ];
+    let (models, _) = page("gemini", &catalogue("gemini", &raw)).unwrap();
+    let source: BTreeMap<_, _> = models
+        .into_iter()
+        .map(|model| (model.id.clone(), model))
+        .collect();
+    let expected: BTreeMap<_, _> = ["gemini-neon", "gemini-helium", "gemini-4.8-flash"]
+        .into_iter()
+        .map(|id| (id.to_owned(), source[id].clone()))
+        .collect();
+    assert_eq!(latest::select("gemini", source), expected);
+
+    let suffix_raw = [
+        "gemini-4-helium",
+        "gemini-helium-1.5",
+        "gemini-helium-2-preview",
+        "gemini-helium-2",
+    ];
+    let (suffix_models, _) = page("gemini", &catalogue("gemini", &suffix_raw)).unwrap();
+    let suffix_source: BTreeMap<_, _> = suffix_models
+        .into_iter()
+        .map(|model| (model.id.clone(), model))
+        .collect();
+    assert_eq!(
+        latest::select("gemini", suffix_source)
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["gemini-helium-2"]
+    );
+
+    assert_eq!(
+        select_gemini_image_model([
+            "gemini-helium",
+            "gemini-4-pro-image",
+            "gemini-helium-image-preview",
+            "gemini-helium-image",
+        ]),
+        Some("gemini-helium-image")
+    );
+}

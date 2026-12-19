@@ -11,6 +11,10 @@
 
   const WORKING_SYNC_DEBOUNCE_MS = 10000;
   const DEFAULT_POLL_INTERVAL_MS = 30000;
+  const SYNC_RECORD_MAX_PLAINTEXT_BYTES = 16 * 1024 * 1024 - 4096;
+  const SYNC_BODY_INLINE_MAX_BYTES = 15 * 1024 * 1024;
+  const SYNC_BODY_CHUNK_BYTES = 8 * 1024 * 1024;
+  const SYNC_BODY_CHUNK_MANIFEST_PREFIX = 'PBC1\n';
   const PAIRING_SUITE_XWING_V1 = 'xwing-hkdf-sha256-aes256gcm-v1';
   const HYBRID_REQUESTER_PK_BYTES = 1216;
   const encoder = new TextEncoder();
@@ -382,6 +386,141 @@
       throw new Error('Synced document body failed body_hash integrity verification.');
     }
     return true;
+  }
+
+  function isValidHexSha256(value) {
+    return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  }
+
+  function isValidSyncSlot(slot) {
+    return typeof slot === 'string' && /^[a-z0-9-]{1,64}$/.test(slot);
+  }
+
+  function syncBodyChunkKey(slot, chunkSha256) {
+    if (!isValidSyncSlot(slot)) {
+      throw new Error('Invalid synced document slot.');
+    }
+    const sha = String(chunkSha256 || '').trim();
+    if (!isValidHexSha256(sha)) {
+      throw new Error('Invalid chunk SHA-256 digest.');
+    }
+    return `doc/${slot}/asset/bc-${sha.slice(0, 32)}`;
+  }
+
+  async function splitBodyIntoChunks(slot, bodyInput, chunkSize = SYNC_BODY_CHUNK_BYTES) {
+    if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
+      throw new Error('chunkSize must be a positive integer.');
+    }
+    if (!isValidSyncSlot(slot)) {
+      throw new Error('Invalid synced document slot.');
+    }
+    const bodyBytes = toUint8(bodyInput);
+    if (bodyBytes.byteLength === 0) {
+      throw new Error('Cannot chunk an empty document body.');
+    }
+    const bodyHash = await sha256Hex(bodyBytes);
+    const chunks = [];
+    const payloads = [];
+    for (let offset = 0; offset < bodyBytes.byteLength; offset += chunkSize) {
+      const slice = bodyBytes.subarray(offset, Math.min(offset + chunkSize, bodyBytes.byteLength));
+      const sha256 = await sha256Hex(slice);
+      const key = syncBodyChunkKey(slot, sha256);
+      chunks.push({ key, sha256, bytes: slice.byteLength });
+      payloads.push({ key, bytes: slice });
+    }
+    return {
+      manifest: {
+        v: 1,
+        total_bytes: bodyBytes.byteLength,
+        body_hash: bodyHash,
+        chunks,
+      },
+      payloads,
+    };
+  }
+
+  function encodeChunkedBodyManifest(manifest) {
+    return encoder.encode(SYNC_BODY_CHUNK_MANIFEST_PREFIX + JSON.stringify(manifest));
+  }
+
+  function decodeChunkedBodyManifest(slot, expectedBodyHash, rawInput) {
+    if (!isValidSyncSlot(slot)) {
+      throw new Error('Invalid synced document slot.');
+    }
+    const bytes = toUint8(rawInput);
+    if (
+      bytes.byteLength < 5
+      || bytes[0] !== 0x50
+      || bytes[1] !== 0x42
+      || bytes[2] !== 0x43
+      || bytes[3] !== 0x31
+      || bytes[4] !== 0x0a
+    ) {
+      throw new Error('Missing PBC1 chunked body manifest prefix.');
+    }
+    const manifest = JSON.parse(decoder.decode(bytes.subarray(5)));
+    if (!manifest || typeof manifest !== 'object' || manifest.v !== 1) {
+      throw new Error(`Unsupported chunked body manifest version: ${manifest?.v}`);
+    }
+    if (!Array.isArray(manifest.chunks) || manifest.chunks.length === 0) {
+      throw new Error('Chunked body manifest contains no chunks.');
+    }
+    const manifestHash = typeof manifest.body_hash === 'string' ? manifest.body_hash.trim() : '';
+    if (!isValidHexSha256(manifestHash)) {
+      throw new Error('Invalid body_hash in chunked body manifest.');
+    }
+    if (expectedBodyHash !== null && expectedBodyHash !== undefined) {
+      const expected = typeof expectedBodyHash === 'string' ? expectedBodyHash.trim() : '';
+      if (!isValidHexSha256(expected)) {
+        throw new Error('Missing or malformed linked body_hash in synced document metadata.');
+      }
+      if (expected !== manifestHash) {
+        throw new Error('Chunked body manifest body_hash does not match metadata body_hash.');
+      }
+    }
+    let summed = 0;
+    for (const chunk of manifest.chunks) {
+      if (!chunk || !Number.isInteger(chunk.bytes) || chunk.bytes <= 0) {
+        throw new Error('Chunked body manifest contains invalid chunk byte count.');
+      }
+      if (!isValidHexSha256(chunk.sha256)) {
+        throw new Error('Invalid chunk SHA-256 in chunked body manifest.');
+      }
+      const expectedKey = syncBodyChunkKey(slot, chunk.sha256);
+      if (chunk.key !== expectedKey) {
+        throw new Error('Chunked body manifest chunk key does not match digest.');
+      }
+      summed += chunk.bytes;
+    }
+    if (!Number.isInteger(manifest.total_bytes) || summed !== manifest.total_bytes) {
+      throw new Error('Chunked body manifest total_bytes disagrees with chunk sizes.');
+    }
+    return manifest;
+  }
+
+  async function reassembleChunkedBody(manifest, chunkPayloads) {
+    if (!Array.isArray(chunkPayloads) || chunkPayloads.length !== manifest.chunks.length) {
+      throw new Error('Chunk payload count does not match chunked body manifest.');
+    }
+    const out = new Uint8Array(manifest.total_bytes);
+    let offset = 0;
+    for (let i = 0; i < manifest.chunks.length; i += 1) {
+      const chunkRef = manifest.chunks[i];
+      const payload = toUint8(chunkPayloads[i]);
+      if (payload.byteLength !== chunkRef.bytes) {
+        throw new Error('Chunk payload length disagrees with chunked body manifest.');
+      }
+      if ((await sha256Hex(payload)) !== chunkRef.sha256) {
+        throw new Error('Chunk payload SHA-256 disagrees with chunked body manifest.');
+      }
+      out.set(payload, offset);
+      offset += payload.byteLength;
+    }
+    if (offset !== manifest.total_bytes) {
+      throw new Error('Reassembled body length disagrees with chunked body manifest.');
+    }
+    await verifyLinkedBodyHash(manifest.body_hash, out);
+    return out;
   }
 
   function assertMasterKeyBytes(masterKeyBytes) {
@@ -1608,8 +1747,61 @@
       };
     }
 
+    async function hydrateDocumentBody(
+      slot,
+      bodyKey,
+      { expectedBodyHash = null, bodyChunked = false, minSeq = null } = {},
+    ) {
+      const bodyH = await hydrateRecord(bodyKey, { minSeq });
+      if (!bodyH) return null;
+      if (!bodyChunked) {
+        if (expectedBodyHash) {
+          await verifyLinkedBodyHash(expectedBodyHash, bodyH.bytes);
+        }
+        return bodyH;
+      }
+      const manifest = decodeChunkedBodyManifest(slot, expectedBodyHash, bodyH.bytes);
+      const chunkPayloads = [];
+      for (const chunk of manifest.chunks) {
+        const chunkH = await hydrateRecord(chunk.key);
+        if (!chunkH) {
+          throw new Error(`Missing synced body chunk ${chunk.key}`);
+        }
+        chunkPayloads.push(chunkH.bytes);
+      }
+      const bytes = await reassembleChunkedBody(manifest, chunkPayloads);
+      return { ...bodyH, bytes };
+    }
+
+    async function pushDocumentBody(
+      slot,
+      bodyKey,
+      bodyStr,
+      {
+        expectedRevision = null,
+        inlineMaxBytes = SYNC_BODY_INLINE_MAX_BYTES,
+        chunkBytes = SYNC_BODY_CHUNK_BYTES,
+      } = {},
+    ) {
+      const bodyBytes = toUint8(bodyStr);
+      if (bodyBytes.byteLength <= inlineMaxBytes) {
+        const res = await pushRecord(bodyKey, bodyBytes, { expectedRevision });
+        return { ...res, bodyChunked: false };
+      }
+      const { manifest, payloads } = await splitBodyIntoChunks(slot, bodyBytes, chunkBytes);
+      for (const item of payloads) {
+        await pushRecord(item.key, item.bytes);
+      }
+      const manifestBytes = encodeChunkedBodyManifest(manifest);
+      const res = await pushRecord(bodyKey, manifestBytes, { expectedRevision });
+      return { ...res, bodyChunked: true };
+    }
+
     async function pushDerivedSearchRecord(searchKey, docId, title, bodyHtml, expectedRevision = null) {
       const payload = buildDocSearchRecord(docId, title, bodyHtml);
+      if (encoder.encode(JSON.stringify(payload)).byteLength > SYNC_RECORD_MAX_PLAINTEXT_BYTES) {
+        return null;
+      }
       let res = await pushRecord(searchKey, payload, { expectedRevision: expectedRevision || '*' }).catch(() => null);
       if (res && res.conflict) {
         res = await pushRecord(searchKey, payload, { expectedRevision: '*' }).catch(() => null);
@@ -1624,16 +1816,29 @@
       expectedMetaRevision = null,
       expectedBodyRevision = null,
       expectedSearchRevision = null,
+      inlineMaxBytes = SYNC_BODY_INLINE_MAX_BYTES,
+      chunkBytes = SYNC_BODY_CHUNK_BYTES,
     }) {
-      const { metaKey, bodyKey, searchKey } = await docRecordKeys(docId);
+      const { slot, metaKey, bodyKey, searchKey } = await docRecordKeys(docId);
       const { body_html: _omitBodyHtml, ...metaWithoutBody } = (meta && typeof meta === 'object') ? meta : {};
       const bodyStr = String(bodyHtml ?? '');
       const bodyHash = await sha256Hex(bodyStr);
-      const metaPayload = { ...metaWithoutBody, id: docId, body_hash: bodyHash };
-      const metaRes = await pushRecord(metaKey, metaPayload, { expectedRevision: expectedMetaRevision });
-      if (!metaRes.conflict) {
-        const bodyRes = await pushRecord(bodyKey, bodyStr, { expectedRevision: expectedBodyRevision });
-        if (!bodyRes.conflict) {
+      // Upload body/chunks before meta so a failed body write never leaves an
+      // orphaned remote meta record without a body.
+      const bodyRes = await pushDocumentBody(slot, bodyKey, bodyStr, {
+        expectedRevision: expectedBodyRevision,
+        inlineMaxBytes,
+        chunkBytes,
+      });
+      if (!bodyRes.conflict) {
+        const metaPayload = {
+          ...metaWithoutBody,
+          id: docId,
+          body_hash: bodyHash,
+          ...(bodyRes.bodyChunked ? { body_chunked: true } : {}),
+        };
+        const metaRes = await pushRecord(metaKey, metaPayload, { expectedRevision: expectedMetaRevision });
+        if (!metaRes.conflict) {
           const searchRevision = await pushDerivedSearchRecord(
             searchKey,
             docId,
@@ -1647,6 +1852,7 @@
             metaKey,
             bodyKey,
             searchKey,
+            bodyChunked: bodyRes.bodyChunked,
             metaRevision: metaRes.revision,
             bodyRevision: bodyRes.revision,
             searchRevision,
@@ -1656,18 +1862,26 @@
 
       // Collision (412): keep remote at original docId, verify linked body_hash, and save local work cleanly as sibling conflict copy.
       const remoteMeta = await hydrateRecord(metaKey, { asJson: true });
-      const remoteBody = await hydrateRecord(bodyKey);
+      const remoteBody = await hydrateDocumentBody(slot, bodyKey, {
+        expectedBodyHash: remoteMeta?.data?.body_hash,
+        bodyChunked: Boolean(remoteMeta?.data?.body_chunked),
+      });
       await verifyLinkedBodyHash(remoteMeta?.data?.body_hash, remoteBody?.bytes || new Uint8Array(0));
       const spec = buildConflictCopySpec(docId, meta?.title || remoteMeta?.data?.title, deviceLabel);
       const conflictKeys = await docRecordKeys(spec.docId);
+      const copyBodyRes = await pushDocumentBody(conflictKeys.slot, conflictKeys.bodyKey, bodyStr, {
+        inlineMaxBytes,
+        chunkBytes,
+      });
       const copyMeta = {
-        ...metaPayload,
+        ...metaWithoutBody,
         id: spec.docId,
         title: spec.title,
+        body_hash: bodyHash,
+        ...(copyBodyRes.bodyChunked ? { body_chunked: true } : {}),
         conflict_of: docId,
       };
       const copyMetaRes = await pushRecord(conflictKeys.metaKey, copyMeta);
-      const copyBodyRes = await pushRecord(conflictKeys.bodyKey, bodyStr);
       const copySearchRevision = await pushDerivedSearchRecord(
         conflictKeys.searchKey,
         spec.docId,
@@ -1686,6 +1900,7 @@
           metaKey: conflictKeys.metaKey,
           bodyKey: conflictKeys.bodyKey,
           searchKey: conflictKeys.searchKey,
+          bodyChunked: copyBodyRes.bodyChunked,
           metaRevision: copyMetaRes.revision,
           bodyRevision: copyBodyRes.revision,
           searchRevision: copySearchRevision,
@@ -1848,7 +2063,9 @@
       flushNow,
       pullIndex,
       hydrateRecord,
+      hydrateDocumentBody,
       pushRecord,
+      pushDocumentBody,
       deleteRecord,
       docRecordKeys,
       syncDocumentWithConflictCopy,
@@ -1861,6 +2078,9 @@
   return {
     WORKING_SYNC_DEBOUNCE_MS,
     DEFAULT_POLL_INTERVAL_MS,
+    SYNC_RECORD_MAX_PLAINTEXT_BYTES,
+    SYNC_BODY_INLINE_MAX_BYTES,
+    SYNC_BODY_CHUNK_BYTES,
     normalizedSettingSubpath,
     isVaultExcludedPath,
     isDesktopShieldMetadataPath,
@@ -1878,6 +2098,11 @@
     openVaultManifest,
     sha256Hex,
     verifyLinkedBodyHash,
+    syncBodyChunkKey,
+    splitBodyIntoChunks,
+    encodeChunkedBodyManifest,
+    decodeChunkedBodyManifest,
+    reassembleChunkedBody,
     opaqueDocRecordSlot,
     sealSyncRecord,
     openSyncRecord,

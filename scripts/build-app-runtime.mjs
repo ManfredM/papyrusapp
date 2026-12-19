@@ -16,6 +16,7 @@ export const FRAGMENTS = [
   'library-workspace.js',
   'store.js',
   'design-workspace.js',
+  'custom-themes.js',
   'settings.js',
   'ambient-workspace.js',
   'rich-composer.js',

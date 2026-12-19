@@ -163,10 +163,11 @@ pub fn configure_source_tool_specs(
     } else {
         Vec::new()
     };
-    let readable_ids: Vec<String> = if readable {
+    let text_readable_ids: Vec<String> = if readable {
         sources
             .sources
             .iter()
+            .filter(|source| !source.is_known_binary_file())
             .map(|source| source.id.clone())
             .collect()
     } else {
@@ -179,10 +180,11 @@ pub fn configure_source_tool_specs(
     if folders.is_empty() || !readable {
         specs.retain(|spec| spec.name != "list_directory");
     }
-    // Issue #1713 / DET-PAP-299: with nothing attached every reader call
-    // could only be refused as not attached; the edited document is searched
-    // with find_in_document instead.
-    if !readable || sources.sources.is_empty() {
+    // Issue #1713 / #2382 / DET-PAP-299: with nothing attached (or only
+    // known-binary standalone files such as PDFs/images) every plain-text
+    // reader call could only be refused; the edited document is searched with
+    // find_in_document and binary attachments use upload_file/insert_image.
+    if !readable || text_readable_ids.is_empty() {
         specs.retain(|spec| {
             !matches!(
                 spec.name.as_str(),
@@ -196,7 +198,7 @@ pub fn configure_source_tool_specs(
         match spec.name.as_str() {
             "list_directory" => constrain_source_id(spec, &folders),
             "file_read" | "line_count" | "search_files" if !open_ids => {
-                constrain_source_id(spec, &readable_ids)
+                constrain_source_id(spec, &text_readable_ids)
             }
             "get_outline" | "read_element" if !open_ids => constrain_source_id(spec, &documents),
             "file_read" | "line_count" | "search_files" | "get_outline" | "read_element" => {}
@@ -210,7 +212,8 @@ pub fn configure_source_tool_specs(
             );
         }
         if !spec.description.contains("Example:") {
-            if let Some(example) = example_for(&spec.name, &folders, &documents, &readable_ids) {
+            if let Some(example) = example_for(&spec.name, &folders, &documents, &text_readable_ids)
+            {
                 spec.description.push_str(&example);
             }
         }
@@ -718,5 +721,90 @@ mod tests {
             .find(|spec| spec.name == "view_image")
             .unwrap();
         assert!(view.parameters["properties"].get("source_id").is_none());
+    }
+
+    #[test]
+    fn ut_pap_551_known_binary_sources_excluded_from_text_readers() {
+        // CONFORMANCE: REQ-PAP-306 / UT-PAP-551
+        // COUNTEREXAMPLE: a PDF or raster image standalone source appears in
+        // file_read/line_count/search_files enums or keeps plain-text readers
+        // advertised in a binary-only chat.
+        let with_mime = |id: &str, kind: &str, name: &str, mime: Option<&str>| ChatSource {
+            id: id.into(),
+            name: name.into(),
+            path: format!("/{id}"),
+            in_context: true,
+            kind: kind.into(),
+            mime_type: mime.map(str::to_owned),
+            size: Some(128),
+            digest: None,
+            origin: None,
+            ingestion_key: None,
+            available: None,
+            unavailable_reason: None,
+        };
+
+        let mixed = ChatSources {
+            generation: 11,
+            sources: vec![
+                with_mime("folder-1", "folder", "docs", None),
+                with_mime("pdf-1", "file", "spec.pdf", Some("application/pdf")),
+                with_mime("img-1", "image", "diagram.png", Some("image/png")),
+                with_mime("txt-1", "file", "notes.txt", Some("text/plain")),
+                with_mime("svg-1", "image", "icon.svg", Some("image/svg+xml")),
+                with_mime("raw-1", "disk_file", "README", None),
+            ],
+        };
+        let mut specs = assembled_image_catalogue();
+        configure_source_tool_specs(&mut specs, &mixed, true);
+        for reader in ["file_read", "line_count", "search_files"] {
+            let spec = specs
+                .iter()
+                .find(|spec| spec.name == reader)
+                .unwrap_or_else(|| panic!("{reader} missing in mixed chat"));
+            let ids = spec.parameters["properties"]["source_id"]["enum"]
+                .as_array()
+                .unwrap();
+            assert!(!ids.contains(&json!("pdf-1")), "{reader} must exclude PDF");
+            assert!(!ids.contains(&json!("img-1")), "{reader} must exclude PNG");
+            assert!(ids.contains(&json!("folder-1")));
+            assert!(ids.contains(&json!("txt-1")));
+            assert!(ids.contains(&json!("svg-1")));
+            assert!(ids.contains(&json!("raw-1")));
+        }
+        let upload_ids = specs
+            .iter()
+            .find(|spec| spec.name == "upload_file")
+            .unwrap()
+            .parameters["properties"]["source_id"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(upload_ids.contains(&json!("pdf-1")));
+        assert!(upload_ids.contains(&json!("img-1")));
+
+        // Binary-only chat (PDF + PNG only): plain-text readers omitted, upload/insert kept.
+        let binary_only = ChatSources {
+            generation: 12,
+            sources: vec![
+                with_mime("pdf-1", "file", "spec.pdf", Some("application/pdf")),
+                with_mime("disk-pdf", "disk_file", "deck.pdf", None),
+                with_mime("img-1", "image", "diagram.png", Some("image/png")),
+            ],
+        };
+        let mut binary_specs = assembled_image_catalogue();
+        configure_source_tool_specs(&mut binary_specs, &binary_only, true);
+        let offered = names(&binary_specs);
+        for omitted in ["file_read", "line_count", "search_files", "list_directory"] {
+            assert!(
+                !offered.contains(&omitted),
+                "{omitted} must be omitted on binary-only snapshot"
+            );
+        }
+        for kept in ["upload_file", "insert_image", "get_outline", "read_element"] {
+            assert!(
+                offered.contains(&kept),
+                "{kept} must stay on binary-only snapshot"
+            );
+        }
     }
 }

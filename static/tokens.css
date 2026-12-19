@@ -546,6 +546,30 @@
   --accessibility-hidden-offset: -1px;
   --layer-picker: 75;
   --workspace-grid: linear-gradient(var(--edge-quiet) 1px, transparent 1px) 0 0 / 100% 34px;
+  /* Workspace backdrop & custom scheme previews (Issue #2381 / REQ-PAP-472). */
+  --workspace-backdrop-image: none;
+  --workspace-backdrop-scrim: color-mix(in srgb, var(--surface-workspace) 34%, transparent);
+  --workspace-backdrop-layer: linear-gradient(var(--workspace-backdrop-scrim), var(--workspace-backdrop-scrim)), var(--workspace-backdrop-image);
+  --workspace-panel-backdrop: color-mix(in srgb, var(--surface-panel) 92%, transparent);
+  --workspace-backdrop-size: cover;
+  --workspace-backdrop-position: center;
+  --workspace-backdrop-inset: var(--space-content);
+  --custom-theme-swatch-size: 16px;
+  --custom-theme-preview-block: 112px;
+  --custom-theme-preview-inline: 200px;
+  /* Color picker & Appearance studio (Issue #2394 / REQ-PAP-472). */
+  --color-picker-swatch-size: 20px;
+  --color-picker-popover-inline: 236px;
+  --color-picker-sv-block: 140px;
+  --color-picker-hue-block: 14px;
+  --color-picker-thumb-size: 14px;
+  --color-picker-thumb-ring: #ffffff;
+  --color-picker-sv-white: linear-gradient(90deg, #ffffff, transparent);
+  --color-picker-sv-black: linear-gradient(0deg, #000000, transparent);
+  --color-picker-hue-spectrum: linear-gradient(90deg, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+  --appearance-studio-col-min: 196px;
+  --workspace-backdrop-preview-inline: 220px;
+  --workspace-backdrop-preview-block: 120px;
 
   /* responsive layout reference (media conditions retain matching literals) */
   --layout-small-phone: var(--bp-small-phone);
@@ -699,6 +723,7 @@
   --glass:      rgba(42, 38, 32, 0.90);
   --glass-edge: rgba(244, 239, 226, 0.14);
   --scrim:      rgba(0, 0, 0, 0.48);
+  --workspace-backdrop-scrim: color-mix(in srgb, var(--surface-workspace) 42%, transparent);
 
   --shadow-soft: none;
   --shadow-hard: none;
@@ -756,6 +781,7 @@
     --glass:      rgba(42, 38, 32, 0.90);
     --glass-edge: rgba(244, 239, 226, 0.14);
     --scrim:      rgba(0, 0, 0, 0.48);
+    --workspace-backdrop-scrim: color-mix(in srgb, var(--surface-workspace) 42%, transparent);
     --shadow-soft: none;
     --shadow-hard: none;
     --shadow-hard-accent: none;

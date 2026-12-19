@@ -208,6 +208,7 @@ pub struct UploadContext<'a> {
     pub model_label: &'a str,
     pub destination: &'a str,
     pub provider: &'a str,
+    pub auto_approve_uploads: bool,
 }
 
 /// DET-PAP-262: the native website browser is a distinct capability from the
@@ -291,6 +292,7 @@ impl ActiveVersionView {
 pub(crate) struct VersionContext<'a> {
     pub runtime: &'a crate::identities::IdentityRuntime,
     pub document_id: &'a str,
+    pub live_conversations: Option<&'a crate::conversation_live::LiveConversationTracker>,
 }
 
 pub(crate) fn dispatch_version_tool(
@@ -994,6 +996,14 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
     // Issue #1533 / DET-PAP-409 (DD-196): state operations are turn state too,
     // written by the caller after the body against the stored state.
     let mut state_operations: Vec<crate::document_state::StateOperation> = Vec::new();
+    // Issue #2372 / REQ-PAP-470 / DET-PAP-494: new-document creation request is
+    // turn state too, committed atomically when the turn finishes cleanly.
+    let mut created_document_choice: Option<CreatedDocumentRequest> = None;
+    // Issue #2380 / REQ-PAP-471 / DET-PAP-495: existing-document source attachment
+    // and foreground/background handoff requests are turn state too.
+    let mut attached_sources_choice: Option<AttachLibrarySourcesRequest> = None;
+    let mut opened_document_choice: Option<OpenDocumentRequest> = None;
+    let mut open_document_refused_reason: Option<&'static str> = None;
     // DET-PAP-162: a model gets two deterministic opportunities to repair a
     // noncompliant finished document. The bound is deliberately independent
     // of the general loop watchdog so a model cannot create an endless cycle.
@@ -1078,6 +1088,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                         design: design_choice,
                         title: title_choice,
                         state_operations: state_operations.clone(),
+                        created_document: None,
+                        attached_sources: None,
+                        opened_document: None,
+                        open_document_refused_reason: None,
                         interrupted: changed,
                         failed: (!changed).then(|| error.to_string()),
                         failed_cause: (!changed).then(|| error.failure_cause().into()),
@@ -1102,6 +1116,9 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                     && !write_attempted
                     && design_choice.is_none()
                     && title_choice.is_none()
+                    && created_document_choice.is_none()
+                    && attached_sources_choice.is_none()
+                    && opened_document_choice.is_none()
                     && state_operations.is_empty()
                     && !domain.is_some_and(|domain| domain.has_changes())
                     && tools::strip(&working) == initial_body =>
@@ -1164,6 +1181,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 design: design_choice,
                                 title: title_choice,
                                 state_operations: state_operations.clone(),
+                                created_document: None,
+                                attached_sources: None,
+                                opened_document: None,
+                                open_document_refused_reason: None,
                                 interrupted: false,
                             failed: None,
                             failed_cause: None,
@@ -1213,6 +1234,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 design: design_choice,
                                 title: title_choice,
                                 state_operations: state_operations.clone(),
+                                created_document: None,
+                                attached_sources: None,
+                                opened_document: None,
+                                open_document_refused_reason: None,
                                 interrupted: false,
                                 failed: None,
                                 failed_cause: None,
@@ -1287,6 +1312,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                     design: design_choice,
                                     title: title_choice,
                                     state_operations: state_operations.clone(),
+                                    created_document: None,
+                                    attached_sources: None,
+                                    opened_document: None,
+                                    open_document_refused_reason: None,
                                     interrupted: false,
                                     failed: None,
                                     failed_cause: None,
@@ -1308,6 +1337,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 design: design_choice,
                                 title: title_choice,
                                 state_operations: state_operations.clone(),
+                                created_document: created_document_choice,
+                                attached_sources: attached_sources_choice,
+                                opened_document: opened_document_choice,
+                                open_document_refused_reason,
                                 interrupted: false,
                                 failed: None,
                                 failed_cause: None,
@@ -1335,6 +1368,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                         design: design_choice,
                         title: title_choice,
                         state_operations: state_operations.clone(),
+                        created_document: created_document_choice,
+                        attached_sources: attached_sources_choice,
+                        opened_document: opened_document_choice,
+                        open_document_refused_reason,
                         interrupted: false,
                         failed: None,
                         failed_cause: None,
@@ -1501,6 +1538,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 design: design_choice,
                                 title: title_choice,
                                 state_operations: state_operations.clone(),
+                                created_document: created_document_choice,
+                                attached_sources: attached_sources_choice,
+                                opened_document: opened_document_choice,
+                                open_document_refused_reason,
                                 interrupted: false,
                                 failed: None,
                                 failed_cause: None,
@@ -1802,69 +1843,17 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 continue;
                             }
                         };
-                        let fingerprint = context
-                            .capability
-                            .fingerprint(context.provider, context.destination);
                         let store = context.sources.uploads();
-                        // DET-PAP-102 / DD-074: the consent gate authorizes
-                        // bytes *leaving the machine*. A dedicated local handoff is
-                        // not a journey, so nothing is asked — while every
-                        // source-authority check above and the durable
-                        // disclosure below stay exactly as they are.
-                        let decision = if local_destination {
-                            UploadConsentDecision::File
-                        } else {
-                            match store.preapproved_scope(
-                                context.document_id,
-                                context.turn_id,
-                                context.destination,
-                                &fingerprint,
-                            ) {
-                                Ok(Some(scope)) => scope,
-                                Ok(None) => {
-                                    let (prompt, receiver) = store.begin_consent(
-                                        context.document_id,
-                                        context.turn_id,
-                                        context.destination,
-                                        &fingerprint,
-                                        prepared.path.clone(),
-                                        prepared.name.clone(),
-                                        prepared.mime_type.clone(),
-                                        prepared.size,
-                                        context.model_id.to_string(),
-                                        context.model_label.to_string(),
-                                        context.provider.to_string(),
-                                    );
-                                    let _ = events.send(json!({
-                                    "type": "file_upload_consent_required",
-                                    "request_id": prompt.request_id, "path": prompt.path, "name": prompt.name,
-                                    "mime_type": prompt.mime_type, "size": prompt.size, "model_id": prompt.model_id,
-                                    "model_label": prompt.model_label, "provider": prompt.provider,
-                                }));
-                                    match tokio::time::timeout(
-                                        std::time::Duration::from_secs(300),
-                                        receiver,
-                                    )
-                                    .await
-                                    {
-                                        Ok(Ok(value)) => value,
-                                        _ => {
-                                            store.cancel(&prompt.request_id);
-                                            UploadConsentDecision::Deny
-                                        }
-                                    }
-                                }
-                                Err(_) => UploadConsentDecision::Deny,
-                            }
-                        };
-                        // DET-PAP-102: a local hand-off records that no
-                        // transmission approval was applicable, rather than
-                        // naming a consent scope that was never granted.
-                        let scope = if local_destination {
-                            crate::model_uploads::LOCAL_HANDOFF_SCOPE
-                        } else {
-                            decision.scope()
-                        };
+                        let (decision, scope) = resolve_upload_consent(
+                            context,
+                            local_destination,
+                            &prepared.path,
+                            &prepared.name,
+                            &prepared.mime_type,
+                            prepared.size,
+                            events,
+                        )
+                        .await;
                         let prompt = upload_prompt(
                             context,
                             &prepared.path,
@@ -2024,64 +2013,20 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                             continue;
                         }
                         let local_destination = crate::config::local_file_handoff(context.provider);
-                        let fingerprint = context
-                            .capability
-                            .fingerprint(context.provider, context.destination);
                         let store = context.sources.uploads();
                         let scheme = crate::doc_images::PLACEHOLDER_SCHEME;
                         let display_name = format!("document image {scheme}{handle}");
                         let size = bytes.len() as u64;
-                        let decision = if local_destination {
-                            UploadConsentDecision::File
-                        } else {
-                            match store.preapproved_scope(
-                                context.document_id,
-                                context.turn_id,
-                                context.destination,
-                                &fingerprint,
-                            ) {
-                                Ok(Some(scope)) => scope,
-                                Ok(None) => {
-                                    let (prompt, receiver) = store.begin_consent(
-                                        context.document_id,
-                                        context.turn_id,
-                                        context.destination,
-                                        &fingerprint,
-                                        "embedded in this document".to_string(),
-                                        display_name.clone(),
-                                        media_type.clone(),
-                                        size,
-                                        context.model_id.to_string(),
-                                        context.model_label.to_string(),
-                                        context.provider.to_string(),
-                                    );
-                                    let _ = events.send(json!({
-                                        "type": "file_upload_consent_required",
-                                        "request_id": prompt.request_id, "path": prompt.path, "name": prompt.name,
-                                        "mime_type": prompt.mime_type, "size": prompt.size, "model_id": prompt.model_id,
-                                        "model_label": prompt.model_label, "provider": prompt.provider,
-                                    }));
-                                    match tokio::time::timeout(
-                                        std::time::Duration::from_secs(300),
-                                        receiver,
-                                    )
-                                    .await
-                                    {
-                                        Ok(Ok(value)) => value,
-                                        _ => {
-                                            store.cancel(&prompt.request_id);
-                                            UploadConsentDecision::Deny
-                                        }
-                                    }
-                                }
-                                Err(_) => UploadConsentDecision::Deny,
-                            }
-                        };
-                        let scope = if local_destination {
-                            crate::model_uploads::LOCAL_HANDOFF_SCOPE
-                        } else {
-                            decision.scope()
-                        };
+                        let (decision, scope) = resolve_upload_consent(
+                            context,
+                            local_destination,
+                            "embedded in this document",
+                            &display_name,
+                            &media_type,
+                            size,
+                            events,
+                        )
+                        .await;
                         let prompt = upload_prompt(
                             context,
                             "embedded in this document",
@@ -2199,64 +2144,20 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                             }
                         };
                         let local_destination = crate::config::local_file_handoff(context.provider);
-                        let fingerprint = context
-                            .capability
-                            .fingerprint(context.provider, context.destination);
                         let store = context.sources.uploads();
                         let display_name = "Document screenshot".to_string();
                         let media_type = "image/png".to_string();
                         let size = capture.bytes.len() as u64;
-                        let decision = if local_destination {
-                            UploadConsentDecision::File
-                        } else {
-                            match store.preapproved_scope(
-                                context.document_id,
-                                context.turn_id,
-                                context.destination,
-                                &fingerprint,
-                            ) {
-                                Ok(Some(scope)) => scope,
-                                Ok(None) => {
-                                    let (prompt, receiver) = store.begin_consent(
-                                        context.document_id,
-                                        context.turn_id,
-                                        context.destination,
-                                        &fingerprint,
-                                        "live document canvas".to_string(),
-                                        display_name.clone(),
-                                        media_type.clone(),
-                                        size,
-                                        context.model_id.to_string(),
-                                        context.model_label.to_string(),
-                                        context.provider.to_string(),
-                                    );
-                                    let _ = events.send(json!({
-                                        "type": "file_upload_consent_required",
-                                        "request_id": prompt.request_id, "path": prompt.path, "name": prompt.name,
-                                        "mime_type": prompt.mime_type, "size": prompt.size, "model_id": prompt.model_id,
-                                        "model_label": prompt.model_label, "provider": prompt.provider,
-                                    }));
-                                    match tokio::time::timeout(
-                                        std::time::Duration::from_secs(300),
-                                        receiver,
-                                    )
-                                    .await
-                                    {
-                                        Ok(Ok(value)) => value,
-                                        _ => {
-                                            store.cancel(&prompt.request_id);
-                                            UploadConsentDecision::Deny
-                                        }
-                                    }
-                                }
-                                Err(_) => UploadConsentDecision::Deny,
-                            }
-                        };
-                        let scope = if local_destination {
-                            crate::model_uploads::LOCAL_HANDOFF_SCOPE
-                        } else {
-                            decision.scope()
-                        };
+                        let (decision, scope) = resolve_upload_consent(
+                            context,
+                            local_destination,
+                            "live document canvas",
+                            &display_name,
+                            &media_type,
+                            size,
+                            events,
+                        )
+                        .await;
                         let prompt = upload_prompt(
                             context,
                             "live document canvas",
@@ -2421,6 +2322,76 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                             design.map(|(_, _, title)| title),
                             &mut title_choice,
                         )
+                    } else if call.name == "create_document" {
+                        // Issue #2372 / REQ-PAP-470 / DET-PAP-494: validate and
+                        // record turn state; the caller creates the document
+                        // atomically when the turn finishes cleanly.
+                        write_attempted = true;
+                        let allowed = domain.is_none()
+                            && specs.iter().any(|spec| spec.name == "create_document");
+                        let context = allowed
+                            .then(|| {
+                                design
+                                    .zip(versions.as_ref())
+                                    .map(|((catalog, _, _), v)| (catalog, v.runtime, v.document_id))
+                            })
+                            .flatten();
+                        run_create_document(call, context, &mut created_document_choice)
+                    } else if call.name == "find_library_documents" {
+                        // Issue #2380 / REQ-PAP-471 / DET-PAP-495: read-only
+                        // active-library document and folder lookup.
+                        let allowed = domain.is_none()
+                            && specs
+                                .iter()
+                                .any(|spec| spec.name == "find_library_documents");
+                        let context = allowed
+                            .then(|| versions.as_ref().map(|v| (v.runtime, v.document_id)))
+                            .flatten();
+                        run_find_library_documents(call, context)
+                    } else if call.name == "attach_library_source" {
+                        // Issue #2380 / REQ-PAP-471 / DET-PAP-495: validate and
+                        // queue existing library sources for attachment at commit.
+                        write_attempted = true;
+                        let allowed = domain.is_none()
+                            && specs
+                                .iter()
+                                .any(|spec| spec.name == "attach_library_source");
+                        let context = allowed
+                            .then(|| versions.as_ref().map(|v| (v.runtime, v.document_id)))
+                            .flatten();
+                        run_attach_library_source(call, context, &mut attached_sources_choice)
+                    } else if call.name == "open_document" {
+                        // Issue #2380 / REQ-PAP-471 / DET-PAP-495: validate and
+                        // queue existing-document handoff at clean turn completion.
+                        write_attempted = true;
+                        let allowed = domain.is_none()
+                            && specs.iter().any(|spec| spec.name == "open_document");
+                        let context = allowed
+                            .then(|| versions.as_ref().map(|v| (v.runtime, v.document_id)))
+                            .flatten();
+                        let tracker = allowed
+                            .then(|| versions.as_ref().and_then(|v| v.live_conversations))
+                            .flatten();
+                        let result =
+                            run_open_document(call, context, tracker, &mut opened_document_choice);
+                        if result.starts_with("error:") {
+                            open_document_refused_reason =
+                                if result.contains("already has an active conversation turn") {
+                                    Some("busy")
+                                } else if result.contains("read-only") {
+                                    Some("read_only")
+                                } else if result.contains("archived")
+                                    || result.contains("not in this library")
+                                    || result.contains("not found")
+                                {
+                                    Some("unavailable")
+                                } else {
+                                    open_document_refused_reason
+                                };
+                        } else {
+                            open_document_refused_reason = None;
+                        }
+                        result
                     } else if call.name == "set_document_state" {
                         // Issue #1533 / DET-PAP-409 (DD-196): validate and
                         // record turn state; the caller writes it after the body.
@@ -2679,6 +2650,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                             design: design_choice,
                             title: title_choice,
                             state_operations: state_operations.clone(),
+                            created_document: None,
+                            attached_sources: None,
+                            opened_document: None,
+                            open_document_refused_reason: None,
                             interrupted: false,
                             failed: None,
                             failed_cause: None,
@@ -2863,6 +2838,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                             design: design_choice.clone(),
                             title: title_choice.clone(),
                             state_operations: state_operations.clone(),
+                            created_document: None,
+                            attached_sources: None,
+                            opened_document: None,
+                            open_document_refused_reason: None,
                             interrupted: false,
                             failed: Some(error.to_string()),
                             failed_cause: Some(error.failure_cause().into()),
@@ -2895,6 +2874,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                     design: design_choice.clone(),
                     title: title_choice.clone(),
                     state_operations: state_operations.clone(),
+                    created_document: None,
+                    attached_sources: None,
+                    opened_document: None,
+                    open_document_refused_reason: None,
                     interrupted: true,
                     failed: None,
                     failed_cause: None,
@@ -3068,6 +3051,74 @@ fn record_source_call_diagnostic(
         recovery_attempt: recovery_attempt.min(u8::MAX as usize) as u8,
         outcome: outcome.into(),
     });
+}
+
+async fn resolve_upload_consent(
+    context: &UploadContext<'_>,
+    local_destination: bool,
+    path: &str,
+    name: &str,
+    mime_type: &str,
+    size: u64,
+    events: &tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+) -> (UploadConsentDecision, &'static str) {
+    // DET-PAP-102 / DD-074: the consent gate authorizes bytes *leaving the
+    // machine*. A dedicated local handoff is not a journey, so nothing is
+    // asked — while every source-authority check and durable disclosure stay.
+    if local_destination {
+        return (
+            UploadConsentDecision::File,
+            crate::model_uploads::LOCAL_HANDOFF_SCOPE,
+        );
+    }
+    if context.auto_approve_uploads {
+        return (
+            UploadConsentDecision::File,
+            crate::model_uploads::AUTO_APPROVED_SCOPE,
+        );
+    }
+    let fingerprint = context
+        .capability
+        .fingerprint(context.provider, context.destination);
+    let store = context.sources.uploads();
+    let decision = match store.preapproved_scope(
+        context.document_id,
+        context.turn_id,
+        context.destination,
+        &fingerprint,
+    ) {
+        Ok(Some(scope)) => scope,
+        Ok(None) => {
+            let (prompt, receiver) = store.begin_consent(
+                context.document_id,
+                context.turn_id,
+                context.destination,
+                &fingerprint,
+                path.to_string(),
+                name.to_string(),
+                mime_type.to_string(),
+                size,
+                context.model_id.to_string(),
+                context.model_label.to_string(),
+                context.provider.to_string(),
+            );
+            let _ = events.send(json!({
+                "type": "file_upload_consent_required",
+                "request_id": prompt.request_id, "path": prompt.path, "name": prompt.name,
+                "mime_type": prompt.mime_type, "size": prompt.size, "model_id": prompt.model_id,
+                "model_label": prompt.model_label, "provider": prompt.provider,
+            }));
+            match tokio::time::timeout(std::time::Duration::from_secs(300), receiver).await {
+                Ok(Ok(value)) => value,
+                _ => {
+                    store.cancel(&prompt.request_id);
+                    UploadConsentDecision::Deny
+                }
+            }
+        }
+        Err(_) => UploadConsentDecision::Deny,
+    };
+    (decision, decision.scope())
 }
 
 fn upload_prompt(

@@ -24,7 +24,7 @@ async fn list_documents(
     let mut items = Vec::new();
     for id in ids {
         crate::store::DocumentStore::check_id(id)?;
-        match ctx.store.read_meta(id) {
+        match ctx.store.read_meta_published(id) {
             Ok(meta) => items.push(DocumentListItem {
                 author_label: document_author_label(&ctx, &meta, &labels),
                 meta,
@@ -47,7 +47,7 @@ async fn library_window_response(
         ) {
             (None, Some(document_id)) => {
                 crate::store::DocumentStore::check_id(document_id)?;
-                match ctx.store.read_meta(document_id) {
+                match ctx.store.read_meta_published(document_id) {
                     Ok(_) => {
                         let folder_id = ctx.folders.folder_for(document_id)?;
                         let ancestors = ctx

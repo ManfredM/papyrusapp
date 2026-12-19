@@ -39,7 +39,7 @@
     },
     "index.html": {
       "bytes": 1881,
-      "integrity": "sha384-LCoyFKTeSdZwPiWuVwvbvflcByqHj6QSFBjTzMgj3lRVRdlgd3Pa5v5Eb5OKniz4"
+      "integrity": "sha384-gZ/IjwdwXwWg+4UzlflRRSrFoo/t+Vdl9ei00Y9ERwO61RBIwglzxzpIrz+CPnBl"
     },
     "key-custody.js": {
       "bytes": 13027,
@@ -66,12 +66,12 @@
       "integrity": "sha384-DRmDTgEioJP2jJRTNTgVy4wyoKXWgfRC8ysfD8OrcrlB4qr0ODCo9JWXDq/bnTS9"
     },
     "vault-sync.js": {
-      "bytes": 71642,
-      "integrity": "sha384-7+UUJJNbMjFoecTrbJgWKLRtqSt78VW5mXxnwaDEZgtXcfiUoel5+VsxSsKAReHw"
+      "bytes": 80048,
+      "integrity": "sha384-DM8w7y53E0e1pgITDGW8KFUE48rSg68uK+4+zZ1jgjfRXxDSzHatOCrC2vVjldEE"
     },
     "web-app-adapter.js": {
-      "bytes": 205781,
-      "integrity": "sha384-X36hvD0JPoXKOoJr9icWlSVvWrTAKQqgnVoO5rCvWQ5jWp/+pziJAzM1/osf6aHM"
+      "bytes": 206779,
+      "integrity": "sha384-juBMh+KoKk0JrAWNvrLwi7pjdg7w/x8MkhSq3uLZ9PbsAEgl+wRrBVbFQgrb4tOI"
     },
     "web-cloud-ui.js": {
       "bytes": 38913,

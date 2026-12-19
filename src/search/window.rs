@@ -48,7 +48,7 @@ impl DocumentSearchService {
         limit: usize,
     ) -> Result<Option<LibraryWindow>, String> {
         DocumentStore::check_id(document_id).map_err(|error| error.to_string())?;
-        let meta = match self.store.read_meta(document_id) {
+        let meta = match self.store.read_meta_published(document_id) {
             Ok(meta) => meta,
             Err(crate::store::StoreError::NotFound) => return Ok(None),
             Err(error) => return Err(error.to_string()),
@@ -138,7 +138,7 @@ impl DocumentSearchService {
                 Ok(folder) => folder,
                 Err(_) => return Ok(self.catalogue_not_ready()),
             };
-            let current = match self.store.read_meta(id) {
+            let current = match self.store.read_meta_published(id) {
                 Ok(meta) => Some(meta),
                 Err(crate::store::StoreError::NotFound) => None,
                 Err(e) => return Err(e.to_string()),
@@ -197,7 +197,7 @@ impl DocumentSearchService {
                 match if pending_ids.contains(meta.id.as_str()) {
                     Ok(meta)
                 } else {
-                    self.store.read_meta(&meta.id)
+                    self.store.read_meta_published(&meta.id)
                 } {
                     Ok(document) => documents.push(document),
                     Err(crate::store::StoreError::NotFound) => absent += 1,
@@ -244,7 +244,7 @@ impl DocumentSearchService {
         } else if documents.len() == limit {
             if absent == 0 {
                 if let Some(meta) = held_sentinel.as_ref() {
-                    match self.store.read_meta(&meta.id) {
+                    match self.store.read_meta_published(&meta.id) {
                         Ok(_) => true,
                         Err(crate::store::StoreError::NotFound) => {
                             let after_key = catalogue::sort_key(meta);
@@ -258,7 +258,7 @@ impl DocumentSearchService {
                                 Ok(extra) => {
                                     let mut found = false;
                                     for candidate in extra {
-                                        match self.store.read_meta(&candidate.id) {
+                                        match self.store.read_meta_published(&candidate.id) {
                                             Ok(_) => {
                                                 found = true;
                                                 break;

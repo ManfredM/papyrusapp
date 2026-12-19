@@ -22,8 +22,9 @@ pub(crate) mod turn;
 use model_tools::run_cut_and_paste;
 use model_tools::{
     arg_str, await_symlink_consent, file_read_range, normalize_handle, outline_part,
-    run_apply_design, run_cut_and_paste_guarded, run_generate_illustration_guarded,
-    run_insert_image, run_insert_image_from_url_guarded, run_rename_document,
+    run_apply_design, run_attach_library_source, run_create_document, run_cut_and_paste_guarded,
+    run_find_library_documents, run_generate_illustration_guarded, run_insert_image,
+    run_insert_image_from_url_guarded, run_open_document, run_rename_document,
     run_set_document_state, search_request,
 };
 pub use model_tools::{
@@ -35,6 +36,10 @@ pub use model_tools::{dispatch, dispatch_with_images, ToolOutcome};
 pub use model_tools::{
     inspection_tool_specs, read_report_tool_spec, screenshot_document_tool_spec, tool_specs,
     upload_tool_spec, view_image_tool_spec,
+};
+#[allow(unused_imports)]
+pub(crate) use model_tools::{
+    AttachLibrarySourcesRequest, CreatedDocumentRequest, OpenDocumentMode, OpenDocumentRequest,
 };
 pub use prompt::{
     build_request, extract_document, extract_reply, integrations_prompt_section,

@@ -29,6 +29,9 @@
     // REQ-PAP-116 / DET-PAP-356: server-held preferences before any model or
     // workspace value is used.
     await preferences.load(activeFingerprint);
+    if (typeof customThemesStore !== 'undefined') {
+      await customThemesStore.load().catch(() => {});
+    }
     legacyModelSelection = preferences.get('papyrus-model') || (typeof localStorage !== 'undefined' ? localStorage.getItem('papyrus-model') : null) || null;
     currentModel = legacyModelSelection;
     hiddenModelProviders = DocumentWorkspace.providerExclusions(DocumentWorkspace.hiddenProviders(preferences.get('papyrus-hidden-model-providers')));

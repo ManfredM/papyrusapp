@@ -114,7 +114,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         super::super::questions::tool_spec(),
         ToolSpec {
             name: "list_directory".into(),
-            description: "List subfolders/files or documents in an attached folder or kind=library_folder source.".into(),
+            description: "List subfolders/files (including file size in bytes and MIME type when known) or documents in an attached folder or kind=library_folder source.".into(),
             parameters: json!({ "type": "object", "properties": {
                 "source_id": { "type": "string", "description": "attached folder capability id" },
                 "path": { "type": "string", "description": "relative directory path inside folder (empty for root)" }
@@ -122,7 +122,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "file_read".into(),
-            description: format!("Read a bounded byte or line slice from an attached text/document source (not images). Valid calls: {}. Capped at 256 KiB.", super::FILE_READ_VALID_ARGUMENTS),
+            description: format!("Read a bounded byte or line slice from an attached plain-text file or referenced Papyrus document (not PDFs, images, or other binary files — use upload_file for those). Valid calls: {}. Capped at 256 KiB.", super::FILE_READ_VALID_ARGUMENTS),
             parameters: json!({ "type": "object", "properties": {
                 "source_id": { "type": "string", "description": "attached source capability id" },
                 "path": { "type": "string", "description": "relative path in folder, or empty for managed file/reference" },
@@ -133,7 +133,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "line_count".into(),
-            description: "Count lines in a readable text file or referenced document without returning its contents.".into(),
+            description: "Count lines in a readable text file or referenced Papyrus document without returning its contents. Binary files such as PDFs and images are refused; use upload_file to inspect them instead.".into(),
             parameters: json!({ "type": "object", "properties": {
                 "source_id": { "type": "string", "description": "attached source capability id" },
                 "path": { "type": "string", "description": "relative folder path, or empty for managed file/reference" }
@@ -141,7 +141,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "search_files".into(),
-            description: "Search contents and/or path patterns across attached sources (omit source_id to search all attached sources). Returns matching files, line numbers, and snippets.".into(),
+            description: "Search text contents and/or path patterns across attached text sources (omit source_id to search all attached sources). Returns matching files, line numbers, and snippets; binary files such as PDFs and images are skipped unread (use upload_file to inspect them).".into(),
             parameters: json!({ "type": "object", "properties": {
                 "source_id": { "type": "string", "description": "optional source id; omit to search all attached sources" },
                 "path": { "type": "string", "description": "optional subfolder inside one attached folder (omit when source_id is omitted)" },
@@ -365,6 +365,76 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "title": { "type": "string", "description": "new title: one line, at most 200 characters" }
             }, "required": ["title"] }),
         },
+        // Issue #2372 / REQ-PAP-470 / DET-PAP-494: create a new document with a
+        // starting prompt handoff, strictly when explicitly asked by the user.
+        ToolSpec {
+            name: "create_document".into(),
+            description: "Create a new empty document in this library and hand off a starting prompt to its conversation. ONLY call this tool when the user explicitly asks to create a new document (never proactively or for ordinary edits, summaries, or replies inside the current document). Applied when this turn completes; the new document opens and starts its conversation on prompt.".into(),
+            parameters: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "title": { "type": "string", "description": "Title for the new document: one line, at most 200 characters." },
+                    "prompt": { "type": "string", "description": "Self-contained starting prompt to inject as the first user message in the new document's conversation." },
+                    "design": { "type": "string", "description": "Optional catalog design key; omit to use the identity's default style." },
+                    "folder_id": { "type": "string", "description": "Optional library folder ID in this identity; omit for the library root." },
+                    "attach_current_document": { "type": "boolean", "description": "Optional (default false): set true to attach the currently open document as an active read-only context source on the new document when the new document builds on it." },
+                    "source_document_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional non-archived library document IDs in this identity to attach as active read-only context sources." },
+                    "source_folder_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional library folder IDs in this identity to attach as active read-only context sources." }
+                },
+                "required": ["title", "prompt"]
+            }),
+        },
+        // Issue #2380 / REQ-PAP-471 / DET-PAP-495: look up existing documents and
+        // folders in this active library read-only.
+        ToolSpec {
+            name: "find_library_documents".into(),
+            description: "Read-only lookup of documents and folders in this active library. Returns matching documents (with title, folder path, archived, and editability flags) and folders with exact IDs so you can disambiguate titles with ask_user, attach sources when asked, or hand off with open_document when explicitly asked. Use search_library instead when searching inside document text across libraries.".into(),
+            parameters: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "query": { "type": "string", "description": "Optional case-insensitive title or folder substring filter; omit to list every document and folder in the active library." },
+                    "folder_id": { "type": "string", "description": "Optional library folder ID to scope documents to that folder (or \"root\" for library root)." },
+                    "include_archived": { "type": "boolean", "description": "Optional (default false): include archived documents." }
+                },
+                "required": []
+            }),
+        },
+        // Issue #2380 / REQ-PAP-471 / DET-PAP-495: attach existing documents or
+        // folders as read-only context sources on THIS document, explicitly only.
+        ToolSpec {
+            name: "attach_library_source".into(),
+            description: "Attach existing non-archived library documents or folders from this identity as active read-only context sources (In context) on THIS document when this turn completes. ONLY call this tool when the user explicitly asks to attach, link, or pull in existing library documents or folders as context (never proactively). At least one of source_document_ids or source_folder_ids is required.".into(),
+            parameters: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "source_document_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional non-archived library document IDs in this identity to attach as active read-only context sources on THIS document." },
+                    "source_folder_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional library folder IDs in this identity to attach as active read-only context sources on THIS document." }
+                },
+                "required": []
+            }),
+        },
+        // Issue #2380 / REQ-PAP-471 / DET-PAP-495: open or delegate to an existing
+        // editable library document in foreground or background mode, explicitly only.
+        ToolSpec {
+            name: "open_document".into(),
+            description: "Open another non-archived document in this library and optionally inject a starting prompt into its conversation (in the foreground or in the background). ONLY call this tool when the user explicitly asks to open, switch to, or hand work off to an existing document (never proactively). If a document title is ambiguous, use ask_user first to clarify. Use mode=\"background\" ONLY when the user explicitly asks to stay in this document or run the target prompt in the background (prompt is required for background mode). Applied cleanly when this turn completes.".into(),
+            parameters: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "document_id": { "type": "string", "description": "Exact ID of an existing non-archived document in this active library (from find_library_documents or attached context sources; must not be the current document)." },
+                    "prompt": { "type": "string", "description": "Optional self-contained prompt to submit immediately into the target document's conversation (required when mode=\"background\"; requires the target document to be editable and idle)." },
+                    "mode": { "type": "string", "enum": ["open", "background"], "description": "Optional (default \"open\"): \"open\" switches the active view to the target document and submits prompt if given; \"background\" stays on the current document and runs prompt concurrently in the target document's chat." },
+                    "attach_current_document": { "type": "boolean", "description": "Optional (default false): set true to attach the currently open document as an active read-only context source on the target document." },
+                    "source_document_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional extra non-archived library document IDs in this identity to attach to the target document." },
+                    "source_folder_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional library folder IDs in this identity to attach to the target document." }
+                },
+                "required": ["document_id"]
+            }),
+        },
         // Issue #1533 / REQ-PAP-406 / DET-PAP-409: the conversation records a
         // turn's outcome in the document's saved state.
         ToolSpec {
@@ -447,7 +517,15 @@ pub fn compose_tool_specs(has_document_images: bool) -> Vec<ToolSpec> {
         .filter(|spec| {
             !matches!(
                 spec.name.as_str(),
-                "plan_work" | "assign_helpers" | "list_helper_jobs" | "plan_steps" | "ask_user"
+                "plan_work"
+                    | "assign_helpers"
+                    | "list_helper_jobs"
+                    | "plan_steps"
+                    | "ask_user"
+                    | "create_document"
+                    | "find_library_documents"
+                    | "attach_library_source"
+                    | "open_document"
             )
         })
         .collect()
@@ -484,6 +562,10 @@ pub fn helper_tool_specs() -> Vec<ToolSpec> {
                     | "cut_and_paste"
                     | "apply_design"
                     | "rename_document"
+                    | "create_document"
+                    | "find_library_documents"
+                    | "attach_library_source"
+                    | "open_document"
                     | "set_reader_access"
                     | "set_document_state"
                     | "plan_steps"
@@ -564,10 +646,21 @@ pub fn upload_tool_spec(mime_types: &[String], in_process: bool) -> ToolSpec {
     } else {
         "The user must approve transmission before any bytes leave Papyrus"
     };
-    let purpose = if mime_types.iter().any(|mime| mime.starts_with("image/")) {
-        "Use this tool to actually see an attached image: file_read does not reveal its appearance. Inspect a plausibly relevant attached image even when the user did not repeat its name, but do not inspect unrelated sources"
-    } else {
-        "Use this tool when native file-format understanding is useful; use search_files or file_read for searchable text"
+    let has_image = mime_types.iter().any(|mime| mime.starts_with("image/"));
+    let has_pdf = mime_types.iter().any(|mime| mime == "application/pdf");
+    let purpose = match (has_image, has_pdf) {
+        (true, true) => {
+            "Use this tool to inspect attached PDFs and to actually see an attached image: file_read, line_count, and search_files cannot read PDFs or reveal an image's appearance (native file-format understanding). Inspect a plausibly relevant attached image or PDF even when the user did not repeat its name, but do not inspect unrelated sources"
+        }
+        (true, false) => {
+            "Use this tool to actually see an attached image: file_read does not reveal its appearance. Inspect a plausibly relevant attached image even when the user did not repeat its name, but do not inspect unrelated sources"
+        }
+        (false, true) => {
+            "Use this tool to inspect attached PDFs and other supported binary files when native file-format understanding is useful: file_read, line_count, and search_files cannot read PDFs; use search_files or file_read for plain text"
+        }
+        (false, false) => {
+            "Use this tool when native file-format understanding is useful; use search_files or file_read for searchable text"
+        }
     };
     ToolSpec {
         name: "upload_file".into(),

@@ -1201,6 +1201,7 @@ mod tests {
         let vctx = VersionContext {
             runtime: ctx.as_ref(),
             document_id: doc_id,
+            live_conversations: None,
         };
         let call = |name: &str, arguments: serde_json::Value| ToolCall {
             id: "1".into(),

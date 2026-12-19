@@ -11,6 +11,7 @@ pub mod config;
 pub mod connection_state;
 pub mod consent;
 pub mod conversation_live;
+pub mod custom_themes;
 pub mod deliveries;
 pub mod designs;
 pub mod doc_images;

@@ -94,6 +94,532 @@
       } catch (error) { Object.assign(licensePage, { loaded: false, error: true }); }
     },
   };
+  // Issue #2381 / #2394 (REQ-PAP-472 / UT-PAP-1267): Settings -> Appearance studio & workspace background.
+  const customThemesApi = () => (typeof customThemesStore !== 'undefined' ? customThemesStore : window.PapyrusCustomThemes) || null;
+  let customThemeEditor = null;
+  let customThemeFeedback = null;
+  const workspaceBgState = {
+    prompt: '',
+    promptDirty: false,
+    busyPhase: null,
+    consentPrompt: null,
+    previewUrl: null,
+    previewLoadedKey: null,
+  };
+  function currentResolvedMode() {
+    if (typeof effectiveMode === 'function') return effectiveMode() === 'dark' ? 'dark' : 'light';
+    return document.documentElement.dataset.mode === 'dark' ? 'dark' : 'light';
+  }
+  function activeBuiltInPaletteId() {
+    const p = localStorage.getItem('papyrus-library-palette') || document.documentElement.dataset.libraryPalette;
+    return ['grey', 'classic', 'blue'].includes(p) ? p : 'grey';
+  }
+  function cloneTokensMap(tokens) {
+    return tokens ? { ...tokens } : {};
+  }
+  function cloneThemeDraft(source) {
+    if (!source) return null;
+    return {
+      name: String(source.name || ''),
+      description: String(source.description || ''),
+      prompt: String(source.prompt || ''),
+      background_prompt: String(source.background_prompt || ''),
+      light: cloneTokensMap(source.light),
+      dark: cloneTokensMap(source.dark),
+    };
+  }
+  function readCustomEditorInputs() {
+    const promptEl = document.getElementById('settings-custom-theme-prompt');
+    const nameEl = document.getElementById('settings-custom-theme-name');
+    const bgPromptEl = document.getElementById('settings-workspace-bg-prompt');
+    if (customThemeEditor) {
+      if (promptEl) customThemeEditor.prompt = promptEl.value;
+      if (nameEl) customThemeEditor.name = nameEl.value;
+    }
+    if (bgPromptEl) {
+      workspaceBgState.prompt = bgPromptEl.value;
+      workspaceBgState.promptDirty = true;
+    }
+  }
+  function restoreStudioMode() {
+    if (!customThemeEditor) return;
+    if (customThemeEditor.originalDatasetMode === 'light' || customThemeEditor.originalDatasetMode === 'dark') {
+      document.documentElement.dataset.mode = customThemeEditor.originalDatasetMode;
+    } else {
+      delete document.documentElement.dataset.mode;
+    }
+  }
+  function createStudioEditor(store, theme) {
+    const originalDatasetMode = document.documentElement.dataset.mode === 'light' || document.documentElement.dataset.mode === 'dark'
+      ? document.documentElement.dataset.mode
+      : null;
+    const editMode = currentResolvedMode();
+    if (!theme) {
+      const starter = store && typeof store.starterDraftForPalette === 'function'
+        ? store.starterDraftForPalette(activeBuiltInPaletteId())
+        : null;
+      return {
+        editingId: null,
+        editMode,
+        originalDatasetMode,
+        prompt: '',
+        basePrompt: '',
+        name: starter ? starter.name : 'Custom scheme',
+        nameEdited: false,
+        hasGenerated: false,
+        showMoreColors: false,
+        draft: starter ? cloneThemeDraft(starter) : null,
+        busyPhase: null,
+      };
+    }
+    return {
+      editingId: theme.id,
+      editMode,
+      originalDatasetMode,
+      prompt: '',
+      basePrompt: theme.prompt || '',
+      name: theme.name || '',
+      nameEdited: true,
+      hasGenerated: true,
+      showMoreColors: false,
+      draft: cloneThemeDraft(theme),
+      busyPhase: null,
+    };
+  }
+  async function syncWorkspaceBgPreview(store, force) {
+    if (!store) return;
+    const snap = store.snapshot();
+    const bg = snap.workspaceBackground || null;
+    if (!workspaceBgState.promptDirty && typeof snap.workspaceBackgroundPrompt === 'string') {
+      workspaceBgState.prompt = snap.workspaceBackgroundPrompt;
+    }
+    if (!bg || !bg.filename) {
+      workspaceBgState.previewUrl = null;
+      workspaceBgState.previewLoadedKey = null;
+      return;
+    }
+    const key = bg.filename;
+    if (!force && workspaceBgState.previewLoadedKey === key && workspaceBgState.previewUrl) return;
+    const url = await store.fetchPreviewBlobUrl(
+      'workspace:' + key,
+      bg.url || '/api/appearance/workspace-background',
+    ).catch(() => null);
+    const currentBg = store.snapshot().workspaceBackground;
+    if (currentBg && currentBg.filename === key && url) {
+      workspaceBgState.previewUrl = url;
+      workspaceBgState.previewLoadedKey = key;
+    }
+  }
+  async function commitWorkspaceBackgroundToken(store, bgToken, bgPrompt) {
+    const payload = await api('/appearance/workspace-background', {
+      method: 'PUT',
+      body: JSON.stringify({ background_token: bgToken, prompt: String(bgPrompt || '') }),
+    });
+    workspaceBgState.promptDirty = false;
+    workspaceBgState.prompt = typeof payload.workspace_background_prompt === 'string'
+      ? payload.workspace_background_prompt
+      : String(bgPrompt || '');
+    await store.applyStatePayload(payload);
+    await syncWorkspaceBgPreview(store, true);
+  }
+  async function runWorkspaceBgGeneration(consentApproved) {
+    const store = customThemesApi();
+    if (!store) return;
+    readCustomEditorInputs();
+    const bgPrompt = String(workspaceBgState.prompt || '').trim();
+    if (!bgPrompt) {
+      customThemeFeedback = { kind: 'error', text: t('customThemes.bgPromptRequired') };
+      settingsPages.rerender('appearance');
+      return;
+    }
+    customThemeFeedback = null;
+    workspaceBgState.consentPrompt = null;
+    workspaceBgState.busyPhase = 'generating_bg';
+    settingsPages.rerender('appearance');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (typeof token === 'string' && token) headers.Authorization = 'Bearer ' + token;
+      const res = await fetch('/api/appearance/custom-themes/generate-background', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ prompt: bgPrompt, consent_approved: Boolean(consentApproved) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.consent_required) {
+        workspaceBgState.busyPhase = null;
+        workspaceBgState.consentPrompt = {
+          provider: data.provider || 'gemini',
+          promptPreview: data.prompt_preview || bgPrompt,
+        };
+        settingsPages.rerender('appearance');
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || t('customThemes.bgGenerateFailed'));
+      }
+      await commitWorkspaceBackgroundToken(store, data.background_token, bgPrompt);
+      workspaceBgState.busyPhase = null;
+      settingsPages.rerender('appearance');
+    } catch (error) {
+      workspaceBgState.busyPhase = null;
+      customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.bgGenerateFailed') };
+      settingsPages.rerender('appearance');
+    }
+  }
+  async function uploadWorkspaceBackgroundFile(file) {
+    const store = customThemesApi();
+    if (!store || !file) return;
+    readCustomEditorInputs();
+    customThemeFeedback = null;
+    workspaceBgState.consentPrompt = null;
+    workspaceBgState.busyPhase = 'uploading_bg';
+    settingsPages.rerender('appearance');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const headers = {};
+      if (typeof token === 'string' && token) headers.Authorization = 'Bearer ' + token;
+      const res = await fetch('/api/appearance/custom-themes/upload-background', {
+        method: 'POST',
+        headers,
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || t('customThemes.uploadFailed'));
+      }
+      await commitWorkspaceBackgroundToken(store, data.background_token, workspaceBgState.prompt || '');
+      workspaceBgState.busyPhase = null;
+      settingsPages.rerender('appearance');
+    } catch (error) {
+      workspaceBgState.busyPhase = null;
+      customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.uploadFailed') };
+      settingsPages.rerender('appearance');
+    }
+  }
+  settingsPages.owners.appearance = {
+    open: async () => {
+      const store = customThemesApi();
+      if (!store) return;
+      customThemeFeedback = null;
+      await store.load().catch(() => null);
+      await syncWorkspaceBgPreview(store, false);
+    },
+    close: async () => {
+      const store = customThemesApi();
+      customThemeFeedback = null;
+      workspaceBgState.consentPrompt = null;
+      restoreStudioMode();
+      if (!store) {
+        customThemeEditor = null;
+        return;
+      }
+      if (customThemeEditor) {
+        customThemeEditor = null;
+        store.revokeStagedPreviews();
+        await store.applyStatePayload(store.snapshot());
+      }
+    },
+    model: () => {
+      const store = customThemesApi();
+      if (!store) return {};
+      const snap = store.snapshot();
+      let editorView = null;
+      if (customThemeEditor) {
+        const mode = customThemeEditor.editMode === 'dark' ? 'dark' : 'light';
+        const modeTokens = customThemeEditor.draft?.[mode] || null;
+        const contrast = modeTokens && typeof store.checkPaletteContrast === 'function'
+          ? store.checkPaletteContrast(modeTokens, mode)
+          : { ok: true, issues: [] };
+        editorView = { ...customThemeEditor, contrast };
+      }
+      return {
+        customThemes: {
+          activeId: snap.activeId,
+          themes: snap.themes,
+          capabilities: snap.capabilities,
+          editor: editorView,
+          workspaceBackground: {
+            hasBackground: Boolean(snap.workspaceBackground),
+            previewUrl: workspaceBgState.previewUrl,
+            prompt: workspaceBgState.prompt,
+            busyPhase: workspaceBgState.busyPhase,
+            consentPrompt: workspaceBgState.consentPrompt,
+          },
+        },
+        feedback: customThemeFeedback,
+      };
+    },
+    actions: {
+      async 'open-custom-theme-creator'() {
+        const store = customThemesApi();
+        customThemeFeedback = null;
+        customThemeEditor = createStudioEditor(store, null);
+        settingsPages.rerender('appearance');
+        if (store && customThemeEditor.draft) {
+          await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+        }
+      },
+      async 'edit-custom-theme'({ dataset }) {
+        const store = customThemesApi();
+        if (!store) return;
+        const theme = store.snapshot().themes.find(entry => entry.id === dataset.customThemeId);
+        if (!theme) return;
+        customThemeFeedback = null;
+        customThemeEditor = createStudioEditor(store, theme);
+        settingsPages.rerender('appearance');
+        await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+      },
+      async 'cancel-custom-theme-editor'() {
+        const store = customThemesApi();
+        customThemeFeedback = null;
+        restoreStudioMode();
+        customThemeEditor = null;
+        if (store) {
+          store.revokeStagedPreviews();
+          await store.applyStatePayload(store.snapshot());
+        }
+        settingsPages.rerender('appearance');
+      },
+      'update-custom-theme-field'({ dataset, value }) {
+        const field = dataset.customThemeField;
+        if (field === 'backgroundPrompt') {
+          workspaceBgState.prompt = String(value || '');
+          workspaceBgState.promptDirty = true;
+          return;
+        }
+        if (!customThemeEditor) return;
+        if (field === 'prompt') {
+          customThemeEditor.prompt = String(value || '');
+        } else if (field === 'name') {
+          customThemeEditor.name = String(value || '');
+          customThemeEditor.nameEdited = true;
+        }
+      },
+      async 'studio-set-mode'({ dataset }) {
+        const store = customThemesApi();
+        if (!customThemeEditor) return;
+        readCustomEditorInputs();
+        const nextMode = dataset.studioMode === 'dark' ? 'dark' : 'light';
+        customThemeEditor.editMode = nextMode;
+        document.documentElement.dataset.mode = nextMode;
+        if (store && customThemeEditor.draft) {
+          await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+        }
+        settingsPages.rerender('appearance');
+      },
+      'studio-toggle-more-colors'() {
+        if (!customThemeEditor) return;
+        readCustomEditorInputs();
+        customThemeEditor.showMoreColors = !customThemeEditor.showMoreColors;
+        settingsPages.rerender('appearance');
+      },
+      async 'generate-custom-theme'() {
+        const store = customThemesApi();
+        if (!store || !customThemeEditor) return;
+        readCustomEditorInputs();
+        const inputPrompt = String(customThemeEditor.prompt || '').trim();
+        const isRefine = Boolean(customThemeEditor.editingId || customThemeEditor.hasGenerated);
+        if (!inputPrompt) {
+          customThemeFeedback = { kind: 'error', text: t('customThemes.promptRequired') };
+          settingsPages.rerender('appearance');
+          return;
+        }
+        customThemeFeedback = null;
+        customThemeEditor.busyPhase = 'generating';
+        settingsPages.rerender('appearance');
+        try {
+          const res = await api('/appearance/custom-themes/generate', {
+            method: 'POST',
+            body: JSON.stringify({
+              prompt: isRefine ? (customThemeEditor.basePrompt || inputPrompt) : inputPrompt,
+              base_theme_id: customThemeEditor.editingId || null,
+              base_draft: isRefine && customThemeEditor.draft ? customThemeEditor.draft : null,
+              refinement: isRefine ? inputPrompt : null,
+            }),
+          });
+          if (!customThemeEditor) return;
+          if (!isRefine) customThemeEditor.basePrompt = inputPrompt;
+          customThemeEditor.draft = cloneThemeDraft(res.draft);
+          if (!customThemeEditor.nameEdited || !String(customThemeEditor.name || '').trim()) {
+            customThemeEditor.name = res.draft.name;
+          }
+          customThemeEditor.prompt = '';
+          customThemeEditor.hasGenerated = true;
+          customThemeEditor.busyPhase = null;
+          await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          if (customThemeEditor) customThemeEditor.busyPhase = null;
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.generateFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      async 'repair-custom-theme-contrast'() {
+        const store = customThemesApi();
+        if (!store || !customThemeEditor || !customThemeEditor.draft) return;
+        readCustomEditorInputs();
+        customThemeFeedback = null;
+        customThemeEditor.busyPhase = 'generating';
+        settingsPages.rerender('appearance');
+        try {
+          const res = await api('/appearance/custom-themes/repair', {
+            method: 'POST',
+            body: JSON.stringify({
+              light: customThemeEditor.draft.light,
+              dark: customThemeEditor.draft.dark,
+            }),
+          });
+          if (!customThemeEditor || !customThemeEditor.draft) return;
+          customThemeEditor.draft.light = res.light;
+          customThemeEditor.draft.dark = res.dark;
+          customThemeEditor.busyPhase = null;
+          await store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          if (customThemeEditor) customThemeEditor.busyPhase = null;
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.generateFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      'generate-workspace-background': () => runWorkspaceBgGeneration(false),
+      'approve-workspace-bg-consent': () => runWorkspaceBgGeneration(true),
+      'cancel-workspace-bg-consent'() {
+        workspaceBgState.consentPrompt = null;
+        settingsPages.rerender('appearance');
+      },
+      'upload-workspace-background'() {
+        const chooser = document.createElement('input');
+        chooser.type = 'file';
+        chooser.accept = 'image/png,image/jpeg,image/webp';
+        chooser.onchange = () => {
+          const file = chooser.files && chooser.files[0];
+          if (file) void uploadWorkspaceBackgroundFile(file);
+        };
+        chooser.click();
+      },
+      async 'remove-workspace-background'() {
+        const store = customThemesApi();
+        if (!store) return;
+        customThemeFeedback = null;
+        workspaceBgState.busyPhase = 'uploading_bg';
+        settingsPages.rerender('appearance');
+        try {
+          const payload = await api('/appearance/workspace-background', { method: 'DELETE' });
+          workspaceBgState.previewUrl = null;
+          workspaceBgState.previewLoadedKey = null;
+          workspaceBgState.busyPhase = null;
+          await store.applyStatePayload(payload);
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          workspaceBgState.busyPhase = null;
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.saveFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      async 'save-custom-theme'() {
+        const store = customThemesApi();
+        if (!store || !customThemeEditor || !customThemeEditor.draft) return;
+        readCustomEditorInputs();
+        const name = String(
+          customThemeEditor.name != null ? customThemeEditor.name : customThemeEditor.draft.name,
+        ).trim();
+        if (!name) {
+          customThemeFeedback = { kind: 'error', text: t('customThemes.nameRequired') };
+          settingsPages.rerender('appearance');
+          return;
+        }
+        customThemeFeedback = null;
+        customThemeEditor.busyPhase = 'saving';
+        settingsPages.rerender('appearance');
+        try {
+          const draft = customThemeEditor.draft;
+          let payload;
+          if (customThemeEditor.editingId) {
+            const id = customThemeEditor.editingId;
+            await api('/appearance/custom-themes/' + encodeURIComponent(id), {
+              method: 'PUT',
+              body: JSON.stringify({
+                name,
+                description: draft.description || '',
+                prompt: String(customThemeEditor.basePrompt || customThemeEditor.prompt || ''),
+                background_prompt: draft.background_prompt || '',
+                light: draft.light,
+                dark: draft.dark,
+                preserve_manual_colors: true,
+              }),
+            });
+            payload = await api('/appearance/custom-themes/active', {
+              method: 'PUT',
+              body: JSON.stringify({ theme_id: id }),
+            });
+          } else {
+            payload = await api('/appearance/custom-themes', {
+              method: 'POST',
+              body: JSON.stringify({
+                name,
+                description: draft.description || '',
+                prompt: String(customThemeEditor.basePrompt || customThemeEditor.prompt || ''),
+                background_prompt: draft.background_prompt || '',
+                light: draft.light,
+                dark: draft.dark,
+                preserve_manual_colors: true,
+                activate: true,
+              }),
+            });
+          }
+          restoreStudioMode();
+          customThemeEditor = null;
+          store.revokeStagedPreviews();
+          await store.applyStatePayload(payload);
+          await syncWorkspaceBgPreview(store, false);
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          if (customThemeEditor) customThemeEditor.busyPhase = null;
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.saveFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      async 'select-custom-theme'({ dataset }) {
+        const store = customThemesApi();
+        if (!store || !dataset.customThemeId) return;
+        customThemeFeedback = null;
+        try {
+          const payload = await api('/appearance/custom-themes/active', {
+            method: 'PUT',
+            body: JSON.stringify({ theme_id: dataset.customThemeId }),
+          });
+          customThemeEditor = null;
+          store.revokeStagedPreviews();
+          await store.applyStatePayload(payload);
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.selectFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+      async 'delete-custom-theme'({ dataset }) {
+        const store = customThemesApi();
+        if (!store || !dataset.customThemeId) return;
+        customThemeFeedback = null;
+        try {
+          const payload = await api('/appearance/custom-themes/' + encodeURIComponent(dataset.customThemeId), {
+            method: 'DELETE',
+          });
+          if (customThemeEditor && customThemeEditor.editingId === dataset.customThemeId) {
+            restoreStudioMode();
+            customThemeEditor = null;
+          }
+          store.revokeStagedPreviews();
+          await store.applyStatePayload(payload);
+          settingsPages.rerender('appearance');
+        } catch (error) {
+          customThemeFeedback = { kind: 'error', text: error.message || t('customThemes.deleteFailed') };
+          settingsPages.rerender('appearance');
+        }
+      },
+    },
+  };
   // Issue #2305: Settings › Usage. In-place drill-down and script filter state.
   const usagePage = { query: '', inspectingRunId: null, focusFilter: false, listScroll: null, scrollTo: null };
   function usageToolLabels(usage) {
@@ -570,6 +1096,9 @@
       illustrationsProviderHelp: t('settings.illustrationsProviderHelp'),
       illustrationsProviderGemini: t('settings.illustrationsProviderGemini'),
       illustrationsProviderLocal: t('settings.illustrationsProviderLocal'),
+      cloudUploads: t('settings.cloudUploads'),
+      cloudUploadsAutoApprove: t('settings.cloudUploadsAutoApprove'),
+      cloudUploadsHelp: t('settings.cloudUploadsHelp'),
       usageHelp: t('settings.usageHelp'),
       usageScope: t('settings.usageScope'),
       usageInput: t('settings.usageInput'),
@@ -801,6 +1330,66 @@
       toolsHelp: t('settings.toolsHelp'),
       appearanceHelp: t('settings.appearanceHelp'),
       appearanceMode: t('settings.appearanceMode'),
+      customThemesGroup: t('settings.customThemesGroup'),
+      customThemesHelp: t('settings.customThemesHelp'),
+      customThemesCreate: t('settings.customThemesCreate'),
+      customThemesEmpty: t('settings.customThemesEmpty'),
+      customThemesPreviewing: t('settings.customThemesPreviewing'),
+      customThemesEdit: t('settings.customThemesEdit'),
+      customThemesDelete: t('settings.customThemesDelete'),
+      customThemesStudioLeadEdit: t('settings.customThemesStudioLeadEdit'),
+      customThemesStudioLeadNew: t('settings.customThemesStudioLeadNew'),
+      customThemesStudioEditHeading: t('settings.customThemesStudioEditHeading', { name: '{name}' }),
+      customThemesStudioNewHeading: t('settings.customThemesStudioNewHeading'),
+      customThemesUntitled: t('settings.customThemesUntitled'),
+      customThemesNameLabel: t('settings.customThemesNameLabel'),
+      customThemesNamePlaceholder: t('settings.customThemesNamePlaceholder'),
+      customThemesAiTitle: t('settings.customThemesAiTitle'),
+      customThemesPromptLabel: t('settings.customThemesPromptLabel'),
+      customThemesPromptPlaceholder: t('settings.customThemesPromptPlaceholder'),
+      customThemesRefinePlaceholder: t('settings.customThemesRefinePlaceholder'),
+      customThemesGenerateAction: t('settings.customThemesGenerateAction'),
+      customThemesRefineAction: t('settings.customThemesRefineAction'),
+      customThemesGeneratingProgress: t('settings.customThemesGeneratingProgress'),
+      customThemesLightLabel: t('settings.customThemesLightLabel'),
+      customThemesDarkLabel: t('settings.customThemesDarkLabel'),
+      customThemesReadable: t('settings.customThemesReadable'),
+      customThemesReadabilityIssues: t('settings.customThemesReadabilityIssues', { count: '{count}' }),
+      customThemesFixReadability: t('settings.customThemesFixReadability'),
+      customThemesGroupSurfaces: t('settings.customThemesGroupSurfaces'),
+      customThemesGroupText: t('settings.customThemesGroupText'),
+      customThemesGroupAccent: t('settings.customThemesGroupAccent'),
+      customThemesMoreColors: t('settings.customThemesMoreColors'),
+      customThemesRoleWorkspace: t('settings.customThemesRoleWorkspace'),
+      customThemesRolePanel: t('settings.customThemesRolePanel'),
+      customThemesRoleRaised: t('settings.customThemesRoleRaised'),
+      customThemesRoleRecessed: t('settings.customThemesRoleRecessed'),
+      customThemesRoleInk: t('settings.customThemesRoleInk'),
+      customThemesRoleSecondary: t('settings.customThemesRoleSecondary'),
+      customThemesRoleMuted: t('settings.customThemesRoleMuted'),
+      customThemesRoleAccent: t('settings.customThemesRoleAccent'),
+      customThemesRoleOnAccent: t('settings.customThemesRoleOnAccent'),
+      customThemesRoleLine: t('settings.customThemesRoleLine'),
+      customThemesRoleInfo: t('settings.customThemesRoleInfo'),
+      customThemesRoleLive: t('settings.customThemesRoleLive'),
+      customThemesRoleCaution: t('settings.customThemesRoleCaution'),
+      customThemesRoleSuccess: t('settings.customThemesRoleSuccess'),
+      workspaceBackgroundGroup: t('settings.workspaceBackgroundGroup'),
+      workspaceBackgroundHelp: t('settings.workspaceBackgroundHelp'),
+      customThemesBackgroundPromptLabel: t('settings.customThemesBackgroundPromptLabel'),
+      customThemesBackgroundPromptPlaceholder: t('settings.customThemesBackgroundPromptPlaceholder'),
+      customThemesGenerateBg: t('settings.customThemesGenerateBg'),
+      customThemesUploadBg: t('settings.customThemesUploadBg'),
+      customThemesRemoveBg: t('settings.customThemesRemoveBg'),
+      customThemesGeneratingBgProgress: t('settings.customThemesGeneratingBgProgress'),
+      customThemesUploadingBgProgress: t('settings.customThemesUploadingBgProgress'),
+      customThemesBgPreviewAlt: t('settings.customThemesBgPreviewAlt'),
+      customThemesConsentTitle: t('settings.customThemesConsentTitle'),
+      customThemesConsentBody: t('settings.customThemesConsentBody'),
+      customThemesConsentAllow: t('settings.customThemesConsentAllow'),
+      customThemesConsentCancel: t('settings.customThemesConsentCancel'),
+      customThemesSave: t('settings.customThemesSave'),
+      customThemesCancel: t('settings.customThemesCancel'),
       webFontsGroup: t('settings.webFontsGroup'),
       webFontsHelp: t('settings.webFontsHelp'),
       webFontsAlways: t('settings.webFontsAlways'),
@@ -828,6 +1417,36 @@
     let closing = null;
     const settingsHost = el('settings-workspace');
     if (!dialog || !settingsHost) throw new Error('Settings mount is missing');
+    settingsHost.addEventListener('papyrus-color-change', (event) => {
+      const store = customThemesApi();
+      const detail = event && event.detail ? event.detail : null;
+      if (!store || !detail || !customThemeEditor || !customThemeEditor.draft) return;
+      const mode = detail.mode === 'dark' ? 'dark' : 'light';
+      const role = String(detail.role || '');
+      const hex = String(detail.hex || '');
+      if (!role || !hex || !customThemeEditor.draft[mode]) return;
+      const nextTokens = store.deriveManualTokens({ ...customThemeEditor.draft[mode], [role]: hex }, mode === 'dark');
+      customThemeEditor.draft[mode] = nextTokens;
+      for (const picker of settingsHost.querySelectorAll('[data-studio-role]')) {
+        const pickerRole = picker.dataset.studioRole;
+        if (pickerRole && pickerRole !== role && typeof picker.setColor === 'function' && nextTokens[pickerRole]) {
+          picker.setColor(nextTokens[pickerRole]);
+        }
+      }
+      void store.applyCustomTheme(customThemeEditor.draft, { preview: true });
+      const contrast = store.checkPaletteContrast(nextTokens, mode);
+      const hasIssues = Boolean(contrast && contrast.issues && contrast.issues.length > 0);
+      const badge = settingsHost.querySelector('[data-custom-theme-readability]');
+      if (badge) {
+        badge.textContent = hasIssues
+          ? String(copy.customThemesReadabilityIssues || '{count} contrast issue(s)').replace('{count}', String(contrast.issues.length))
+          : String(copy.customThemesReadable || 'Readable');
+        badge.dataset.customThemeReadability = hasIssues ? 'warn' : 'ok';
+        badge.className = hasIssues ? 'badge badge--caution' : 'badge badge--success';
+      }
+      const fixBtn = settingsHost.querySelector('[data-studio-contrast-fix]');
+      if (fixBtn) fixBtn.hidden = !hasIssues;
+    });
     // At 960px and below the workspace shows the page list or one page.
     let compactView = 'list';
     // REQ-PAP-364 / DET-PAP-358 (issue #1092): a refused duration that stays visible until the next valid change.
@@ -976,6 +1595,7 @@
       'set-library-scope': ({ value }) => controller.setLibrarySearch({ default_scope: value }),
       'set-illustrations-enabled': ({ checked }) => controller.setIllustrations({ enabled: checked }),
       'set-illustrations-provider': ({ value }) => controller.setIllustrations({ provider: value }),
+      'set-cloud-uploads-auto-approve': ({ checked }) => controller.setCloudUploads({ auto_approve: Boolean(checked) }),
       // The page renders at once; an in-place owner then loads and re-renders it.
       'settings-pages': () => { compactView = 'list'; render(controller.snapshot()); },
       navigate: async ({ dataset }) => {
@@ -1037,6 +1657,19 @@
         // Issue #1764: the tab icon follows the scheme; Blue has its own colours.
         const icon=document.querySelector('link[rel="icon"]');
         if(icon)icon.href=palette==='blue'?'/favicon-blue.svg':'/favicon.svg';
+        const store = customThemesApi();
+        if (store) {
+          customThemeEditor = null;
+          const hadActive = Boolean(store.snapshot().activeId);
+          store.clearCustomTheme();
+          store.revokeStagedPreviews();
+          if (hadActive) {
+            void store.applyStatePayload({ active_theme_id: null }, { applyActive: false });
+            api('/appearance/custom-themes/active', { method: 'PUT', body: JSON.stringify({ theme_id: null }) })
+              .then(payload => store.applyStatePayload(payload, { applyActive: false }))
+              .catch(() => {});
+          }
+        }
         render(controller.snapshot());
       },
       'set-language': async ({ dataset }) => {

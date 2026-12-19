@@ -10,7 +10,8 @@ pub use documents::{BlobDocument, BlobDocumentMeta, BlobDocumentStore, CoreChatT
 pub use json_blob::{CoreStoreError, JsonBlob, Versioned};
 pub use preferences::{
     BlobFolderStore, BlobShieldChoicesStore, BlobToolSettingsStore, BlobUiPreferencesStore,
-    CoreFolderIndex, CoreFolderRecord, CoreIllustrationProvider, CoreIllustrationSettings,
-    CoreLibrarySearchSettings, CoreSearchScope, CoreShieldChoice, CoreToolSettings,
+    CoreCloudUploadSettings, CoreFolderIndex, CoreFolderRecord, CoreIllustrationProvider,
+    CoreIllustrationSettings, CoreLibrarySearchSettings, CoreSearchScope, CoreShieldChoice,
+    CoreToolSettings,
 };
 pub use profile::{BlobProfileStore, CoreIdentityIndex, CoreIdentityRecord, CoreProfileRecord};

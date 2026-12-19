@@ -221,6 +221,16 @@ pub fn tool_spec(specs: &[ToolSpec]) -> ToolSpec {
     } else {
         ""
     };
+    let binary_note = if specs.iter().any(|spec| {
+        matches!(
+            spec.name.as_str(),
+            "file_read" | "line_count" | "search_files"
+        )
+    }) {
+        " PDFs, images, and other binary files cannot be read with file_read, line_count, or search_files; inspect them outside run_script with upload_file."
+    } else {
+        ""
+    };
     let edits = SCRIPT_EDITS
         .iter()
         .filter_map(|name| specs.iter().find(|spec| spec.name == *name))
@@ -251,7 +261,7 @@ pub fn tool_spec(specs: &[ToolSpec]) -> ToolSpec {
     ToolSpec {
         name: TOOL.into(),
         description: format!(
-            "Run a short Python script that calls Papyrus's tools as functions: reading this document, documents and files attached to the chat and the Library, and, where listed, editing this document. Use it when an answer needs many reads, or counting and arithmetic over what they return: one script replaces many tool calls, and only the script's result comes back to you, not what each call returned. Functions available, called with keyword arguments exactly like the tools: {listed}. Each returns that tool's text result as a str; a tool error raises RuntimeError with its message.{large_files}{connected} The value of the script's last expression is returned to you as JSON, together with anything it printed. The Python is a subset: only built-ins and these standard-library modules exist: {modules}. No other standard-library modules exist, pandas, numpy and other packages do not exist, and there is no file, network or system access.{editing}"
+            "Run a short Python script that calls Papyrus's tools as functions: reading this document, documents and files attached to the chat and the Library, and, where listed, editing this document. Use it when an answer needs many reads, or counting and arithmetic over what they return: one script replaces many tool calls, and only the script's result comes back to you, not what each call returned. Functions available, called with keyword arguments exactly like the tools: {listed}. Each returns that tool's text result as a str; a tool error raises RuntimeError with its message.{large_files}{binary_note}{connected} The value of the script's last expression is returned to you as JSON, together with anything it printed. The Python is a subset: only built-ins and these standard-library modules exist: {modules}. No other standard-library modules exist, pandas, numpy and other packages do not exist, and there is no file, network or system access.{editing}"
         ),
         parameters: json!({
             "type": "object",

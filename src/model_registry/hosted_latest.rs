@@ -26,9 +26,17 @@ pub(super) fn select(provider: &str, models: BTreeMap<String, Model>) -> BTreeMa
     let expression = regex::Regex::new(pattern).expect("static hosted family pattern");
     let mut candidates = Vec::new();
     for model in models.into_values() {
-        // REQ-PAP-354 / UT-PAP-651: reduce only admitted Gemini versions,
-        // even when the provider's newest record in a family is below 3.5.
-        if provider == "gemini" && crate::config::gemini_authoring_family(&model.id).is_none() {
+        // REQ-PAP-354 / UT-PAP-651 / UT-PAP-1266: share one parser with discovery and Auto
+        // so unversioned and suffix-versioned post-4 Gemini families rank uniformly.
+        if provider == "gemini" {
+            if let Some(parsed) = crate::config::parse_gemini_authoring_id(&model.id) {
+                candidates.push((
+                    parsed.family.to_owned(),
+                    parsed.version,
+                    parsed.canonical,
+                    model,
+                ));
+            }
             continue;
         }
         let Some(parts) = expression.captures(&model.id) else {
@@ -38,11 +46,6 @@ pub(super) fn select(provider: &str, models: BTreeMap<String, Model>) -> BTreeMa
             "anthropic" => (
                 parts[1].to_owned(),
                 parts[2].to_owned(),
-                parts.get(3).is_none(),
-            ),
-            "gemini" => (
-                parts[2].to_owned(),
-                parts[1].to_owned(),
                 parts.get(3).is_none(),
             ),
             "openai" => (

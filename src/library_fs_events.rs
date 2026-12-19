@@ -21,6 +21,8 @@ pub(super) struct Batch {
 #[derive(Debug)]
 pub(super) struct Watch {
     sender: mpsc::Sender<mpsc::SyncSender<Batch>>,
+    #[cfg(all(test, target_os = "macos"))]
+    activity: std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
     pub initial_cursor: u64,
 }
 impl Watch {
@@ -58,9 +60,12 @@ impl Watch {
         let root = root.to_path_buf();
         let (sender, requests) = mpsc::channel();
         let (ready, started) = mpsc::sync_channel(1);
+        let activity =
+            std::sync::Arc::new((std::sync::Mutex::new(0u64), std::sync::Condvar::new()));
+        let signal = std::sync::Arc::clone(&activity);
         std::thread::Builder::new()
             .name("library-changes".into())
-            .spawn(move || native::run(root, since, requests, ready))?;
+            .spawn(move || native::run(root, since, requests, ready, signal))?;
         // REQ-PAP-346 / DET-PAP-341 (issue #1316): replaying the history since
         // `since` takes as long as macOS needs to read its event log, which
         // grows with every change on the volume. Wait for readiness or for the
@@ -75,8 +80,25 @@ impl Watch {
         }?;
         Ok(Self {
             sender,
+            #[cfg(all(test, target_os = "macos"))]
+            activity,
             initial_cursor,
         })
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn wait_activity(&self, seen: &mut u64, timeout: Duration) {
+        let (lock, cvar) = &*self.activity;
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard != *seen {
+            *seen = *guard;
+            return;
+        }
+        let (guard, _) = cvar
+            .wait_timeout_while(guard, timeout, |current| *current == *seen)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *seen = *guard;
     }
     pub fn drain(&self) -> io::Result<Batch> {
         let (sender, response) = mpsc::sync_channel(1);
@@ -142,6 +164,11 @@ mod native {
     // derived-index writes before they consume callback capacity. Child and
     // plugin processes remain external and are still delivered.
     const STREAM_FLAGS: u32 = 0x02 | 0x04 | 0x08 | 0x10;
+    const SINCE_NOW: u64 = u64::MAX;
+    struct CallbackState {
+        batch: Batch,
+        signal: std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
+    }
     unsafe extern "C" fn callback(
         _: Stream,
         info: *mut c_void,
@@ -152,7 +179,8 @@ mod native {
     ) {
         // FSEvents owns these arrays during this synchronous callback. All
         // callbacks and access to Batch stay on the one owning thread.
-        let batch = &mut *(info as *mut Batch);
+        let state = &mut *(info as *mut CallbackState);
+        let batch = &mut state.batch;
         let paths = std::slice::from_raw_parts(paths as *const *const c_char, count);
         let flags = std::slice::from_raw_parts(flags, count);
         let ids = std::slice::from_raw_parts(ids, count);
@@ -172,12 +200,21 @@ mod native {
             ));
             *batch.paths.entry(path).or_default() |= *flags;
         }
+        if count > 0 {
+            let (lock, cvar) = &*state.signal;
+            let mut seq = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *seq = seq.wrapping_add(1);
+            cvar.notify_all();
+        }
     }
     pub fn run(
         root: PathBuf,
         since: Option<u64>,
         requests: mpsc::Receiver<mpsc::SyncSender<Batch>>,
         ready: mpsc::SyncSender<io::Result<u64>>,
+        signal: std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
     ) {
         unsafe {
             let current = FSEventsGetCurrentEventId();
@@ -187,14 +224,18 @@ mod native {
                 )));
                 return;
             }
-            let since = since.unwrap_or(current);
-            let mut batch = Box::new(Batch {
-                cursor: since,
-                ..Default::default()
+            let initial_cursor = since.unwrap_or(current);
+            let since_when = since.unwrap_or(SINCE_NOW);
+            let mut state = Box::new(CallbackState {
+                batch: Batch {
+                    cursor: initial_cursor,
+                    ..Default::default()
+                },
+                signal,
             });
             let mut context = Context {
                 version: 0,
-                info: (&mut *batch as *mut Batch).cast(),
+                info: (&mut *state as *mut CallbackState).cast(),
                 retain: std::ptr::null(),
                 release: std::ptr::null(),
                 description: std::ptr::null(),
@@ -205,7 +246,7 @@ mod native {
                 callback,
                 &mut context,
                 paths.as_concrete_TypeRef().cast(),
-                since,
+                since_when,
                 0.01,
                 STREAM_FLAGS,
             );
@@ -236,14 +277,14 @@ mod native {
                 FSEventStreamRelease(stream);
                 return;
             }
-            let _ = ready.send(Ok(since));
+            let _ = ready.send(Ok(initial_cursor));
             loop {
                 match requests.try_recv() {
                     Ok(response) => {
                         FSEventStreamFlushSync(stream);
-                        let cursor = batch.cursor;
+                        let cursor = state.batch.cursor;
                         let result = std::mem::replace(
-                            &mut *batch,
+                            &mut state.batch,
                             Batch {
                                 cursor,
                                 ..Default::default()
@@ -267,6 +308,11 @@ mod native {
         }
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn current_event_id() -> u64 {
+        unsafe { FSEventsGetCurrentEventId() }
+    }
+
     #[cfg(test)]
     pub(super) fn stream_flags() -> u32 {
         STREAM_FLAGS
@@ -280,6 +326,7 @@ mod native {
         _: Option<u64>,
         _: mpsc::Receiver<mpsc::SyncSender<Batch>>,
         ready: mpsc::SyncSender<io::Result<u64>>,
+        _: std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
     ) {
         let _ = ready.send(Err(io::Error::other(
             "protected library native change tracking is unavailable on this platform",
@@ -290,6 +337,11 @@ mod native {
     pub(super) fn stream_flags() -> u32 {
         0
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn current_event_id() -> u64 {
+    native::current_event_id()
 }
 
 #[cfg(test)]

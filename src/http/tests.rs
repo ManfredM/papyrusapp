@@ -1746,9 +1746,9 @@ mod stale_write_tests {
         );
         assert!(
             header_expression.contains(
-                ":!contentOwner&&versionTokens.has(turnOwner.documentId)?{'If-Match':versionTokens.get(turnOwner.documentId)}:{}),"
+                ":!contentOwner&&!turnIsBackground&&versionTokens.has(turnOwner.documentId)?{'If-Match':versionTokens.get(turnOwner.documentId)}:{}),"
             ),
-            "ordinary document turns must guard their captured-owner token and content adapters must omit it"
+            "ordinary document turns must guard their captured-owner token and content/background adapters must omit it"
         );
 
         // Step 4: 412 is the only source of the distinct refusal type, and
@@ -2677,5 +2677,459 @@ mod runtime_teardown_tests {
         assert_eq!(ho_tl["version_floor"], 5);
         assert_eq!(ho_tl["versions"][0]["version"], 5);
         assert_eq!(ho_tl["versions"][0]["handover_boundary"], true);
+    }
+
+    // CONFORMANCE: REQ-PAP-472 / IT-PAP-430
+    // COUNTEREXAMPLE: unauthenticated routes leak themes, local writing sends a background
+    // prompt to Gemini without consent, SVG upload succeeds, or deleting the active theme
+    // fails to restore built-in fallback.
+    #[tokio::test]
+    async fn it_pap_430_custom_themes_http_lifecycle() {
+        use axum::{body::Body, http::{Request, StatusCode}};
+        use tower::ServiceExt;
+        use crate::illustrations::{
+            IllustrationBackend, IllustrationError, IllustrationRequest, IllustrationResult,
+        };
+        use crate::tool_controls::{IllustrationProvider, IllustrationSettings, ToolSettings};
+
+        struct MockBackdropBackend {
+            png: Vec<u8>,
+        }
+
+        #[async_trait::async_trait]
+        impl IllustrationBackend for MockBackdropBackend {
+            async fn generate(
+                &self,
+                _request: &IllustrationRequest,
+            ) -> Result<IllustrationResult, IllustrationError> {
+                Ok(IllustrationResult {
+                    bytes: self.png.clone(),
+                    model_id: "gemini-mock-image".into(),
+                    provider: IllustrationProvider::Gemini,
+                })
+            }
+        }
+
+        let sample_png: Vec<u8> = vec![
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, b'I', b'D', b'A', b'T', 0x78,
+            0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+            0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+        ];
+
+        let palette_json = json!({
+            "name": "Alpine Dusk",
+            "description": "Cool twilight slate with glacial cyan highlights.",
+            "background_prompt": "Soft twilight alpine mist",
+            "light": {
+                "workspace": "#eaf1f7",
+                "panel": "#f8fbfe",
+                "recessed": "#dae5ef",
+                "ink": "#102030",
+                "secondary": "#30485e",
+                "muted": "#50687d",
+                "accent": "#006699",
+                "on_accent": "#ffffff",
+                "line": "#c5d4e2"
+            },
+            "dark": {
+                "workspace": "#0b1420",
+                "panel": "#132032",
+                "recessed": "#0e1928",
+                "ink": "#edf4fc",
+                "secondary": "#c3d5e8",
+                "muted": "#92adc7",
+                "accent": "#66c2ff",
+                "on_accent": "#081c2e",
+                "line": "#24374d"
+            }
+        })
+        .to_string();
+
+        let dir = tempfile::tempdir().unwrap();
+        let identities = Arc::new(
+            crate::identities::IdentityRegistry::start(
+                dir.path(),
+                crate::identities::Transport::Disabled,
+            )
+            .await
+            .unwrap(),
+        );
+        let client: Arc<dyn crate::llm::LlmClient> =
+            Arc::new(crate::llm::ScriptedClient::from_text(&palette_json));
+        let entry = crate::model_registry::ModelEntry {
+            id: "ollama/gemma4".into(),
+            label: "Ollama Gemma 4".into(),
+            client: Some(client),
+            unavailable_reason: None,
+            tool_loop: crate::config::ToolLoopConfig {
+                max_iterations: 20,
+                max_identical_calls: 5,
+                max_stale_reads: 5,
+                max_no_progress_writes: 5,
+                max_request_chars: 0,
+            },
+            file_upload: None,
+            provider: "ollama".into(),
+            web_search: false,
+            blurb: None,
+        };
+        let models = Arc::new(crate::model_registry::ModelRegistry::fixed(vec![entry]));
+        let token = Arc::new(crate::security::SessionToken::generate());
+        let token_header = format!("Bearer {}", token.as_str());
+        let state = AppState {
+            identities: identities.clone(),
+            document_owner: None,
+            conversation_identity: None,
+            designs: Arc::new(
+                crate::designs::DesignCatalog::load(std::path::Path::new("designs")).unwrap(),
+            ),
+            plugins: Arc::new(crate::plugins::service::PluginService::open(dir.path())),
+            token,
+            models,
+            strict_html: false,
+            search: Arc::new(crate::local_search::SearchLimits::shipped()),
+            canvas_inspect: Arc::new(crate::canvas_inspect::CanvasInspectStore::new()),
+            document_screenshot: Arc::new(
+                crate::document_screenshot::DocumentScreenshotStore::new(),
+            ),
+            loop_continuations: Arc::new(
+                crate::tool_loop_continuation::LoopContinuationStore::new(),
+            ),
+            user_questions: Arc::new(crate::authoring::questions::UserQuestionStore::new()),
+            speech: crate::speech::acquire::shared_state(),
+            speech_engine: Arc::new(crate::llm::speech::SpeechEngine::native()),
+            dictation_tickets: Arc::new(crate::security::DictationTickets::new()),
+            force_first_open_guide: false,
+            first_open_session_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            helpers: crate::helpers::HelperOrchestrator::new(),
+            protected_library: None,
+        };
+        let app = crate::api::router_with_port(state, None);
+
+        // (a) Unauthenticated access is refused.
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/appearance/custom-themes")
+                    .header("Host", "127.0.0.1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // (b) Generate palette using scripted writing model.
+        let (st, gen_res) = http_json(
+            &app,
+            "POST",
+            "/api/appearance/custom-themes/generate",
+            &token_header,
+            Some(json!({ "prompt": "Alpine twilight" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(gen_res["draft"]["name"], "Alpine Dusk");
+        assert!(crate::custom_themes::verify_theme_tokens_contrast(
+            &serde_json::from_value(gen_res["draft"]["light"].clone()).unwrap()
+        )
+        .is_ok());
+        assert!(crate::custom_themes::verify_theme_tokens_contrast(
+            &serde_json::from_value(gen_res["draft"]["dark"].clone()).unwrap()
+        )
+        .is_ok());
+
+        // (c) Local writing + Gemini Illustrations requires explicit consent before calling backend.
+        let tool_cfg = ToolSettings {
+            illustrations: IllustrationSettings {
+                enabled: Some(true),
+                provider: IllustrationProvider::Gemini,
+            },
+            ..ToolSettings::default()
+        };
+        identities.tool_settings.put(tool_cfg).unwrap();
+        identities
+            .custom_themes
+            .set_illustration_override(Some(Arc::new(MockBackdropBackend {
+                png: sample_png.clone(),
+            })));
+
+        let (st, consent_res) = http_json(
+            &app,
+            "POST",
+            "/api/appearance/custom-themes/generate-background",
+            &token_header,
+            Some(json!({ "prompt": "Soft twilight alpine mist", "consent_approved": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(consent_res["consent_required"], true);
+        assert_eq!(consent_res["provider"], "gemini");
+
+        let (st, bg_gen_res) = http_json(
+            &app,
+            "POST",
+            "/api/appearance/custom-themes/generate-background",
+            &token_header,
+            Some(json!({ "prompt": "Soft twilight alpine mist", "consent_approved": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let gen_token = bg_gen_res["background_token"].as_str().unwrap().to_string();
+        assert_eq!(bg_gen_res["media_type"], "image/png");
+
+        // (d) Multipart PNG upload succeeds and SVG upload fails with 400.
+        let make_multipart = |content: &[u8], filename: &str, ctype: &str| {
+            let boundary = "----papyrus-test-boundary";
+            let mut body = Vec::new();
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {ctype}\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(content);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            (boundary, body)
+        };
+
+        let (svg_b, svg_body) = make_multipart(
+            b"<svg xmlns='http://www.w3.org/2000/svg'><rect width='10' height='10'/></svg>",
+            "bad.svg",
+            "image/svg+xml",
+        );
+        let svg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/appearance/custom-themes/upload-background")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", &token_header)
+                    .header("Content-Type", format!("multipart/form-data; boundary={svg_b}"))
+                    .body(Body::from(svg_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(svg_res.status(), StatusCode::BAD_REQUEST);
+
+        let (png_b, png_body) = make_multipart(&sample_png, "bg.png", "image/png");
+        let png_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/appearance/custom-themes/upload-background")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", &token_header)
+                    .header("Content-Type", format!("multipart/form-data; boundary={png_b}"))
+                    .body(Body::from(png_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(png_res.status(), StatusCode::OK);
+        let upload_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(png_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(upload_json["source"], "upload");
+        assert!(!gen_token.is_empty());
+
+        // (e) Create, fetch background, update, toggle active, and delete fallback.
+        let (st, created) = http_json(
+            &app,
+            "POST",
+            "/api/appearance/custom-themes",
+            &token_header,
+            Some(json!({
+                "name": gen_res["draft"]["name"],
+                "description": gen_res["draft"]["description"],
+                "prompt": "Alpine twilight",
+                "background_prompt": gen_res["draft"]["background_prompt"],
+                "light": gen_res["draft"]["light"],
+                "dark": gen_res["draft"]["dark"],
+                "background_token": upload_json["background_token"],
+                "activate": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let theme_id = created["theme"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["active_theme_id"], theme_id);
+
+        let bg_fetch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/appearance/custom-themes/{theme_id}/background"))
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", &token_header)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bg_fetch.status(), StatusCode::OK);
+        assert_eq!(
+            bg_fetch
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let fetched_bytes = axum::body::to_bytes(bg_fetch.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(fetched_bytes.as_ref(), sample_png.as_slice());
+
+        let (st, updated) = http_json(
+            &app,
+            "PUT",
+            &format!("/api/appearance/custom-themes/{theme_id}"),
+            &token_header,
+            Some(json!({
+                "name": "Alpine Dusk Edited",
+                "remove_background": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(updated["theme"]["name"], "Alpine Dusk Edited");
+        assert!(updated["theme"]["background"].is_null());
+
+        let (st, cleared) = http_json(
+            &app,
+            "PUT",
+            "/api/appearance/custom-themes/active",
+            &token_header,
+            Some(json!({ "theme_id": null })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(cleared["active_theme_id"].is_null());
+
+        let (st, reactivated) = http_json(
+            &app,
+            "PUT",
+            "/api/appearance/custom-themes/active",
+            &token_header,
+            Some(json!({ "theme_id": theme_id })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(reactivated["active_theme_id"], theme_id);
+
+        let (st, deleted) = http_json(
+            &app,
+            "DELETE",
+            &format!("/api/appearance/custom-themes/{theme_id}"),
+            &token_header,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(deleted["active_theme_id"].is_null());
+        assert!(deleted["themes"].as_array().unwrap().is_empty());
+
+        // CONFORMANCE: REQ-PAP-472 / UT-PAP-1267
+        // COUNTEREXAMPLE: PUT /appearance/workspace-background drops backdrop on DELETE /custom-themes,
+        // preserve_manual_colors rewrites a picked accent, or POST /repair keeps low-contrast colors.
+        let (st, ws_set) = http_json(
+            &app,
+            "PUT",
+            "/api/appearance/workspace-background",
+            &token_header,
+            Some(json!({
+                "background_token": gen_token,
+                "prompt": "Glacier morning"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ws_set["workspace_background"]["media_type"], "image/png");
+        assert_eq!(ws_set["workspace_background_prompt"], "Glacier morning");
+
+        let ws_fetch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/appearance/workspace-background")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", &token_header)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ws_fetch.status(), StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(ws_fetch.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .as_ref(),
+            sample_png.as_slice()
+        );
+
+        let mut manual_light: crate::custom_themes::ThemeTokens =
+            serde_json::from_value(gen_res["draft"]["light"].clone()).unwrap();
+        manual_light.ink = "#777777".into(); // Low contrast kept when preserve_manual_colors: true
+        let (st, manual_created) = http_json(
+            &app,
+            "POST",
+            "/api/appearance/custom-themes",
+            &token_header,
+            Some(json!({
+                "name": "Manual Pick",
+                "description": "",
+                "prompt": "",
+                "background_prompt": "",
+                "light": manual_light,
+                "dark": gen_res["draft"]["dark"],
+                "activate": false,
+                "preserve_manual_colors": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(manual_created["theme"]["light"]["ink"], "#777777");
+        assert!(manual_created["workspace_background"].is_object());
+
+        let (st, repaired) = http_json(
+            &app,
+            "POST",
+            "/api/appearance/custom-themes/repair",
+            &token_header,
+            Some(json!({
+                "light": manual_created["theme"]["light"],
+                "dark": manual_created["theme"]["dark"]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(crate::custom_themes::verify_theme_tokens_contrast(
+            &serde_json::from_value(repaired["light"].clone()).unwrap()
+        )
+        .is_ok());
+
+        let (st, ws_cleared) = http_json(
+            &app,
+            "DELETE",
+            "/api/appearance/workspace-background",
+            &token_header,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(ws_cleared["workspace_background"].is_null());
     }
 }

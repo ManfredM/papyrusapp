@@ -50,6 +50,9 @@ pub enum ApiError {
     /// REQ-PAP-176: a write carrying more than the bound allows. A stated
     /// refusal, never a truncated save.
     PayloadTooLarge(String),
+    /// Issue #2380 / REQ-PAP-471 / DET-PAP-495: a delegated handoff targeted a
+    /// document that already has an active conversation turn.
+    TurnActive,
 }
 
 impl From<crate::identities::IdentitiesError> for ApiError {
@@ -522,6 +525,11 @@ impl IntoResponse for ApiError {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "ledger_error",
                 e.to_string(),
+            ),
+            ApiError::TurnActive => (
+                StatusCode::CONFLICT,
+                "turn_active",
+                "That document already has an active conversation turn.".to_string(),
             ),
         };
         let mut response =

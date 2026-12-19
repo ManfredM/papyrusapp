@@ -958,6 +958,7 @@
     },
     fieldGroup: function () { return Signal.fieldGroup({ label: 'Document title', control: Signal.field({ label: 'Document title', value: 'Quarterly report' }), supporting: 'Visible in the library.' }); },
     switchControl: function () { return Signal.switchControl({ label: 'Enabled', checked: true }); },
+    colorPicker: function () { return Signal.colorPicker({ label: 'Accent color', value: '#165fa8' }); },
     card: function () {
       var standard=editableDemo({ value: 'Canonical Card', label: 'Card title', typography: 'lead', tagName: 'h3', displayClassName: 'card__title lead', surface: function (title) { return Signal.card({
         titleNode: title,

@@ -2073,6 +2073,138 @@ fn ut_pap_870_disk_file_sources() {
 }
 
 #[test]
+fn ut_pap_061_list_directory_metadata_and_pdf_binary_refusals() {
+    // CONFORMANCE: REQ-PAP-083 / UT-PAP-061
+    // COUNTEREXAMPLE: list_directory omits size/mime_type on regular files or
+    // follows symlinks; uncompressed %PDF- passes line_count or sends
+    // file_read(lines) to byte range mode; disk_file PDF lacks size/mime_type.
+    let (temp, store, document_id) = fixture();
+    let root = temp.path().join("attached");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(root.join("subdir")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let pdf_bytes = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n";
+    let text_bytes = b"alpha\nbeta\n";
+    fs::write(root.join("report.pdf"), pdf_bytes).unwrap();
+    fs::write(root.join("notes.txt"), text_bytes).unwrap();
+    fs::write(root.join("binary.bin"), b"raw\0bytes\n").unwrap();
+    fs::write(root.join("latin1.txt"), b"caf\xe9\nnotes").unwrap();
+    fs::write(outside.join("secret.txt"), "outside secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("link-out.txt")).unwrap();
+
+    let source = store.add(&document_id, &root).unwrap().sources[0].clone();
+    let listed = result_body(&store.list_directory(&document_id, &source.id, ""));
+    let entries = listed["entries"].as_array().unwrap();
+
+    let pdf_entry = entries.iter().find(|e| e["name"] == "report.pdf").unwrap();
+    assert_eq!(pdf_entry["type"], "file");
+    assert_eq!(pdf_entry["size"], pdf_bytes.len() as u64);
+    assert_eq!(pdf_entry["mime_type"], "application/pdf");
+
+    let txt_entry = entries.iter().find(|e| e["name"] == "notes.txt").unwrap();
+    assert_eq!(txt_entry["type"], "file");
+    assert_eq!(txt_entry["size"], text_bytes.len() as u64);
+    assert_eq!(txt_entry["mime_type"], "text/plain");
+
+    let dir_entry = entries.iter().find(|e| e["name"] == "subdir").unwrap();
+    assert_eq!(dir_entry["type"], "directory");
+    assert!(dir_entry.get("size").is_none());
+    assert!(dir_entry.get("mime_type").is_none());
+
+    #[cfg(unix)]
+    {
+        let link_entry = entries
+            .iter()
+            .find(|e| e["name"] == "link-out.txt")
+            .unwrap();
+        assert_eq!(link_entry["type"], "other");
+        assert!(link_entry.get("size").is_none());
+    }
+
+    for binary_path in ["report.pdf", "binary.bin"] {
+        let counted = store.line_count(&document_id, &source.id, binary_path);
+        assert_eq!(counted.disclosure.status, "refused", "{binary_path}");
+        assert!(
+            counted.result_text.contains("upload_file"),
+            "line_count refusal must direct to upload_file: {}",
+            counted.result_text
+        );
+
+        let lines = store.file_read(
+            &document_id,
+            &source.id,
+            binary_path,
+            FileReadRange::Lines { start: 1, count: 5 },
+        );
+        assert_eq!(lines.disclosure.status, "refused", "{binary_path}");
+        assert!(
+            lines.result_text.contains("upload_file"),
+            "file_read(lines) binary refusal must direct to upload_file: {}",
+            lines.result_text
+        );
+        assert!(
+            !lines.result_text.contains("use byte range mode"),
+            "binary refusal must not nudge byte range mode: {}",
+            lines.result_text
+        );
+    }
+
+    // Plain-text non-UTF-8 still suggests byte range mode.
+    let latin1 = store.file_read(
+        &document_id,
+        &source.id,
+        "latin1.txt",
+        FileReadRange::Lines { start: 1, count: 2 },
+    );
+    assert_eq!(latin1.disclosure.status, "refused");
+    assert!(latin1.result_text.contains("use byte range mode"));
+
+    // A disk_file PDF populates size and mime_type in list_labelled and prompt.
+    let disk_pdf = temp.path().join("attached_standalone.pdf");
+    fs::write(&disk_pdf, pdf_bytes).unwrap();
+    let pending = store
+        .begin_source_selection(
+            &document_id,
+            &[ChosenItem {
+                path: disk_pdf.clone(),
+                kind: ChosenKind::File,
+            }],
+            &crate::local_search::SearchLimits::shipped(),
+        )
+        .unwrap();
+    let attached = store
+        .decide_folder_selection(
+            &document_id,
+            &pending.request_id,
+            FolderSelectionDecision::Allow,
+        )
+        .unwrap();
+    let disk_source = attached.sources.iter().find(|s| s.is_disk_file()).unwrap();
+    let labelled = store.list_labelled(&document_id).unwrap();
+    let disk_labelled = labelled
+        .sources
+        .iter()
+        .find(|s| s.id == disk_source.id)
+        .unwrap();
+    assert_eq!(disk_labelled.size, Some(pdf_bytes.len() as u64));
+    assert_eq!(disk_labelled.mime_type.as_deref(), Some("application/pdf"));
+    let prompt = crate::authoring::source_prompt_section(
+        &store.list_model_context(&document_id).unwrap(),
+        true,
+        &Default::default(),
+    );
+    assert!(
+        prompt.contains("\"mime_type\":\"application/pdf\""),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!("\"size\":{}", pdf_bytes.len())),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn ut_pap_872_clone_carries_sources() {
     // CONFORMANCE: REQ-PAP-077 / UT-PAP-872
     // COUNTEREXAMPLE: `omit` carries the folder; a carried source keeps the

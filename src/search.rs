@@ -1011,7 +1011,7 @@ impl DocumentSearchService {
         let mut pending_metadata = HashMap::new();
         for (id, _) in pending {
             budget.check()?;
-            match self.store.read_meta(&id) {
+            match self.store.read_meta_published(&id) {
                 Ok(meta) => {
                     let title = normalized_lower(&meta.title);
                     let folder = normalized_lower(&self.folder_path(&id)?);
@@ -1098,7 +1098,7 @@ impl DocumentSearchService {
             } else {
                 // Explicit metadata repair may leave the healthy body reader
                 // usable. Its fixed candidate bound is never a package scan.
-                match self.store.read_meta(&id) {
+                match self.store.read_meta_published(&id) {
                     Ok(meta) => Some(meta),
                     Err(crate::store::StoreError::NotFound) => None,
                     Err(error) => return Err(error.to_string()),
@@ -1121,7 +1121,7 @@ impl DocumentSearchService {
             match pending_metadata
                 .remove(&meta.id)
                 .map(Ok)
-                .unwrap_or_else(|| self.store.read_meta(&meta.id))
+                .unwrap_or_else(|| self.store.read_meta_published(&meta.id))
             {
                 Ok(meta) if include_archived || !meta.archived => {
                     results.push(self.project_result(&meta, identity_label, candidate, &terms)?)
@@ -1183,7 +1183,7 @@ impl DocumentSearchService {
         let mut prefix_pending = Vec::new();
         let mut contains_pending = Vec::new();
         for (id, _) in &pending {
-            match self.store.read_meta(id) {
+            match self.store.read_meta_published(id) {
                 Ok(meta) => {
                     pending_metadata.insert(id.clone(), meta.clone());
                     if meta.archived {
@@ -1277,7 +1277,7 @@ impl DocumentSearchService {
             let fresh = if let Some(meta) = pending_metadata.remove(&meta.id) {
                 meta
             } else {
-                match self.store.read_meta(&meta.id) {
+                match self.store.read_meta_published(&meta.id) {
                     Ok(meta) => meta,
                     Err(crate::store::StoreError::NotFound) => continue,
                     Err(error) => return Err(error.to_string()),
@@ -1317,7 +1317,7 @@ impl DocumentSearchService {
             .collect::<std::collections::HashSet<_>>();
         let mut pending_metadata = HashMap::new();
         for (id, _) in &pending {
-            match self.store.read_meta(id) {
+            match self.store.read_meta_published(id) {
                 Ok(meta) => {
                     pending_metadata.insert(id.clone(), meta);
                 }
@@ -1344,7 +1344,7 @@ impl DocumentSearchService {
             let fresh = if pending_metadata.contains_key(&mention.document_id) {
                 pending_metadata.get(&mention.document_id).cloned()
             } else {
-                match self.store.read_meta(&mention.document_id) {
+                match self.store.read_meta_published(&mention.document_id) {
                     Ok(meta) => Some(meta),
                     Err(crate::store::StoreError::NotFound) => None,
                     Err(error) => return Err(error.to_string()),
@@ -1466,6 +1466,12 @@ impl DocumentSearchService {
         let mut incomplete_reasons = BTreeMap::new();
         self.publish_rebuild_progress(SearchPhase::Indexing, 0, Some(total), &incomplete_reasons);
         for (offset, meta) in documents.into_iter().enumerate() {
+            // REQ-PAP-360 / DET-PAP-353 (issue #2403): match DocumentStore writers' lock order
+            // (lock_doc before changes::locked) to avoid ABBA deadlock during publication.
+            let doc_lock = self.store.lock_doc(&meta.id);
+            let _doc_guard = doc_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (reason, token) = changes::locked(&self.profile_dir, &meta.id, |key| {
                 let current = self
                     .store
@@ -1594,6 +1600,12 @@ impl DocumentSearchService {
         let mut tokens = HashMap::new();
         let mut browse_records = BTreeMap::new();
         for meta in documents {
+            // REQ-PAP-360 / DET-PAP-353 (issue #2403): match DocumentStore writers' lock order
+            // (lock_doc before changes::locked) to avoid ABBA deadlock during publication.
+            let doc_lock = self.store.lock_doc(&meta.id);
+            let _doc_guard = doc_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let token = changes::locked(&self.profile_dir, &meta.id, |key| {
                 let meta = self
                     .store
@@ -1644,6 +1656,12 @@ impl DocumentSearchService {
             .expect("search operation lock poisoned");
         #[cfg(test)]
         self.work.observe("incremental");
+        // REQ-PAP-360 / DET-PAP-353 (issue #2403): match DocumentStore writers' lock order
+        // (lock_doc before changes::locked) to avoid ABBA deadlock during publication.
+        let doc_lock = self.store.lock_doc(id);
+        let _doc_guard = doc_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         changes::locked(&self.profile_dir, id, |key| {
             self.replace_locked(id, key).map_err(std::io::Error::other)
         })
@@ -1656,6 +1674,7 @@ impl DocumentSearchService {
         if pending.is_none() && coverage(&index, id)?.is_some() {
             return Ok(());
         }
+        // upsert_owned already holds lock_doc(id) before changes::locked (issue #2403).
         let meta = match self.store.read_meta(id) {
             Ok(meta) => Some(meta),
             Err(crate::store::StoreError::NotFound) => None,
@@ -4307,6 +4326,77 @@ mod tests {
                 .results[0]
                 .document_id,
             decomposed.id
+        );
+    }
+
+    // CONFORMANCE: REQ-PAP-360 / UT-PAP-1270
+    // COUNTEREXAMPLE: DocumentSearchService::upsert acquires search::changes::locked before
+    // DocumentStore::lock_doc (via read_meta_published), creating an ABBA deadlock with
+    // DocumentStore::create when create enters changes::with_source_changes while holding lock_doc.
+    #[test]
+    fn ut_pap_1270_search_indexing_obeys_document_lock_order() {
+        let (root, store, folders, service, _existing) = fixture();
+        service.rebuild().expect("initial search index");
+        let service =
+            DocumentSearchService::open(root.path(), "identity-a".into(), store.clone(), folders);
+        let (hook_hit_tx, hook_hit_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (writer_done_tx, writer_done_rx) = std::sync::mpsc::channel();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (indexer_done_tx, indexer_done_rx) = std::sync::mpsc::channel();
+
+        let writer_store = Arc::clone(&store);
+        let writer = std::thread::spawn(move || {
+            crate::document_store::repository::PACKAGE_PUBLICATION_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |id| {
+                    hook_hit_tx.send(id.to_owned()).unwrap();
+                    release_rx.recv().unwrap();
+                }));
+            });
+            let created = writer_store.create("Lock order title", "plain", "");
+            crate::document_store::repository::PACKAGE_PUBLICATION_HOOK
+                .with(|hook| *hook.borrow_mut() = None);
+            let _ = writer_done_tx.send(created);
+        });
+
+        let doc_id = hook_hit_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect(
+                "PACKAGE_PUBLICATION_HOOK must pause create between document.html and meta.json",
+            );
+
+        let indexer_service = Arc::clone(&service);
+        let indexer_id = doc_id.clone();
+        let indexer = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            let _ = indexer_done_tx.send(indexer_service.upsert(&indexer_id));
+        });
+
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("indexer thread must start");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        release_tx.send(()).unwrap();
+
+        let created = writer_done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("DocumentStore::create must not deadlock with search::upsert")
+            .expect("create must succeed");
+        indexer_done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("DocumentSearchService::upsert must not deadlock with DocumentStore::create")
+            .expect("upsert must succeed");
+        writer.join().unwrap();
+        indexer.join().unwrap();
+
+        let found = service
+            .search("Lock order title", false, 50, "Personal")
+            .expect("search after concurrent create and upsert");
+        assert!(
+            found.results.iter().any(|r| r.document_id == created.id),
+            "expected newly created document {} in search results: {:?}",
+            created.id,
+            found.results
         );
     }
 }

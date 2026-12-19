@@ -1255,7 +1255,7 @@ async fn assign_document_folder(
 
 /// Placement is part of acknowledging the new package. A failed assignment
 /// removes that package so a later create cannot find an unassigned copy.
-fn place_created(
+pub(crate) fn place_created(
     store: &crate::store::DocumentStore,
     folders: &crate::library_folders::FolderIndex,
     id: &str,
@@ -2071,7 +2071,11 @@ async fn read_document_conversation_live(
 ) -> Result<Response, ApiError> {
     let ctx = state.identities.current();
     let doc = ctx.store.read(&id)?;
-    let history_count = ctx.store.read_chat(&id).map(|turns| turns.len()).unwrap_or(0);
+    let history_count = ctx
+        .store
+        .read_chat(&id)
+        .map(|turns| turns.len())
+        .unwrap_or(0);
     let live = state
         .identities
         .live_conversations
@@ -2256,7 +2260,10 @@ async fn write_reader_entries(
         }
     };
     Ok(match outcome {
-        Ok(crate::reader_entries::WriteOutcome::Saved { state: saved_state, text }) => {
+        Ok(crate::reader_entries::WriteOutcome::Saved {
+            state: saved_state,
+            text,
+        }) => {
             emit_document_event(
                 &state.identities,
                 &ctx,

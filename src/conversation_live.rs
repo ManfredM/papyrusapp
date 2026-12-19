@@ -596,6 +596,10 @@ pub fn human_tool_label(name: &str) -> String {
         "remove_element" => "Removing part of the document".to_string(),
         "set_document_state" => "Updating document state".to_string(),
         "rename_document" => "Updating document title".to_string(),
+        "create_document" => "Creating new document".to_string(),
+        "find_library_documents" => "Looking up library documents".to_string(),
+        "attach_library_source" => "Attaching library sources".to_string(),
+        "open_document" => "Opening another document".to_string(),
         "plan_work" => "Planning the steps".to_string(),
         "assign_helpers" | "list_helper_jobs" => "Coordinating helpers".to_string(),
         "file_read" | "line_count" | "search_files" | "list_directory" => {

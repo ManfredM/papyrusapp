@@ -12,7 +12,9 @@ use serde::Deserialize;
 #[path = "configuration/discovery.rs"]
 mod discovery;
 pub use discovery::{discovery_model, model_config_identity, GEMINI_AUTHORING_MINIMUM_ERROR};
-pub(crate) use discovery::{gemini_authoring_family, select_gemini_image_model};
+pub(crate) use discovery::{
+    gemini_authoring_family, parse_gemini_authoring_id, select_gemini_image_model,
+};
 use discovery::{resolve_alternatives_with_secret_reader, resolve_model_selection, ModelDiscovery};
 
 const CONFIG_PATH: &str = "papyrus.yaml";

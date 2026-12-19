@@ -298,6 +298,188 @@ pub fn verify_linked_body_hash(
     Ok(())
 }
 
+pub const SYNC_RECORD_MAX_PLAINTEXT_BYTES: usize = 16 * 1024 * 1024 - 4096;
+pub const SYNC_BODY_INLINE_MAX_BYTES: usize = 15 * 1024 * 1024;
+pub const SYNC_BODY_CHUNK_BYTES: usize = 8 * 1024 * 1024;
+pub const SYNC_BODY_CHUNK_MANIFEST_MAGIC: &[u8; 5] = b"PBC1\n";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncBodyChunkRef {
+    pub key: String,
+    pub sha256: String,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncBodyChunkManifest {
+    pub v: u32,
+    pub total_bytes: usize,
+    pub body_hash: String,
+    pub chunks: Vec<SyncBodyChunkRef>,
+}
+
+fn is_valid_hex_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_valid_sync_slot(slot: &str) -> bool {
+    !slot.is_empty()
+        && slot.len() <= 64
+        && slot
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Canonical content-addressed record key for a chunk of a large synced document body
+/// (`doc/<slot>/asset/bc-<sha256_prefix32>`).
+pub fn sync_body_chunk_key(slot: &str, chunk_sha256: &str) -> Result<String, String> {
+    if !is_valid_sync_slot(slot) {
+        return Err("invalid synced document slot".into());
+    }
+    let sha = chunk_sha256.trim();
+    if !is_valid_hex_sha256(sha) {
+        return Err("invalid chunk SHA-256 digest".into());
+    }
+    Ok(format!("doc/{slot}/asset/bc-{}", &sha[..32]))
+}
+
+/// Result of splitting a large document body into a chunk manifest and `(record_key, slice)` pairs.
+pub type ChunkedBodySplit<'a> = (SyncBodyChunkManifest, Vec<(String, &'a [u8])>);
+
+/// Split `body_bytes` into bounded content-addressed chunks and build a `SyncBodyChunkManifest`.
+pub fn split_body_into_chunks<'a>(
+    slot: &str,
+    body_bytes: &'a [u8],
+    chunk_size: usize,
+) -> Result<ChunkedBodySplit<'a>, String> {
+    if chunk_size == 0 {
+        return Err("chunk_size must be positive".into());
+    }
+    if body_bytes.is_empty() {
+        return Err("cannot chunk an empty document body".into());
+    }
+    if !is_valid_sync_slot(slot) {
+        return Err("invalid synced document slot".into());
+    }
+    let body_hash = sync_body_hash(body_bytes);
+    let mut chunks = Vec::new();
+    let mut payloads = Vec::new();
+    for slice in body_bytes.chunks(chunk_size) {
+        let sha256 = sync_body_hash(slice);
+        let key = sync_body_chunk_key(slot, &sha256)?;
+        chunks.push(SyncBodyChunkRef {
+            key: key.clone(),
+            sha256,
+            bytes: slice.len(),
+        });
+        payloads.push((key, slice));
+    }
+    Ok((
+        SyncBodyChunkManifest {
+            v: 1,
+            total_bytes: body_bytes.len(),
+            body_hash,
+            chunks,
+        },
+        payloads,
+    ))
+}
+
+/// Encode a `SyncBodyChunkManifest` as `"PBC1\n" || json`.
+pub fn encode_chunked_body_manifest(manifest: &SyncBodyChunkManifest) -> Result<Vec<u8>, String> {
+    let json = serde_json::to_vec(manifest).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(SYNC_BODY_CHUNK_MANIFEST_MAGIC.len() + json.len());
+    out.extend_from_slice(SYNC_BODY_CHUNK_MANIFEST_MAGIC);
+    out.extend_from_slice(&json);
+    Ok(out)
+}
+
+/// Decode and validate a `"PBC1\n"` chunked body manifest against `slot` and `expected_body_hash`.
+pub fn decode_chunked_body_manifest(
+    slot: &str,
+    expected_body_hash: Option<&str>,
+    raw: &[u8],
+) -> Result<SyncBodyChunkManifest, String> {
+    if !is_valid_sync_slot(slot) {
+        return Err("invalid synced document slot".into());
+    }
+    let Some(json_bytes) = raw.strip_prefix(SYNC_BODY_CHUNK_MANIFEST_MAGIC) else {
+        return Err("missing PBC1 chunked body manifest prefix".into());
+    };
+    let manifest: SyncBodyChunkManifest = serde_json::from_slice(json_bytes)
+        .map_err(|e| format!("invalid chunked body manifest JSON: {e}"))?;
+    if manifest.v != 1 {
+        return Err(format!(
+            "unsupported chunked body manifest version {}",
+            manifest.v
+        ));
+    }
+    if manifest.chunks.is_empty() {
+        return Err("chunked body manifest contains no chunks".into());
+    }
+    let manifest_hash = manifest.body_hash.trim();
+    if !is_valid_hex_sha256(manifest_hash) {
+        return Err("invalid body_hash in chunked body manifest".into());
+    }
+    if let Some(expected) = expected_body_hash {
+        let expected = expected.trim();
+        if !is_valid_hex_sha256(expected) {
+            return Err("missing or malformed linked body_hash in synced document metadata".into());
+        }
+        if expected != manifest_hash {
+            return Err("chunked body manifest body_hash does not match metadata body_hash".into());
+        }
+    }
+    let mut summed: usize = 0;
+    for chunk in &manifest.chunks {
+        if chunk.bytes == 0 {
+            return Err("chunked body manifest contains zero-byte chunk".into());
+        }
+        if !is_valid_hex_sha256(&chunk.sha256) {
+            return Err("invalid chunk SHA-256 in chunked body manifest".into());
+        }
+        let expected_key = sync_body_chunk_key(slot, &chunk.sha256)?;
+        if chunk.key != expected_key {
+            return Err("chunked body manifest chunk key does not match digest".into());
+        }
+        summed = summed
+            .checked_add(chunk.bytes)
+            .ok_or_else(|| "chunked body manifest byte total overflow".to_string())?;
+    }
+    if summed != manifest.total_bytes {
+        return Err("chunked body manifest total_bytes disagrees with chunk sizes".into());
+    }
+    Ok(manifest)
+}
+
+/// Reassemble verified chunk payloads into the complete body bytes, failing closed on any mismatch.
+pub fn reassemble_chunked_body(
+    manifest: &SyncBodyChunkManifest,
+    chunk_payloads: &[Vec<u8>],
+) -> Result<Vec<u8>, String> {
+    if chunk_payloads.len() != manifest.chunks.len() {
+        return Err("chunk payload count does not match chunked body manifest".into());
+    }
+    let mut out = Vec::with_capacity(manifest.total_bytes);
+    for (chunk_ref, payload) in manifest.chunks.iter().zip(chunk_payloads.iter()) {
+        if payload.len() != chunk_ref.bytes {
+            return Err("chunk payload length disagrees with chunked body manifest".into());
+        }
+        if sync_body_hash(payload) != chunk_ref.sha256 {
+            return Err("chunk payload SHA-256 disagrees with chunked body manifest".into());
+        }
+        out.extend_from_slice(payload);
+    }
+    if out.len() != manifest.total_bytes {
+        return Err("reassembled body length disagrees with chunked body manifest".into());
+    }
+    verify_linked_body_hash(Some(&manifest.body_hash), &out)?;
+    Ok(out)
+}
+
 /// Encrypt a Vault sync record payload in `PSR3` format (`"PSR3" || seq:u64_be || nonce:12 || aes256gcm`)
 /// bound to `account_id`, `record_key`, and monotonic sequence `seq >= 1` (issue #2019).
 pub fn seal_sync_record_v3(
@@ -579,5 +761,87 @@ mod tests {
         assert_eq!(rec.schema, 1);
         assert_eq!(rec.title, "Budget &amp; Plan");
         assert_eq!(rec.text, "Revenue grew by 20%.");
+    }
+
+    /// CONFORMANCE: REQ-PAP-446 / UT-PAP-1153
+    /// COUNTEREXAMPLE: `decode_chunked_body_manifest` or `reassemble_chunked_body` accepts missing magic, unsupported version, empty chunks, mismatched `body_hash`, mismatched chunk key/digest/byte-count/total-bytes, or tampered chunk bytes.
+    #[test]
+    fn ut_pap_1153_chunked_body_manifest_split_reassemble_and_fail_closed() {
+        let slot = "c2eaba7ae22c7f5f42691f276bb2e241522c0cf4276c5f3a5f02f43fdc17b0fd";
+        let body = b"<p>Chunked document payload across multiple segments for issue #2377.</p>";
+        let expected_hash = sync_body_hash(body);
+
+        let (manifest, payloads) = split_body_into_chunks(slot, body, 19).unwrap();
+        assert_eq!(manifest.v, 1);
+        assert_eq!(manifest.total_bytes, body.len());
+        assert_eq!(manifest.body_hash, expected_hash);
+        assert_eq!(manifest.chunks.len(), body.len().div_ceil(19));
+        for (c, (_, slice)) in manifest.chunks.iter().zip(payloads.iter()) {
+            assert_eq!(c.key, sync_body_chunk_key(slot, &c.sha256).unwrap());
+            assert_eq!(c.bytes, slice.len());
+        }
+
+        let encoded = encode_chunked_body_manifest(&manifest).unwrap();
+        assert!(encoded.starts_with(SYNC_BODY_CHUNK_MANIFEST_MAGIC));
+
+        let decoded = decode_chunked_body_manifest(slot, Some(&expected_hash), &encoded).unwrap();
+        assert_eq!(decoded, manifest);
+
+        let owned_chunks: Vec<Vec<u8>> = payloads.iter().map(|(_, s)| s.to_vec()).collect();
+        let reassembled = reassemble_chunked_body(&decoded, &owned_chunks).unwrap();
+        assert_eq!(reassembled, body);
+
+        // Fail-closed checks:
+        assert!(split_body_into_chunks(slot, b"", 10).is_err());
+        assert!(split_body_into_chunks(slot, body, 0).is_err());
+        assert!(sync_body_chunk_key("../bad", &expected_hash).is_err());
+        assert!(decode_chunked_body_manifest(slot, Some(&expected_hash), b"BAD1\n{}").is_err());
+        assert!(
+            decode_chunked_body_manifest(slot, Some(&"0".repeat(64)), &encoded)
+                .unwrap_err()
+                .contains("body_hash")
+        );
+
+        let mut bad_ver = manifest.clone();
+        bad_ver.v = 2;
+        assert!(decode_chunked_body_manifest(
+            slot,
+            Some(&expected_hash),
+            &encode_chunked_body_manifest(&bad_ver).unwrap(),
+        )
+        .is_err());
+
+        let mut empty_chunks = manifest.clone();
+        empty_chunks.chunks.clear();
+        empty_chunks.total_bytes = 0;
+        assert!(decode_chunked_body_manifest(
+            slot,
+            Some(&expected_hash),
+            &encode_chunked_body_manifest(&empty_chunks).unwrap(),
+        )
+        .is_err());
+
+        let mut bad_key = manifest.clone();
+        bad_key.chunks[0].key = format!("doc/{slot}/asset/bc-{}", "0".repeat(32));
+        assert!(decode_chunked_body_manifest(
+            slot,
+            Some(&expected_hash),
+            &encode_chunked_body_manifest(&bad_key).unwrap(),
+        )
+        .is_err());
+
+        let mut bad_total = manifest.clone();
+        bad_total.total_bytes += 1;
+        assert!(decode_chunked_body_manifest(
+            slot,
+            Some(&expected_hash),
+            &encode_chunked_body_manifest(&bad_total).unwrap(),
+        )
+        .is_err());
+
+        let mut tampered_chunks = owned_chunks.clone();
+        tampered_chunks[0][0] ^= 0xff;
+        assert!(reassemble_chunked_body(&decoded, &tampered_chunks).is_err());
+        assert!(reassemble_chunked_body(&decoded, &owned_chunks[..1]).is_err());
     }
 }

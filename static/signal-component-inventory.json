@@ -162,6 +162,16 @@
       "gallery": "switchControl"
     },
     {
+      "id": "color-picker",
+      "name": "Color picker",
+      "kind": "constructor",
+      "owner": "colorPicker",
+      "roots": [
+        "color-picker"
+      ],
+      "gallery": "colorPicker"
+    },
+    {
       "id": "card",
       "name": "Canonical Card",
       "kind": "constructor",
@@ -924,6 +934,11 @@
       {
         "owner": "switchControl",
         "selector": ".switch",
+        "count": 0
+      },
+      {
+        "owner": "colorPicker",
+        "selector": ".color-picker",
         "count": 0
       },
       {

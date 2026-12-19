@@ -2287,3 +2287,77 @@ fn ut_pap_1206_chat_turn_comment_reference_mentions_skills_round_trip_and_saniti
     );
     assert_eq!(decoded.text, "/ste Compare \"quoted\" passage");
 }
+
+// CONFORMANCE: REQ-PAP-360 / UT-PAP-1268
+// COUNTEREXAMPLE: a background metadata reader races DocumentStore::create between document.html
+// and meta.json and reports StoreError::Corrupt("has a document.html but no meta.json") instead
+// of serializing on lock_doc and observing the committed DocumentMeta.
+#[test]
+fn ut_pap_1268_read_meta_published_waits_for_concurrent_publication() {
+    let (_dir, store) = store();
+    let store = std::sync::Arc::new(store);
+    let (hook_hit_tx, hook_hit_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+    let writer_store = std::sync::Arc::clone(&store);
+    let writer = std::thread::spawn(move || {
+        crate::document_store::repository::PACKAGE_PUBLICATION_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |id| {
+                hook_hit_tx.send(id.to_owned()).unwrap();
+                release_rx.recv().unwrap();
+            }));
+        });
+        let created = writer_store.create("Published Title", "plain", "body{}");
+        crate::document_store::repository::PACKAGE_PUBLICATION_HOOK
+            .with(|hook| *hook.borrow_mut() = None);
+        created.unwrap()
+    });
+
+    let doc_id = hook_hit_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("PACKAGE_PUBLICATION_HOOK must pause create between document.html and meta.json");
+
+    // Unlocked read_meta hits the incomplete package window directly (fault condition).
+    let unlocked_err = store
+        .read_meta(&doc_id)
+        .expect_err("unlocked read_meta sees document.html without meta.json");
+    assert!(
+        unlocked_err
+            .to_string()
+            .contains("has a document.html but no meta.json"),
+        "unexpected unlocked error: {unlocked_err}"
+    );
+
+    // read_meta_published serializes on lock_doc until meta.json is published.
+    let reader_store = std::sync::Arc::clone(&store);
+    let reader_id = doc_id.clone();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        result_tx
+            .send(reader_store.read_meta_published(&reader_id))
+            .unwrap();
+    });
+
+    assert!(
+        matches!(
+            result_rx.recv_timeout(std::time::Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ),
+        "read_meta_published must wait while lock_doc is held by create"
+    );
+
+    release_tx.send(()).unwrap();
+    let created = writer.join().unwrap();
+    let published = reader_rx_recv(&result_rx);
+    reader.join().unwrap();
+    assert_eq!(published.id, created.id);
+    assert_eq!(published.title, "Published Title");
+}
+
+fn reader_rx_recv(
+    rx: &std::sync::mpsc::Receiver<Result<DocumentMeta, StoreError>>,
+) -> DocumentMeta {
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("read_meta_published must finish once publication releases lock_doc")
+        .expect("published package must read cleanly")
+}

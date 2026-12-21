@@ -89,6 +89,11 @@ pub fn router_with_port(state: AppState, bound_port: Option<u16>) -> Router {
         )
         .route("/documents/{id}/email", post(email_document))
         .route(
+            "/documents/{id}/email-format",
+            post(format_document_for_email),
+        )
+        .route("/documents/{id}/email-draft", post(email_document_draft))
+        .route(
             "/documents/{id}/downloads/choose",
             post(choose_download_destination),
         )

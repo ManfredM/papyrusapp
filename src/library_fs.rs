@@ -130,6 +130,23 @@ static ROOTS: OnceLock<Mutex<Vec<Weak<Journal>>>> = OnceLock::new();
 // outside paths or persisted them to its historical store; immediate recovery is
 // then mistaken for lost native history or misses the outside change.
 #[cfg(test)]
+fn fixture_advance_progress(
+    has_paths: bool,
+    batch_cursor: u64,
+    prior_cursor: &mut u64,
+    now: std::time::Instant,
+    last_progress: &mut std::time::Instant,
+) -> bool {
+    if has_paths || batch_cursor > *prior_cursor {
+        *prior_cursor = (*prior_cursor).max(batch_cursor);
+        *last_progress = now;
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
 fn fixture_live_timed_out(
     marker_seen: bool,
     post_marker_deadline: Option<std::time::Instant>,
@@ -215,9 +232,9 @@ impl NativeExternalFixture {
     pub(crate) fn settle(mut self) -> io::Result<()> {
         let started = std::time::Instant::now();
         let stall_window = std::time::Duration::from_secs(15);
-        let drain_interval = std::time::Duration::from_millis(500);
-        let hist_probe_delay = std::time::Duration::from_secs(15);
-        let hist_probe_interval = std::time::Duration::from_secs(10);
+        let drain_interval = std::time::Duration::from_secs(2);
+        let hist_probe_delay = std::time::Duration::from_secs(5);
+        let hist_probe_interval = std::time::Duration::from_secs(5);
         let post_marker_window = std::time::Duration::from_secs(5);
         let mut live_cursor = self.since;
         let mut hist_cursor = self.since;
@@ -227,7 +244,6 @@ impl NativeExternalFixture {
         let mut last_drain = started - drain_interval;
         let mut last_hist_probe = started + hist_probe_delay - hist_probe_interval;
         let mut last_progress = started;
-        let mut last_os_cursor = events::current_event_id();
         let mut post_marker_deadline: Option<std::time::Instant> = None;
         let live_cursor = loop {
             let tick = std::time::Instant::now();
@@ -244,10 +260,13 @@ impl NativeExternalFixture {
                     return Err(io::Error::other(error));
                 }
                 let drained_at = std::time::Instant::now();
-                if !batch.paths.is_empty() || batch.cursor > live_cursor {
-                    last_progress = drained_at;
-                }
-                live_cursor = live_cursor.max(batch.cursor);
+                fixture_advance_progress(
+                    !batch.paths.is_empty(),
+                    batch.cursor,
+                    &mut live_cursor,
+                    drained_at,
+                    &mut last_progress,
+                );
                 for path in batch.paths.keys() {
                     remaining.remove(path);
                 }
@@ -257,13 +276,6 @@ impl NativeExternalFixture {
                 let marker_seen = !remaining.contains(&self.marker);
                 if marker_seen && post_marker_deadline.is_none() {
                     post_marker_deadline = Some(drained_at + post_marker_window);
-                }
-                if !marker_seen {
-                    let os_cursor = events::current_event_id();
-                    if os_cursor > last_os_cursor {
-                        last_os_cursor = os_cursor;
-                        last_progress = drained_at;
-                    }
                 }
             }
             if remaining.contains(&self.marker)
@@ -277,10 +289,13 @@ impl NativeExternalFixture {
                 if let Some(error) = hbatch.error {
                     return Err(io::Error::other(error));
                 }
-                if hbatch.cursor > hist_cursor {
-                    hist_cursor = hbatch.cursor;
-                    last_progress = std::time::Instant::now();
-                }
+                fixture_advance_progress(
+                    !hbatch.paths.is_empty(),
+                    hbatch.cursor,
+                    &mut hist_cursor,
+                    std::time::Instant::now(),
+                    &mut last_progress,
+                );
                 // IgnoreSelf does not filter macOS historical replay events, so
                 // accept only after both the marker and a changed digest relative
                 // to the pre-observe snapshot appear on every requested path.
@@ -310,8 +325,9 @@ impl NativeExternalFixture {
                 last_progress,
                 stall_window,
             ) {
+                let os_cursor = events::current_event_id();
                 return Err(io::Error::other(format!(
-                    "native fixture changes were not acknowledged: {remaining:?} (live_cursor={live_cursor}, hist_cursor={hist_cursor}, os_cursor={last_os_cursor}, elapsed={:.2}s)",
+                    "native fixture changes were not acknowledged: {remaining:?} (live_cursor={live_cursor}, hist_cursor={hist_cursor}, os_cursor={os_cursor}, elapsed={:.2}s)",
                     check_now.duration_since(started).as_secs_f64()
                 )));
             }
@@ -332,11 +348,11 @@ impl NativeExternalFixture {
         // historical log so an immediate historical replay from a prior cursor
         // sees every foreign path and the advancing event ID.
         // CONFORMANCE: REQ-PAP-293 / UT-PAP-628
-        // COUNTEREXAMPLE: fixed wall-clock caps abort a healthy wait while
-        // macOS fseventsd is actively advancing under high volume load.
+        // COUNTEREXAMPLE: fixed wall-clock caps abort a healthy wait while the
+        // watched stream is actively advancing, or unrelated volume-wide OS
+        // activity keeps a stalled wait alive forever.
         let hist_started = std::time::Instant::now();
         let mut hist_last_progress = hist_started;
-        let mut hist_last_os = events::current_event_id();
         let mut backoff = std::time::Duration::from_millis(50);
         loop {
             let replay = events::Watch::open(&self.root, Some(self.since))?;
@@ -352,14 +368,16 @@ impl NativeExternalFixture {
                 return Ok(());
             }
             let now = std::time::Instant::now();
-            let os_cursor = events::current_event_id();
-            if batch.cursor > hist_cursor || os_cursor > hist_last_os {
-                hist_cursor = hist_cursor.max(batch.cursor);
-                hist_last_os = hist_last_os.max(os_cursor);
-                hist_last_progress = now;
-            }
+            fixture_advance_progress(
+                false,
+                batch.cursor,
+                &mut hist_cursor,
+                now,
+                &mut hist_last_progress,
+            );
             let idle = now.duration_since(hist_last_progress);
             if idle >= stall_window {
+                let os_cursor = events::current_event_id();
                 let missing: Vec<_> = self
                     .paths
                     .iter()
@@ -2340,38 +2358,83 @@ mod tests {
     fn ut_pap_1273_native_fixture_stall_bound_allows_slow_progress() {
         // CONFORMANCE: REQ-PAP-293 / UT-PAP-1273
         // COUNTEREXAMPLE: a fixed 60-second wall-clock cap aborts a healthy
-        // macOS fseventsd wait while OS event activity is still advancing, or a
+        // watched-stream wait, unrelated volume-wide OS event activity with no
+        // watched-stream progress extends last_progress and hangs forever, or a
         // missing foreign path escapes rejection after the marker arrives.
         use std::time::{Duration, Instant};
         let started = Instant::now();
         let stall = Duration::from_secs(15);
-        // Past 60 seconds total elapsed, recent OS/stream progress keeps waiting.
-        let late_now = started + Duration::from_secs(120);
-        let recent_progress = late_now - Duration::from_secs(5);
-        assert!(!fixture_live_timed_out(
+        let mut cursor = 100u64;
+        let mut last_progress = started;
+
+        // CONFORMANCE: REQ-PAP-346 / UT-PAP-1273
+        // Unrelated volume-wide OS activity with no watched-stream progress
+        // does not extend last_progress and trips the 15-second stall window.
+        let idle_now = started + stall;
+        assert!(!fixture_advance_progress(
             false,
-            None,
-            late_now,
-            recent_progress,
-            stall,
+            cursor,
+            &mut cursor,
+            idle_now,
+            &mut last_progress,
         ));
-        // Reaching the 15-second idle stall window without the marker fails.
-        let stalled_progress = late_now - stall;
+        assert_eq!(cursor, 100);
+        assert_eq!(last_progress, started);
         assert!(fixture_live_timed_out(
             false,
             None,
-            late_now,
-            stalled_progress,
+            idle_now,
+            last_progress,
             stall,
         ));
+
+        // Watched-stream cursor advance past 60s total elapsed resets progress
+        // and keeps waiting within the 15-second stall window.
+        let late_now = started + Duration::from_secs(120);
+        assert!(fixture_advance_progress(
+            false,
+            105,
+            &mut cursor,
+            late_now,
+            &mut last_progress,
+        ));
+        assert_eq!(cursor, 105);
+        assert_eq!(last_progress, late_now);
+        assert!(!fixture_live_timed_out(
+            false,
+            None,
+            late_now + Duration::from_secs(5),
+            last_progress,
+            stall,
+        ));
+
+        // Delivered watched paths also count as progress even when cursor matches.
+        let path_now = late_now + Duration::from_secs(6);
+        assert!(fixture_advance_progress(
+            true,
+            105,
+            &mut cursor,
+            path_now,
+            &mut last_progress,
+        ));
+        assert_eq!(cursor, 105);
+        assert_eq!(last_progress, path_now);
+        assert!(!fixture_live_timed_out(
+            false,
+            None,
+            path_now + Duration::from_secs(5),
+            last_progress,
+            stall,
+        ));
+
         // After the marker arrives, post_marker_deadline governs rejection even
         // when last_progress is completely current.
-        let post_deadline = late_now + Duration::from_secs(5);
+        let post_deadline = path_now + Duration::from_secs(5);
         assert!(!fixture_live_timed_out(
             true,
             Some(post_deadline),
-            late_now,
-            late_now,
+            path_now,
+            path_now,
             stall,
         ));
         assert!(fixture_live_timed_out(

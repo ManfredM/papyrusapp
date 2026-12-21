@@ -1772,6 +1772,13 @@ async fn ut_pap_201_exact_delete_waits_for_real_search_writer() {
         .unwrap()
         .fingerprint;
     let runtime = registry.document_runtimes.lock().await[&doomed].clone();
+    // Issue #2429: close and drain doomed's document_search before authoring meta so
+    // a pending search change survives until baseline.resume_live(), guaranteeing
+    // schedule_rebuild() enters a real writer even if startup indexing already finished.
+    runtime.library_thumbnails.stop().await;
+    let mut baseline = runtime.document_search.close();
+    baseline.keep_closed();
+    baseline.drain().await.unwrap();
     let meta = runtime
         .store
         .create("Owned exact source", "plain", "")
@@ -1786,10 +1793,6 @@ async fn ut_pap_201_exact_delete_waits_for_real_search_writer() {
             None,
         )
         .unwrap();
-    runtime.library_thumbnails.stop().await;
-    let mut baseline = runtime.document_search.close();
-    baseline.keep_closed();
-    baseline.drain().await.unwrap();
     let active_before = tree_snapshot(&profile_dir(dir.path(), &active));
     let sibling_before = tree_snapshot(&profile_dir(dir.path(), &bystander));
     let target_before = tree_snapshot(&profile_dir(dir.path(), &doomed));

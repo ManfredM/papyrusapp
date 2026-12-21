@@ -8,16 +8,18 @@ use crate::{
     store::{DocumentStore, StoreError},
 };
 use papyrus_companion::{
-    ConversationDeliveryPlan, ConversationEntry, ConversationMention, ConversationPlanStep,
+    ConversationAttachImageRequest, ConversationDeliveryPlan, ConversationEntry,
+    ConversationManageSourceRequest, ConversationMention, ConversationPlanStep,
     ConversationReviewComment, ConversationSendRequest, ConversationSource,
-    ConversationStopRequest, ConversationUsageBucket, ConversationUsageSummary, Document,
-    DocumentEventFrame, DocumentRef, Error, Identity, Library, Request, Response, Result,
-    SearchExclusions, SearchHealth, SearchIdentityStatus, SearchPhase, SearchQueryOutcome,
-    SearchResult, SearchScope, SearchStatus, Server, SnippetFragment, Source, StateOp,
-    SubscribeDocumentRequest, TreeFolder, WriteOutcome, WriteRequest,
+    ConversationSourceAction, ConversationStopRequest, ConversationUsageBucket,
+    ConversationUsageSummary, Document, DocumentEventFrame, DocumentRef, Error, Identity, Library,
+    Request, Response, Result, SearchExclusions, SearchHealth, SearchIdentityStatus, SearchPhase,
+    SearchQueryOutcome, SearchResult, SearchScope, SearchStatus, Server, SetDocumentModelRequest,
+    SnippetFragment, Source, StateOp, SubscribeDocumentRequest, TreeFolder, WriteOutcome,
+    WriteRequest, CAPABILITY_CONVERSATION_ATTACHMENTS, CAPABILITY_CONVERSATION_SOURCES,
     CAPABILITY_DOCUMENT_CONVERSATION, CAPABILITY_DOCUMENT_EVENTS, CAPABILITY_DOCUMENT_STATE,
-    CAPABILITY_DOCUMENT_STREAM, CAPABILITY_LIBRARY_TREE, CAPABILITY_SEARCH, CONVERSATION_PAGE_SIZE,
-    PAGE_SIZE,
+    CAPABILITY_DOCUMENT_STREAM, CAPABILITY_LIBRARY_TREE, CAPABILITY_MODEL_SELECTION,
+    CAPABILITY_SEARCH, CONVERSATION_PAGE_SIZE, MAX_CONVERSATION_ATTACHMENT_BYTES, PAGE_SIZE,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -87,6 +89,9 @@ impl Library for DesktopLibrary {
                     CAPABILITY_DOCUMENT_STATE.into(),
                     CAPABILITY_DOCUMENT_CONVERSATION.into(),
                     CAPABILITY_DOCUMENT_EVENTS.into(),
+                    CAPABILITY_CONVERSATION_ATTACHMENTS.into(),
+                    CAPABILITY_MODEL_SELECTION.into(),
+                    CAPABILITY_CONVERSATION_SOURCES.into(),
                 ],
             });
         }
@@ -110,7 +115,8 @@ impl Library for DesktopLibrary {
             | Request::Read { identity, .. }
             | Request::ReaderState { identity, .. }
             | Request::ConversationRead { identity, .. }
-            | Request::ConversationStatus { identity, .. } => identity.clone(),
+            | Request::ConversationStatus { identity, .. }
+            | Request::ModelsList { identity, .. } => identity.clone(),
             _ => return Err(Error("Unsupported companion operation")),
         };
         let (root, _guard) = registry
@@ -187,6 +193,16 @@ impl Library for DesktopLibrary {
             } => {
                 read_conversation_status(&registry, &identity, &store, &peers, source, &document_id)
                     .await
+            }
+            Request::ModelsList {
+                source,
+                document_id,
+                ..
+            } => {
+                let Some(host) = registry.companion_authoring() else {
+                    return Err(Error("Authoring host is unavailable on the computer"));
+                };
+                host.models_list(&identity, source, &document_id).await
             }
             _ => Err(Error("Unsupported companion operation")),
         }
@@ -341,6 +357,165 @@ impl Library for DesktopLibrary {
         host.stop(request).await
     }
 
+    async fn attach_image(&self, request: ConversationAttachImageRequest) -> Result<Response> {
+        let registry = self.0.upgrade().ok_or(Error("Desktop is shutting down"))?;
+        let _gate = registry.companion_gate().await;
+        if request.source != Source::Local || DocumentStore::check_id(&request.document_id).is_err()
+        {
+            return Ok(Response::Refused);
+        }
+        if request.bytes.is_empty()
+            || (request.bytes.len() as u64) > MAX_CONVERSATION_ATTACHMENT_BYTES
+        {
+            return Err(Error("Attached image exceeds the supported size"));
+        }
+        if !attachment_magic_matches_mime(&request.bytes, &request.mime_type) {
+            return Err(Error(
+                "Attached file is not a valid image of the declared type",
+            ));
+        }
+        let is_live_identity = registry.list().into_iter().any(|p| {
+            p.fingerprint == request.identity
+                && p.state == crate::identities::ProfileState::Established
+        });
+        if !is_live_identity {
+            return Ok(Response::Refused);
+        }
+        let (root, _guard) = registry
+            .companion_profile(&request.identity)
+            .await
+            .map_err(|_| Error("Identity is unavailable"))?;
+        let current = registry.current();
+        let store = if current.fingerprint == request.identity {
+            current.store.clone()
+        } else {
+            Arc::new(DocumentStore::for_companion_read(
+                root.join("documents"),
+                request.identity.clone(),
+            ))
+        };
+        let doc = store
+            .read(&request.document_id)
+            .map_err(|_| unavailable())?;
+        if doc.meta.immutable {
+            return Ok(Response::Refused);
+        }
+        let sources_store = if current.fingerprint == request.identity {
+            current.sources.clone()
+        } else {
+            Arc::new(crate::local_sources::LocalSourceStore::new(
+                root.join("documents"),
+            ))
+        };
+        let (_, stored) = sources_store
+            .ingest_managed_bytes_with_key(
+                &request.document_id,
+                &request.name,
+                Some(&request.mime_type),
+                "image",
+                Some(&request.ingestion_key),
+                &request.bytes,
+            )
+            .map_err(|_| Error("Cannot store attached image"))?;
+        registry.publish_document_event(
+            &request.identity,
+            "local",
+            &request.document_id,
+            DocumentEventKind::ConversationUpdated,
+            None,
+            None,
+        );
+        Ok(Response::ConversationImageAttached {
+            document: DocumentRef {
+                identity: request.identity,
+                source: request.source,
+                document_id: request.document_id,
+            },
+            source_id: stored.id,
+            name: stored.name,
+            mime_type: stored.mime_type.unwrap_or(request.mime_type),
+            size: stored.size.unwrap_or(request.bytes.len() as u64),
+        })
+    }
+
+    async fn set_document_model(&self, request: SetDocumentModelRequest) -> Result<Response> {
+        let registry = self.0.upgrade().ok_or(Error("Desktop is shutting down"))?;
+        let _gate = registry.companion_gate().await;
+        if request.source != Source::Local || DocumentStore::check_id(&request.document_id).is_err()
+        {
+            return Ok(Response::Refused);
+        }
+        let Some(host) = registry.companion_authoring() else {
+            return Err(Error("Authoring host is unavailable on the computer"));
+        };
+        host.set_document_model(request).await
+    }
+
+    async fn manage_source(&self, request: ConversationManageSourceRequest) -> Result<Response> {
+        let registry = self.0.upgrade().ok_or(Error("Desktop is shutting down"))?;
+        let _gate = registry.companion_gate().await;
+        if request.source != Source::Local || DocumentStore::check_id(&request.document_id).is_err()
+        {
+            return Ok(Response::Refused);
+        }
+        let (root, store, _entries) = match registry.companion_write_target(&request.identity) {
+            Ok(Some(t)) => t,
+            Ok(None) | Err(_) => return Ok(Response::Refused),
+        };
+        let Ok(doc) = store.read(&request.document_id) else {
+            return Ok(Response::Refused);
+        };
+        if doc.meta.immutable {
+            return Ok(Response::Refused);
+        }
+        let current = registry.current();
+        let sources_store = if current.fingerprint == request.identity {
+            current.sources.clone()
+        } else {
+            Arc::new(crate::local_sources::LocalSourceStore::new(
+                root.join("documents"),
+            ))
+        };
+        let result = match request.action {
+            ConversationSourceAction::MoveToContext => {
+                sources_store.set_context(&request.document_id, &request.source_id, true)
+            }
+            ConversationSourceAction::MoveToParking => {
+                sources_store.set_context(&request.document_id, &request.source_id, false)
+            }
+            ConversationSourceAction::Remove => {
+                sources_store.remove(&request.document_id, &request.source_id)
+            }
+        };
+        if let Err(err) = result {
+            return match err {
+                crate::local_sources::SourceError::SourceNotFound => Ok(Response::Error {
+                    message: "That source is no longer attached to this document.".into(),
+                }),
+                _ => Err(Error("Could not update source on this computer")),
+            };
+        }
+        registry.publish_document_event(
+            &request.identity,
+            "local",
+            &request.document_id,
+            crate::document_events::DocumentEventKind::ConversationUpdated,
+            None,
+            None,
+        );
+        let ref_designs = sources_store.reference_designs(&request.document_id);
+        let sources =
+            project_conversation_sources(&sources_store, &request.document_id, &ref_designs);
+        Ok(Response::ConversationSourcesUpdated {
+            document: DocumentRef {
+                identity: request.identity,
+                source: request.source,
+                document_id: request.document_id,
+            },
+            sources,
+        })
+    }
+
     async fn subscribe_document(
         &self,
         request: SubscribeDocumentRequest,
@@ -385,7 +560,8 @@ impl Library for DesktopLibrary {
                 }
             }
 
-            let mut pending: Option<DocumentEventKind> = None;
+            let mut pending_doc: Option<DocumentEventKind> = None;
+            let mut pending_conv = false;
             let debounce = tokio::time::sleep(std::time::Duration::from_secs(3600));
             tokio::pin!(debounce);
             let mut debounce_active = false;
@@ -402,6 +578,7 @@ impl Library for DesktopLibrary {
                                         event.kind,
                                         DocumentEventKind::DocumentChanged
                                             | DocumentEventKind::StateChanged
+                                            | DocumentEventKind::ConversationUpdated
                                             | DocumentEventKind::Deleted
                                     )
                                     && (event.source == source_wire || event.source == "local") =>
@@ -417,16 +594,21 @@ impl Library for DesktopLibrary {
                                     }).await;
                                     break;
                                 }
-                                pending = Some(match (pending, event.kind) {
-                                    (Some(DocumentEventKind::DocumentChanged), _) => DocumentEventKind::DocumentChanged,
-                                    (_, kind) => kind,
-                                });
+                                if event.kind == DocumentEventKind::ConversationUpdated {
+                                    pending_conv = true;
+                                } else {
+                                    pending_doc = Some(match (pending_doc, event.kind) {
+                                        (Some(DocumentEventKind::DocumentChanged), _) => DocumentEventKind::DocumentChanged,
+                                        (_, kind) => kind,
+                                    });
+                                }
                                 debounce.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_millis(120));
                                 debounce_active = true;
                             }
                             Ok(_) => {}
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                pending = Some(DocumentEventKind::DocumentChanged);
+                                pending_doc = Some(DocumentEventKind::DocumentChanged);
+                                pending_conv = true;
                                 debounce.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_millis(20));
                                 debounce_active = true;
                             }
@@ -435,38 +617,51 @@ impl Library for DesktopLibrary {
                     }
                     () = &mut debounce, if debounce_active => {
                         debounce_active = false;
-                        let Some(kind) = pending.take() else { continue; };
-                        let Some(registry) = weak.upgrade() else { break; };
-                        let (sha256, modified) = match read_document_watch_hash(
-                            &registry,
-                            &request.identity,
-                            &request.source,
-                            &request.document_id,
-                        )
-                        .await
-                        {
-                            Ok(Some((s, m))) => (Some(s), m),
-                            Ok(None) => (None, None),
-                            Err(_) => {
-                                let _ = tx.send(DocumentEventFrame {
-                                    event: "deleted".into(),
-                                    identity: request.identity.clone(),
-                                    source: request.source.clone(),
-                                    document_id: request.document_id.clone(),
-                                    sha256: None,
-                                    modified: None,
-                                }).await;
+                        if let Some(kind) = pending_doc.take() {
+                            let Some(registry) = weak.upgrade() else { break; };
+                            let (sha256, modified) = match read_document_watch_hash(
+                                &registry,
+                                &request.identity,
+                                &request.source,
+                                &request.document_id,
+                            )
+                            .await
+                            {
+                                Ok(Some((s, m))) => (Some(s), m),
+                                Ok(None) => (None, None),
+                                Err(_) => {
+                                    let _ = tx.send(DocumentEventFrame {
+                                        event: "deleted".into(),
+                                        identity: request.identity.clone(),
+                                        source: request.source.clone(),
+                                        document_id: request.document_id.clone(),
+                                        sha256: None,
+                                        modified: None,
+                                    }).await;
+                                    break;
+                                }
+                            };
+                            if tx.send(DocumentEventFrame {
+                                event: kind.as_wire().into(),
+                                identity: request.identity.clone(),
+                                source: request.source.clone(),
+                                document_id: request.document_id.clone(),
+                                sha256,
+                                modified,
+                            }).await.is_err() {
                                 break;
                             }
-                        };
-                        if tx.send(DocumentEventFrame {
-                            event: kind.as_wire().into(),
-                            identity: request.identity.clone(),
-                            source: request.source.clone(),
-                            document_id: request.document_id.clone(),
-                            sha256,
-                            modified,
-                        }).await.is_err() {
+                        }
+                        if std::mem::take(&mut pending_conv)
+                            && tx.send(DocumentEventFrame {
+                                event: "conversation_updated".into(),
+                                identity: request.identity.clone(),
+                                source: request.source.clone(),
+                                document_id: request.document_id.clone(),
+                                sha256: None,
+                                modified: None,
+                            }).await.is_err()
+                        {
                             break;
                         }
                     }
@@ -594,6 +789,7 @@ async fn read_conversation(
                 ),
                 model_ready: false,
                 model_label: None,
+                active_thinking: None,
                 model_unavailable_reason: None,
                 document_modified: item.received_at,
                 document_etag: None,
@@ -625,6 +821,7 @@ async fn read_conversation(
                 ),
                 model_ready: false,
                 model_label: None,
+                active_thinking: None,
                 model_unavailable_reason: None,
                 document_modified: meta.modified,
                 document_etag: None,
@@ -642,42 +839,8 @@ async fn read_conversation(
             root.join("documents"),
         ))
     };
-    let labelled = sources_store.list_labelled(document_id).ok();
     let ref_designs = sources_store.reference_designs(document_id);
-    let sources: Vec<ConversationSource> = labelled
-        .as_ref()
-        .map(|s| {
-            s.sources
-                .iter()
-                .map(|src| {
-                    let ref_doc_id = src
-                        .path
-                        .strip_prefix("document://library/")
-                        .map(str::to_string);
-                    let ref_design = ref_doc_id
-                        .as_deref()
-                        .and_then(|id| ref_designs.get(id).cloned());
-                    ConversationSource {
-                        id: src.id.clone(),
-                        kind: src.kind.clone(),
-                        label: src.name.clone(),
-                        path: (!src.path.starts_with("document://library/")
-                            && !src.path.starts_with("folder://library/"))
-                        .then(|| src.path.clone()),
-                        in_context: src.in_context,
-                        reference_document_id: ref_doc_id,
-                        reference_title: if src.kind == "document" {
-                            Some(src.name.clone())
-                        } else {
-                            None
-                        },
-                        reference_design: ref_design,
-                        reference_status: src.unavailable_reason.clone(),
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let sources = project_conversation_sources(&sources_store, document_id, &ref_designs);
 
     let mut reviews = Vec::new();
     let review_source = crate::reviews::source_from_meta(&doc.meta).ok();
@@ -783,6 +946,7 @@ async fn read_conversation(
                     })
                     .unwrap_or_default(),
                 path: src.path.clone(),
+                thumbnail_data_url: src.thumbnail_data_url.clone(),
                 ..Default::default()
             });
         }
@@ -1001,18 +1165,21 @@ async fn read_conversation(
     } else {
         (true, None)
     };
-    let (model_ready, model_label, model_unavailable_reason) = if writable {
+    let (model_ready, model_label, active_thinking, model_unavailable_reason) = if writable {
         if let Some(host) = registry.companion_authoring() {
-            host.model_status(identity, document_id).await
+            let (ready, label, reason) = host.model_status(identity, document_id).await;
+            let thinking = host.active_thinking(identity, document_id).await;
+            (ready, label, thinking, reason)
         } else {
             (
                 false,
+                None,
                 None,
                 Some("Authoring host is unavailable on the computer.".into()),
             )
         }
     } else {
-        (false, None, None)
+        (false, None, None, None)
     };
 
     Ok(Response::Conversation {
@@ -1027,6 +1194,7 @@ async fn read_conversation(
         read_only_reason,
         model_ready,
         model_label,
+        active_thinking,
         model_unavailable_reason,
         document_modified: doc.meta.modified,
         document_etag,
@@ -1142,6 +1310,98 @@ async fn read_conversation_status(
         model_ready,
         model_unavailable_reason,
     })
+}
+
+const MAX_THUMBNAIL_DATA_URL_BYTES: usize = 64 * 1024;
+
+pub(crate) fn attachment_magic_matches_mime(bytes: &[u8], mime_type: &str) -> bool {
+    let Ok(format) = image::guess_format(bytes) else {
+        return false;
+    };
+    matches!(
+        (format, mime_type),
+        (image::ImageFormat::Png, "image/png")
+            | (image::ImageFormat::Jpeg, "image/jpeg")
+            | (image::ImageFormat::Gif, "image/gif")
+            | (image::ImageFormat::WebP, "image/webp")
+            | (image::ImageFormat::Bmp, "image/bmp")
+            | (image::ImageFormat::Tiff, "image/tiff")
+    )
+}
+
+fn project_conversation_sources(
+    sources_store: &crate::local_sources::LocalSourceStore,
+    document_id: &str,
+    ref_designs: &HashMap<String, String>,
+) -> Vec<ConversationSource> {
+    let Ok(labelled) = sources_store.list_labelled(document_id) else {
+        return Vec::new();
+    };
+    let recent_image_ids: std::collections::HashSet<String> = labelled
+        .sources
+        .iter()
+        .filter(|s| s.kind == "image")
+        .rev()
+        .take(12)
+        .map(|s| s.id.clone())
+        .collect();
+    labelled
+        .sources
+        .into_iter()
+        .map(|src| {
+            let ref_doc_id = src
+                .path
+                .strip_prefix("document://library/")
+                .map(str::to_string);
+            let ref_design = ref_doc_id
+                .as_deref()
+                .and_then(|id| ref_designs.get(id).cloned());
+            let thumbnail_data_url = if src.kind == "image" && recent_image_ids.contains(&src.id) {
+                build_image_thumbnail_data_url(sources_store, document_id, &src.id)
+            } else {
+                None
+            };
+            ConversationSource {
+                id: src.id,
+                kind: src.kind.clone(),
+                label: src.name.clone(),
+                path: (!src.path.starts_with("document://library/")
+                    && !src.path.starts_with("folder://library/"))
+                .then_some(src.path),
+                in_context: src.in_context,
+                reference_document_id: ref_doc_id,
+                reference_title: if src.kind == "document" {
+                    Some(src.name)
+                } else {
+                    None
+                },
+                reference_design: ref_design,
+                reference_status: src.unavailable_reason,
+                thumbnail_data_url,
+            }
+        })
+        .collect()
+}
+
+fn build_image_thumbnail_data_url(
+    sources_store: &crate::local_sources::LocalSourceStore,
+    document_id: &str,
+    source_id: &str,
+) -> Option<String> {
+    let (_, bytes) = sources_store
+        .managed_content_for_user(document_id, source_id)
+        .ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let thumb = img.thumbnail(320, 320);
+    let mut encoded = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 75);
+    encoder.encode_image(&thumb).ok()?;
+    use base64::Engine as _;
+    let data_url = format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&encoded)
+    );
+    (data_url.len() <= MAX_THUMBNAIL_DATA_URL_BYTES).then_some(data_url)
 }
 
 fn extract_document_mentions(
@@ -3136,6 +3396,22 @@ mod tests {
         assert_eq!(frame.event, "document_changed");
         assert_eq!(frame.sha256.as_deref(), Some(sha1.as_str()));
 
+        // Issue #2414 / UT-PAP-1157: ConversationUpdated pushes independently without triggering document_changed.
+        registry.publish_document_event(
+            &first.fingerprint,
+            "local",
+            &editable.id,
+            DocumentEventKind::ConversationUpdated,
+            None,
+            None,
+        );
+        let conv_frame = tokio::time::timeout(std::time::Duration::from_secs(2), rx_match.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(conv_frame.event, "conversation_updated");
+        assert_eq!(conv_frame.sha256, None);
+
         // Stale known_sha256 gets an immediate catch-up frame.
         let mut rx_stale = library
             .subscribe_document(SubscribeDocumentRequest {
@@ -3152,5 +3428,210 @@ mod tests {
             .unwrap();
         assert_eq!(catchup.event, "document_changed");
         assert_eq!(catchup.sha256.as_deref(), Some(sha1.as_str()));
+    }
+
+    #[tokio::test]
+    async fn ut_pap_1157_attach_image_magic_bytes_idempotency_and_thumbnail() {
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1157
+        // COUNTEREXAMPLE: a PNG declared as image/jpeg or SVG passes attach_image, duplicate ingestion_key duplicates sources, or thumbnail_data_url is missing on read_conversation.
+        let root = tempfile::tempdir().unwrap();
+        let registry = Arc::new(
+            IdentityRegistry::start(root.path(), Transport::Disabled)
+                .await
+                .unwrap(),
+        );
+        let first = registry.current();
+        let editable = first.store.create("Photo Doc", "<p>Body</p>", "").unwrap();
+        let library = DesktopLibrary(Arc::downgrade(&registry));
+
+        let mut png_bytes = Vec::new();
+        let img = image::RgbImage::from_pixel(16, 16, image::Rgb([200, 90, 50]));
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+
+        // Reject spoofed MIME and SVG bytes.
+        assert!(library
+            .attach_image(ConversationAttachImageRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                name: "spoof.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                ingestion_key: "key-spoof".into(),
+                bytes: png_bytes.clone(),
+            })
+            .await
+            .is_err());
+        assert!(!attachment_magic_matches_mime(
+            b"<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+            "image/png"
+        ));
+
+        // Accept valid PNG and deduplicate repeated ingestion_key.
+        let first_resp = library
+            .attach_image(ConversationAttachImageRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                name: "photo.png".into(),
+                mime_type: "image/png".into(),
+                ingestion_key: "msg-1:0".into(),
+                bytes: png_bytes.clone(),
+            })
+            .await
+            .unwrap();
+        let second_resp = library
+            .attach_image(ConversationAttachImageRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                name: "photo.png".into(),
+                mime_type: "image/png".into(),
+                ingestion_key: "msg-1:0".into(),
+                bytes: png_bytes,
+            })
+            .await
+            .unwrap();
+        let attached_id = match (first_resp, second_resp) {
+            (
+                Response::ConversationImageAttached { source_id: id1, .. },
+                Response::ConversationImageAttached { source_id: id2, .. },
+            ) => {
+                assert_eq!(id1, id2, "repeated ingestion_key must deduplicate");
+                id1
+            }
+            other => panic!("unexpected attach response: {other:?}"),
+        };
+
+        // read_conversation projects bounded JPEG thumbnail_data_url on both entries and sources.
+        let conv = library
+            .read(Request::ConversationRead {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                offset: 0,
+                limit: Some(50),
+            })
+            .await
+            .unwrap();
+        let Response::Conversation {
+            entries, sources, ..
+        } = conv
+        else {
+            panic!("expected Conversation response");
+        };
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].in_context);
+        assert!(sources[0]
+            .thumbnail_data_url
+            .as_deref()
+            .is_some_and(|t| t.starts_with("data:image/jpeg;base64,")));
+        let attached = entries
+            .iter()
+            .find(|e| e.kind == "attached_source")
+            .expect("attached_source entry missing");
+        let thumb = attached
+            .thumbnail_data_url
+            .as_deref()
+            .expect("thumbnail_data_url missing");
+        assert!(thumb.starts_with("data:image/jpeg;base64,"));
+        assert!(thumb.len() <= MAX_THUMBNAIL_DATA_URL_BYTES);
+
+        // manage_source moves image to Parking (retaining thumbnail), back to Context, and removes it.
+        let parked = library
+            .manage_source(ConversationManageSourceRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                source_id: attached_id.clone(),
+                action: ConversationSourceAction::MoveToParking,
+            })
+            .await
+            .unwrap();
+        match parked {
+            Response::ConversationSourcesUpdated { sources, .. } => {
+                assert_eq!(sources.len(), 1);
+                assert!(!sources[0].in_context);
+                assert!(sources[0]
+                    .thumbnail_data_url
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("data:image/jpeg;base64,")));
+            }
+            other => panic!("expected ConversationSourcesUpdated, got {other:?}"),
+        }
+        let unparked = library
+            .manage_source(ConversationManageSourceRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                source_id: attached_id.clone(),
+                action: ConversationSourceAction::MoveToContext,
+            })
+            .await
+            .unwrap();
+        match unparked {
+            Response::ConversationSourcesUpdated { sources, .. } => {
+                assert_eq!(sources.len(), 1);
+                assert!(sources[0].in_context);
+            }
+            other => panic!("expected ConversationSourcesUpdated, got {other:?}"),
+        }
+        let missing = library
+            .manage_source(ConversationManageSourceRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                source_id: "missing-id".into(),
+                action: ConversationSourceAction::Remove,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(missing, Response::Error { .. }));
+        let removed = library
+            .manage_source(ConversationManageSourceRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Local,
+                document_id: editable.id.clone(),
+                source_id: attached_id,
+                action: ConversationSourceAction::Remove,
+            })
+            .await
+            .unwrap();
+        match removed {
+            Response::ConversationSourcesUpdated { sources, .. } => {
+                assert!(sources.is_empty());
+            }
+            other => panic!("expected ConversationSourcesUpdated, got {other:?}"),
+        }
+
+        // Non-local source is refused.
+        let refused_manage = library
+            .manage_source(ConversationManageSourceRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Inbox,
+                document_id: editable.id.clone(),
+                source_id: "src-1".into(),
+                action: ConversationSourceAction::Remove,
+            })
+            .await
+            .unwrap();
+        assert_eq!(refused_manage, Response::Refused);
+
+        let refused = library
+            .attach_image(ConversationAttachImageRequest {
+                identity: first.fingerprint.clone(),
+                source: Source::Inbox,
+                document_id: editable.id,
+                name: "x.png".into(),
+                mime_type: "image/png".into(),
+                ingestion_key: "msg-inbox:0".into(),
+                bytes: vec![1, 2, 3],
+            })
+            .await
+            .unwrap();
+        assert_eq!(refused, Response::Refused);
     }
 }

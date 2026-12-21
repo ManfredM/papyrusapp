@@ -33,6 +33,12 @@ pub struct Mobile {
     document_conversation: AtomicBool,
     /// Issue #1959: the connected desktop advertised `document_events_v1`.
     document_events: AtomicBool,
+    /// Issue #2414: the connected desktop advertised `conversation_attachments_v1`.
+    conversation_attachments: AtomicBool,
+    /// Issue #2414: the connected desktop advertised `model_selection_v1`.
+    model_selection: AtomicBool,
+    /// Issue #2414: the connected desktop advertised `conversation_sources_v1`.
+    conversation_sources: AtomicBool,
     shared_connection: Arc<Mutex<Option<iroh::endpoint::Connection>>>,
     watch_epoch: tokio::sync::watch::Sender<u64>,
     watch_state: tokio::sync::Mutex<Option<ActiveWatch>>,
@@ -355,6 +361,9 @@ pub unsafe extern "C" fn papyrus_mobile_new(seed: *const c_char) -> *mut Mobile 
             document_state: AtomicBool::new(false),
             document_conversation: AtomicBool::new(false),
             document_events: AtomicBool::new(false),
+            conversation_attachments: AtomicBool::new(false),
+            model_selection: AtomicBool::new(false),
+            conversation_sources: AtomicBool::new(false),
             shared_connection,
             watch_epoch,
             watch_state: tokio::sync::Mutex::new(None),
@@ -410,20 +419,23 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
     text: *const c_char,
 ) -> *mut c_char {
     let mut failure: Option<serde_json::Value> = None;
-    let operation = catch_unwind(AssertUnwindSafe(|| -> Result<serde_json::Value> {
-        let mobile = unsafe { handle.as_ref() }.ok_or(Error("Missing native client"))?;
-        let raw = unsafe { execute_input(text) }?;
-        let value: serde_json::Value =
-            serde_json::from_str(raw).map_err(|_| Error("Invalid native request"))?;
-        let action = value.get("action").and_then(|v| v.as_str());
-        if raw.len() > MAX_REQUEST && !matches!(action, Some("write_state" | "conversation_send")) {
-            return Err(Error("Native input is too large"));
-        }
-        let mut client = mobile
-            .client
-            .lock()
-            .map_err(|_| Error("Native client is unavailable"))?;
-        mobile.runtime.block_on(async {
+    let operation =
+        catch_unwind(AssertUnwindSafe(|| -> Result<serde_json::Value> {
+            let mobile = unsafe { handle.as_ref() }.ok_or(Error("Missing native client"))?;
+            let raw = unsafe { execute_input(text) }?;
+            let value: serde_json::Value =
+                serde_json::from_str(raw).map_err(|_| Error("Invalid native request"))?;
+            let action = value.get("action").and_then(|v| v.as_str());
+            if raw.len() > MAX_REQUEST
+                && !matches!(action, Some("write_state" | "conversation_send"))
+            {
+                return Err(Error("Native input is too large"));
+            }
+            let mut client = mobile
+                .client
+                .lock()
+                .map_err(|_| Error("Native client is unavailable"))?;
+            mobile.runtime.block_on(async {
             match action {
                 Some("connect") => {
                     let host: Host = serde_json::from_value(
@@ -437,6 +449,9 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
                     mobile.document_state.store(false, Ordering::SeqCst);
                     mobile.document_conversation.store(false, Ordering::SeqCst);
                     mobile.document_events.store(false, Ordering::SeqCst);
+                    mobile.conversation_attachments.store(false, Ordering::SeqCst);
+                    mobile.model_selection.store(false, Ordering::SeqCst);
+                    mobile.conversation_sources.store(false, Ordering::SeqCst);
                     mobile.watch_epoch.send_modify(|v| *v = v.saturating_add(1));
                     client.connect(&host).await?;
                     let response = client.request(&Request::Identities {}).await?;
@@ -457,6 +472,22 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
                         );
                         mobile.document_events.store(
                             capabilities.iter().any(|c| c == CAPABILITY_DOCUMENT_EVENTS),
+                            Ordering::SeqCst,
+                        );
+                        mobile.conversation_attachments.store(
+                            capabilities
+                                .iter()
+                                .any(|c| c == CAPABILITY_CONVERSATION_ATTACHMENTS),
+                            Ordering::SeqCst,
+                        );
+                        mobile.model_selection.store(
+                            capabilities.iter().any(|c| c == CAPABILITY_MODEL_SELECTION),
+                            Ordering::SeqCst,
+                        );
+                        mobile.conversation_sources.store(
+                            capabilities
+                                .iter()
+                                .any(|c| c == CAPABILITY_CONVERSATION_SOURCES),
                             Ordering::SeqCst,
                         );
                     }
@@ -675,6 +706,176 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
                     )
                     .map_err(|_| Error("Cannot encode conversation stop response"))
                 }
+                Some("conversation_attach_image") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct AttachImageCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                        name: String,
+                        mime_type: String,
+                        ingestion_key: String,
+                        path: String,
+                    }
+                    if !mobile.conversation_attachments.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support photo attachments"));
+                    }
+                    let req: AttachImageCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing attachment request"))?,
+                    )
+                    .map_err(|_| Error("Invalid attachment request"))?;
+                    let cache_dir = mobile
+                        .cache_dir
+                        .get()
+                        .ok_or(Error("Missing document cache directory"))?;
+                    let target = resolve_cache_path(cache_dir, &req.path)?;
+                    match std::fs::symlink_metadata(&target) {
+                        Ok(meta) if meta.file_type().is_file() => {}
+                        _ => return Err(Error("Invalid attachment cache file")),
+                    }
+                    let mut options = std::fs::OpenOptions::new();
+                    options.read(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.custom_flags(no_follow_flag());
+                    }
+                    let mut file = options
+                        .open(&target)
+                        .map_err(|_| Error("Cannot read staged photo"))?;
+                    let meta = file
+                        .metadata()
+                        .map_err(|_| Error("Cannot read staged photo"))?;
+                    if !meta.is_file()
+                        || meta.len() == 0
+                        || meta.len() > MAX_CONVERSATION_ATTACHMENT_BYTES
+                    {
+                        return Err(Error("Attached image exceeds the supported size"));
+                    }
+                    use std::io::Read;
+                    let mut bytes = Vec::with_capacity(meta.len() as usize);
+                    file.read_to_end(&mut bytes)
+                        .map_err(|_| Error("Cannot read staged photo"))?;
+                    if bytes.is_empty() || (bytes.len() as u64) > MAX_CONVERSATION_ATTACHMENT_BYTES
+                    {
+                        return Err(Error("Attached image exceeds the supported size"));
+                    }
+                    serde_json::to_value(
+                        client
+                            .attach_image(
+                                &req.identity,
+                                req.source,
+                                &req.document_id,
+                                &req.name,
+                                &req.mime_type,
+                                &req.ingestion_key,
+                                &bytes,
+                            )
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode attachment response"))
+                }
+                Some("models_list") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct ModelsListCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                    }
+                    if !mobile.model_selection.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support model selection"));
+                    }
+                    let req: ModelsListCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing models request"))?,
+                    )
+                    .map_err(|_| Error("Invalid models request"))?;
+                    serde_json::to_value(
+                        client
+                            .models_list(&req.identity, req.source, &req.document_id)
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode models response"))
+                }
+                Some("set_document_model") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct SetDocumentModelCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                        model: String,
+                        #[serde(default)]
+                        route: Option<String>,
+                        #[serde(default)]
+                        thinking: Option<String>,
+                    }
+                    if !mobile.model_selection.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support model selection"));
+                    }
+                    let req: SetDocumentModelCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing model selection request"))?,
+                    )
+                    .map_err(|_| Error("Invalid model selection request"))?;
+                    serde_json::to_value(
+                        client
+                            .set_document_model(
+                                &req.identity,
+                                req.source,
+                                &req.document_id,
+                                CompanionModelChoice {
+                                    model: req.model,
+                                    route: req.route,
+                                    thinking: req.thinking,
+                                },
+                            )
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode model selection response"))
+                }
+                Some("conversation_manage_source") => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct ManageSourceCommand {
+                        identity: String,
+                        source: Source,
+                        document_id: String,
+                        source_id: String,
+                        action: ConversationSourceAction,
+                    }
+                    if !mobile.conversation_sources.load(Ordering::SeqCst) {
+                        return Err(Error("Desktop does not support source management"));
+                    }
+                    let req: ManageSourceCommand = serde_json::from_value(
+                        value
+                            .get("request")
+                            .cloned()
+                            .ok_or(Error("Missing source management request"))?,
+                    )
+                    .map_err(|_| Error("Invalid source management request"))?;
+                    serde_json::to_value(
+                        client
+                            .manage_source(
+                                &req.identity,
+                                req.source,
+                                &req.document_id,
+                                &req.source_id,
+                                req.action,
+                            )
+                            .await?,
+                    )
+                    .map_err(|_| Error("Cannot encode source management response"))
+                }
                 Some("status") => Ok(
                     serde_json::json!({"connected":client.connected(),"device":client.identity()}),
                 ),
@@ -683,6 +884,9 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
                     mobile.document_state.store(false, Ordering::SeqCst);
                     mobile.document_conversation.store(false, Ordering::SeqCst);
                     mobile.document_events.store(false, Ordering::SeqCst);
+                    mobile.conversation_attachments.store(false, Ordering::SeqCst);
+                    mobile.model_selection.store(false, Ordering::SeqCst);
+                    mobile.conversation_sources.store(false, Ordering::SeqCst);
                     mobile.watch_epoch.send_modify(|v| *v = v.saturating_add(1));
                     client.disconnect();
                     Ok(serde_json::json!({"connected":false}))
@@ -700,7 +904,7 @@ pub unsafe extern "C" fn papyrus_mobile_execute(
                 _ => Err(Error("Unsupported native operation")),
             }
         })
-    }));
+        }));
     match operation {
         Ok(Ok(value)) => output(serde_json::json!({"ok":true,"value":value})),
         Ok(Err(error)) => match failure {
@@ -1347,6 +1551,7 @@ mod tests {
                         read_only_reason: None,
                         model_ready: true,
                         model_label: None,
+                        active_thinking: None,
                         model_unavailable_reason: None,
                         document_modified: "2026-12-02".into(),
                         document_etag: None,
@@ -1658,5 +1863,224 @@ mod tests {
         );
         drop(client);
         runtime.block_on(server.close());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ut_pap_1156_ffi_attachments_and_model_selection_capability_and_cache_pin() {
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1156
+        // CONFORMANCE: REQ-PAP-449 / UT-PAP-1156
+        // COUNTEREXAMPLE: conversation_attach_image/models_list/set_document_model run without desktop capability, or attach_image follows a symlink or escapes cache_dir.
+        struct AttModelLib(bool);
+        #[async_trait::async_trait]
+        impl Library for AttModelLib {
+            async fn read(&self, request: Request) -> Result<Response> {
+                match request {
+                    Request::Identities {} => Ok(Response::Identities {
+                        identities: vec![],
+                        capabilities: if self.0 {
+                            vec![
+                                CAPABILITY_DOCUMENT_CONVERSATION.into(),
+                                CAPABILITY_CONVERSATION_ATTACHMENTS.into(),
+                                CAPABILITY_MODEL_SELECTION.into(),
+                                CAPABILITY_CONVERSATION_SOURCES.into(),
+                            ]
+                        } else {
+                            vec![CAPABILITY_DOCUMENT_CONVERSATION.into()]
+                        },
+                    }),
+                    Request::ModelsList {
+                        identity,
+                        source,
+                        document_id,
+                    } => Ok(Response::ModelsListed {
+                        document: DocumentRef {
+                            identity,
+                            source,
+                            document_id,
+                        },
+                        active: Some(CompanionModelChoice {
+                            model: "google/gemini-4".into(),
+                            route: None,
+                            thinking: Some("medium".into()),
+                        }),
+                        active_label: Some("Gemini 4".into()),
+                        models: vec![],
+                    }),
+                    _ => Ok(Response::Refused),
+                }
+            }
+            async fn attach_image(
+                &self,
+                request: ConversationAttachImageRequest,
+            ) -> Result<Response> {
+                Ok(Response::ConversationImageAttached {
+                    document: DocumentRef {
+                        identity: request.identity,
+                        source: request.source,
+                        document_id: request.document_id,
+                    },
+                    source_id: "src-1".into(),
+                    name: request.name,
+                    mime_type: request.mime_type,
+                    size: request.bytes.len() as u64,
+                })
+            }
+            async fn set_document_model(
+                &self,
+                request: SetDocumentModelRequest,
+            ) -> Result<Response> {
+                Ok(Response::DocumentModelSet {
+                    document: DocumentRef {
+                        identity: request.identity,
+                        source: request.source,
+                        document_id: request.document_id,
+                    },
+                    active: request.choice,
+                    model_label: "Gemini 4".into(),
+                    model_ready: true,
+                })
+            }
+            async fn manage_source(
+                &self,
+                request: ConversationManageSourceRequest,
+            ) -> Result<Response> {
+                Ok(Response::ConversationSourcesUpdated {
+                    document: DocumentRef {
+                        identity: request.identity,
+                        source: request.source,
+                        document_id: request.document_id,
+                    },
+                    sources: vec![ConversationSource {
+                        id: request.source_id,
+                        kind: "image".into(),
+                        label: "ok.png".into(),
+                        path: None,
+                        in_context: matches!(
+                            request.action,
+                            ConversationSourceAction::MoveToContext
+                        ),
+                        reference_document_id: None,
+                        reference_title: None,
+                        reference_design: None,
+                        reference_status: None,
+                        thumbnail_data_url: None,
+                    }],
+                })
+            }
+        }
+
+        for capable in [false, true] {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let server_dir = tempfile::tempdir().unwrap();
+            let cache = dir.path().join("cache");
+            std::fs::create_dir_all(&cache).unwrap();
+            let outside = dir.path().join("outside.png");
+            std::fs::write(&outside, b"outside-secret").unwrap();
+            let valid = cache.join("ok.png");
+            std::fs::write(&valid, b"\x89PNG\r\n\x1a\n1234").unwrap();
+            let symlink_path = cache.join("sym.png");
+            std::os::unix::fs::symlink(&outside, &symlink_path).unwrap();
+
+            let server = runtime
+                .block_on(Server::bind(
+                    server_dir.path(),
+                    Arc::new(AttModelLib(capable)),
+                    true,
+                ))
+                .unwrap();
+            let client = OwnedClient(unsafe {
+                papyrus_mobile_new_with_cache(
+                    CString::new("49".repeat(32)).unwrap().as_ptr(),
+                    CString::new(cache.to_str().unwrap()).unwrap().as_ptr(),
+                )
+            });
+            let code = runtime.block_on(server.pairing()).unwrap();
+            client.command(
+                &serde_json::json!({
+                    "action": "pair",
+                    "qr": serde_json::to_string(&code).unwrap(),
+                    "name": "Phone",
+                })
+                .to_string(),
+            );
+            client
+                .command(&serde_json::json!({"action": "connect", "host": code.host}).to_string());
+
+            let attach = |path: &str| {
+                client.command(
+                    &serde_json::json!({
+                        "action": "conversation_attach_image",
+                        "request": {
+                            "identity": "id",
+                            "source": "local",
+                            "document_id": "doc",
+                            "name": "ok.png",
+                            "mime_type": "image/png",
+                            "ingestion_key": "msg-1:0",
+                            "path": path,
+                        }
+                    })
+                    .to_string(),
+                )
+            };
+            let list_res = client.command(
+                &serde_json::json!({
+                    "action": "models_list",
+                    "request": {"identity": "id", "source": "local", "document_id": "doc"}
+                })
+                .to_string(),
+            );
+            let set_res = client.command(
+                &serde_json::json!({
+                    "action": "set_document_model",
+                    "request": {"identity": "id", "source": "local", "document_id": "doc", "model": "google/gemini-4", "thinking": "high"}
+                })
+                .to_string(),
+            );
+            let manage_res = client.command(
+                &serde_json::json!({
+                    "action": "conversation_manage_source",
+                    "request": {"identity": "id", "source": "local", "document_id": "doc", "source_id": "src-1", "action": "move_to_parking"}
+                })
+                .to_string(),
+            );
+
+            if capable {
+                assert_eq!(attach("ok.png")["ok"], true);
+                assert_eq!(attach("../outside.png")["ok"], false);
+                assert_eq!(attach(symlink_path.to_str().unwrap())["ok"], false);
+                assert_eq!(list_res["ok"], true);
+                assert_eq!(list_res["value"]["result"], "models_listed");
+                assert_eq!(set_res["ok"], true);
+                assert_eq!(set_res["value"]["active"]["thinking"], "high");
+                assert_eq!(manage_res["ok"], true);
+                assert_eq!(
+                    manage_res["value"]["result"],
+                    "conversation_sources_updated"
+                );
+                assert_eq!(manage_res["value"]["sources"][0]["in_context"], false);
+            } else {
+                assert_eq!(
+                    attach("ok.png"),
+                    serde_json::json!({"ok": false, "error": "Desktop does not support photo attachments"})
+                );
+                assert_eq!(
+                    list_res,
+                    serde_json::json!({"ok": false, "error": "Desktop does not support model selection"})
+                );
+                assert_eq!(
+                    set_res,
+                    serde_json::json!({"ok": false, "error": "Desktop does not support model selection"})
+                );
+                assert_eq!(
+                    manage_res,
+                    serde_json::json!({"ok": false, "error": "Desktop does not support source management"})
+                );
+            }
+            drop(client);
+            runtime.block_on(server.close());
+        }
     }
 }

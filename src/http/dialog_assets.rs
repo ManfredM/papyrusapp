@@ -49,6 +49,7 @@ pub(super) fn dialog_module_asset(name: &str) -> Option<&'static str> {
             include_str!("../../static/dialogs/ambient-workspace-dialog.js")
         }
         "whats-new-dialog.js" => include_str!("../../static/dialogs/whats-new-dialog.js"),
+        "email-dialog.js" => include_str!("../../static/dialogs/email-dialog.js"),
         _ => return None,
     })
 }

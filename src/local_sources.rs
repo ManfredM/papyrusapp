@@ -678,6 +678,21 @@ impl LocalSourceStore {
         kind: &str,
         bytes: &[u8],
     ) -> Result<ChatSources, SourceError> {
+        self.ingest_managed_bytes_with_key(document_id, display_name, mime_type, kind, None, bytes)
+            .map(|(state, _)| state)
+    }
+
+    /// REQ-PAP-086 / REQ-PAP-448 (issue #2414): idempotent managed-byte ingestion
+    /// returning both the updated source list and the stored (or existing) source.
+    pub fn ingest_managed_bytes_with_key(
+        &self,
+        document_id: &str,
+        display_name: &str,
+        mime_type: Option<&str>,
+        kind: &str,
+        ingestion_key: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<(ChatSources, ChatSource), SourceError> {
         self.document_dir(document_id)?;
         if bytes.is_empty() {
             return Err(SourceError::InvalidPath("managed file is empty".into()));
@@ -686,6 +701,22 @@ impl LocalSourceStore {
             return Err(SourceError::InvalidPath(
                 "invalid managed source kind".into(),
             ));
+        }
+        if let Some(key) = ingestion_key {
+            let _guard = self
+                .mutation_lock
+                .lock()
+                .expect("source mutation lock poisoned");
+            let path = self.sources_path(document_id)?;
+            let state: ChatSources = Self::read_json(&path)?;
+            if let Some(existing) = state
+                .sources
+                .iter()
+                .find(|s| s.ingestion_key.as_deref() == Some(key))
+                .cloned()
+            {
+                return Ok((state, existing));
+            }
         }
         let source_id = random_id();
         let root = self.managed_root(document_id)?;
@@ -711,8 +742,18 @@ impl LocalSourceStore {
                 .expect("source mutation lock poisoned");
             let path = self.sources_path(document_id)?;
             let mut state: ChatSources = Self::read_json(&path)?;
-            state.generation = state.generation.saturating_add(1);
-            state.sources.push(ChatSource {
+            if let Some(key) = ingestion_key {
+                if let Some(existing) = state
+                    .sources
+                    .iter()
+                    .find(|s| s.ingestion_key.as_deref() == Some(key))
+                    .cloned()
+                {
+                    let _ = fs::remove_dir_all(&final_dir);
+                    return Ok((state, existing));
+                }
+            }
+            let entry = ChatSource {
                 id: source_id.clone(),
                 name: safe_display_name(display_name, kind),
                 path: format!("document://managed/{source_id}"),
@@ -721,13 +762,24 @@ impl LocalSourceStore {
                 mime_type: mime_type.map(str::to_string),
                 size: Some(bytes.len() as u64),
                 digest: Some(hex_digest(bytes)),
-                origin: Some(if kind == "image" { "clipboard" } else { "drop" }.into()),
-                ingestion_key: None,
+                origin: Some(
+                    if ingestion_key.is_some() {
+                        "companion"
+                    } else if kind == "image" {
+                        "clipboard"
+                    } else {
+                        "drop"
+                    }
+                    .into(),
+                ),
+                ingestion_key: ingestion_key.map(str::to_string),
                 available: None,
                 unavailable_reason: None,
-            });
+            };
+            state.generation = state.generation.saturating_add(1);
+            state.sources.push(entry.clone());
             Self::write_json(&path, &state)?;
-            Ok(state)
+            Ok((state, entry))
         })();
         if result.is_err() {
             let _ = fs::remove_file(&incoming);

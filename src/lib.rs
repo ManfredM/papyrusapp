@@ -24,6 +24,7 @@ pub(crate) mod document_store;
 pub mod document_text;
 pub mod document_versions;
 pub mod drops;
+pub mod email_format;
 pub mod exports;
 pub mod handover;
 pub mod helpers;

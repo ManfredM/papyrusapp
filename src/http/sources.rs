@@ -65,17 +65,30 @@ struct ContextStateRequest {
     in_context: bool,
 }
 
+fn publish_document_sources_updated(state: &AppState, fingerprint: &str, document_id: &str) {
+    if state.conversation_identity.is_none() {
+        state.identities.publish_document_event(
+            fingerprint,
+            "local",
+            document_id,
+            crate::document_events::DocumentEventKind::ConversationUpdated,
+            None,
+            None,
+        );
+    }
+}
+
 async fn set_chat_source_context(
     DocumentState(state): DocumentState,
     Path((id, source_id)): Path<(String, String)>,
     Json(request): Json<ContextStateRequest>,
 ) -> Result<Json<crate::local_sources::ChatSources>, ApiError> {
     let ctx = state.identity_runtime();
-    Ok(Json(ctx.sources.set_context(
-        &id,
-        &source_id,
-        request.in_context,
-    )?))
+    let sources = ctx
+        .sources
+        .set_context(&id, &source_id, request.in_context)?;
+    publish_document_sources_updated(&state, &ctx.fingerprint, &id);
+    Ok(Json(sources))
 }
 
 /// REQ-PAP-153 / DET-PAP-135: attach another of this identity's documents to a
@@ -88,6 +101,7 @@ async fn reference_chat_source(
 ) -> Result<Json<crate::local_sources::ChatSources>, ApiError> {
     let ctx = state.identity_runtime();
     ctx.sources.reference_document(&id, &request.document)?;
+    publish_document_sources_updated(&state, &ctx.fingerprint, &id);
     Ok(Json(ctx.sources.list_labelled(&id)?))
 }
 
@@ -104,6 +118,7 @@ async fn reference_library_folder(
 ) -> Result<Json<crate::local_sources::ChatSources>, ApiError> {
     let ctx = state.identity_runtime();
     ctx.sources.reference_library_folder(&id, &request.folder)?;
+    publish_document_sources_updated(&state, &ctx.fingerprint, &id);
     Ok(Json(ctx.sources.list_labelled(&id)?))
 }
 
@@ -132,11 +147,11 @@ async fn decide_folder_selection(
     Json(request): Json<FolderSelectionRequest>,
 ) -> Result<Json<crate::local_sources::ChatSources>, ApiError> {
     let ctx = state.identity_runtime();
-    Ok(Json(ctx.sources.decide_folder_selection(
-        &id,
-        &request_id,
-        request.decision,
-    )?))
+    let sources = ctx
+        .sources
+        .decide_folder_selection(&id, &request_id, request.decision)?;
+    publish_document_sources_updated(&state, &ctx.fingerprint, &id);
+    Ok(Json(sources))
 }
 
 async fn remove_chat_source(
@@ -145,6 +160,7 @@ async fn remove_chat_source(
 ) -> Result<Json<crate::local_sources::ChatSources>, ApiError> {
     let ctx = state.identity_runtime();
     ctx.sources.remove(&id, &source_id)?;
+    publish_document_sources_updated(&state, &ctx.fingerprint, &id);
     Ok(Json(ctx.sources.list_labelled(&id)?))
 }
 
@@ -184,6 +200,7 @@ async fn clear_chat_sources(
 ) -> Result<Json<crate::local_sources::ChatSources>, ApiError> {
     let ctx = state.identity_runtime();
     ctx.sources.clear(&id)?;
+    publish_document_sources_updated(&state, &ctx.fingerprint, &id);
     Ok(Json(ctx.sources.list_labelled(&id)?))
 }
 
@@ -254,6 +271,7 @@ async fn ingest_managed_source(
             body,
         )
         .await?;
+    publish_document_sources_updated(&state, &ctx.fingerprint, &id);
     Ok(Json(ctx.sources.list_labelled(&id)?))
 }
 

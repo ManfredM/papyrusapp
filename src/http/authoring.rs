@@ -3121,7 +3121,7 @@ pub(crate) fn identity_default_writing_choice(
 
 /// Read a document's stored writing `ModelChoice` (or the identity's
 /// `newDocumentDefault`) from `papyrus-workspace:<fp>`.
-fn document_writing_choice(
+pub(crate) fn document_writing_choice(
     state: &AppState,
     document_id: &str,
 ) -> Result<Option<crate::model_selection::ModelChoice>, ApiError> {
@@ -5440,6 +5440,35 @@ impl WeakAppState {
     }
 }
 
+fn companion_choice_label(
+    listing: &crate::model_selection::ModelListing,
+    choice: &crate::model_selection::ModelChoice,
+    fallback: &str,
+) -> String {
+    let target = choice.model.to_string();
+    for group in &listing.providers {
+        for row in &group.models {
+            if row.reference == target {
+                if row.automatic {
+                    if let Some(route_mode) = choice.route.as_deref() {
+                        if let Some(matched) = row
+                            .routes
+                            .as_ref()
+                            .and_then(|rs| rs.iter().find(|r| r.mode == route_mode))
+                        {
+                            return matched.label.clone();
+                        }
+                        return format!("{} ({route_mode})", row.label);
+                    }
+                    return format!("{} · Auto", row.label);
+                }
+                return row.label.clone();
+            }
+        }
+    }
+    fallback.to_string()
+}
+
 struct AppCompanionAuthoringHost {
     state: WeakAppState,
 }
@@ -5733,9 +5762,244 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
             crate::model_selection::Function::Writing,
             &choice,
         ) {
-            Ok(prepared) => (true, Some(prepared.entry.label), None),
+            Ok(prepared) => {
+                let listing = crate::model_selection::listing(
+                    &bound_state.models,
+                    &bound_state.identities.ui_preferences,
+                    crate::model_selection::Function::Writing,
+                );
+                let label = companion_choice_label(&listing, &choice, &prepared.entry.label);
+                (true, Some(label), None)
+            }
             Err(refusal) => (false, None, Some(refusal.reason)),
         }
+    }
+
+    async fn active_thinking(&self, identity: &str, document_id: &str) -> Option<String> {
+        let state = self.state.upgrade()?;
+        let owner = state
+            .identities
+            .companion_document_owner(identity, document_id)
+            .await
+            .ok()??;
+        let mut bound_state = state;
+        bound_state.document_owner = Some(owner);
+        document_writing_choice(&bound_state, document_id)
+            .ok()
+            .flatten()
+            .and_then(|c| c.thinking)
+    }
+
+    async fn models_list(
+        &self,
+        identity: &str,
+        source: papyrus_companion::Source,
+        document_id: &str,
+    ) -> Result<papyrus_companion::Response, papyrus_companion::Error> {
+        let doc_ref = papyrus_companion::DocumentRef {
+            identity: identity.to_string(),
+            source,
+            document_id: document_id.to_string(),
+        };
+        let Some(state) = self.state.upgrade() else {
+            return Err(papyrus_companion::Error("Server is shutting down."));
+        };
+        let owner = state
+            .identities
+            .companion_document_owner(identity, document_id)
+            .await
+            .map_err(|_| papyrus_companion::Error("Document or identity is unavailable."))?
+            .ok_or(papyrus_companion::Error("Identity is unavailable."))?;
+        let mut bound_state = state;
+        bound_state.document_owner = Some(owner);
+        let listing = crate::model_selection::listing(
+            &bound_state.models,
+            &bound_state.identities.ui_preferences,
+            crate::model_selection::Function::Writing,
+        );
+        let active_choice = document_writing_choice(&bound_state, document_id)
+            .ok()
+            .flatten();
+        let active = active_choice
+            .as_ref()
+            .map(|c| papyrus_companion::CompanionModelChoice {
+                model: c.model.to_string(),
+                route: c.route.clone(),
+                thinking: c.thinking.clone(),
+            });
+        let active_label = active_choice
+            .as_ref()
+            .map(|c| companion_choice_label(&listing, c, &c.model.to_string()));
+        let mut models = Vec::new();
+        for group in listing.providers {
+            for row in group.models {
+                let ready = row.status == crate::model_selection::RowStatus::Ready;
+                let unavailable_reason = if ready {
+                    None
+                } else {
+                    row.status_detail.as_ref().and_then(|d| {
+                        d.get("reason")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    }).or_else(|| match row.status {
+                        crate::model_selection::RowStatus::NeedsKey => {
+                            Some("Add an API key in desktop Settings.".into())
+                        }
+                        crate::model_selection::RowStatus::Download => {
+                            Some("Finish downloading this model on your computer.".into())
+                        }
+                        _ => Some("Unavailable on your computer.".into()),
+                    })
+                };
+                let (thinking_levels, thinking_default) = match row.thinking {
+                    Some(spec) => (spec.levels, Some(spec.default)),
+                    None => (Vec::new(), None),
+                };
+                let routes = row
+                    .routes
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| papyrus_companion::CompanionRouteOption {
+                        mode: r.mode,
+                        label: r.label,
+                        efforts: r.efforts,
+                        default_effort: r.default,
+                    })
+                    .collect();
+                models.push(papyrus_companion::CompanionModelOption {
+                    reference: row.reference,
+                    provider: row.provider,
+                    provider_name: group.name.clone(),
+                    runs: group.runs.to_string(),
+                    label: row.label,
+                    automatic: row.automatic,
+                    ready,
+                    unavailable_reason,
+                    thinking_levels,
+                    thinking_default,
+                    routes,
+                });
+            }
+        }
+        Ok(papyrus_companion::Response::ModelsListed {
+            document: doc_ref,
+            active,
+            active_label,
+            models,
+        })
+    }
+
+    async fn set_document_model(
+        &self,
+        request: papyrus_companion::SetDocumentModelRequest,
+    ) -> Result<papyrus_companion::Response, papyrus_companion::Error> {
+        let doc_ref = papyrus_companion::DocumentRef {
+            identity: request.identity.clone(),
+            source: request.source.clone(),
+            document_id: request.document_id.clone(),
+        };
+        if request.source != papyrus_companion::Source::Local {
+            return Ok(papyrus_companion::Response::Refused);
+        }
+        let Some(state) = self.state.upgrade() else {
+            return Err(papyrus_companion::Error("Server is shutting down."));
+        };
+        let owner = state
+            .identities
+            .companion_document_owner(&request.identity, &request.document_id)
+            .await
+            .map_err(|_| papyrus_companion::Error("Document or identity is unavailable."))?
+            .ok_or(papyrus_companion::Error("Identity is unavailable."))?;
+        let doc = owner
+            .runtime
+            .store
+            .read(&request.document_id)
+            .map_err(|_| papyrus_companion::Error("Document is unavailable."))?;
+        if doc.meta.immutable {
+            return Ok(papyrus_companion::Response::Refused);
+        }
+        let mut bound_state = state.clone();
+        bound_state.document_owner = Some(owner.clone());
+        let model_ref = crate::model_selection::ModelRef::parse(&request.choice.model)
+            .map_err(|_| papyrus_companion::Error("Invalid model reference."))?;
+        let choice = crate::model_selection::ModelChoice::new(
+            model_ref,
+            request.choice.route.clone(),
+            request.choice.thinking.clone(),
+        )
+        .map_err(|_| papyrus_companion::Error("Invalid model selection."))?;
+        bound_state
+            .models
+            .ensure_catalogue(Some(&choice.model.to_string()))
+            .await;
+        let prepared = match crate::model_selection::resolve::prepare_choice(
+            &bound_state.models,
+            crate::model_selection::Function::Writing,
+            &choice,
+        ) {
+            Ok(prepared) => prepared,
+            Err(refusal) => {
+                return Ok(papyrus_companion::Response::Error {
+                    message: refusal.reason,
+                });
+            }
+        };
+        // Persist in papyrus-workspace:<fp> profiles[document_id].
+        let fp = owner.runtime.fingerprint.clone();
+        let key = format!("papyrus-workspace:{fp}");
+        let prefs_map = state
+            .identities
+            .ui_preferences
+            .all()
+            .map_err(|_| papyrus_companion::Error("Cannot read workspace preferences."))?;
+        let mut envelope = prefs_map
+            .get(&key)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| json!({}));
+        if !envelope.get("profiles").is_some_and(|v| v.is_object()) {
+            envelope["profiles"] = json!({});
+        }
+        let persisted_choice = crate::model_selection::ModelChoice {
+            model: choice.model.clone(),
+            route: prepared.route.clone(),
+            thinking: prepared.thinking.clone(),
+        };
+        envelope["profiles"][&request.document_id] =
+            serde_json::to_value(&persisted_choice)
+                .map_err(|_| papyrus_companion::Error("Cannot encode model selection."))?;
+        let encoded = serde_json::to_string(&envelope)
+            .map_err(|_| papyrus_companion::Error("Cannot encode workspace preferences."))?;
+        state
+            .identities
+            .ui_preferences
+            .set(&key, Some(encoded))
+            .map_err(|_| papyrus_companion::Error("Cannot save model selection."))?;
+        state.identities.publish_document_event(
+            &request.identity,
+            "local",
+            &request.document_id,
+            crate::document_events::DocumentEventKind::ConversationUpdated,
+            None,
+            None,
+        );
+        let listing = crate::model_selection::listing(
+            &bound_state.models,
+            &bound_state.identities.ui_preferences,
+            crate::model_selection::Function::Writing,
+        );
+        let model_label =
+            companion_choice_label(&listing, &persisted_choice, &prepared.entry.label);
+        Ok(papyrus_companion::Response::DocumentModelSet {
+            document: doc_ref,
+            active: papyrus_companion::CompanionModelChoice {
+                model: persisted_choice.model.to_string(),
+                route: persisted_choice.route,
+                thinking: persisted_choice.thinking,
+            },
+            model_label,
+            model_ready: true,
+        })
     }
 }
 

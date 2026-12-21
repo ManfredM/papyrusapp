@@ -423,6 +423,115 @@ pub async fn open_email_draft(subject: &str, body: &str) -> Result<Opened, Share
     }
 }
 
+/// Platform handler selected for opening a prepared `.eml` draft (REQ-PAP-473).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EmlOpener {
+    MacOpen,
+    WindowsShellExecute,
+    XdgOpen,
+}
+
+pub(crate) fn eml_opener(os: &str) -> Option<EmlOpener> {
+    match os {
+        "macos" => Some(EmlOpener::MacOpen),
+        "windows" => Some(EmlOpener::WindowsShellExecute),
+        "linux" => Some(EmlOpener::XdgOpen),
+        _ => None,
+    }
+}
+
+fn append_test_eml_sink(path: &Path) -> Result<Option<Opened>, ShareError> {
+    if !crate::secrets::test_overrides_permitted() {
+        return Ok(None);
+    }
+    let Ok(sink) = std::env::var(TEST_MAIL_SINK_ENV) else {
+        return Ok(None);
+    };
+    let trimmed = sink.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let sink_path = Path::new(trimmed);
+    if let Some(parent) = sink_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| ShareError::Launch(e.to_string()))?;
+        }
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(sink_path)
+        .map_err(|e| ShareError::Launch(e.to_string()))?;
+    let line = serde_json::json!({
+        "kind": "eml",
+        "file": path.to_string_lossy(),
+    })
+    .to_string();
+    writeln!(file, "{line}").map_err(|e| ShareError::Launch(e.to_string()))?;
+    Ok(Some(Opened::Mail("test-sink")))
+}
+
+/// Open a prepared `.eml` draft in the user's default mail client (REQ-PAP-473).
+pub async fn open_eml_draft(path: &Path) -> Result<Opened, ShareError> {
+    if let Some(opened) = append_test_eml_sink(path)? {
+        return Ok(opened);
+    }
+    let path_str = path.to_string_lossy().to_string();
+    match eml_opener(std::env::consts::OS) {
+        Some(EmlOpener::MacOpen) => {
+            run_mail(tokio::process::Command::new("/usr/bin/open").arg(path)).await?;
+            Ok(Opened::Mail("mail"))
+        }
+        Some(EmlOpener::WindowsShellExecute) => {
+            shell_execute_eml(path)?;
+            Ok(Opened::Mail("mail"))
+        }
+        Some(EmlOpener::XdgOpen) => {
+            run_mail(tokio::process::Command::new("xdg-open").arg(path)).await?;
+            Ok(Opened::Mail("mail"))
+        }
+        None => Err(ShareError::Unsupported(format!(
+            "opening a draft email is not automated on this platform — the draft was prepared at {path_str}; open it with your email app"
+        ))),
+    }
+}
+
+#[cfg(windows)]
+fn shell_execute_eml(path: &Path) -> Result<(), ShareError> {
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    let file: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: zeroed SHELLEXECUTEINFOW is the documented empty request; verb and
+    // file are NUL-terminated UTF-16 buffers that outlive ShellExecuteExW.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    if unsafe { ShellExecuteExW(&mut info) } != 0 {
+        Ok(())
+    } else {
+        Err(ShareError::Launch(
+            "could not open the prepared email draft".into(),
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_execute_eml(path: &Path) -> Result<(), ShareError> {
+    Err(ShareError::Unsupported(format!(
+        "opening a draft email is not automated on this platform — the draft was prepared at {}; open it with your email app",
+        path.display()
+    )))
+}
+
 async fn run_mail(cmd: &mut tokio::process::Command) -> Result<(), ShareError> {
     let status = cmd
         .status()
@@ -904,5 +1013,15 @@ var state=papyrus.state.get();document.querySelector('#long').onclick=function()
         assert_eq!(dargs[2], "--");
         assert_eq!(dargs[3], hostile_subject);
         assert_eq!(dargs[4], hostile_body);
+    }
+
+    // CONFORMANCE: REQ-PAP-473 / UT-PAP-1274
+    // COUNTEREXAMPLE: Windows selects `xdg-open` instead of `ShellExecuteExW`, or macOS does not use `/usr/bin/open` to launch `.eml` drafts.
+    #[test]
+    fn ut_pap_1274_eml_opener_selects_platform_handler() {
+        assert_eq!(eml_opener("macos"), Some(EmlOpener::MacOpen));
+        assert_eq!(eml_opener("windows"), Some(EmlOpener::WindowsShellExecute));
+        assert_eq!(eml_opener("linux"), Some(EmlOpener::XdgOpen));
+        assert_eq!(eml_opener("freebsd"), None);
     }
 }

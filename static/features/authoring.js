@@ -1561,10 +1561,43 @@
     return Signal.materialIcon({ symbol: 'description', size: 18 });
   }
 
-  let sourceThumbnailUrls = [];
+  const sourceThumbnailCache = new Map();
+  function sourceThumbnailKey(owner, sourceId) {
+    return `${owner && owner.fingerprint ? owner.fingerprint : ''}:${owner && owner.id ? owner.id : ''}:${sourceId || ''}`;
+  }
   function clearSourceThumbnailUrls() {
-    sourceThumbnailUrls.forEach(url => URL.revokeObjectURL(url));
-    sourceThumbnailUrls = [];
+    sourceThumbnailCache.forEach(url => URL.revokeObjectURL(url));
+    sourceThumbnailCache.clear();
+  }
+  function pruneSourceThumbnailCache(owner, sources) {
+    const prefix = `${owner && owner.fingerprint ? owner.fingerprint : ''}:${owner && owner.id ? owner.id : ''}:`;
+    const activeIds = new Set((sources || []).map(source => source.id));
+    for (const [key, url] of Array.from(sourceThumbnailCache.entries())) {
+      if (key.startsWith(prefix)) {
+        const sourceId = key.slice(prefix.length);
+        if (!activeIds.has(sourceId)) {
+          URL.revokeObjectURL(url);
+          sourceThumbnailCache.delete(key);
+        }
+      } else {
+        URL.revokeObjectURL(url);
+        sourceThumbnailCache.delete(key);
+      }
+    }
+  }
+  function sourcesSignature(list) {
+    return JSON.stringify((list || []).map(source => [
+      source.id || '',
+      source.name || '',
+      source.kind || 'folder',
+      source.in_context !== false,
+      source.available !== false,
+      source.size || 0,
+      source.mime_type || '',
+      source.path || '',
+      source.reference_document_id || '',
+      source.reference_status || '',
+    ]));
   }
 
   function sourceVisual(source) {
@@ -1574,19 +1607,25 @@
     const image = document.createElement('img');
     image.className = 'source-thumb';
     image.alt = source.name;
-    const owner=activeConversationBinding();
-    const documentId=owner.id;
+    const owner = activeConversationBinding();
+    const cacheKey = sourceThumbnailKey(owner, source.id);
+    if (sourceThumbnailCache.has(cacheKey)) {
+      image.src = sourceThumbnailCache.get(cacheKey);
+      return image;
+    }
     fetch('/api'+owner.apiBase + '/sources/' + encodeURIComponent(source.id) + '/content', {
       headers: { 'Authorization': 'Bearer ' + token },
     }).then(response => {
       if (!response.ok) throw new Error('preview unavailable');
       return response.blob();
     }).then(blob => {
-      if (!owner.ownsView() || !image.isConnected) return;
-      const url = URL.createObjectURL(blob);
-      sourceThumbnailUrls.push(url);
-      image.src = url;
-    }).catch(() => { image.replaceWith(fileIcon()); });
+      if (!owner.ownsView()) return;
+      const url = sourceThumbnailCache.has(cacheKey)
+        ? sourceThumbnailCache.get(cacheKey)
+        : URL.createObjectURL(blob);
+      sourceThumbnailCache.set(cacheKey, url);
+      if (image.isConnected) image.src = url;
+    }).catch(() => { if (image.isConnected) image.replaceWith(fileIcon()); });
     return image;
   }
 
@@ -1714,7 +1753,9 @@
     const incompatible = !!(context && activeConversationBinding().editable && availableModels.length
       && currentModel && unopenableSources().length);
     const model = availableModels.find(entry => entry.id === currentModel);
-    clearSourceThumbnailUrls();
+    const owner = activeConversationBinding();
+    if (chatSources.length) pruneSourceThumbnailCache(owner, chatSources);
+    else clearSourceThumbnailUrls();
     updateChatComposer({
       sources: context ? composerSourceData() : [],
       sourceCountLabel: t('sources.count', { count: chatSources.length }),
@@ -1757,7 +1798,7 @@
     return chatSources;
   }
 
-  async function refreshSources(owner = sourceRequestOwner()) {
+  async function refreshSources(owner = sourceRequestOwner(), options) {
     if (!owner.ownsView()) return;
     if (!owner.documentId || !conversationComposerCapabilities(owner).context || !activeConversationBinding().editable) {
       chatSources = [];
@@ -1766,7 +1807,11 @@
     }
     const state = await requestSourceState(owner, '/sources');
     if (!state) return;
-    chatSources = state.sources || [];
+    const nextSources = state.sources || [];
+    if (options && options.onlyIfChanged && sourcesSignature(nextSources) === sourcesSignature(chatSources)) {
+      return chatSources;
+    }
+    chatSources = nextSources;
     renderSources();
     if (typeof refreshReferenceWorkspace === 'function') refreshReferenceWorkspace();
     return chatSources;
@@ -3617,6 +3662,31 @@
   };
   let conversationFollowTimer = null;
   let conversationFollowInFlight = false;
+  let conversationFollowQueued = false;
+
+  function syncRemoteModelChoice(documentId, rawChoice) {
+    if (!documentId || !current || current.id !== documentId || current.immutable) return false;
+    if (selectedTurnActive() || contentTurnSession) return false;
+    const owner = activeConversationBinding();
+    if (owner.kind !== 'document' || owner.id !== documentId) return false;
+    const remote = DocumentWorkspace.cleanChoice(rawChoice);
+    if (!remote || !remote.model) return false;
+    const local = DocumentWorkspace.cleanChoice(documentProfiles[documentId] || conversationChoice());
+    const same = Boolean(
+      local
+      && local.model === remote.model
+      && (local.route || null) === (remote.route || null)
+      && (local.thinking || null) === (remote.thinking || null)
+    );
+    if (same) return false;
+    documentProfiles[documentId] = remote;
+    if (typeof applyCurrentChoice === 'function') {
+      void applyCurrentChoice(remote, { explicit: false });
+    } else if (typeof syncDialogModelPicker === 'function') {
+      syncDialogModelPicker();
+    }
+    return true;
+  }
 
   function clearCompanionLiveUi() {
     if (chatlog) {
@@ -3738,18 +3808,21 @@
         state.connected = true;
         state.backoffMs = 500;
         if (typeof frame.sha256 === 'string') state.knownSha256 = frame.sha256;
+        if (frame.model_choice) syncRemoteModelChoice(documentId, frame.model_choice);
         return;
       }
       if (frame.type === 'ping') return;
       if (frame.type === 'resync') {
         if (typeof pollEntryFollow === 'function') void pollEntryFollow(documentId);
         void pollConversationFollow(documentId);
+        if (typeof refreshSources === 'function') void refreshSources(undefined, { onlyIfChanged: true });
         if (!selectedTurnActive() && !contentTurnSession) void restoreCanvasOnly(documentId).catch(() => {});
         return;
       }
       if (frame.type !== 'event') return;
       if (frame.kind === 'conversation_updated') {
         void pollConversationFollow(documentId);
+        if (typeof refreshSources === 'function') void refreshSources(undefined, { onlyIfChanged: true });
         return;
       }
       if (frame.kind === 'state_changed') {
@@ -3848,7 +3921,10 @@
     } catch (_) {}
   }
   async function pollConversationFollow(documentId = current && current.id) {
-    if (conversationFollowInFlight) return null;
+    if (conversationFollowInFlight) {
+      conversationFollowQueued = true;
+      return null;
+    }
     conversationFollowInFlight = true;
     let nextDelay = 1000;
     try {
@@ -3859,6 +3935,7 @@
       }
       const data = await api('/documents/' + documentId + '/conversation-live').catch(() => null);
       if (!data || !current || current.id !== documentId) return null;
+      if (data.model_choice) syncRemoteModelChoice(documentId, data.model_choice);
       const liveToken = typeof data.token === 'string' ? data.token : null;
       if (!liveToken) return null;
       const live = data.live || null;
@@ -3903,7 +3980,13 @@
       return { status: 'unchanged', token: liveToken };
     } finally {
       conversationFollowInFlight = false;
-      scheduleConversationFollow(nextDelay);
+      if (conversationFollowQueued && current && current.id && !current.immutable) {
+        conversationFollowQueued = false;
+        void pollConversationFollow(current.id);
+      } else {
+        conversationFollowQueued = false;
+        scheduleConversationFollow(nextDelay);
+      }
     }
   }
   document.addEventListener('visibilitychange', () => {

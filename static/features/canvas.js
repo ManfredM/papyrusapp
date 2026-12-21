@@ -271,9 +271,148 @@
     } catch (error) { status(error.message, true); }
   };
 
-  // REQ-PAP-045: hand the open document to the local email program.
-  headerHooks.email = async () => {
+  // REQ-PAP-473 / REQ-PAP-045: Send by email opens the canonical email choice
+  // dialog (Copy formatted email, Open formatted draft .eml, Attach signed document).
+  let emailDialogState = { busy: false, feedback: null, state: 'Ready', documentId: null, documentTitle: '' };
+
+  function emailDialogCopy() {
+    return {
+      eyebrow: t('emailDialog.eyebrow'),
+      title: t('emailDialog.title'),
+      webmailBadge: t('emailDialog.webmailBadge'),
+      copyTitle: t('emailDialog.copyTitle'),
+      copyDetail: t('emailDialog.copyDetail'),
+      copyAction: t('emailDialog.copyAction'),
+      draftTitle: t('emailDialog.draftTitle'),
+      draftDetail: t('emailDialog.draftDetail'),
+      draftAction: t('emailDialog.draftAction'),
+      signedTitle: t('emailDialog.signedTitle'),
+      signedDetail: t('emailDialog.signedDetail'),
+      signedAction: t('emailDialog.signedAction'),
+    };
+  }
+
+  function emailWarningSuffix(warnings) {
+    if (!Array.isArray(warnings) || !warnings.length) return '';
+    const notes = [];
+    if (warnings.includes('scripts_omitted')) notes.push(t('emailDialog.warnScripts'));
+    if (warnings.includes('svg_simplified')) notes.push(t('emailDialog.warnSvg'));
+    if (warnings.includes('inline_images_clipboard')) notes.push(t('emailDialog.warnClipboardImages'));
+    return notes.length ? ' ' + notes.join(' ') : '';
+  }
+
+  function renderEmailDialog({ open = false } = {}) {
+    const previous = el('email-dialog');
+    const dialog = window.PapyrusDialogControllers.transition(previous, {
+      Signal,
+      document,
+      id: 'email-dialog',
+      state: emailDialogState.state,
+      mode: 'application',
+      model: {
+        closeLabel: t('action.close'),
+        documentTitle: emailDialogState.documentTitle,
+        busy: emailDialogState.busy,
+        feedback: emailDialogState.feedback,
+        copy: emailDialogCopy(),
+      },
+      actions: {
+        'copy-formatted': copyFormattedEmail,
+        'open-draft': openFormattedEmailDraft,
+        'attach-signed': attachSignedEmailDocument,
+      },
+    });
+    if (open && dialog && !dialog.open) dialog.showModal();
+    return dialog;
+  }
+
+  async function writeFormattedEmailToClipboard(html, text) {
+    if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+      const item = new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+      });
+      await navigator.clipboard.write([item]);
+      return;
+    }
+    const listener = (event) => {
+      event.clipboardData.setData('text/html', html);
+      event.clipboardData.setData('text/plain', text);
+      event.preventDefault();
+    };
+    document.addEventListener('copy', listener);
+    try {
+      const ok = document.execCommand('copy');
+      if (!ok) throw new Error(t('emailDialog.copyFailed'));
+    } finally {
+      document.removeEventListener('copy', listener);
+    }
+  }
+
+  async function copyFormattedEmail() {
+    if (!current || emailDialogState.busy) return;
+    const documentId = current.id;
+    emailDialogState = { ...emailDialogState, busy: true, feedback: { text: t('emailDialog.copyPreparing'), variant: 'info' }, state: 'Ready' };
+    renderEmailDialog({ open: true });
+    try {
+      await settleStateWrites(documentId);
+      if (!current || current.id !== documentId) return;
+      const res = await api('/documents/' + documentId + '/email-format', {
+        method: 'POST', body: JSON.stringify({}),
+      });
+      await writeFormattedEmailToClipboard(res.html || '', res.text || '');
+      const message = t('emailDialog.copiedSuccess') + emailWarningSuffix(res.warnings);
+      emailDialogState = { ...emailDialogState, busy: false, feedback: { text: message, variant: 'success' }, state: 'Copied' };
+      renderEmailDialog({ open: true });
+      status(message);
+    } catch (e) {
+      const msg = (e && e.message) || t('emailDialog.copyFailed');
+      emailDialogState = { ...emailDialogState, busy: false, feedback: { text: msg, variant: 'error' }, state: 'Error' };
+      renderEmailDialog({ open: true });
+      status(msg, true);
+    }
+  }
+
+  async function openFormattedEmailDraft() {
+    if (!current || emailDialogState.busy) return;
+    const documentId = current.id;
+    emailDialogState = { ...emailDialogState, busy: true, feedback: { text: t('emailDialog.draftPreparing'), variant: 'info' }, state: 'Ready' };
+    renderEmailDialog({ open: true });
+    try {
+      await settleStateWrites(documentId);
+      if (!current || current.id !== documentId) return;
+      const res = await api('/documents/' + documentId + '/email-draft', {
+        method: 'POST', body: JSON.stringify({}),
+      });
+      if (res && res.published) { await refreshDocumentVersion(); await refreshExportState(); }
+      const pubPrefix = res && res.published ? t('docactions.publishedVersion', { version: publicationVersion(res) }) + ' ' : '';
+      if (res && res.ok && res.opened) {
+        const message = pubPrefix + t('emailDialog.draftOpened') + emailWarningSuffix(res.warnings);
+        emailDialogState = { ...emailDialogState, busy: false, feedback: { text: message, variant: 'success' }, state: 'Ready' };
+        renderEmailDialog({ open: true });
+        status(message);
+      } else if (res && res.ok === false && res.message) {
+        emailDialogState = { ...emailDialogState, busy: false, feedback: { text: pubPrefix + res.message, variant: 'error' }, state: 'Error' };
+        renderEmailDialog({ open: true });
+        status(pubPrefix + res.message, true);
+      } else {
+        const message = pubPrefix + t('emailDialog.draftPrepared', { title: current.title }) + emailWarningSuffix(res?.warnings);
+        emailDialogState = { ...emailDialogState, busy: false, feedback: { text: message, variant: 'success' }, state: 'Ready' };
+        renderEmailDialog({ open: true });
+        status(message);
+      }
+    } catch (e) {
+      const msg = (e && e.message) || t('emailDialog.draftFailed');
+      emailDialogState = { ...emailDialogState, busy: false, feedback: { text: msg, variant: 'error' }, state: 'Error' };
+      renderEmailDialog({ open: true });
+      status(msg, true);
+    }
+  }
+
+  async function attachSignedEmailDocument() {
     if (!current) return;
+    const dialog = el('email-dialog');
+    if (dialog && dialog.open) dialog.close();
     const documentId = current.id;
     status(t('docactions.emailPreparing', { title: current.title }));
     try {
@@ -291,6 +430,28 @@
     } catch (e) {
       status(e.message, true);
     }
+  }
+
+  renderEmailDialog();
+
+  headerHooks.email = async () => {
+    if (!current) return;
+    const documentId = current.id;
+    try {
+      await settleStateWrites(documentId);
+      if (!current || current.id !== documentId) return;
+    } catch (e) {
+      status(e.message, true);
+      return;
+    }
+    emailDialogState = {
+      busy: false,
+      feedback: null,
+      state: 'Ready',
+      documentId: current.id,
+      documentTitle: current.title,
+    };
+    renderEmailDialog({ open: true });
   };
 
   // REQ-PAP-094 / DET-PAP-064: destination selection precedes publication, so

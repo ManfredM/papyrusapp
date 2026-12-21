@@ -20,6 +20,12 @@ pub const CAPABILITY_DOCUMENT_STATE: &str = "document_state_v1";
 pub const CAPABILITY_DOCUMENT_CONVERSATION: &str = "document_conversation_v1";
 /// REQ-PAP-448 / REQ-PAP-449 (issue #1959): low-latency push document change stream (`0x02` prefix).
 pub const CAPABILITY_DOCUMENT_EVENTS: &str = "document_events_v1";
+/// REQ-PAP-448 / REQ-PAP-449 (issue #2414): photo/image attachments in document conversations.
+pub const CAPABILITY_CONVERSATION_ATTACHMENTS: &str = "conversation_attachments_v1";
+/// REQ-PAP-448 / REQ-PAP-449 (issue #2414): interactive desktop model & thinking selection.
+pub const CAPABILITY_MODEL_SELECTION: &str = "model_selection_v1";
+pub const CAPABILITY_CONVERSATION_SOURCES: &str = "conversation_sources_v1";
+pub const MAX_SOURCE_ID_LEN: usize = 128;
 pub const STREAM_EVENTS_PREFIX: u8 = 0x02;
 /// The largest document the desktop library stores (`api::MAX_DOCUMENT_BYTES`).
 pub const MAX_DOCUMENT: u64 = 64 * 1024 * 1024;
@@ -27,6 +33,17 @@ pub const MAX_WRITE_OPERATIONS: usize = 1024;
 pub const MAX_PATH_SEGMENTS: usize = 64;
 pub const MAX_OPERATION_ID_LEN: usize = 64;
 pub const MAX_CONVERSATION_MESSAGE: u64 = 1024 * 1024;
+pub const MAX_CONVERSATION_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_ATTACHMENT_NAME_LEN: usize = 255;
+pub const MAX_INGESTION_KEY_LEN: usize = 128;
+pub const ALLOWED_ATTACHMENT_MIMES: [&str; 6] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/tiff",
+];
 pub const CONVERSATION_PAGE_SIZE: usize = 100;
 /// Synced with `MobileConversationEntry.knownEntryKinds` (`tests/mobile-build.test.mjs`).
 pub const KNOWN_CONVERSATION_ENTRY_KINDS: [&str; 14] = [
@@ -243,6 +260,12 @@ pub enum Request {
         document_id: String,
         after_seq: u64,
     },
+    /// Issue #2414 / DET-PAP-471: list writing models & active choice for a document.
+    ModelsList {
+        identity: String,
+        source: Source,
+        document_id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -279,6 +302,120 @@ pub enum FramedHeader {
         #[serde(default)]
         length: u64,
     },
+    /// Issue #2414 / DET-PAP-471: framed image attachment upload into a document conversation.
+    ConversationAttachImage {
+        identity: String,
+        source: Source,
+        document_id: String,
+        name: String,
+        mime_type: String,
+        ingestion_key: String,
+        length: u64,
+        sha256: String,
+    },
+    /// Issue #2414 / DET-PAP-471: framed update of a document's writing model & thinking level.
+    SetDocumentModel {
+        identity: String,
+        source: Source,
+        document_id: String,
+        length: u64,
+        sha256: String,
+    },
+    /// Issue #2414 / DET-PAP-471: framed move-to-context / move-to-parking / remove source action.
+    ConversationManageSource {
+        identity: String,
+        source: Source,
+        document_id: String,
+        length: u64,
+        sha256: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationAttachImageRequest {
+    pub identity: String,
+    pub source: Source,
+    pub document_id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub ingestion_key: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionModelChoice {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionRouteOption {
+    pub mode: String,
+    pub label: String,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionModelOption {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub provider: String,
+    pub provider_name: String,
+    pub runs: String,
+    pub label: String,
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+    #[serde(default)]
+    pub thinking_levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_default: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<CompanionRouteOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetDocumentModelRequest {
+    pub identity: String,
+    pub source: Source,
+    pub document_id: String,
+    pub choice: CompanionModelChoice,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationSourceAction {
+    MoveToContext,
+    MoveToParking,
+    Remove,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationManageSourceBody {
+    pub source_id: String,
+    pub action: ConversationSourceAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationManageSourceRequest {
+    pub identity: String,
+    pub source: Source,
+    pub document_id: String,
+    pub source_id: String,
+    pub action: ConversationSourceAction,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -383,6 +520,8 @@ pub struct ConversationSource {
     pub reference_design: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_data_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -465,6 +604,8 @@ pub struct ConversationEntry {
     pub local: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_data_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -868,6 +1009,8 @@ pub enum Response {
         read_only_reason: Option<String>,
         model_ready: bool,
         model_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_thinking: Option<String>,
         model_unavailable_reason: Option<String>,
         document_modified: String,
         document_etag: Option<String>,
@@ -897,6 +1040,33 @@ pub enum Response {
     ConversationStopped {
         document: DocumentRef,
         stopped: bool,
+    },
+    /// Issue #2414 / DET-PAP-471: uploaded image attachment stored as managed source.
+    ConversationImageAttached {
+        document: DocumentRef,
+        source_id: String,
+        name: String,
+        mime_type: String,
+        size: u64,
+    },
+    /// Issue #2414 / DET-PAP-471: writing models listing & active selection for a document.
+    ModelsListed {
+        document: DocumentRef,
+        active: Option<CompanionModelChoice>,
+        active_label: Option<String>,
+        models: Vec<CompanionModelOption>,
+    },
+    /// Issue #2414 / DET-PAP-471: updated writing model & thinking level for a document.
+    DocumentModelSet {
+        document: DocumentRef,
+        active: CompanionModelChoice,
+        model_label: String,
+        model_ready: bool,
+    },
+    /// Issue #2414 / DET-PAP-471: updated sources list after park / unpark / remove.
+    ConversationSourcesUpdated {
+        document: DocumentRef,
+        sources: Vec<ConversationSource>,
     },
     Refused,
     Error {
@@ -994,6 +1164,30 @@ pub fn valid_operation_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+pub fn valid_ingestion_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_INGESTION_KEY_LEN
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+pub fn valid_attachment_mime(mime: &str) -> bool {
+    ALLOWED_ATTACHMENT_MIMES.contains(&mime)
+}
+
+pub fn decode_model_choice_body(bytes: &[u8]) -> Result<CompanionModelChoice> {
+    if bytes.is_empty() || bytes.len() > MAX_REQUEST {
+        return Err(Error("Invalid model selection request"));
+    }
+    let choice: CompanionModelChoice =
+        serde_json::from_slice(bytes).map_err(|_| Error("Invalid model selection request"))?;
+    if choice.model.trim().is_empty() || choice.model.len() > 256 {
+        return Err(Error("Invalid model identifier"));
+    }
+    Ok(choice)
+}
+
 pub fn decode_framed_header(bytes: &[u8]) -> Result<FramedHeader> {
     if bytes.is_empty() || bytes.len() > MAX_REQUEST {
         return Err(Error("Companion request is too large"));
@@ -1025,8 +1219,53 @@ pub fn decode_framed_header(bytes: &[u8]) -> Result<FramedHeader> {
                 return Err(Error("Invalid companion request"));
             }
         }
+        FramedHeader::ConversationAttachImage {
+            name,
+            mime_type,
+            ingestion_key,
+            length,
+            sha256,
+            ..
+        } => {
+            if name.trim().is_empty()
+                || name.len() > MAX_ATTACHMENT_NAME_LEN
+                || !valid_attachment_mime(mime_type)
+                || !valid_ingestion_key(ingestion_key)
+                || *length == 0
+                || *length > MAX_CONVERSATION_ATTACHMENT_BYTES
+                || !is_sha256_hex(sha256)
+            {
+                return Err(Error("Invalid companion request"));
+            }
+        }
+        FramedHeader::SetDocumentModel { length, sha256, .. }
+        | FramedHeader::ConversationManageSource { length, sha256, .. } => {
+            if *length == 0 || *length > MAX_REQUEST as u64 || !is_sha256_hex(sha256) {
+                return Err(Error("Invalid companion request"));
+            }
+        }
     }
     Ok(header)
+}
+
+pub fn valid_source_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_SOURCE_ID_LEN
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub fn decode_manage_source_body(bytes: &[u8]) -> Result<ConversationManageSourceBody> {
+    if bytes.is_empty() || bytes.len() > MAX_REQUEST {
+        return Err(Error("Invalid source management request"));
+    }
+    let body: ConversationManageSourceBody =
+        serde_json::from_slice(bytes).map_err(|_| Error("Invalid source management request"))?;
+    if !valid_source_id(&body.source_id) {
+        return Err(Error("Invalid source identifier"));
+    }
+    Ok(body)
 }
 
 pub fn decode_conversation_send_body(bytes: &[u8]) -> Result<String> {
@@ -1756,6 +1995,7 @@ mod tests {
             read_only_reason: None,
             model_ready: true,
             model_label: Some("Gemini 4".into()),
+            active_thinking: None,
             model_unavailable_reason: None,
             document_modified: "2026-12-02T10:00:00Z".into(),
             document_etag: Some("v1:abc".into()),
@@ -1808,6 +2048,98 @@ mod tests {
         assert_eq!(
             decode_conversation_send_body(b"Continue").unwrap(),
             "Continue"
+        );
+    }
+
+    #[test]
+    fn ut_pap_1156_attachment_and_model_selection_framing_bounds() {
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1156
+        // CONFORMANCE: REQ-PAP-449 / UT-PAP-1156
+        // COUNTEREXAMPLE: an oversized image, svg+xml MIME, invalid ingestion_key, or invalid model body passes framing validation.
+        use sha2::{Digest, Sha256};
+        let hash = sha256_hex(&Sha256::digest(b"png-bytes"));
+        assert!(decode_framed_header(
+            &serde_json::to_vec(&serde_json::json!({
+                "op": "conversation_attach_image",
+                "identity": "id-1",
+                "source": "local",
+                "document_id": "doc-1",
+                "name": "photo.png",
+                "mime_type": "image/png",
+                "ingestion_key": "msg-1:0",
+                "length": 9,
+                "sha256": hash,
+            }))
+            .unwrap()
+        )
+        .is_ok());
+        for bad in [
+            serde_json::json!({"op":"conversation_attach_image","identity":"id-1","source":"local","document_id":"doc-1","name":"x.svg","mime_type":"image/svg+xml","ingestion_key":"msg-1:0","length":9,"sha256":hash}),
+            serde_json::json!({"op":"conversation_attach_image","identity":"id-1","source":"local","document_id":"doc-1","name":"","mime_type":"image/png","ingestion_key":"msg-1:0","length":9,"sha256":hash}),
+            serde_json::json!({"op":"conversation_attach_image","identity":"id-1","source":"local","document_id":"doc-1","name":"photo.png","mime_type":"image/png","ingestion_key":"bad key/!","length":9,"sha256":hash}),
+            serde_json::json!({"op":"conversation_attach_image","identity":"id-1","source":"local","document_id":"doc-1","name":"photo.png","mime_type":"image/png","ingestion_key":"msg-1:0","length":0,"sha256":hash}),
+            serde_json::json!({"op":"conversation_attach_image","identity":"id-1","source":"local","document_id":"doc-1","name":"photo.png","mime_type":"image/png","ingestion_key":"msg-1:0","length":MAX_CONVERSATION_ATTACHMENT_BYTES + 1,"sha256":hash}),
+            serde_json::json!({"op":"set_document_model","identity":"id-1","source":"local","document_id":"doc-1","length":0,"sha256":hash}),
+            serde_json::json!({"op":"set_document_model","identity":"id-1","source":"local","document_id":"doc-1","length":(MAX_REQUEST as u64) + 1,"sha256":hash}),
+        ] {
+            assert!(
+                decode_framed_header(&serde_json::to_vec(&bad).unwrap()).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(decode_framed_header(
+            &serde_json::to_vec(&serde_json::json!({
+                "op": "set_document_model",
+                "identity": "id-1",
+                "source": "local",
+                "document_id": "doc-1",
+                "length": 24,
+                "sha256": hash,
+            }))
+            .unwrap()
+        )
+        .is_ok());
+        assert!(decode_model_choice_body(
+            br#"{"model":"gemini/auto","route":"fast","thinking":"low"}"#
+        )
+        .is_ok());
+        assert!(decode_model_choice_body(br#"{"model":""}"#).is_err());
+        assert!(decode_model_choice_body(br#"{"model":"gemini/auto","unknown":1}"#).is_err());
+        // Source management header & body validation.
+        assert!(decode_framed_header(
+            &serde_json::to_vec(&serde_json::json!({
+                "op": "conversation_manage_source",
+                "identity": "id-1",
+                "source": "local",
+                "document_id": "doc-1",
+                "length": 40,
+                "sha256": hash,
+            }))
+            .unwrap()
+        )
+        .is_ok());
+        assert!(decode_manage_source_body(
+            br#"{"source_id":"src_1-a.b","action":"move_to_parking"}"#
+        )
+        .is_ok());
+        assert!(
+            decode_manage_source_body(br#"{"source_id":"src_1","action":"move_to_context"}"#)
+                .is_ok()
+        );
+        assert!(decode_manage_source_body(br#"{"source_id":"src_1","action":"remove"}"#).is_ok());
+        assert!(decode_manage_source_body(br#"{"source_id":"","action":"remove"}"#).is_err());
+        assert!(
+            decode_manage_source_body(br#"{"source_id":"../evil","action":"remove"}"#).is_err()
+        );
+        let too_long = format!(
+            r#"{{"source_id":"{}","action":"remove"}}"#,
+            "a".repeat(MAX_SOURCE_ID_LEN + 1)
+        );
+        assert!(decode_manage_source_body(too_long.as_bytes()).is_err());
+        assert!(decode_manage_source_body(br#"{"source_id":"src_1","action":"explode"}"#).is_err());
+        assert!(
+            decode_manage_source_body(br#"{"source_id":"src_1","action":"remove","extra":1}"#)
+                .is_err()
         );
     }
 

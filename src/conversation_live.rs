@@ -27,6 +27,23 @@ pub trait CompanionAuthoringHost: Send + Sync + 'static {
         identity: &str,
         document_id: &str,
     ) -> (bool, Option<String>, Option<String>);
+    async fn active_thinking(&self, _identity: &str, _document_id: &str) -> Option<String> {
+        None
+    }
+    async fn models_list(
+        &self,
+        _identity: &str,
+        _source: papyrus_companion::Source,
+        _document_id: &str,
+    ) -> Result<Response, Error> {
+        Err(Error("Unsupported companion operation"))
+    }
+    async fn set_document_model(
+        &self,
+        _request: papyrus_companion::SetDocumentModelRequest,
+    ) -> Result<Response, Error> {
+        Err(Error("Unsupported companion operation"))
+    }
 }
 
 #[derive(Default)]

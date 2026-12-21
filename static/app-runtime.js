@@ -7388,9 +7388,148 @@ window.PapyrusApp = {
     } catch (error) { status(error.message, true); }
   };
 
-  // REQ-PAP-045: hand the open document to the local email program.
-  headerHooks.email = async () => {
+  // REQ-PAP-473 / REQ-PAP-045: Send by email opens the canonical email choice
+  // dialog (Copy formatted email, Open formatted draft .eml, Attach signed document).
+  let emailDialogState = { busy: false, feedback: null, state: 'Ready', documentId: null, documentTitle: '' };
+
+  function emailDialogCopy() {
+    return {
+      eyebrow: t('emailDialog.eyebrow'),
+      title: t('emailDialog.title'),
+      webmailBadge: t('emailDialog.webmailBadge'),
+      copyTitle: t('emailDialog.copyTitle'),
+      copyDetail: t('emailDialog.copyDetail'),
+      copyAction: t('emailDialog.copyAction'),
+      draftTitle: t('emailDialog.draftTitle'),
+      draftDetail: t('emailDialog.draftDetail'),
+      draftAction: t('emailDialog.draftAction'),
+      signedTitle: t('emailDialog.signedTitle'),
+      signedDetail: t('emailDialog.signedDetail'),
+      signedAction: t('emailDialog.signedAction'),
+    };
+  }
+
+  function emailWarningSuffix(warnings) {
+    if (!Array.isArray(warnings) || !warnings.length) return '';
+    const notes = [];
+    if (warnings.includes('scripts_omitted')) notes.push(t('emailDialog.warnScripts'));
+    if (warnings.includes('svg_simplified')) notes.push(t('emailDialog.warnSvg'));
+    if (warnings.includes('inline_images_clipboard')) notes.push(t('emailDialog.warnClipboardImages'));
+    return notes.length ? ' ' + notes.join(' ') : '';
+  }
+
+  function renderEmailDialog({ open = false } = {}) {
+    const previous = el('email-dialog');
+    const dialog = window.PapyrusDialogControllers.transition(previous, {
+      Signal,
+      document,
+      id: 'email-dialog',
+      state: emailDialogState.state,
+      mode: 'application',
+      model: {
+        closeLabel: t('action.close'),
+        documentTitle: emailDialogState.documentTitle,
+        busy: emailDialogState.busy,
+        feedback: emailDialogState.feedback,
+        copy: emailDialogCopy(),
+      },
+      actions: {
+        'copy-formatted': copyFormattedEmail,
+        'open-draft': openFormattedEmailDraft,
+        'attach-signed': attachSignedEmailDocument,
+      },
+    });
+    if (open && dialog && !dialog.open) dialog.showModal();
+    return dialog;
+  }
+
+  async function writeFormattedEmailToClipboard(html, text) {
+    if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+      const item = new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+      });
+      await navigator.clipboard.write([item]);
+      return;
+    }
+    const listener = (event) => {
+      event.clipboardData.setData('text/html', html);
+      event.clipboardData.setData('text/plain', text);
+      event.preventDefault();
+    };
+    document.addEventListener('copy', listener);
+    try {
+      const ok = document.execCommand('copy');
+      if (!ok) throw new Error(t('emailDialog.copyFailed'));
+    } finally {
+      document.removeEventListener('copy', listener);
+    }
+  }
+
+  async function copyFormattedEmail() {
+    if (!current || emailDialogState.busy) return;
+    const documentId = current.id;
+    emailDialogState = { ...emailDialogState, busy: true, feedback: { text: t('emailDialog.copyPreparing'), variant: 'info' }, state: 'Ready' };
+    renderEmailDialog({ open: true });
+    try {
+      await settleStateWrites(documentId);
+      if (!current || current.id !== documentId) return;
+      const res = await api('/documents/' + documentId + '/email-format', {
+        method: 'POST', body: JSON.stringify({}),
+      });
+      await writeFormattedEmailToClipboard(res.html || '', res.text || '');
+      const message = t('emailDialog.copiedSuccess') + emailWarningSuffix(res.warnings);
+      emailDialogState = { ...emailDialogState, busy: false, feedback: { text: message, variant: 'success' }, state: 'Copied' };
+      renderEmailDialog({ open: true });
+      status(message);
+    } catch (e) {
+      const msg = (e && e.message) || t('emailDialog.copyFailed');
+      emailDialogState = { ...emailDialogState, busy: false, feedback: { text: msg, variant: 'error' }, state: 'Error' };
+      renderEmailDialog({ open: true });
+      status(msg, true);
+    }
+  }
+
+  async function openFormattedEmailDraft() {
+    if (!current || emailDialogState.busy) return;
+    const documentId = current.id;
+    emailDialogState = { ...emailDialogState, busy: true, feedback: { text: t('emailDialog.draftPreparing'), variant: 'info' }, state: 'Ready' };
+    renderEmailDialog({ open: true });
+    try {
+      await settleStateWrites(documentId);
+      if (!current || current.id !== documentId) return;
+      const res = await api('/documents/' + documentId + '/email-draft', {
+        method: 'POST', body: JSON.stringify({}),
+      });
+      if (res && res.published) { await refreshDocumentVersion(); await refreshExportState(); }
+      const pubPrefix = res && res.published ? t('docactions.publishedVersion', { version: publicationVersion(res) }) + ' ' : '';
+      if (res && res.ok && res.opened) {
+        const message = pubPrefix + t('emailDialog.draftOpened') + emailWarningSuffix(res.warnings);
+        emailDialogState = { ...emailDialogState, busy: false, feedback: { text: message, variant: 'success' }, state: 'Ready' };
+        renderEmailDialog({ open: true });
+        status(message);
+      } else if (res && res.ok === false && res.message) {
+        emailDialogState = { ...emailDialogState, busy: false, feedback: { text: pubPrefix + res.message, variant: 'error' }, state: 'Error' };
+        renderEmailDialog({ open: true });
+        status(pubPrefix + res.message, true);
+      } else {
+        const message = pubPrefix + t('emailDialog.draftPrepared', { title: current.title }) + emailWarningSuffix(res?.warnings);
+        emailDialogState = { ...emailDialogState, busy: false, feedback: { text: message, variant: 'success' }, state: 'Ready' };
+        renderEmailDialog({ open: true });
+        status(message);
+      }
+    } catch (e) {
+      const msg = (e && e.message) || t('emailDialog.draftFailed');
+      emailDialogState = { ...emailDialogState, busy: false, feedback: { text: msg, variant: 'error' }, state: 'Error' };
+      renderEmailDialog({ open: true });
+      status(msg, true);
+    }
+  }
+
+  async function attachSignedEmailDocument() {
     if (!current) return;
+    const dialog = el('email-dialog');
+    if (dialog && dialog.open) dialog.close();
     const documentId = current.id;
     status(t('docactions.emailPreparing', { title: current.title }));
     try {
@@ -7408,6 +7547,28 @@ window.PapyrusApp = {
     } catch (e) {
       status(e.message, true);
     }
+  }
+
+  renderEmailDialog();
+
+  headerHooks.email = async () => {
+    if (!current) return;
+    const documentId = current.id;
+    try {
+      await settleStateWrites(documentId);
+      if (!current || current.id !== documentId) return;
+    } catch (e) {
+      status(e.message, true);
+      return;
+    }
+    emailDialogState = {
+      busy: false,
+      feedback: null,
+      state: 'Ready',
+      documentId: current.id,
+      documentTitle: current.title,
+    };
+    renderEmailDialog({ open: true });
   };
 
   // REQ-PAP-094 / DET-PAP-064: destination selection precedes publication, so
@@ -24071,10 +24232,43 @@ const customThemesStore = (() => {
     return Signal.materialIcon({ symbol: 'description', size: 18 });
   }
 
-  let sourceThumbnailUrls = [];
+  const sourceThumbnailCache = new Map();
+  function sourceThumbnailKey(owner, sourceId) {
+    return `${owner && owner.fingerprint ? owner.fingerprint : ''}:${owner && owner.id ? owner.id : ''}:${sourceId || ''}`;
+  }
   function clearSourceThumbnailUrls() {
-    sourceThumbnailUrls.forEach(url => URL.revokeObjectURL(url));
-    sourceThumbnailUrls = [];
+    sourceThumbnailCache.forEach(url => URL.revokeObjectURL(url));
+    sourceThumbnailCache.clear();
+  }
+  function pruneSourceThumbnailCache(owner, sources) {
+    const prefix = `${owner && owner.fingerprint ? owner.fingerprint : ''}:${owner && owner.id ? owner.id : ''}:`;
+    const activeIds = new Set((sources || []).map(source => source.id));
+    for (const [key, url] of Array.from(sourceThumbnailCache.entries())) {
+      if (key.startsWith(prefix)) {
+        const sourceId = key.slice(prefix.length);
+        if (!activeIds.has(sourceId)) {
+          URL.revokeObjectURL(url);
+          sourceThumbnailCache.delete(key);
+        }
+      } else {
+        URL.revokeObjectURL(url);
+        sourceThumbnailCache.delete(key);
+      }
+    }
+  }
+  function sourcesSignature(list) {
+    return JSON.stringify((list || []).map(source => [
+      source.id || '',
+      source.name || '',
+      source.kind || 'folder',
+      source.in_context !== false,
+      source.available !== false,
+      source.size || 0,
+      source.mime_type || '',
+      source.path || '',
+      source.reference_document_id || '',
+      source.reference_status || '',
+    ]));
   }
 
   function sourceVisual(source) {
@@ -24084,19 +24278,25 @@ const customThemesStore = (() => {
     const image = document.createElement('img');
     image.className = 'source-thumb';
     image.alt = source.name;
-    const owner=activeConversationBinding();
-    const documentId=owner.id;
+    const owner = activeConversationBinding();
+    const cacheKey = sourceThumbnailKey(owner, source.id);
+    if (sourceThumbnailCache.has(cacheKey)) {
+      image.src = sourceThumbnailCache.get(cacheKey);
+      return image;
+    }
     fetch('/api'+owner.apiBase + '/sources/' + encodeURIComponent(source.id) + '/content', {
       headers: { 'Authorization': 'Bearer ' + token },
     }).then(response => {
       if (!response.ok) throw new Error('preview unavailable');
       return response.blob();
     }).then(blob => {
-      if (!owner.ownsView() || !image.isConnected) return;
-      const url = URL.createObjectURL(blob);
-      sourceThumbnailUrls.push(url);
-      image.src = url;
-    }).catch(() => { image.replaceWith(fileIcon()); });
+      if (!owner.ownsView()) return;
+      const url = sourceThumbnailCache.has(cacheKey)
+        ? sourceThumbnailCache.get(cacheKey)
+        : URL.createObjectURL(blob);
+      sourceThumbnailCache.set(cacheKey, url);
+      if (image.isConnected) image.src = url;
+    }).catch(() => { if (image.isConnected) image.replaceWith(fileIcon()); });
     return image;
   }
 
@@ -24224,7 +24424,9 @@ const customThemesStore = (() => {
     const incompatible = !!(context && activeConversationBinding().editable && availableModels.length
       && currentModel && unopenableSources().length);
     const model = availableModels.find(entry => entry.id === currentModel);
-    clearSourceThumbnailUrls();
+    const owner = activeConversationBinding();
+    if (chatSources.length) pruneSourceThumbnailCache(owner, chatSources);
+    else clearSourceThumbnailUrls();
     updateChatComposer({
       sources: context ? composerSourceData() : [],
       sourceCountLabel: t('sources.count', { count: chatSources.length }),
@@ -24267,7 +24469,7 @@ const customThemesStore = (() => {
     return chatSources;
   }
 
-  async function refreshSources(owner = sourceRequestOwner()) {
+  async function refreshSources(owner = sourceRequestOwner(), options) {
     if (!owner.ownsView()) return;
     if (!owner.documentId || !conversationComposerCapabilities(owner).context || !activeConversationBinding().editable) {
       chatSources = [];
@@ -24276,7 +24478,11 @@ const customThemesStore = (() => {
     }
     const state = await requestSourceState(owner, '/sources');
     if (!state) return;
-    chatSources = state.sources || [];
+    const nextSources = state.sources || [];
+    if (options && options.onlyIfChanged && sourcesSignature(nextSources) === sourcesSignature(chatSources)) {
+      return chatSources;
+    }
+    chatSources = nextSources;
     renderSources();
     if (typeof refreshReferenceWorkspace === 'function') refreshReferenceWorkspace();
     return chatSources;
@@ -26127,6 +26333,31 @@ const customThemesStore = (() => {
   };
   let conversationFollowTimer = null;
   let conversationFollowInFlight = false;
+  let conversationFollowQueued = false;
+
+  function syncRemoteModelChoice(documentId, rawChoice) {
+    if (!documentId || !current || current.id !== documentId || current.immutable) return false;
+    if (selectedTurnActive() || contentTurnSession) return false;
+    const owner = activeConversationBinding();
+    if (owner.kind !== 'document' || owner.id !== documentId) return false;
+    const remote = DocumentWorkspace.cleanChoice(rawChoice);
+    if (!remote || !remote.model) return false;
+    const local = DocumentWorkspace.cleanChoice(documentProfiles[documentId] || conversationChoice());
+    const same = Boolean(
+      local
+      && local.model === remote.model
+      && (local.route || null) === (remote.route || null)
+      && (local.thinking || null) === (remote.thinking || null)
+    );
+    if (same) return false;
+    documentProfiles[documentId] = remote;
+    if (typeof applyCurrentChoice === 'function') {
+      void applyCurrentChoice(remote, { explicit: false });
+    } else if (typeof syncDialogModelPicker === 'function') {
+      syncDialogModelPicker();
+    }
+    return true;
+  }
 
   function clearCompanionLiveUi() {
     if (chatlog) {
@@ -26248,18 +26479,21 @@ const customThemesStore = (() => {
         state.connected = true;
         state.backoffMs = 500;
         if (typeof frame.sha256 === 'string') state.knownSha256 = frame.sha256;
+        if (frame.model_choice) syncRemoteModelChoice(documentId, frame.model_choice);
         return;
       }
       if (frame.type === 'ping') return;
       if (frame.type === 'resync') {
         if (typeof pollEntryFollow === 'function') void pollEntryFollow(documentId);
         void pollConversationFollow(documentId);
+        if (typeof refreshSources === 'function') void refreshSources(undefined, { onlyIfChanged: true });
         if (!selectedTurnActive() && !contentTurnSession) void restoreCanvasOnly(documentId).catch(() => {});
         return;
       }
       if (frame.type !== 'event') return;
       if (frame.kind === 'conversation_updated') {
         void pollConversationFollow(documentId);
+        if (typeof refreshSources === 'function') void refreshSources(undefined, { onlyIfChanged: true });
         return;
       }
       if (frame.kind === 'state_changed') {
@@ -26358,7 +26592,10 @@ const customThemesStore = (() => {
     } catch (_) {}
   }
   async function pollConversationFollow(documentId = current && current.id) {
-    if (conversationFollowInFlight) return null;
+    if (conversationFollowInFlight) {
+      conversationFollowQueued = true;
+      return null;
+    }
     conversationFollowInFlight = true;
     let nextDelay = 1000;
     try {
@@ -26369,6 +26606,7 @@ const customThemesStore = (() => {
       }
       const data = await api('/documents/' + documentId + '/conversation-live').catch(() => null);
       if (!data || !current || current.id !== documentId) return null;
+      if (data.model_choice) syncRemoteModelChoice(documentId, data.model_choice);
       const liveToken = typeof data.token === 'string' ? data.token : null;
       if (!liveToken) return null;
       const live = data.live || null;
@@ -26413,7 +26651,13 @@ const customThemesStore = (() => {
       return { status: 'unchanged', token: liveToken };
     } finally {
       conversationFollowInFlight = false;
-      scheduleConversationFollow(nextDelay);
+      if (conversationFollowQueued && current && current.id && !current.immutable) {
+        conversationFollowQueued = false;
+        void pollConversationFollow(current.id);
+      } else {
+        conversationFollowQueued = false;
+        scheduleConversationFollow(nextDelay);
+      }
     }
   }
   document.addEventListener('visibilitychange', () => {

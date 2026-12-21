@@ -247,6 +247,21 @@ pub trait Library: Send + Sync + 'static {
     async fn stop_conversation(&self, _request: ConversationStopRequest) -> Result<Response> {
         Err(Error("Document conversations are not supported"))
     }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #2414): validated `ConversationAttachImage`
+    /// requests only.
+    async fn attach_image(&self, _request: ConversationAttachImageRequest) -> Result<Response> {
+        Err(Error("Unsupported companion operation"))
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #2414): validated `SetDocumentModel`
+    /// requests only.
+    async fn set_document_model(&self, _request: SetDocumentModelRequest) -> Result<Response> {
+        Err(Error("Unsupported companion operation"))
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #2414): validated `ConversationManageSource`
+    /// requests only.
+    async fn manage_source(&self, _request: ConversationManageSourceRequest) -> Result<Response> {
+        Err(Error("Unsupported companion operation"))
+    }
     /// REQ-PAP-448 / REQ-PAP-449 (issue #1959): subscribe to live push events
     /// for one document without polling.
     async fn subscribe_document(
@@ -572,6 +587,136 @@ impl Server {
                     Ok(Ok(response)) => response,
                     Ok(Err(error)) => Response::error(error),
                     Err(_) => Response::error(Error("Desktop conversation stop timed out")),
+                }
+            }
+            FramedHeader::ConversationAttachImage {
+                identity,
+                source,
+                document_id,
+                name,
+                mime_type,
+                ingestion_key,
+                length,
+                sha256,
+            } => {
+                let body = match Self::read_framed_body(
+                    recv,
+                    length as usize,
+                    &sha256,
+                    stall,
+                    "Attached image was incomplete",
+                )
+                .await
+                {
+                    Ok(body) => body,
+                    Err(err_response) => return *err_response,
+                };
+                if !self.state.lock().await.registry.authorized(id) {
+                    return Response::Refused;
+                }
+                let attach_request = ConversationAttachImageRequest {
+                    identity,
+                    source,
+                    document_id,
+                    name,
+                    mime_type,
+                    ingestion_key,
+                    bytes: body,
+                };
+                match tokio::time::timeout(
+                    Duration::from_secs(60),
+                    self.library.attach_image(attach_request),
+                )
+                .await
+                {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => Response::error(error),
+                    Err(_) => Response::error(Error("Desktop image upload timed out")),
+                }
+            }
+            FramedHeader::SetDocumentModel {
+                identity,
+                source,
+                document_id,
+                length,
+                sha256,
+            } => {
+                let body = match Self::read_framed_body(
+                    recv,
+                    length as usize,
+                    &sha256,
+                    stall,
+                    "Model selection request was incomplete",
+                )
+                .await
+                {
+                    Ok(body) => body,
+                    Err(err_response) => return *err_response,
+                };
+                let Ok(choice) = decode_model_choice_body(&body) else {
+                    return Response::Refused;
+                };
+                if !self.state.lock().await.registry.authorized(id) {
+                    return Response::Refused;
+                }
+                let model_request = SetDocumentModelRequest {
+                    identity,
+                    source,
+                    document_id,
+                    choice,
+                };
+                match tokio::time::timeout(
+                    Duration::from_secs(30),
+                    self.library.set_document_model(model_request),
+                )
+                .await
+                {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => Response::error(error),
+                    Err(_) => Response::error(Error("Desktop model update timed out")),
+                }
+            }
+            FramedHeader::ConversationManageSource {
+                identity,
+                source,
+                document_id,
+                length,
+                sha256,
+            } => {
+                let body = match Self::read_framed_body(
+                    recv,
+                    length as usize,
+                    &sha256,
+                    stall,
+                    "Source management request was incomplete",
+                )
+                .await
+                {
+                    Ok(body) => body,
+                    Err(err_response) => return *err_response,
+                };
+                let Ok(parsed) = decode_manage_source_body(&body) else {
+                    return Response::Refused;
+                };
+                if !self.state.lock().await.registry.authorized(id) {
+                    return Response::Refused;
+                }
+                let manage_request = ConversationManageSourceRequest {
+                    identity,
+                    source,
+                    document_id,
+                    source_id: parsed.source_id,
+                    action: parsed.action,
+                };
+                match tokio::time::timeout(
+                    Duration::from_secs(30),
+                    self.library.manage_source(manage_request),
+                )
+                .await
+                {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => Response::error(error),
+                    Err(_) => Response::error(Error("Desktop source update timed out")),
                 }
             }
         }
@@ -976,6 +1121,21 @@ impl Client {
             .iter()
             .any(|cap| cap == CAPABILITY_DOCUMENT_EVENTS)
     }
+    pub fn supports_conversation_attachments(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|cap| cap == CAPABILITY_CONVERSATION_ATTACHMENTS)
+    }
+    pub fn supports_model_selection(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|cap| cap == CAPABILITY_MODEL_SELECTION)
+    }
+    pub fn supports_conversation_sources(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|cap| cap == CAPABILITY_CONVERSATION_SOURCES)
+    }
     pub async fn connect(&mut self, host: &Host) -> Result<()> {
         self.disconnect();
         let addr = host.address()?;
@@ -1239,6 +1399,127 @@ impl Client {
         };
         let header_bytes = encode(&header, MAX_REQUEST)?;
         self.send_framed_raw(&header_bytes, &[], Duration::from_secs(10))
+            .await
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #2414): framed image upload into document conversation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn attach_image(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+        name: &str,
+        mime_type: &str,
+        ingestion_key: &str,
+        bytes: &[u8],
+    ) -> Result<Response> {
+        if !self.supports_conversation_attachments() {
+            return Err(Error("Desktop does not support photo attachments"));
+        }
+        if bytes.is_empty() || (bytes.len() as u64) > MAX_CONVERSATION_ATTACHMENT_BYTES {
+            return Err(Error("Attached image exceeds the supported size"));
+        }
+        if !valid_attachment_mime(mime_type) {
+            return Err(Error("Unsupported image type"));
+        }
+        if !valid_ingestion_key(ingestion_key) {
+            return Err(Error("Invalid attachment identifier"));
+        }
+        if name.trim().is_empty() || name.len() > MAX_ATTACHMENT_NAME_LEN {
+            return Err(Error("Invalid image filename"));
+        }
+        let length = bytes.len() as u64;
+        let sha256 = sha256_hex(&Sha256::digest(bytes));
+        let header = FramedHeader::ConversationAttachImage {
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+            name: name.into(),
+            mime_type: mime_type.into(),
+            ingestion_key: ingestion_key.into(),
+            length,
+            sha256,
+        };
+        let header_bytes = encode(&header, MAX_REQUEST)?;
+        self.send_framed_raw(&header_bytes, bytes, Duration::from_secs(60))
+            .await
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #2414): list writing models & active selection.
+    pub async fn models_list(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+    ) -> Result<Response> {
+        if !self.supports_model_selection() {
+            return Err(Error("Desktop does not support model selection"));
+        }
+        self.request_with_timeout(
+            &Request::ModelsList {
+                identity: identity.into(),
+                source,
+                document_id: document_id.into(),
+            },
+            Duration::from_secs(15),
+        )
+        .await
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #2414): set writing model & thinking level for a document.
+    pub async fn set_document_model(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+        choice: CompanionModelChoice,
+    ) -> Result<Response> {
+        if !self.supports_model_selection() {
+            return Err(Error("Desktop does not support model selection"));
+        }
+        let body = serde_json::to_vec(&choice).map_err(|_| Error("Cannot encode model choice"))?;
+        decode_model_choice_body(&body)?;
+        let length = body.len() as u64;
+        let sha256 = sha256_hex(&Sha256::digest(&body));
+        let header = FramedHeader::SetDocumentModel {
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+            length,
+            sha256,
+        };
+        let header_bytes = encode(&header, MAX_REQUEST)?;
+        self.send_framed_raw(&header_bytes, &body, Duration::from_secs(30))
+            .await
+    }
+    /// REQ-PAP-448 / DET-PAP-471 (issue #2414): park, move to context, or remove a source.
+    pub async fn manage_source(
+        &mut self,
+        identity: &str,
+        source: Source,
+        document_id: &str,
+        source_id: &str,
+        action: ConversationSourceAction,
+    ) -> Result<Response> {
+        if !self.supports_conversation_sources() {
+            return Err(Error("Desktop does not support source management"));
+        }
+        let payload = ConversationManageSourceBody {
+            source_id: source_id.into(),
+            action,
+        };
+        let body =
+            serde_json::to_vec(&payload).map_err(|_| Error("Cannot encode source request"))?;
+        decode_manage_source_body(&body)?;
+        let length = body.len() as u64;
+        let sha256 = sha256_hex(&Sha256::digest(&body));
+        let header = FramedHeader::ConversationManageSource {
+            identity: identity.into(),
+            source,
+            document_id: document_id.into(),
+            length,
+            sha256,
+        };
+        let header_bytes = encode(&header, MAX_REQUEST)?;
+        self.send_framed_raw(&header_bytes, &body, Duration::from_secs(30))
             .await
     }
     /// Tests only: a shorter progress limit for streamed documents.
@@ -2420,6 +2701,7 @@ mod write_state_tests {
                         read_only_reason: None,
                         model_ready: true,
                         model_label: Some("Gemini 4".into()),
+                        active_thinking: None,
                         model_unavailable_reason: None,
                         document_modified: "2026-12-02T10:00:00Z".into(),
                         document_etag: Some("v1:abc".into()),

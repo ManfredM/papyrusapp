@@ -3132,4 +3132,195 @@ mod runtime_teardown_tests {
         assert_eq!(st, StatusCode::OK);
         assert!(ws_cleared["workspace_background"].is_null());
     }
+
+    #[tokio::test]
+    async fn ut_pap_1157_companion_models_list_and_set_document_model() {
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1157
+        // COUNTEREXAMPLE: set_document_model silently substitutes an unavailable model, accepts an unsupported thinking level, or fails to persist profiles[document_id] in papyrus-workspace:<fp>.
+        use axum::http::StatusCode;
+        let scripted = Arc::new(crate::llm::ScriptedClient::with_tools(vec![]));
+        let (_dir, identities, app, token) = version_test_app(Some(scripted)).await;
+        let ctx = identities.current();
+        let (st, created) = http_json(
+            &app,
+            "POST",
+            "/api/documents",
+            &token,
+            Some(json!({"title": "Model Doc"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let doc_id = created["id"].as_str().unwrap().to_string();
+
+        let host = identities
+            .companion_authoring()
+            .expect("companion authoring host registered");
+
+        let listed = host
+            .models_list(&ctx.fingerprint, papyrus_companion::Source::Local, &doc_id)
+            .await
+            .unwrap();
+        let papyrus_companion::Response::ModelsListed { models, .. } = listed else {
+            panic!("expected ModelsListed, got {listed:?}");
+        };
+        assert!(
+            models.iter().any(|m| m.reference == "scripted/test" && m.ready),
+            "expected ready scripted/test in listing: {models:?}"
+        );
+
+        let ok_set = host
+            .set_document_model(papyrus_companion::SetDocumentModelRequest {
+                identity: ctx.fingerprint.clone(),
+                source: papyrus_companion::Source::Local,
+                document_id: doc_id.clone(),
+                choice: papyrus_companion::CompanionModelChoice {
+                    model: "scripted/test".into(),
+                    route: None,
+                    thinking: None,
+                },
+            })
+            .await
+            .unwrap();
+        match ok_set {
+            papyrus_companion::Response::DocumentModelSet {
+                active, model_ready, ..
+            } => {
+                assert!(model_ready);
+                assert_eq!(active.model, "scripted/test");
+            }
+            other => panic!("expected DocumentModelSet, got {other:?}"),
+        }
+
+        // Verify persisted in papyrus-workspace:<fp> profiles[doc_id].
+        let ws_key = format!("papyrus-workspace:{}", ctx.fingerprint);
+        let prefs_before = identities.ui_preferences.all().unwrap();
+        let env: serde_json::Value = serde_json::from_str(prefs_before.get(&ws_key).unwrap()).unwrap();
+        assert_eq!(env["profiles"][&doc_id]["model"], "scripted/test");
+
+        // Verify GET /api/documents/{id}/conversation-live surfaces the updated model_choice for desktop composer sync.
+        let (live_status, live_body) = http_json(
+            &app,
+            "GET",
+            &format!("/api/documents/{doc_id}/conversation-live"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(live_status, StatusCode::OK);
+        assert_eq!(live_body["model_choice"]["model"], "scripted/test");
+
+        // Reject unavailable model without silent substitution or overwriting saved preference.
+        let bad_model = host
+            .set_document_model(papyrus_companion::SetDocumentModelRequest {
+                identity: ctx.fingerprint.clone(),
+                source: papyrus_companion::Source::Local,
+                document_id: doc_id.clone(),
+                choice: papyrus_companion::CompanionModelChoice {
+                    model: "missing/nope".into(),
+                    route: None,
+                    thinking: None,
+                },
+            })
+            .await
+            .unwrap();
+        assert!(matches!(bad_model, papyrus_companion::Response::Error { .. }));
+
+        // Reject unsupported thinking level without overwriting saved preference.
+        let bad_thinking = host
+            .set_document_model(papyrus_companion::SetDocumentModelRequest {
+                identity: ctx.fingerprint.clone(),
+                source: papyrus_companion::Source::Local,
+                document_id: doc_id.clone(),
+                choice: papyrus_companion::CompanionModelChoice {
+                    model: "scripted/test".into(),
+                    route: None,
+                    thinking: Some("quantum-max".into()),
+                },
+            })
+            .await
+            .unwrap();
+        assert!(matches!(bad_thinking, papyrus_companion::Response::Error { .. }));
+
+        let prefs_after = identities.ui_preferences.all().unwrap();
+        let env_after: serde_json::Value = serde_json::from_str(prefs_after.get(&ws_key).unwrap()).unwrap();
+        assert_eq!(env_after["profiles"][&doc_id]["model"], "scripted/test");
+
+        // Verify companion_choice_label distinguishes Auto-Mode from concrete routes and direct models.
+        let sample_listing = crate::model_selection::ModelListing {
+            function: "writing",
+            catalogue_loading: false,
+            providers: vec![crate::model_selection::ProviderGroup {
+                provider: "gemini".into(),
+                name: "Google".into(),
+                runs: "online",
+                models: vec![
+                    crate::model_selection::functions::ListingRow {
+                        reference: "gemini/auto".into(),
+                        provider: "gemini".into(),
+                        label: "Gemini".into(),
+                        description: None,
+                        automatic: true,
+                        capabilities: crate::model_selection::functions::Capabilities {
+                            files: true,
+                            web_search: true,
+                        },
+                        thinking: None,
+                        routes: Some(vec![crate::model_selection::functions::RouteOption {
+                            mode: "hydrogen".into(),
+                            label: "Gemini 4 Hydrogen".into(),
+                            efforts: vec!["low".into(), "medium".into(), "high".into()],
+                            default: Some("medium".into()),
+                        }]),
+                        status: crate::model_selection::RowStatus::Ready,
+                        status_detail: None,
+                    },
+                    crate::model_selection::functions::ListingRow {
+                        reference: "mistralrs/gemma".into(),
+                        provider: "mistralrs".into(),
+                        label: "Gemma 4 31B".into(),
+                        description: None,
+                        automatic: false,
+                        capabilities: crate::model_selection::functions::Capabilities {
+                            files: false,
+                            web_search: false,
+                        },
+                        thinking: None,
+                        routes: None,
+                        status: crate::model_selection::RowStatus::Ready,
+                        status_detail: None,
+                    },
+                ],
+            }],
+        };
+        let auto_choice = crate::model_selection::ModelChoice::new(
+            crate::model_selection::ModelRef::parse("gemini/auto").unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            companion_choice_label(&sample_listing, &auto_choice, "fallback"),
+            "Gemini · Auto"
+        );
+        let route_choice = crate::model_selection::ModelChoice::new(
+            crate::model_selection::ModelRef::parse("gemini/auto").unwrap(),
+            Some("hydrogen".into()),
+            Some("high".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            companion_choice_label(&sample_listing, &route_choice, "fallback"),
+            "Gemini 4 Hydrogen"
+        );
+        let direct_choice = crate::model_selection::ModelChoice::new(
+            crate::model_selection::ModelRef::parse("mistralrs/gemma").unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            companion_choice_label(&sample_listing, &direct_choice, "fallback"),
+            "Gemma 4 31B"
+        );
+    }
 }

@@ -854,7 +854,7 @@
       {
         "owner": "button",
         "selector": ".btn",
-        "count": 30
+        "count": 33
       },
       {
         "owner": "materialIcon",
@@ -864,7 +864,7 @@
       {
         "owner": "iconButton",
         "selector": ".icon-btn",
-        "count": 18
+        "count": 19
       },
       {
         "owner": "actionMenu",
@@ -889,7 +889,7 @@
       {
         "owner": "badge",
         "selector": ".badge",
-        "count": 14
+        "count": 15
       },
       {
         "owner": "fingerprint",
@@ -974,7 +974,7 @@
       {
         "owner": "dialogTitlebar",
         "selector": ".dialog-titlebar",
-        "count": 14
+        "count": 15
       },
       {
         "owner": "dialogBody",
@@ -989,7 +989,7 @@
       {
         "owner": "dialogShell",
         "selector": ".dialog",
-        "count": 23
+        "count": 24
       },
       {
         "owner": "disclosure",

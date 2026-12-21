@@ -575,6 +575,146 @@ async fn email_document(
     }
 }
 
+/// REQ-PAP-473: compile the current working document into email-safe inline-CSS
+/// HTML and a plain-text fallback for clipboard copy without publishing.
+async fn format_document_for_email(
+    DocumentState(state): DocumentState,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ctx = state.identity_runtime();
+    let doc = ctx.store.read(&id)?;
+    let design_css = state.designs.css(&doc.meta.design).unwrap_or("");
+    let compiled =
+        crate::email_format::compile_for_email(&doc.meta.title, &doc.body_html, design_css, false);
+    Ok(Json(json!({
+        "ok": true,
+        "subject": compiled.subject,
+        "html": compiled.html,
+        "text": compiled.text,
+        "inline_image_count": compiled.inline_images.len(),
+        "warnings": compiled.warnings,
+    })))
+}
+
+/// REQ-PAP-473 / REQ-PAP-045: publish or reuse the frozen signed document,
+/// compile the current working document into a full-width platform-neutral
+/// RFC 5322 + MIME `.eml` draft with the signed HTML attached (`multipart/mixed`),
+/// write it to a private temp file, and open it with the OS handler unless
+/// `dry_run` is set.
+async fn email_document_draft(
+    DocumentState(state): DocumentState,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let req: EmailRequest = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        EmailRequest { dry_run: false }
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|err| ApiError::BadRequest(format!("invalid email draft request: {err}")))?
+    };
+    // Identity-sensitive: hold the operation gate so a profile switch
+    // cannot interleave with signing or authenticated transport (DD-053).
+    let ctx = state.sensitive_identity().await?;
+    let doc = ctx.store.read(&id)?;
+
+    // REQ-PAP-045 / REQ-PAP-473: never let an unverifiable document leave
+    // Papyrus as an email attachment. Reuse the exact frozen signed bytes when
+    // current; otherwise publish the next immutable version first.
+    let DeliveryPublication {
+        entry,
+        artifact: signed_html,
+        published,
+        export,
+    } = current_publication_for_delivery(&state, &ctx, &id)?;
+    let version = delivery_version(&ctx, &entry)?;
+
+    let design_css = state.designs.css(&doc.meta.design).unwrap_or("");
+    let compiled =
+        crate::email_format::compile_for_email(&doc.meta.title, &doc.body_html, design_css, true);
+    let slug = crate::store::slug_from_title(&doc.meta.title);
+    let attachment_filename = format!("papyrus-{id}-{slug}.html");
+    let eml = crate::email_format::assemble_eml_with_attachment(
+        &compiled,
+        Some(crate::email_format::EmailAttachment {
+            filename: &attachment_filename,
+            mime_type: "text/html; charset=utf-8",
+            bytes: signed_html.as_bytes(),
+        }),
+    );
+    let file =
+        crate::store::write_mail_attachment(&format!("papyrus-{id}-{slug}.eml"), eml.as_bytes())
+            .map_err(|e| ApiError::Store(StoreError::Io(e)))?;
+    let file_str = file.display().to_string();
+
+    if req.dry_run {
+        return Ok(Json(json!({
+            "ok": true,
+            "dry_run": true,
+            "signed": true,
+            "published": published,
+            "index": entry.index,
+            "version": version,
+            "attachment_filename": attachment_filename,
+            "file": file_str,
+            "subject": compiled.subject,
+            "inline_image_count": compiled.inline_images.len(),
+            "warnings": compiled.warnings,
+            "export": export.to_json(),
+        }))
+        .into_response());
+    }
+
+    match crate::share::open_eml_draft(&file).await {
+        Ok(crate::share::Opened::Mail(name)) => {
+            // REQ-PAP-118: record preparation once the signed artifact reached the mail client.
+            let recording_error = ctx
+                .shares
+                .record_email(&id, version, entry.index)
+                .err()
+                .map(|error| error.to_string());
+            let mut response = json!({
+                "ok": true,
+                "opened": name,
+                "signed": true,
+                "published": published,
+                "index": entry.index,
+                "version": version,
+                "attachment_filename": attachment_filename,
+                "file": file_str,
+                "subject": compiled.subject,
+                "inline_image_count": compiled.inline_images.len(),
+                "warnings": compiled.warnings,
+                "recorded": recording_error.is_none(),
+                "export": export.to_json(),
+            });
+            if let Some(error) = recording_error {
+                response["recording_error"] = json!(error);
+            }
+            Ok(Json(response).into_response())
+        }
+        Err(e @ crate::share::ShareError::Unsupported(_)) => Ok(Json(json!({
+            "ok": false,
+            "message": e.to_string(),
+            "signed": true,
+            "published": published,
+            "index": entry.index,
+            "version": version,
+            "attachment_filename": attachment_filename,
+            "file": file_str,
+            "subject": compiled.subject,
+            "inline_image_count": compiled.inline_images.len(),
+            "warnings": compiled.warnings,
+            "export": export.to_json(),
+        }))
+        .into_response()),
+        Err(e) => Ok((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "email_launch_failed", "message": e.to_string() })),
+        )
+            .into_response()),
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct DownloadVersionRequest {
@@ -2080,11 +2220,13 @@ async fn read_document_conversation_live(
         .identities
         .live_conversations
         .snapshot(&ctx.fingerprint, &id);
+    let model_choice = document_writing_choice(&state, &id).ok().flatten();
     Ok(Json(json!({
         "token": state.identities.live_conversations.token(&ctx.fingerprint, &id),
         "live": live,
         "history_count": history_count,
         "document_modified": doc.meta.modified,
+        "model_choice": model_choice,
     }))
     .into_response())
 }
@@ -2104,6 +2246,7 @@ async fn read_document_events(
     let doc = ctx.store.read(&id)?;
     let fingerprint = ctx.fingerprint.clone();
     let doc_id = id.clone();
+    let model_choice = document_writing_choice(&state, &id).ok().flatten();
     let ready = json!({
         "type": "ready",
         "document_id": doc_id,
@@ -2111,6 +2254,7 @@ async fn read_document_events(
         "modified": doc.meta.modified,
         "entry_token": state.identities.entry_token(&fingerprint, &id),
         "conversation_token": state.identities.live_conversations.token(&fingerprint, &id),
+        "model_choice": model_choice,
     });
     let stream = async_stream::stream! {
         yield Ok::<String, std::convert::Infallible>(format!("{ready}\n"));

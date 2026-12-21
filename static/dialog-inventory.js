@@ -899,6 +899,35 @@
     "summaries": {
       "1": "Each release since the last version run: version and date, headline, paragraphs and the Added / Changed / Fixed lists, from the owner-approved release text."
     }
+  },
+  {
+    "id": "email-dialog",
+    "shell": "dialog--medium",
+    "name": "Send by email",
+    "group": "Sharing",
+    "states": [
+      "Ready",
+      "Copied",
+      "Error"
+    ],
+    "versions": [
+      1
+    ],
+    "changedVersions": [
+      1
+    ],
+    "changedEvents": [
+      "formatted-email-phase1"
+    ],
+    "latestVersion": 1,
+    "applicationVersion": 1,
+    "applicationOwner": "static/features/canvas.js",
+    "compositionOwner": "renderEmailDialog",
+    "latestCompositionOwner": "renderEmailDialog",
+    "context": "Opened from the document header Send by email button to copy a formatted email for webmail, open a cross-platform .eml draft, or attach a signed HTML document (issue #2413).",
+    "summaries": {
+      "1": "Three choices for sending a document by email: Copy formatted email (primary), Open formatted draft (.eml), and Attach signed document (REQ-PAP-045)."
+    }
   }
 ]);
   root.PapyrusDialogInventory = inventory;

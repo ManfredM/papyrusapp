@@ -152,12 +152,16 @@ impl LlamaCppClient {
             .ok_or_else(|| LlmError::Unavailable("the llama.cpp pin names no text GGUF".into()))?;
         let executable = llama_server::resolve_runtime_executable(self.runtime())
             .map_err(LlmError::Unavailable)?;
-        let plan = SpawnPlan::for_pin_with_dflash(
+        let drafter = pin
+            .dflash(&snapshot)
+            .map(llama_server::Drafter::DFlash)
+            .or_else(|| pin.mtp(&snapshot).map(llama_server::Drafter::Mtp));
+        let plan = SpawnPlan::for_pin_with_drafter(
             self.runtime(),
             executable,
             model,
             pin.mmproj(&snapshot),
-            pin.dflash(&snapshot),
+            drafter,
             &pin.launch_args(),
         )
         .map_err(LlmError::Unavailable)?;

@@ -12,8 +12,19 @@
       "name": "mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
       "bytes": 1827190752,
       "sha256": "8684b6ce25ab0206fb4fdcf61d491ad9ae9d685c5f0282b580aee67778061345"
+    },
+    {
+      "name": "mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
+      "bytes": 3530462432,
+      "sha256": "36ce093d088dd22895b633231b15a126de621ebe18b4b9d68d5d222734b51b19"
     }
   ],
-  "total_bytes": 55209830784,
-  "cache_type": "q8_0"
+  "total_bytes": 58740293216,
+  "launch": {
+    "parallel": 1,
+    "ubatch": 2048,
+    "batch": 4096,
+    "flash_attn": true,
+    "cache_type": "q8_0"
+  }
 }

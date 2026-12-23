@@ -5868,10 +5868,9 @@ impl crate::conversation_live::CompanionAuthoringHost for AppCompanionAuthoringH
                 );
             }
         };
-        bound_state
+        let _ = bound_state
             .models
-            .ensure_catalogue(Some(&choice.model.to_string()))
-            .await;
+            .start_due_refresh(&bound_state.models.snapshot());
         match crate::model_selection::resolve::prepare_choice(
             &bound_state.models,
             crate::model_selection::Function::Writing,

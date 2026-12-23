@@ -43,15 +43,20 @@ pub struct PinnedFile {
     pub sha256: Option<String>,
 }
 
-/// DET-PAP-216 / issue #1676: how the helper starts this pin, when the
-/// llama.cpp defaults (trained window, four slots) do not fit the model.
+/// DET-PAP-216 / issue #1676 / issue #2450: how the helper starts this pin,
+/// when the llama.cpp defaults (trained window, four slots) do not fit the model.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchProfile {
     pub parallel: u32,
     pub ubatch: u32,
+    #[serde(default)]
+    pub batch: Option<u32>,
+    #[serde(default)]
+    pub flash_attn: bool,
     pub cache_type: String,
-    pub min_context: u32,
+    #[serde(default)]
+    pub min_context: Option<u32>,
     /// DET-PAP-216 / issue #1685: a larger micro-batch where memory allows.
     #[serde(default)]
     pub large_memory: Option<LargeMemory>,
@@ -154,13 +159,26 @@ impl GgufPin {
         if let Some(launch) = &pin.launch {
             if launch.parallel == 0
                 || launch.ubatch == 0
-                || launch.min_context == 0
+                || launch.batch == Some(0)
+                || launch.min_context == Some(0)
                 || launch
                     .large_memory
                     .as_ref()
                     .is_some_and(|large| large.min_bytes == 0 || large.ubatch == 0)
             {
                 return Err("llama.cpp checkpoint pin launch values must be positive".into());
+            }
+            if let Some(batch) = launch.batch {
+                if batch < launch.ubatch
+                    || launch
+                        .large_memory
+                        .as_ref()
+                        .is_some_and(|large| batch < large.ubatch)
+                {
+                    return Err(
+                        "llama.cpp checkpoint pin launch batch must be at least ubatch".into(),
+                    );
+                }
             }
             if !["f16", "q8_0", "q4_0"].contains(&launch.cache_type.as_str()) {
                 return Err(format!(
@@ -275,18 +293,28 @@ impl GgufPin {
             Some(large) if physical_bytes >= large.min_bytes => large.ubatch,
             _ => launch.ubatch,
         };
-        vec![
+        let mut args = vec![
             "-np".into(),
             launch.parallel.to_string(),
             "-ub".into(),
             ubatch.to_string(),
+        ];
+        if let Some(batch) = launch.batch {
+            args.extend(["-b".into(), batch.to_string()]);
+        }
+        if launch.flash_attn {
+            args.extend(["-fa".into(), "on".into()]);
+        }
+        args.extend([
             "-ctk".into(),
             launch.cache_type.clone(),
             "-ctv".into(),
             launch.cache_type.clone(),
-            "--fit-ctx".into(),
-            launch.min_context.to_string(),
-        ]
+        ]);
+        if let Some(min_context) = launch.min_context {
+            args.extend(["--fit-ctx".into(), min_context.to_string()]);
+        }
+        args
     }
 
     /// DET-PAP-216: the selected native model identity chooses the pin.
@@ -344,7 +372,7 @@ impl GgufPin {
         } else if self.repo.contains("MiniCPM-V-4.7") {
             "Allow about 26 GB of available memory for this model, plus room for the speech model."
         } else if self.repo.contains("NemoChonk-Nano") {
-            "Weights and vision projector need about 55.2 GB of disk space. Runtime memory qualification is pending; allow at least 64 GB of available memory plus room for context and the speech model, and 128 GB of unified memory is recommended."
+            "Weights, vision projector, and MTP drafter need about 58.7 GB of disk space. Runtime memory qualification is pending; allow at least 64 GB of available memory plus room for context and the speech model, and 128 GB of unified memory is recommended."
         } else if self.repo.contains("Qwen4-35B-A3B-Uncensored") {
             "Weights and vision projector need about 39.5 GB of disk space (with the per-layer embedding table read lazily from disk). Runtime memory qualification is pending; allow at least 32 GB of available memory plus room for the speech model, and 64 GB of unified memory is recommended."
         } else if self.repo.contains("Qwen4-35B") {
@@ -402,6 +430,14 @@ impl GgufPin {
         self.files
             .iter()
             .find(|file| file.name.ends_with(".gguf") && file.name.contains("dflash"))
+            .map(|file| snapshot.join(&file.name))
+    }
+
+    /// DET-PAP-216 (issue #2450): optional Multi-Token Prediction (MTP) drafter GGUF.
+    pub fn mtp(&self, snapshot: &Path) -> Option<PathBuf> {
+        self.files
+            .iter()
+            .find(|file| file.name.ends_with(".gguf") && file.name.contains("mtp"))
             .map(|file| snapshot.join(&file.name))
     }
 }
@@ -1009,8 +1045,10 @@ mod tests {
             Some(LaunchProfile {
                 parallel: 1,
                 ubatch: 64,
+                batch: None,
+                flash_attn: false,
                 cache_type: "q8_0".into(),
-                min_context: 524_288,
+                min_context: Some(524_288),
                 large_memory: Some(LargeMemory {
                     min_bytes: 103_079_215_104,
                     ubatch: 256,
@@ -1611,9 +1649,10 @@ mod tests {
 
     // CONFORMANCE: REQ-PAP-233 / UT-PAP-1281
     // COUNTEREXAMPLE: selecting Mistral 5 Nano returns another model's pin,
-    // text_gguf picks the projector, cache_type is omitted, hardware_guidance
-    // falls through to the generic message, thinking vocabulary is advertised
-    // prematurely, or llm.shipped drops the row.
+    // text_gguf picks the projector or MTP drafter, mtp() omits the drafter,
+    // launch drops -np 1 -ub 2048 -b 4096 -fa on -ctk q8_0 -ctv q8_0, invalid
+    // batch parses, hardware_guidance falls through or reports stale 55.2 GB,
+    // thinking vocabulary is advertised prematurely, or llm.shipped drops the row.
     #[test]
     fn ut_pap_1281_catalog_resolves_mistral5_nano() {
         let nano = GgufPin::mistral5_nano().expect("Mistral 5 Nano GGUF pin");
@@ -1637,12 +1676,30 @@ mod tests {
                         "8684b6ce25ab0206fb4fdcf61d491ad9ae9d685c5f0282b580aee67778061345".into()
                     ),
                 },
+                PinnedFile {
+                    name: "mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf".into(),
+                    bytes: 3_530_462_432,
+                    sha256: Some(
+                        "36ce093d088dd22895b633231b15a126de621ebe18b4b9d68d5d222734b51b19".into()
+                    ),
+                },
             ]
         );
-        assert_eq!(nano.total_bytes, 55_209_830_784);
-        assert_eq!(nano.launch, None);
+        assert_eq!(nano.total_bytes, 58_740_293_216);
+        assert_eq!(
+            nano.launch,
+            Some(LaunchProfile {
+                parallel: 1,
+                ubatch: 2048,
+                batch: Some(4096),
+                flash_attn: true,
+                cache_type: "q8_0".into(),
+                min_context: None,
+                large_memory: None,
+            })
+        );
         assert_eq!(nano.separate_slots, None);
-        assert_eq!(nano.cache_type.as_deref(), Some("q8_0"));
+        assert_eq!(nano.cache_type, None);
         assert_eq!(
             nano.text_gguf(Path::new("/cache")).unwrap(),
             PathBuf::from("/cache/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf")
@@ -1651,17 +1708,42 @@ mod tests {
             nano.mmproj(Path::new("/cache")).unwrap(),
             PathBuf::from("/cache/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf")
         );
+        assert_eq!(
+            nano.mtp(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf")
+        );
         assert_eq!(nano.dflash(Path::new("/cache")), None);
         assert_eq!(
             nano.launch_args_for(128_u64 * 1024 * 1024 * 1024),
-            vec!["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
+            vec![
+                "-np", "1", "-ub", "2048", "-b", "4096", "-fa", "on", "-ctk", "q8_0", "-ctv",
+                "q8_0"
+            ]
         );
         assert!(
-            nano.hardware_guidance().contains("55.2 GB")
+            nano.hardware_guidance().contains("58.7 GB")
                 && nano.hardware_guidance().contains("128 GB"),
             "{}",
             nano.hardware_guidance()
         );
+
+        let raw: serde_json::Value = serde_json::from_str(MISTRAL5_NANO_PIN).unwrap();
+        let mut zero_batch = raw.clone();
+        zero_batch["launch"]["batch"] = serde_json::json!(0);
+        assert!(GgufPin::parse(&zero_batch.to_string())
+            .unwrap_err()
+            .contains("positive"));
+        let mut small_batch = raw.clone();
+        small_batch["launch"]["batch"] = serde_json::json!(1024);
+        assert!(GgufPin::parse(&small_batch.to_string())
+            .unwrap_err()
+            .contains("at least ubatch"));
+        let mut small_large_batch = raw;
+        small_large_batch["launch"]["large_memory"] =
+            serde_json::json!({"min_bytes": 103_079_215_104_u64, "ubatch": 8192});
+        assert!(GgufPin::parse(&small_large_batch.to_string())
+            .unwrap_err()
+            .contains("at least ubatch"));
 
         assert_eq!(
             GgufPin::for_model("ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF").unwrap(),
@@ -1688,7 +1770,9 @@ mod tests {
             "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
             "ggml-org/medgemma-2-26B-A4B-it-GGUF",
         ] {
-            assert_ne!(GgufPin::for_model(other).unwrap(), nano, "{other}");
+            let other_pin = GgufPin::for_model(other).unwrap();
+            assert_ne!(other_pin, nano, "{other}");
+            assert_eq!(other_pin.mtp(Path::new("/cache")), None, "{other}");
         }
 
         let yaml: serde_yaml::Value =

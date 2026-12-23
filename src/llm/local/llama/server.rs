@@ -161,6 +161,16 @@ pub struct SpawnPlan {
     pub saved_reads: Option<PathBuf>,
 }
 
+/// Optional speculative-decoding drafter GGUF paired with the target pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Drafter {
+    /// DET-PAP-215 / issue #1833: DFlash block-diffusion drafter.
+    DFlash(PathBuf),
+    /// DET-PAP-215 / issue #2450: Multi-Token Prediction (MTP) drafter, paired
+    /// with n-gram lookup at depth 2 and confidence threshold 0.5.
+    Mtp(PathBuf),
+}
+
 impl SpawnPlan {
     pub fn new(
         executable: PathBuf,
@@ -197,6 +207,26 @@ impl SpawnPlan {
         model: PathBuf,
         mmproj: Option<PathBuf>,
         dflash: Option<PathBuf>,
+        launch: &[String],
+    ) -> Result<Self, String> {
+        Self::for_pin_with_drafter(
+            runtime,
+            executable,
+            model,
+            mmproj,
+            dflash.map(Drafter::DFlash),
+            launch,
+        )
+    }
+
+    /// DET-PAP-215 / issues #1833 & #2450: upstream spawns with a pinned DFlash
+    /// or MTP drafter configure `-md` and the corresponding `--spec-type`.
+    pub fn for_pin_with_drafter(
+        runtime: RuntimeKind,
+        executable: PathBuf,
+        model: PathBuf,
+        mmproj: Option<PathBuf>,
+        drafter: Option<Drafter>,
         launch: &[String],
     ) -> Result<Self, String> {
         if runtime == RuntimeKind::Prism && mmproj.is_none() {
@@ -274,16 +304,30 @@ impl SpawnPlan {
                 .map(str::to_owned),
             );
         } else {
-            // DET-PAP-215 (issues #1828, #1833): lossless speculative decoding
-            // — DFlash block-diffusion drafter when pinned, else zero-RAM n-gram.
-            if let Some(drafter) = &dflash {
-                args.push("-md".into());
-                args.push(drafter.display().to_string());
-                args.push("--spec-type".into());
-                args.push("draft-dflash".into());
-            } else {
-                args.push("--spec-type".into());
-                args.push("ngram-map-k".into());
+            // DET-PAP-215 (issues #1828, #1833, #2450): lossless speculative decoding
+            // — DFlash block-diffusion drafter or confidence-gated hybrid MTP + n-gram
+            // when pinned, else zero-RAM n-gram.
+            match &drafter {
+                Some(Drafter::DFlash(path)) => {
+                    args.push("-md".into());
+                    args.push(path.display().to_string());
+                    args.push("--spec-type".into());
+                    args.push("draft-dflash".into());
+                }
+                Some(Drafter::Mtp(path)) => {
+                    args.push("-md".into());
+                    args.push(path.display().to_string());
+                    args.push("--spec-type".into());
+                    args.push("draft-mtp,ngram-map-k".into());
+                    args.push("--spec-draft-n-max".into());
+                    args.push("2".into());
+                    args.push("--spec-draft-p-min".into());
+                    args.push("0.5".into());
+                }
+                None => {
+                    args.push("--spec-type".into());
+                    args.push("ngram-map-k".into());
+                }
             }
             args.extend(launch.iter().cloned());
         }
@@ -1451,6 +1495,52 @@ mod tests {
         assert!(qwen_args
             .windows(8)
             .any(|w| w == ["-np", "2", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]));
+        let nano = GgufPin::for_model("ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF").unwrap();
+        let nano_mtp = nano
+            .mtp(Path::new("/cache"))
+            .expect("Mistral 5 Nano MTP drafter");
+        let nano_args = SpawnPlan::for_pin_with_drafter(
+            RuntimeKind::Upstream,
+            "helper".into(),
+            "model.gguf".into(),
+            Some("mmproj.gguf".into()),
+            Some(Drafter::Mtp(nano_mtp.clone())),
+            &nano.launch_args_for(128 << 30),
+        )
+        .unwrap()
+        .args;
+        // CONFORMANCE: REQ-PAP-233 / UT-PAP-1013
+        // COUNTEREXAMPLE: Mistral 5 Nano omits -md/draft-mtp,ngram-map-k/
+        // --spec-draft-n-max 2/--spec-draft-p-min 0.5 or -b 4096, or Prism
+        // receives MTP flags.
+        assert!(nano_args.windows(20).any(|w| {
+            w == [
+                "-md",
+                &nano_mtp.display().to_string(),
+                "--spec-type",
+                "draft-mtp,ngram-map-k",
+                "--spec-draft-n-max",
+                "2",
+                "--spec-draft-p-min",
+                "0.5",
+                "-np",
+                "1",
+                "-ub",
+                "2048",
+                "-b",
+                "4096",
+                "-fa",
+                "on",
+                "-ctk",
+                "q8_0",
+                "-ctv",
+                "q8_0",
+            ]
+        }));
+        assert!(!nano_args
+            .iter()
+            .any(|arg| arg == "-c" || arg == "--ctx-size" || arg == "--fit-ctx"));
+
         let muse = GgufPin::for_model("meta-models/Muse-Glimmer-30B-GGUF").unwrap();
         let muse_args = plan(RuntimeKind::Upstream, &muse);
         let expected_muse = SpawnPlan::for_pin(
@@ -1472,14 +1562,139 @@ mod tests {
         )
         .unwrap()
         .args;
-        assert!(!prism_default
-            .iter()
-            .any(|arg| arg == "-md" || arg == "--spec-type"));
+        assert!(!prism_default.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "-md" | "--spec-type" | "--spec-draft-n-max" | "--spec-draft-p-min"
+            )
+        }));
+        let prism_with_mtp = SpawnPlan::for_pin_with_drafter(
+            RuntimeKind::Prism,
+            "helper".into(),
+            "model.gguf".into(),
+            Some("mmproj.gguf".into()),
+            Some(Drafter::Mtp(nano_mtp)),
+            &nano.launch_args_for(128 << 30),
+        )
+        .unwrap()
+        .args;
+        assert_eq!(
+            without_ports(prism_with_mtp),
+            without_ports(prism_default.clone()),
+            "the Prism runtime keeps its own profile and ignores MTP drafters"
+        );
         assert_eq!(
             without_ports(plan(RuntimeKind::Prism, &inkling)),
             without_ports(prism_default),
             "the Prism runtime keeps its own profile"
         );
+    }
+
+    #[test]
+    fn ut_pap_1286_mistral5_nano_mtp_drafter_and_launch_profile() {
+        // CONFORMANCE: REQ-PAP-233 / UT-PAP-1286
+        // COUNTEREXAMPLE: Mistral 5 Nano omits -md/draft-mtp,ngram-map-k/--spec-draft-n-max 2/--spec-draft-p-min 0.5 or -b 4096, Prism accepts MTP flags, or invalid launch batch parses.
+        use crate::llm::gguf_pin::GgufPin;
+        let _saved_reads_env = SavedReadsEnvGuard::hold();
+        let without_ports = |args: Vec<String>| -> Vec<String> {
+            let mut kept = Vec::new();
+            let mut skip = false;
+            for arg in args {
+                if skip {
+                    skip = false;
+                } else if arg == "--port" || arg == "--api-key" {
+                    skip = true;
+                } else {
+                    kept.push(arg);
+                }
+            }
+            kept
+        };
+        let nano = GgufPin::mistral5_nano().expect("Mistral 5 Nano pin");
+        let nano_mtp = nano
+            .mtp(Path::new("/cache"))
+            .expect("Mistral 5 Nano MTP drafter");
+        let expected_tail = [
+            "-md",
+            &nano_mtp.display().to_string(),
+            "--spec-type",
+            "draft-mtp,ngram-map-k",
+            "--spec-draft-n-max",
+            "2",
+            "--spec-draft-p-min",
+            "0.5",
+            "-np",
+            "1",
+            "-ub",
+            "2048",
+            "-b",
+            "4096",
+            "-fa",
+            "on",
+            "-ctk",
+            "q8_0",
+            "-ctv",
+            "q8_0",
+        ];
+        for mem_gib in [64_u64, 128_u64] {
+            let args = SpawnPlan::for_pin_with_drafter(
+                RuntimeKind::Upstream,
+                "helper".into(),
+                "model.gguf".into(),
+                Some("mmproj.gguf".into()),
+                Some(Drafter::Mtp(nano_mtp.clone())),
+                &nano.launch_args_for(mem_gib << 30),
+            )
+            .expect("upstream Mistral 5 Nano plan")
+            .args;
+            assert!(
+                args.windows(expected_tail.len())
+                    .any(|w| w == expected_tail),
+                "{mem_gib} GiB: {args:?}"
+            );
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg == "-c" || arg == "--ctx-size" || arg == "--fit-ctx"),
+                "{mem_gib} GiB must not fix context size"
+            );
+        }
+        let prism_default = SpawnPlan::for_runtime(
+            RuntimeKind::Prism,
+            "helper".into(),
+            "model.gguf".into(),
+            Some("mmproj.gguf".into()),
+        )
+        .unwrap()
+        .args;
+        let prism_with_mtp = SpawnPlan::for_pin_with_drafter(
+            RuntimeKind::Prism,
+            "helper".into(),
+            "model.gguf".into(),
+            Some("mmproj.gguf".into()),
+            Some(Drafter::Mtp(nano_mtp)),
+            &nano.launch_args_for(128 << 30),
+        )
+        .unwrap()
+        .args;
+        assert!(!prism_with_mtp.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "-md" | "--spec-type" | "--spec-draft-n-max" | "--spec-draft-p-min"
+            )
+        }));
+        assert_eq!(without_ports(prism_with_mtp), without_ports(prism_default));
+
+        let raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../docs/mistral5-nano-checkpoint.json"
+        ))
+        .unwrap();
+        let mut zero_batch = raw.clone();
+        zero_batch["launch"]["batch"] = serde_json::json!(0);
+        assert!(GgufPin::parse(&zero_batch.to_string()).is_err());
+        let mut small_batch = raw;
+        small_batch["launch"]["batch"] = serde_json::json!(1024);
+        assert!(GgufPin::parse(&small_batch.to_string()).is_err());
     }
 
     fn stdio_flood_script() -> &'static str {

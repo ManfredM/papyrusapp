@@ -687,7 +687,7 @@ mod model_registry_tests {
         let gemma_prep = registry.preparation(0);
         let nano_prep = registry.preparation(1);
         assert_eq!(nano_prep["ready"], false);
-        assert_eq!(nano_prep["download_bytes"], 55_209_830_784_u64);
+        assert_eq!(nano_prep["download_bytes"], 58_740_293_216_u64);
         assert_eq!(nano_prep["download_bytes"], nano_pin.total_bytes);
         assert_ne!(nano_pin.total_bytes, gemma_pin.total_bytes);
         assert_eq!(gemma_prep["download_bytes"], gemma_pin.total_bytes);
@@ -3644,6 +3644,33 @@ mod runtime_teardown_tests {
         assert_eq!(
             companion_choice_label(&sample_listing, &direct_choice, "fallback"),
             "Gemma 4 31B"
+        );
+
+        // CONFORMANCE: REQ-PAP-448 / UT-PAP-1157
+        // COUNTEREXAMPLE: model_status blocks on ensure_catalogue and stalls companion models_list when a configured model is unavailable, or local providers stop reporting runs="this_computer".
+        // Issue #2449 / UT-PAP-1157: model_status returns promptly without blocking on an
+        // unreachable/missing configured model, so conversation_status never stalls models_list.
+        let ws_key = format!("papyrus-workspace:{}", ctx.fingerprint);
+        let missing_env = json!({
+            "profiles": {
+                doc_id.clone(): { "model": "gemini/unreachable-model" }
+            }
+        });
+        identities
+            .ui_preferences
+            .set(&ws_key, Some(missing_env.to_string()))
+            .unwrap();
+        let (ready, _label, reason) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            host.model_status(&ctx.fingerprint, &doc_id),
+        )
+        .await
+        .expect("model_status must not block waiting on remote catalogue refresh");
+        assert!(!ready);
+        assert!(reason.is_some());
+        assert_eq!(
+            crate::model_selection::providers::provider_group("mistralrs").runs,
+            "this_computer"
         );
     }
 }

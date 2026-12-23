@@ -105,6 +105,11 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             }, "required": ["from", "to"], "additionalProperties": false }),
         },
         ToolSpec {
+            name: "create_version".into(),
+            description: "Create (sign and freeze) a new immutable version (Version 0, Version 1, ...) of THIS document ONLY when the author explicitly asks to create, save, or publish a version. Does not lock editing or share the document. Commits any same-turn edits first so they are included. If there are no unpublished changes since the latest intact signed version, reports unchanged with that version number instead of creating a duplicate.".into(),
+            parameters: json!({ "type": "object", "properties": {}, "required": [], "additionalProperties": false }),
+        },
+        ToolSpec {
             name: "read_chat_history".into(),
             description: "Return recent dialog turns when the user refers to earlier messages (\"like before\", \"as discussed\").".into(),
             parameters: json!({ "type": "object", "properties": {
@@ -523,6 +528,7 @@ pub fn compose_tool_specs(has_document_images: bool) -> Vec<ToolSpec> {
                     | "plan_steps"
                     | "ask_user"
                     | "create_document"
+                    | "create_version"
                     | "find_library_documents"
                     | "attach_library_source"
                     | "open_document"
@@ -575,6 +581,7 @@ pub fn helper_tool_specs() -> Vec<ToolSpec> {
                     | "read_report"
                     | "list_versions"
                     | "compare_versions"
+                    | "create_version"
                     | "ask_user"
             )
         })

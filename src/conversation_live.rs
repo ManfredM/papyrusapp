@@ -625,6 +625,9 @@ pub fn human_tool_label(name: &str) -> String {
         "read_chat_history" => "Checking earlier messages".to_string(),
         "list_versions" => "Listing document versions".to_string(),
         "compare_versions" => "Comparing document versions".to_string(),
+        "create_version" | "create_library_document_version" => {
+            "Creating document version".to_string()
+        }
         "upload_file" | "view_image" => "Examining file".to_string(),
         "use_skill" => "Applying skill".to_string(),
         "web_search" | "fetch_web" => "Searching web".to_string(),

@@ -91,6 +91,67 @@ async fn publish_document(
     Ok(with_etag(response, &ctx.store.version_token(&id)?))
 }
 
+/// Issue #2431 / REQ-PAP-467 / REQ-PAP-356: outcome of creating (or reusing) a
+/// document's signed immutable version from Document or Library chat.
+#[derive(Debug, Clone)]
+pub(crate) struct VersionCreationOutcome {
+    pub version: u64,
+    pub index: u64,
+    pub created: bool,
+    pub content_hash: String,
+    pub timestamp: String,
+    #[allow(dead_code)]
+    pub author: String,
+    pub export: serde_json::Value,
+}
+
+/// Issue #2431 / REQ-PAP-467 / REQ-PAP-356: sign and freeze the current
+/// editable document state as the next immutable version, or reuse the latest
+/// intact signed version when content is byte-identical.
+pub(crate) fn create_document_version_owned(
+    state: &AppState,
+    ctx: &crate::identities::IdentityRuntime,
+    id: &str,
+    expected: Option<&VersionToken>,
+) -> Result<VersionCreationOutcome, StoreError> {
+    if ctx.store.read(id)?.meta.immutable {
+        return Err(StoreError::Immutable(id.to_string()));
+    }
+    if let Some(token) = expected {
+        let _ = ctx.store.standalone_html_if_version(id, token)?;
+    }
+    let map_err = |err: ApiError| match err {
+        ApiError::Store(store_err) => store_err,
+        ApiError::Ledger(e) => StoreError::InvalidState(e.to_string()),
+        ApiError::Proof(e) => StoreError::InvalidState(e.to_string()),
+        ApiError::Source(e) => StoreError::InvalidState(e.to_string()),
+        ApiError::Design(e) => StoreError::InvalidState(e.to_string()),
+        ApiError::BadRequest(msg)
+        | ApiError::PreconditionRequired(msg)
+        | ApiError::PayloadTooLarge(msg) => StoreError::InvalidState(msg),
+        _ => StoreError::InvalidState("Could not create document version".into()),
+    };
+    let standalone = standalone_for_delivery(state, &ctx.store, id).map_err(map_err)?;
+    let canonical = ctx
+        .sources
+        .canonical_with_references(id, &standalone)
+        .map_err(|e| StoreError::InvalidState(e.to_string()))?;
+    let delivery = publication_for_delivery(ctx, id, &canonical).map_err(map_err)?;
+    let version = ctx
+        .ledger
+        .version_for_entry(&delivery.entry)
+        .map_err(|e| StoreError::InvalidState(e.to_string()))?;
+    Ok(VersionCreationOutcome {
+        version,
+        index: delivery.entry.index,
+        created: delivery.published,
+        content_hash: delivery.entry.content_hash,
+        timestamp: delivery.entry.timestamp,
+        author: delivery.entry.author,
+        export: delivery.export.to_json(),
+    })
+}
+
 struct FrozenPublication {
     entry: crate::ledger::LedgerEntry,
     artifact: String,

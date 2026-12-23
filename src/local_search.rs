@@ -1907,6 +1907,10 @@ mod tests {
                 "src/macos_keychain.rs",
                 "src/native_paths.rs",
                 "src/native_paths/chooser.rs",
+                // CONFORMANCE: REQ-PAP-474 / UT-PAP-320
+                // COUNTEREXAMPLE: the shared OAuth browser launcher is omitted, or an
+                // unreviewed launcher enters src/ without review.
+                "src/oauth_core.rs",
                 "src/pdf_renderer.rs",
                 "src/plugins/mcp/confinement.rs", // actual child boundary regression
                 "src/plugins/mcp/connection.rs",

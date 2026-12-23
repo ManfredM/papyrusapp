@@ -15,13 +15,13 @@
 
   <section>
     <h2>A company model</h2>
-    <p>Open <strong>Settings</strong> at the foot of the rail at the left and choose <strong>API keys</strong>. Choose <strong>Add credential</strong> beside the company, paste the key, and choose <strong>Add credential</strong> again. To replace a saved key, choose <strong>Change</strong>, paste the new key, and choose <strong>Save</strong>. Treat the key like a password. Never paste it into a document.</p>
+    <p>Open <strong>Settings</strong> at the foot of the rail at the left and choose <strong>Accounts and API keys</strong>. For OpenAI, you can sign in with an existing ChatGPT account or add an API key. For other companies, choose <strong>Add credential</strong> beside the company, paste the key, and choose <strong>Add credential</strong> again. To replace a saved key, choose <strong>Change</strong>, paste the new key, and choose <strong>Save</strong>. Treat the key like a password. Never paste it into a document.</p>
     <p>Papyrus keeps it in your macOS login Keychain. The model list updates at once; you do not need to restart.</p>
     <figure style="margin:1.5rem 0"><img src="{{PROVIDER_KEYS_PNG}}" alt="The API keys page of Papyrus Settings, with one entry per company and Configured or Needs key status" style="display:block;width:100%;height:auto;border-radius:12px"><figcaption>The <strong>API keys</strong> page of Settings stores keys in the macOS login Keychain. A company without a key says <strong>Needs key</strong>.</figcaption></figure>
     <p>A company model means that company receives what you send. Read their terms before you send something private.</p>
 
     <h3>OpenAI</h3>
-    <p>Create a key on the <a href="https://platform.openai.com/api-keys">OpenAI API keys</a> page.</p>
+    <p>Choose <strong>Sign in with ChatGPT</strong> to use an eligible ChatGPT plan without creating a separate key (Papyrus cannot read your ChatGPT chat history), or create a key on the <a href="https://platform.openai.com/api-keys">OpenAI API keys</a> page. If you configure both, choose the active method in Settings; Papyrus never silently falls back from ChatGPT to paid API usage.</p>
 
     <h3>Anthropic</h3>
     <p>Create a key in the <a href="https://console.anthropic.com/settings/keys">Anthropic Console</a>. Papyrus talks to Anthropic's native Messages API and offers automatic routing plus direct Claude Haiku, Sonnet, and Opus choices.</p>

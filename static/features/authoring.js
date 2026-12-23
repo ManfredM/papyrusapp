@@ -1166,6 +1166,7 @@
       if (seg.type === 'mention') {
         const m = seg.mention;
         const canOpenDoc = m && m.kind === 'library_document' && m.document_id && typeof openDoc === 'function';
+        const canOpenFolder = m && m.kind === 'library_folder' && m.folder_id && typeof openLibraryFolder === 'function';
         const pill = canOpenDoc
           ? Signal.button({
               document,
@@ -1178,12 +1179,24 @@
               },
               onClick: () => { void openDoc(m.document_id); },
             })
-          : Signal.node('span', {
-              document,
-              className: 'msg-mention',
-              text: seg.label,
-              attributes: m && m.source_id ? { 'data-source-id': m.source_id } : undefined,
-            });
+          : canOpenFolder
+            ? Signal.button({
+                document,
+                baseClass: false,
+                className: 'msg-mention',
+                text: seg.label,
+                attributes: {
+                  ...(m.source_id ? { 'data-source-id': m.source_id } : {}),
+                  'data-folder-id': m.folder_id,
+                },
+                onClick: () => { void openLibraryFolder(m.folder_id); },
+              })
+            : Signal.node('span', {
+                document,
+                className: 'msg-mention',
+                text: seg.label,
+                attributes: m && m.source_id ? { 'data-source-id': m.source_id } : undefined,
+              });
         body.appendChild(pill);
       } else if (seg.type === 'skill') {
         const pill = document.createElement('span');
@@ -2368,22 +2381,55 @@
       const activeSources = typeof chatSources !== 'undefined' ? chatSources : [];
       const mentionsList = [];
       const seen = new Set();
+      const docPrefix = 'document://library/';
+      const folderPrefix = 'folder://library/';
+      const pillLabelFor = sourceId => {
+        if (typeof chatinput === 'undefined' || !chatinput || typeof Mentions === 'undefined' || !Mentions) return '';
+        const pills = chatinput.querySelectorAll ? [...chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS)] : [];
+        const found = pills.find(node => node.getAttribute(Mentions.SOURCE_ATTR) === sourceId);
+        return found ? String(found.textContent || '').replace(/^@/, '') : '';
+      };
       for (const id of mentionIds) {
         if (!id || seen.has(id)) continue;
         const source = activeSources.find(s => s.id === id);
-        if (!source) continue;
-        seen.add(id);
-        const docPrefix = 'document://library/';
-        const folderPrefix = 'folder://library/';
-        const isDoc = typeof source.path === 'string' && source.path.startsWith(docPrefix);
-        const isFolder = typeof source.path === 'string' && source.path.startsWith(folderPrefix);
-        mentionsList.push({
-          source_id: source.id,
-          kind: isDoc ? 'library_document' : isFolder ? 'library_folder' : (source.kind || 'folder'),
-          label: source.name || '',
-          document_id: isDoc ? source.path.slice(docPrefix.length) : undefined,
-          folder_id: isFolder ? source.path.slice(folderPrefix.length) : undefined,
-        });
+        if (source) {
+          seen.add(id);
+          const isDoc = typeof source.path === 'string' && source.path.startsWith(docPrefix);
+          const isFolder = typeof source.path === 'string' && source.path.startsWith(folderPrefix);
+          mentionsList.push({
+            source_id: source.id,
+            kind: isDoc ? 'library_document' : isFolder ? 'library_folder' : (source.kind || 'folder'),
+            label: source.name || '',
+            document_id: isDoc ? source.path.slice(docPrefix.length) : undefined,
+            folder_id: isFolder ? source.path.slice(folderPrefix.length) : undefined,
+          });
+        } else if (typeof id === 'string' && id.startsWith(docPrefix)) {
+          const docId = id.slice(docPrefix.length);
+          if (!docId) continue;
+          seen.add(id);
+          const route = typeof libraryProjection !== 'undefined' && libraryProjection && typeof activeFingerprint !== 'undefined'
+            ? libraryProjection.routes.get(activeFingerprint + '/document/' + docId)
+            : null;
+          mentionsList.push({
+            source_id: id,
+            kind: 'library_document',
+            label: route?.meta?.title || pillLabelFor(id) || docId,
+            document_id: docId,
+          });
+        } else if (typeof id === 'string' && id.startsWith(folderPrefix)) {
+          const folderId = id.slice(folderPrefix.length);
+          if (!folderId) continue;
+          seen.add(id);
+          const route = typeof libraryProjection !== 'undefined' && libraryProjection && typeof activeFingerprint !== 'undefined'
+            ? libraryProjection.routes.get(activeFingerprint + '/folder/' + folderId)
+            : null;
+          mentionsList.push({
+            source_id: id,
+            kind: 'library_folder',
+            label: route?.title || pillLabelFor(id) || folderId,
+            folder_id: folderId,
+          });
+        }
       }
       let commentReference = rich.commentReference || null;
       if (!commentReference && commentTargetArg && typeof DOMParser === 'function') {
@@ -3147,7 +3193,7 @@
             showTurnActions(replyMessage, PapyrusTurnRecovery.actions([
               { role: 'user', text: message }, { role: 'assistant', notice: ev.notice, plan: planState },
             ]), { contentOwner });
-            if (!contentOwner && !ev.changed) noChangeMsg();
+            if (!contentOwner && !ev.changed && !ev.created_version?.created) noChangeMsg();
             // Issue #1443 / REQ-PAP-369: the author renamed the document while
             // the turn ran, so the conversation's rename did not happen.
             if (!contentOwner && ev.rename_refused) chatMsg('assistant', t('chat.renameRefused'));
@@ -3156,6 +3202,8 @@
             // Issue #2372 / REQ-PAP-470: the requested new document could not be created.
             if (!contentOwner && ev.create_document_refused) refusedNoticeKeys.push('chat.createDocumentRefused');
             if (!contentOwner && ev.created_document) createdDocumentHandoff = ev.created_document;
+            // Issue #2431 / REQ-PAP-467: requested version could not be created.
+            if (!contentOwner && ev.create_version_refused) refusedNoticeKeys.push('chat.createVersionRefused');
             // Issue #2380 / REQ-PAP-471: attached-source or open-document outcome.
             if (!contentOwner && ev.attach_source_refused) refusedNoticeKeys.push('chat.attachSourceRefused');
             if (!contentOwner && ev.open_document_refused) {
@@ -3201,7 +3249,9 @@
               pendingReveal = ev.reveal || null;
             } else {
               terminalOutcome = { changed: false };
-              status(t('chatflow.noDocumentChange'));
+              status(ev.created_version?.created
+                ? t('chat.versionCreated', { version: ev.created_version.version })
+                : t('chatflow.noDocumentChange'));
               pendingReveal = null;
             }
             updateTurnEntry( { ...(ev.changed ? { modified: true } : {}), activity: 'idle' });
@@ -3575,7 +3625,7 @@
     const primarySkill = activeSkills[0] || null;
     const richOptions = { skills: activeSkills, mentions: mentionsList };
     if (typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) { if (message) {hideSkillPicker();await sendDesignChat(message,null,null,primarySkill,richOptions);} return; }
-    if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible){if(message){hideSkillPicker();await sendLibraryChat(message,primarySkill,richOptions);}return;}
+    if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible){if(message){hideSkillPicker();if(typeof hideReferencePicker==='function')hideReferencePicker();await sendLibraryChat(message,primarySkill,richOptions);}return;}
     console.log('[papyrus] chatform submit', { message, streaming, current: current && current.id });
     if (!message || !current || selectedTurnActive() || helpersWorking) {
       console.warn('[papyrus] submit ignored', { emptyMessage: !message, streaming, helpersWorking });

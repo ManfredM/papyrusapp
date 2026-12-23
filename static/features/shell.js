@@ -801,7 +801,7 @@
   function conversationComposerCapabilities(owner) {
     const library = owner ? owner.kind === 'libraryWorkspace'
       : typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible;
-    return { context: !library, fileDrop: !library };
+    return { context: !library, fileDrop: !library, mentions: true };
   }
   const chatEnhancers = [];
   function addChatEnhancer(enhance) {

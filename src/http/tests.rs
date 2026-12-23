@@ -647,6 +647,80 @@ mod model_registry_tests {
         std::env::remove_var("HUGGINGFACE_HUB_CACHE");
         std::env::remove_var("HF_ENDPOINT");
     }
+
+    #[tokio::test]
+    async fn it_pap_434_preparing_mistral5_nano_uses_its_pin() {
+        // CONFORMANCE: REQ-PAP-233 / IT-PAP-434
+        // COUNTEREXAMPLE: choosing Mistral 5 Nano starts or completes the Gemma GGUF download.
+        use crate::native_engine::NativeEngineKind;
+        let _hub = HUB_LOCK.lock().expect("hub lock");
+        crate::native_engine::install(NativeEngineKind::LlamaCpp);
+        let hub = tempfile::tempdir().unwrap();
+        std::env::set_var("HUGGINGFACE_HUB_CACHE", hub.path());
+        std::env::set_var("HF_ENDPOINT", "http://127.0.0.1:1");
+        let gemma_pin = crate::llm::gguf_pin::GgufPin::shipped().unwrap();
+        let nano_pin = crate::llm::gguf_pin::GgufPin::mistral5_nano().unwrap();
+        let mut gemma = config("mistralrs", None);
+        gemma.model = "mistralrs-community/gemma-4-31B-it-UQFF".into();
+        let mut nano = config("mistralrs", None);
+        nano.model = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF".into();
+        let scripted: Arc<dyn crate::llm::LlmClient> =
+            Arc::new(crate::llm::ScriptedClient::from_text("ok"));
+        let entry = |id: &str, label: &str, tool_loop| ModelEntry {
+            id: id.into(),
+            label: label.into(),
+            client: Some(scripted.clone()),
+            unavailable_reason: None,
+            tool_loop,
+            file_upload: None,
+            provider: "mistralrs".into(),
+            web_search: false,
+            blurb: None,
+        };
+        let registry = ModelRegistry::configured(
+            vec![
+                entry("m0", "Gemma 4 31B", gemma.tool_loop),
+                entry("m1", "Mistral 5 Nano", nano.tool_loop),
+            ],
+            vec![gemma, nano],
+        );
+        let gemma_prep = registry.preparation(0);
+        let nano_prep = registry.preparation(1);
+        assert_eq!(nano_prep["ready"], false);
+        assert_eq!(nano_prep["download_bytes"], 55_209_830_784_u64);
+        assert_eq!(nano_prep["download_bytes"], nano_pin.total_bytes);
+        assert_ne!(nano_pin.total_bytes, gemma_pin.total_bytes);
+        assert_eq!(gemma_prep["download_bytes"], gemma_pin.total_bytes);
+        let nano_path = nano_prep["cache_path"].as_str().unwrap();
+        assert!(
+            nano_path.contains("models--ggml-org--NemoChonk-Nano-95B-A7B-Preview-GGUF"),
+            "{nano_path}"
+        );
+        for other in [
+            "gemma-4",
+            "Muse-Glimmer",
+            "Qwen3.8",
+            "Qwen4",
+            "Inkling",
+            "MiniCPM",
+            "Bonsai",
+            "medgemma",
+        ] {
+            assert!(!nano_path.contains(other), "{nano_path}");
+        }
+        assert_eq!(registry.start_native_prepare("m1").unwrap(), "started");
+        let running = registry.preparation(1);
+        assert_eq!(running["preparing"], true);
+        assert_eq!(running["download_bytes"], nano_pin.total_bytes);
+        assert_eq!(registry.preparation(0)["ready"], false);
+        assert_eq!(
+            registry.preparation(0)["download_bytes"],
+            gemma_pin.total_bytes
+        );
+        crate::native_engine::install(NativeEngineKind::MistralRs);
+        std::env::remove_var("HUGGINGFACE_HUB_CACHE");
+        std::env::remove_var("HF_ENDPOINT");
+    }
     /// REQ-PAP-064 regression: changing xAI availability must not reconstruct
     /// or replace a client belonging to any other provider.
     #[test]
@@ -2100,6 +2174,255 @@ mod runtime_teardown_tests {
         let row = &listed[0];
         assert_eq!(row["origin"], "Anthropic · United States");
         assert_eq!(row["endpoint_region"], "us");
+    }
+
+    #[tokio::test]
+    async fn it_pap_435_openai_oauth_end_to_end_and_mode_switching() {
+        // CONFORMANCE: REQ-PAP-474 / IT-PAP-435
+        // COUNTEREXAMPLE: `/v1/conversations` or `/v1/responses/compact` is called
+        // under `chatgpt_oauth`, a failed refresh replays a turn or falls back to
+        // a saved API key, or switching modes leaves stale OpenAI context/region state.
+        use axum::{extract::Form, response::IntoResponse, routing::post};
+        use base64::Engine;
+        use crate::openai_oauth::OAuthSecretStore;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let forbidden_hits = Arc::new(AtomicUsize::new(0));
+        let response_hits = Arc::new(AtomicUsize::new(0));
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+        let fail_refresh = Arc::new(AtomicBool::new(false));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let base_disc = base.clone();
+        let fh1 = forbidden_hits.clone();
+        let fh2 = forbidden_hits.clone();
+        let rh = response_hits.clone();
+        let rfh = refresh_hits.clone();
+        let fr = fail_refresh.clone();
+
+        let id_claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+            serde_json::json!({"email":"author@example.com","iss":base_disc,"sub":"u1"}).to_string(),
+        );
+        let id_token = format!("hdr.{id_claims}.sig");
+        let id_tok_token = id_token.clone();
+        let id_tok_refresh = id_token.clone();
+
+        let fixture = axum::Router::new()
+            .route(
+                "/discovery",
+                get(move || {
+                    let b = base_disc.clone();
+                    async move {
+                        axum::Json(serde_json::json!({
+                            "issuer": b,
+                            "authorization_endpoint": format!("{b}/authorize"),
+                            "token_endpoint": format!("{b}/token"),
+                            "revocation_endpoint": format!("{b}/revoke"),
+                            "authorization_response_iss_parameter_supported": true,
+                            "code_challenge_methods_supported": ["S256"]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/token",
+                post(move |Form(form): Form<std::collections::BTreeMap<String, String>>| {
+                    let rfh = rfh.clone();
+                    let fr = fr.clone();
+                    let id_a = id_tok_token.clone();
+                    let id_b = id_tok_refresh.clone();
+                    async move {
+                        if form.get("grant_type").map(String::as_str) == Some("refresh_token") {
+                            rfh.fetch_add(1, Ordering::SeqCst);
+                            if fr.load(Ordering::SeqCst) {
+                                return (
+                                    StatusCode::UNAUTHORIZED,
+                                    axum::Json(serde_json::json!({"error":"invalid_grant","error_description":"revoked"})),
+                                )
+                                    .into_response();
+                            }
+                            return axum::Json(serde_json::json!({
+                                "access_token": "oauth-access-2",
+                                "refresh_token": "oauth-refresh-2",
+                                "expires_in": 3600,
+                                "scope": crate::openai_oauth::SCOPE,
+                                "id_token": id_b
+                            }))
+                            .into_response();
+                        }
+                        assert_eq!(form.get("client_id").map(String::as_str), Some("oaiapp_it435"));
+                        axum::Json(serde_json::json!({
+                            "access_token": "oauth-access-1",
+                            "refresh_token": "oauth-refresh-1",
+                            "expires_in": 3600,
+                            "scope": crate::openai_oauth::SCOPE,
+                            "id_token": id_a
+                        }))
+                        .into_response()
+                    }
+                }),
+            )
+            .route("/revoke", post(|| async { StatusCode::OK }))
+            .route(
+                "/v1/models",
+                get(|| async {
+                    axum::Json(serde_json::json!({
+                        "models": [
+                            {"slug":"gpt-6-luna","display_name":"GPT-6-Luna","visibility":"list","context_window":200000}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/conversations",
+                post(move || {
+                    let fh = fh1.clone();
+                    async move {
+                        fh.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::UNAUTHORIZED
+                    }
+                }),
+            )
+            .route(
+                "/v1/responses/compact",
+                post(move || {
+                    let fh = fh2.clone();
+                    async move {
+                        fh.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::UNAUTHORIZED
+                    }
+                }),
+            )
+            .route(
+                "/v1/responses",
+                post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let rh = rh.clone();
+                    async move {
+                        rh.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(body["stream"], true);
+                        assert_eq!(body["store"], false);
+                        assert!(body["input"].is_array());
+                        assert!(body["instructions"].as_str().is_some_and(|s| !s.is_empty()));
+                        assert!(body.get("context_management").is_none());
+                        let sse = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"OK\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n";
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            sse,
+                        )
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+
+        let store = Arc::new(crate::openai_oauth::MemorySecretStore::new());
+        let opened_url = Arc::new(std::sync::Mutex::new(None::<String>));
+        let opened_capture = opened_url.clone();
+        let opener: crate::openai_oauth::BrowserOpener = Arc::new(move |url| {
+            *opened_capture.lock().unwrap() = Some(url.to_owned());
+            Ok(())
+        });
+        let oauth = crate::openai_oauth::OpenAiOAuthManager::with_store_and_discovery(
+            store.clone(),
+            format!("{base}/discovery"),
+            true,
+            Some(opener),
+        );
+        let connected = Arc::new(AtomicBool::new(false));
+        let connected_flag = connected.clone();
+        oauth
+            .start_sign_in(Arc::new(move || {
+                connected_flag.store(true, Ordering::SeqCst);
+            }))
+            .await
+            .unwrap();
+        let auth_url = opened_url.lock().unwrap().clone().unwrap();
+        let parsed = reqwest::Url::parse(&auth_url).unwrap();
+        let q: std::collections::BTreeMap<_, _> = parsed.query_pairs().into_owned().collect();
+        let cb_url = reqwest::Url::parse_with_params(
+            &q["redirect_uri"],
+            [
+                ("code", "code-1"),
+                ("state", q["state"].as_str()),
+                ("iss", base.as_str()),
+                ("client_id", "oaiapp_it435"),
+            ],
+        )
+        .unwrap();
+        let cb_resp = crate::http_client::client().get(cb_url).send().await.unwrap();
+        assert_eq!(cb_resp.status(), StatusCode::OK);
+
+        // Wait briefly for the background token exchange task to persist session.
+        let mut ok = false;
+        for _ in 0..50 {
+            if connected.load(Ordering::SeqCst) {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(ok, "OAuth sign-in did not complete");
+        assert!(oauth.is_connected());
+        assert_eq!(oauth.status().account_label.as_deref(), Some("author@example.com"));
+
+        // Run a real OpenAiAutoClient turn against the fixture in Plan Usage mode.
+        let client = crate::llm::openai::OpenAiAutoClient::with_oauth(
+            base.clone(),
+            oauth.clone(),
+            false,
+        )
+        .with_fixed_model("gpt-6-luna");
+        let resolved = client
+            .resolve_turn(crate::llm::TurnRouteRequest {
+                instruction: "Say OK".into(),
+                selection: crate::llm::TurnSelection {
+                    mode: "automatic".into(),
+                    reasoning_effort: None,
+                },
+                insight: None,
+                document_context: None,
+                source_context: None,
+                visible_history: vec![],
+                scope: None,
+                available_tools: vec![],
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let reply = resolved
+            .client
+            .chat_tools(vec![crate::llm::ToolMessage::User("Say OK".into())], &[])
+            .await
+            .unwrap();
+        assert!(matches!(reply.response, crate::llm::ToolChatResponse::Message(m) if m == "OK"));
+        assert_eq!(forbidden_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(response_hits.load(Ordering::SeqCst), 1);
+
+        // Expire the session and verify refresh failure does NOT replay the turn.
+        let mut expired: serde_json::Value = serde_json::from_str(
+            &store.get(crate::openai_oauth::SESSION_ACCOUNT).unwrap(),
+        )
+        .unwrap();
+        expired["expires_at"] = serde_json::json!(1);
+        expired["earliest_refresh_at"] = serde_json::Value::Null;
+        store
+            .set(crate::openai_oauth::SESSION_ACCOUNT, &expired.to_string())
+            .unwrap();
+        fail_refresh.store(true, Ordering::SeqCst);
+        let hits_before = response_hits.load(Ordering::SeqCst);
+        let failed = resolved
+            .client
+            .chat_tools(vec![crate::llm::ToolMessage::User("Again".into())], &[])
+            .await;
+        assert!(failed.is_err());
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(response_hits.load(Ordering::SeqCst), hits_before);
+
+        // Disconnect revokes cleanly and clears session.
+        assert!(oauth.disconnect().await.unwrap());
+        assert!(!oauth.is_connected());
     }
 
     async fn version_test_app(

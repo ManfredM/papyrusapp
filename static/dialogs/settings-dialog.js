@@ -84,7 +84,7 @@
       { key: 'preparation', title: text('preparation', 'Library preparation'), scope: 'current' },
       { key: 'usage', title: text('usage', 'Usage'), scope: 'current' },
       { key: 'providers', title: text('providers', 'Model providers'), scope: 'all' },
-      { key: 'api', title: text('api', 'API keys'), scope: 'all' },
+      { key: 'api', title: text('api', 'Accounts and API keys'), scope: 'all' },
       { key: 'plugins', title: text('plugins', 'Agent Plugins / MCP'), scope: 'all' },
       { key: 'connectivity', title: text('connectivity', 'Connectivity'), scope: 'all' },
       { key: 'storage', title: text('storage', 'Storage and recovery'), scope: 'all' },
@@ -399,27 +399,115 @@
         : text('apiHelp', 'Add, change or remove AI-provider credentials. Stored values are never shown.');
       detail = group(keyCopy.providers || text('apiProviders', 'Providers'), null, rows(providers.map(provider => {
         const key = provider.providerKey, mutable = provider.mutable !== false, editing = mutable && Boolean(provider.editing), configured = Boolean(provider.configured);
+        const hasApiKey = provider.hasApiKey !== undefined ? Boolean(provider.hasApiKey) : configured;
+        const oauth = key === 'openai' ? (provider.chatgptOAuth || null) : null;
         const anthropic = key === 'anthropic';
         const boundary = keyCopy.anthropicBoundary || 'Use an Anthropic API key scoped to Default or another single workspace. All-workspaces keys require a workspace ID and are not supported here.';
         const act = (name, label, variant, disabled) => ui.action('key-' + name, label, variant, disabled, { 'data-provider-key': key });
+        const keyField = !editing ? null : ui.field(keyCopy.apiKey || 'API key', '', hasApiKey ? (keyCopy.optionalReplacement || 'Leave empty to keep the saved key.') : (keyCopy.entryHint || 'The value remains readable while you enter it and is cleared after saving.'),
+          { type: 'text', autocomplete: 'off', attributes: { 'data-provider-key': key, 'data-provider-key-input': '', spellcheck: 'false' } });
+        const contentItems = [];
+        const actions = [];
+        if (oauth) {
+          const oauthState = oauth.state || 'disconnected';
+          if (oauthState === 'pending') {
+            const label = oauth.pending_phase || keyCopy.chatGptWaiting || 'Waiting for browser sign-in';
+            contentItems.push(ui.Signal.progress({
+              document: ui.document,
+              label,
+              attributes: { id: 'settings-openai-oauth-progress', 'data-openai-oauth-progress': '', 'aria-label': label },
+            }));
+            actions.push(ui.action('openai-oauth-cancel', keyCopy.chatGptCancel || 'Cancel', 'secondary', false, { id: 'settings-openai-oauth-cancel' }));
+          } else if (oauthState === 'connected') {
+            const acctText = oauth.account_label
+              ? (keyCopy.chatGptConnected || 'Signed in with ChatGPT') + ' · ' + oauth.account_label
+              : (keyCopy.chatGptConnected || 'Signed in with ChatGPT');
+            contentItems.push(ui.Signal.node('p', {
+              document: ui.document,
+              text: acctText,
+              attributes: { id: 'settings-openai-oauth-connected', 'data-openai-oauth-state': 'connected' },
+            }));
+            if (hasApiKey) {
+              const modeVal = provider.authMode === 'chatgpt_oauth' ? 'chatgpt_oauth' : 'api_key';
+              const modeField = ui.field(
+                keyCopy.activeMethod || 'Active method',
+                modeVal,
+                keyCopy.noSilentFallback || 'Papyrus uses only the selected method and never silently falls back to paid API spend.',
+                {
+                  tagName: 'select',
+                  attributes: {
+                    id: 'settings-openai-auth-mode',
+                    'data-dialog-action': 'set-openai-auth-mode',
+                  },
+                  content: [
+                    ui.Signal.node('option', {
+                      document: ui.document,
+                      text: keyCopy.methodChatGpt || 'ChatGPT account',
+                      attributes: modeVal === 'chatgpt_oauth' ? { value: 'chatgpt_oauth', selected: 'selected' } : { value: 'chatgpt_oauth' },
+                    }),
+                    ui.Signal.node('option', {
+                      document: ui.document,
+                      text: keyCopy.methodApiKey || 'API key',
+                      attributes: modeVal === 'api_key' ? { value: 'api_key', selected: 'selected' } : { value: 'api_key' },
+                    }),
+                  ],
+                },
+              );
+              const modeSelect = modeField.querySelector('select');
+              modeSelect.value = modeVal;
+              if (root.PapyrusSelect?.enhanceSelect) {
+                root.PapyrusSelect.enhanceSelect(modeSelect, { document: ui.document, Signal: ui.Signal, underline: true, emphasis: 'regular' });
+                const modeTrigger = modeField.querySelector('.cselect-trigger');
+                if (modeTrigger) {
+                  modeTrigger.id = 'settings-openai-auth-mode-trigger';
+                  modeTrigger.setAttribute('aria-label', keyCopy.activeMethod || 'Active method');
+                  const modeLabel = modeField.querySelector('label');
+                  if (modeLabel) modeLabel.setAttribute('for', modeTrigger.id);
+                }
+              }
+              contentItems.push(modeField);
+            }
+            actions.push(ui.action('openai-oauth-disconnect', keyCopy.chatGptDisconnect || 'Disconnect ChatGPT', 'danger-secondary', false, { id: 'settings-openai-oauth-disconnect' }));
+          } else {
+            contentItems.push(ui.Signal.node('p', {
+              document: ui.document,
+              text: keyCopy.chatGptDisclosure || 'Document requests go to OpenAI under your ChatGPT plan. Papyrus cannot read your ChatGPT chat history.',
+              attributes: { id: 'settings-openai-oauth-disclosure', 'data-openai-oauth-state': oauthState },
+            }));
+            if (oauth.last_error) {
+              contentItems.push(ui.Signal.node('p', {
+                document: ui.document,
+                text: oauth.last_error,
+                attributes: { id: 'settings-openai-oauth-error', role: 'status' },
+              }));
+            }
+            actions.push(ui.action('openai-oauth-start', keyCopy.signInWithChatGpt || 'Sign in with ChatGPT', configured ? 'secondary' : 'primary', false, { id: 'settings-openai-oauth-start' }));
+          }
+        }
+        if (keyField) contentItems.push(keyField);
+        if (mutable) {
+          if (editing) {
+            actions.push(act('discard', keyCopy.discard || 'Discard change'), act(hasApiKey ? 'save' : 'add', hasApiKey ? (keyCopy.save || 'Save') : (keyCopy.add || 'Add credential'), 'primary'));
+          } else if (hasApiKey) {
+            actions.push(act('edit', keyCopy.change || 'Change'), act('remove', keyCopy.remove || 'Remove', 'danger-secondary', !provider.removable));
+          } else {
+            actions.push(act('edit', keyCopy.add || 'Add credential'));
+          }
+        }
+        const detailText = !mutable ? (provider.readOnlyDetail || 'Read-only credential supplied by the test environment.') + (anthropic ? ' ' + boundary : '')
+          : hasApiKey && !editing ? (keyCopy.savedValueBoundary || 'Stored securely in ' + (provider.source || 'Keychain') + '. Papyrus never shows the saved value.') + (anthropic ? ' ' + boundary : '')
+          : editing ? (anthropic ? boundary : (keyCopy.entryBoundary || 'Enter the value below. It is cleared from this form after saving.'))
+          : oauth && oauth.state === 'connected' ? (keyCopy.chatGptConnected || 'Signed in with ChatGPT')
+          : anthropic ? boundary : (keyCopy.noKey || 'No key saved yet.');
         return ui.credentialRecord({
           id: 'settings-credential-' + key,
           title: provider.label,
           credentialLabel: keyCopy.credentialName || 'Credential name',
           credentialName: provider.credential,
-          detail: !mutable ? (provider.readOnlyDetail || 'Read-only credential supplied by the test environment.') + (anthropic ? ' ' + boundary : '')
-            : configured && !editing ? (keyCopy.savedValueBoundary || 'Stored securely in ' + (provider.source || 'Keychain') + '. Papyrus never shows the saved value.') + (anthropic ? ' ' + boundary : '')
-            : editing ? (anthropic ? boundary : (keyCopy.entryBoundary || 'Enter the value below. It is cleared from this form after saving.'))
-            : anthropic ? boundary : (keyCopy.noKey || 'No key saved yet.'),
+          detail: detailText,
           status: { text: configured ? (keyCopy.configured || 'Configured') : (keyCopy.needsKey || 'Needs key'), variant: configured ? 'success' : 'caution' },
-          field: !editing ? null : ui.field(keyCopy.apiKey || 'API key', '', configured ? (keyCopy.optionalReplacement || 'Leave empty to keep the saved key.') : (keyCopy.entryHint || 'The value remains readable while you enter it and is cleared after saving.'),
-            { type: 'text', autocomplete: 'off', attributes: { 'data-provider-key': key, 'data-provider-key-input': '', spellcheck: 'false' } }),
-          // A key field opens only for the provider being edited.
-          actions: !mutable ? [] : editing
-            ? [act('discard', keyCopy.discard || 'Discard change'), act(configured ? 'save' : 'add', configured ? (keyCopy.save || 'Save') : (keyCopy.add || 'Add credential'), 'primary')]
-            : configured
-              ? [act('edit', keyCopy.change || 'Change'), act('remove', keyCopy.remove || 'Remove', 'danger-secondary', !provider.removable)]
-              : [act('edit', keyCopy.add || 'Add credential')],
+          field: contentItems.length === 0 ? null : contentItems.length === 1 ? contentItems[0] : contentItems,
+          actions,
           attributes: { 'data-dialog-record': 'provider-credential', 'data-provider-key': key },
         });
       }), { title: keyCopy.empty || 'No providers', supporting: keyCopy.emptySupporting || 'No AI provider credentials are available.' }));
@@ -946,18 +1034,23 @@
         }
         const cardContent = [rows(providerRows)];
         if (provider.endpoint) {
-          const selected = provider.endpoint.selected || 'global';
+          const locked = Boolean(provider.endpoint.locked);
+          const selected = locked ? 'global' : (provider.endpoint.selected || 'global');
+          const selectAttrs = {
+            id: 'settings-endpoint-' + provider.id,
+            'data-dialog-action': 'set-provider-endpoint',
+            'data-endpoint-provider': provider.id,
+            ...(locked ? { disabled: 'disabled' } : {}),
+          };
           const field = ui.field(
             text('endpointsRegionField', 'Endpoint region'),
             selected,
-            text('providerEndpointHelp', 'Some regions require a matching account or API key, and older models may not be available in every region.'),
+            locked
+              ? (provider.endpoint.lockedReason || text('providerEndpointLockedChatGpt', 'ChatGPT sign-in uses your ChatGPT account’s default OpenAI endpoint. Switch OpenAI to an API key to choose a regional endpoint.'))
+              : text('providerEndpointHelp', 'Some regions require a matching account or API key, and older models may not be available in every region.'),
             {
               tagName: 'select',
-              attributes: {
-                id: 'settings-endpoint-' + provider.id,
-                'data-dialog-action': 'set-provider-endpoint',
-                'data-endpoint-provider': provider.id,
-              },
+              attributes: selectAttrs,
               content: (provider.endpoint.options || []).map(opt => ui.Signal.node('option', {
                 document: ui.document,
                 text: opt.label,
@@ -967,11 +1060,13 @@
           );
           const select = field.querySelector('select');
           select.value = selected;
+          if (locked) select.disabled = true;
           root.PapyrusSelect.enhanceSelect(select, { document: ui.document, Signal: ui.Signal, underline: true, emphasis: 'regular' });
           const trigger = field.querySelector('.cselect-trigger');
           if (trigger) {
             trigger.id = 'settings-endpoint-' + provider.id + '-trigger';
             trigger.setAttribute('aria-label', provider.title);
+            if (locked) trigger.disabled = true;
             const label = field.querySelector('label');
             if (label) label.setAttribute('for', trigger.id);
           }

@@ -141,10 +141,12 @@ async fn chat(
 ) -> Result<Response, ApiError> {
     let runtime = state.identities.current();
     state.conversation_identity = Some(runtime.clone());
-    let content =
-        runtime
-            .library_conversation
-            .begin(state.clone(), &id, input.binding_generation)?;
+    let content = runtime.library_conversation.begin_with_mentions(
+        state.clone(),
+        &id,
+        input.binding_generation,
+        input.request.mentions(),
+    )?;
     crate::api::chat_adapted_content(state, content, input.request).await
 }
 #[derive(Deserialize)]

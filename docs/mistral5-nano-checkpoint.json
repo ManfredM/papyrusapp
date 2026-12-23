@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "repo": "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+  "revision": "f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b",
+  "files": [
+    {
+      "name": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
+      "bytes": 53382640032,
+      "sha256": "ddd9c24d20d8d7b0d7c0a0f20a57f547eb09296ad45817645e0c3a2baa1d6347"
+    },
+    {
+      "name": "mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+      "bytes": 1827190752,
+      "sha256": "8684b6ce25ab0206fb4fdcf61d491ad9ae9d685c5f0282b580aee67778061345"
+    }
+  ],
+  "total_bytes": 55209830784,
+  "cache_type": "q8_0"
+}

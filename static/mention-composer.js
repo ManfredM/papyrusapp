@@ -690,7 +690,7 @@
    * names nothing closes the offer as it always did, and Enter still sends.
    */
   function offerRows(query, sources, documents, folders, options) {
-    const { complete = false, titleOf = doc => doc.title } = options || {};
+    const { complete = false, titleOf = doc => doc.title, includeChoose = true } = options || {};
     const typed = String(query == null ? '' : query).toLowerCase();
     const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
     const byId = (left, right) => (String(left) < String(right) ? -1 : String(left) > String(right) ? 1 : 0);
@@ -724,6 +724,10 @@
       ...containsFolders.map(folder => ({ kind: 'folder', folder })),
       ...containsDocs.map(doc => ({ kind: 'document', doc })),
     ];
+    if (!includeChoose) {
+      if (!sourceRows.length && !documentRows.length) return [];
+      return [...sourceRows, ...documentRows];
+    }
     if (typed && !sourceRows.length && !documentRows.length) return [];
     return [{ kind: 'choose' }, ...sourceRows, ...documentRows];
   }

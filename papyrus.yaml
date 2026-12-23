@@ -178,6 +178,27 @@ llm:
         max_stale_reads: 100
         max_no_progress_writes: 8
         max_request_chars: 0
+    - label: Mistral 5 Nano
+      blurb: Large local model that can look at pictures and keep very long documents in view. Quality qualification is pending.
+      provider: mistralrs
+      model: ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF
+      revision: f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b
+      quantization: none
+      device: auto
+      # `max_tokens` is used only by `--native-engine mistralrs`. Ordinary
+      # writing starts from this GGUF's trained window and may shrink it
+      # when memory is short; replies are not capped at this field.
+      max_tokens: 4096
+      web_search: false
+      capabilities:
+        file_upload:
+          mime_types: [image/png, image/jpeg, image/webp, image/gif]
+      tool_loop:
+        max_iterations: 1000
+        max_identical_calls: 100
+        max_stale_reads: 100
+        max_no_progress_writes: 8
+        max_request_chars: 0
     - label: Qwen 3.8 27B
       blurb: Local model that can look at pictures.
       provider: mistralrs
@@ -540,6 +561,8 @@ llm:
       model: AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
     - provider: mistralrs
       model: ggml-org/medgemma-2-26B-A4B-it-GGUF
+    - provider: mistralrs
+      model: ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF
     - provider: openai
       discovery: automatic
     - provider: anthropic

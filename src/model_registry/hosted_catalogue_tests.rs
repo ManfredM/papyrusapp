@@ -2525,3 +2525,127 @@ fn ut_pap_1266_smart_gemini_discovery_and_helium() {
         Some("gemini-helium-image")
     );
 }
+
+#[test]
+fn ut_pap_1283_openai_models_schema_and_regional_lock() {
+    // CONFORMANCE: REQ-PAP-474 / UT-PAP-1283
+    // COUNTEREXAMPLE: hidden models appear in the catalogue, `models` schema is
+    // rejected, or `chatgpt_oauth` routes to a regional endpoint or overwrites the
+    // saved API-key region preference.
+    let body = json!({
+        "models": [
+            {
+                "slug": "gpt-6.3-astra",
+                "display_name": "GPT-6.3-Astra",
+                "visibility": "list",
+                "context_window": 400000,
+                "input_modalities": ["text", "image"]
+            },
+            {
+                "slug": "gpt-5.6-terra",
+                "display_name": "GPT-5.6-Terra",
+                "visibility": "hide",
+                "context_window": 400000,
+                "input_modalities": ["text"]
+            },
+            {
+                "slug": "gpt-6-luna",
+                "display_name": "GPT-6-Luna",
+                "visibility": "list",
+                "context_window": 200000,
+                "input_modalities": ["text"]
+            }
+        ]
+    });
+    let (models, next) = page("openai", &body).unwrap();
+    assert_eq!(next, None);
+    let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["gpt-6.3-astra", "gpt-6-luna"]);
+    assert_eq!(models[0].label, "GPT-6.3-Astra");
+    assert_eq!(models[0].context, Some(400000));
+    assert!(models[0].images);
+    assert!(!models[1].images);
+
+    // Legacy `data` schema remains accepted for API-key mode.
+    let legacy = json!({
+        "data": [{ "id": "gpt-5.6-terra", "display_name": "GPT-5.6-Terra" }]
+    });
+    let (legacy_models, _) = page("openai", &legacy).unwrap();
+    assert_eq!(legacy_models.len(), 1);
+    assert_eq!(legacy_models[0].id, "gpt-5.6-terra");
+
+    // Regional endpoint lock under chatgpt_oauth preserves saved API-key region.
+    use crate::openai_oauth::OAuthSecretStore;
+    let store = std::sync::Arc::new(crate::openai_oauth::MemorySecretStore::new());
+    let oauth = crate::openai_oauth::OpenAiOAuthManager::with_store_and_discovery(
+        store.clone(),
+        "http://127.0.0.1:9/discovery".into(),
+        true,
+        None,
+    );
+    store
+        .set(
+            crate::openai_oauth::SESSION_ACCOUNT,
+            &json!({
+                "issuer": "https://auth.openai.com",
+                "token_endpoint": "https://auth.openai.com/token",
+                "client_id": "oaiapp_test",
+                "access_token": "at_valid",
+                "refresh_token": "rt_valid",
+                "expires_at": 4_102_444_800u64,
+                "scope": crate::openai_oauth::SCOPE
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let cfg = config("openai", "https://api.openai.com".into());
+    let entry = ModelEntry {
+        id: "openai/auto".into(),
+        label: "OpenAI".into(),
+        client: None,
+        unavailable_reason: None,
+        tool_loop: cfg.tool_loop,
+        file_upload: None,
+        provider: "openai".into(),
+        web_search: true,
+        blurb: None,
+    };
+    let registry =
+        ModelRegistry::configured(vec![entry], vec![cfg.clone()]).with_openai_oauth(oauth);
+    let mut regions = BTreeMap::new();
+    regions.insert("openai".to_owned(), "eu".to_owned());
+    registry.set_provider_endpoints(regions).unwrap();
+    // Explicit ApiKey mode uses the saved EU regional endpoint even when OAuth is stored.
+    registry
+        .set_openai_auth_mode(Some(crate::openai_oauth::OpenAiAuthMode::ApiKey))
+        .unwrap();
+    assert_eq!(
+        registry.effective_config(&cfg).url,
+        "https://eu.api.openai.com"
+    );
+
+    registry
+        .set_openai_auth_mode(Some(crate::openai_oauth::OpenAiAuthMode::ChatGptOAuth))
+        .unwrap();
+    assert_eq!(
+        registry.effective_config(&cfg).url,
+        "https://api.openai.com"
+    );
+
+    let mut loopback = cfg.clone();
+    loopback.url = "http://127.0.0.1:12345".into();
+    assert_eq!(
+        registry.effective_config(&loopback).url,
+        "http://127.0.0.1:12345",
+        "custom loopback test URLs remain preserved"
+    );
+
+    registry
+        .set_openai_auth_mode(Some(crate::openai_oauth::OpenAiAuthMode::ApiKey))
+        .unwrap();
+    assert_eq!(
+        registry.effective_config(&cfg).url,
+        "https://eu.api.openai.com",
+        "saved API-key region preference must remain intact"
+    );
+}

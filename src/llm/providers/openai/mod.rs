@@ -15,8 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use super::OpenAiReasoningEffort;
 use super::{
@@ -153,12 +155,197 @@ fn clear_lifecycle_diagnostics() {
         .clear();
 }
 
+/// Authentication source for OpenAI clients (REQ-PAP-474).
+#[derive(Clone)]
+pub enum OpenAiAuth {
+    ApiKey(String),
+    ChatGptOAuth(Arc<crate::openai_oauth::OpenAiOAuthManager>),
+}
+
+impl OpenAiAuth {
+    pub fn is_plan_usage(&self) -> bool {
+        matches!(self, Self::ChatGptOAuth(_))
+    }
+
+    pub(super) async fn bearer_token(&self) -> Result<Zeroizing<String>, LlmError> {
+        match self {
+            Self::ApiKey(key) => Ok(Zeroizing::new(key.clone())),
+            Self::ChatGptOAuth(manager) => {
+                manager.access_token().await.map_err(LlmError::Unavailable)
+            }
+        }
+    }
+}
+
+/// Extract a user-facing message from either `{"error":{"message":...}}` or
+/// `{"detail":"..."}` (observed live under ChatGPT Plan Usage).
+pub(super) fn extract_openai_error_message(
+    status: reqwest::StatusCode,
+    text: &str,
+    plan_usage: bool,
+) -> String {
+    let parsed = serde_json::from_str::<Value>(text).ok();
+    let raw = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| v.get("detail").and_then(Value::as_str))
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| text.trim());
+    if plan_usage {
+        let lower = raw.to_ascii_lowercase();
+        if status.as_u16() == 401 || lower.contains("token") && lower.contains("expired") {
+            return format!(
+                "Your ChatGPT session expired or was revoked. Sign in again in Settings → Accounts and API keys. ({raw})"
+            );
+        }
+        if status.as_u16() == 429
+            || lower.contains("usage limit")
+            || lower.contains("cap")
+            || lower.contains("quota")
+        {
+            return format!(
+                "Your ChatGPT plan allowance or app limit has been reached. Check your ChatGPT settings or switch to an OpenAI API key. ({raw})"
+            );
+        }
+        if status.as_u16() == 403
+            && (lower.contains("policy") || lower.contains("admin") || lower.contains("workspace"))
+        {
+            return format!(
+                "Your ChatGPT workspace does not allow third-party app usage. Check with your workspace admin or switch to an OpenAI API key. ({raw})"
+            );
+        }
+    }
+    if raw.is_empty() {
+        format!("OpenAI returned {status}")
+    } else {
+        format!("OpenAI returned {status}: {raw}")
+    }
+}
+
+/// Reshape a Responses API JSON body for ChatGPT Plan Usage (`chatgpt.tokens.use.direct`).
+/// Enforces `stream: true`, `store: false`, list `input`, top-level `instructions`,
+/// and omits `context_management` and `conversation`.
+pub(super) fn apply_plan_usage_body(body: &mut Value) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    obj.remove("context_management");
+    obj.remove("conversation");
+    obj.insert("store".into(), json!(false));
+    obj.insert("stream".into(), json!(true));
+    let mut extracted_instructions = Vec::new();
+    if let Some(input_val) = obj.remove("input") {
+        let list = match input_val {
+            Value::Array(items) => {
+                let mut kept = Vec::with_capacity(items.len());
+                for item in items {
+                    if item.get("role").and_then(Value::as_str) == Some("system") {
+                        if let Some(text) = item.get("content").and_then(Value::as_str) {
+                            if !text.trim().is_empty() {
+                                extracted_instructions.push(text.to_owned());
+                                continue;
+                            }
+                        }
+                    }
+                    kept.push(item);
+                }
+                kept
+            }
+            Value::String(s) => vec![json!({ "role": "user", "content": s })],
+            other => vec![other],
+        };
+        obj.insert("input".into(), Value::Array(list));
+    }
+    let existing = obj
+        .get("instructions")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let instructions = match (existing, extracted_instructions.is_empty()) {
+        (Some(ex), true) => ex,
+        (Some(ex), false) => format!("{ex}\n\n{}", extracted_instructions.join("\n\n")),
+        (None, false) => extracted_instructions.join("\n\n"),
+        (None, true) => "You are a helpful writing assistant.".to_owned(),
+    };
+    obj.insert("instructions".into(), json!(instructions));
+}
+
+/// Consume a Responses API SSE stream until `response.completed` or `response.done`.
+pub(super) async fn read_responses_sse_completed(
+    response: reqwest::Response,
+) -> Result<Value, LlmError> {
+    let mut bytes = response.bytes_stream();
+    let mut buffer = Vec::new();
+    let mut completed = None;
+    let mut failed = None;
+    while let Some(chunk) = bytes.next().await {
+        let chunk = chunk.map_err(|error| {
+            LlmError::transient(LlmError::Protocol(format!(
+                "cannot read OpenAI stream: {error}"
+            )))
+        })?;
+        buffer.extend_from_slice(&chunk);
+        while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+            let line = buffer.drain(..=pos).collect::<Vec<u8>>();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim();
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            let payload: Value = serde_json::from_str(data)
+                .map_err(|error| LlmError::Protocol(format!("invalid OpenAI SSE JSON: {error}")))?;
+            match payload["type"].as_str() {
+                Some("response.completed") | Some("response.done") => {
+                    completed = Some(payload["response"].clone());
+                }
+                Some("response.failed") | Some("response.incomplete") => {
+                    let msg = payload
+                        .pointer("/response/error/message")
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            payload
+                                .pointer("/response/incomplete_details/reason")
+                                .and_then(Value::as_str)
+                        })
+                        .unwrap_or("OpenAI response failed.");
+                    failed = Some(msg.to_owned());
+                }
+                Some("error") => {
+                    let msg = payload
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .or_else(|| payload.get("message").and_then(Value::as_str))
+                        .unwrap_or("OpenAI stream error.");
+                    failed = Some(msg.to_owned());
+                }
+                _ => {}
+            }
+        }
+        if completed.is_some() || failed.is_some() {
+            break;
+        }
+    }
+    if let Some(msg) = failed {
+        return Err(LlmError::Unavailable(msg));
+    }
+    completed.ok_or_else(|| LlmError::Protocol("OpenAI SSE stream ended without completion".into()))
+}
+
 #[derive(Clone)]
 pub struct OpenAiAutoClient {
     latest_models: crate::llm::LatestModels,
     fixed_model: Option<String>,
     base_url: String,
-    api_key: String,
+    auth: OpenAiAuth,
     web_search: bool,
     http: reqwest::Client,
 }
@@ -170,7 +357,23 @@ impl OpenAiAutoClient {
             latest_models: Default::default(),
             fixed_model: None,
             base_url,
-            api_key,
+            auth: OpenAiAuth::ApiKey(api_key),
+            web_search,
+            http,
+        }
+    }
+
+    pub fn with_oauth(
+        base_url: String,
+        oauth: Arc<crate::openai_oauth::OpenAiOAuthManager>,
+        web_search: bool,
+    ) -> Self {
+        let http = openai_http_client(OPENAI_REQUEST_TIMEOUT);
+        Self {
+            latest_models: Default::default(),
+            fixed_model: None,
+            base_url,
+            auth: OpenAiAuth::ChatGptOAuth(oauth),
             web_search,
             http,
         }
@@ -209,7 +412,7 @@ impl OpenAiAutoClient {
         let mut client = OpenAiResponsesClient::new_with_context(
             self.base_url.clone(),
             model.to_string(),
-            self.api_key.clone(),
+            self.auth.clone(),
             self.web_search,
             effort.to_string(),
             turn_context,
@@ -217,13 +420,14 @@ impl OpenAiAutoClient {
             conversation,
             conversation_is_new,
         );
-        client.include_compaction = self.fixed_model.is_none();
+        client.include_compaction = !self.auth.is_plan_usage() && self.fixed_model.is_none();
         client.persistence = persistence;
         client.scope = scope;
         Arc::new(client)
     }
 
     async fn create_conversation(&self) -> Result<OpenAiConversationState, LlmError> {
+        let token = self.auth.bearer_token().await?;
         let response = self
             .http
             .post(format!(
@@ -231,7 +435,7 @@ impl OpenAiAutoClient {
                 self.base_url.trim_end_matches('/')
             ))
             .timeout(OPENAI_MANAGEMENT_TIMEOUT)
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .json(&json!({
                 "metadata": {
                     "application": "papyrus",
@@ -271,6 +475,10 @@ impl OpenAiAutoClient {
     }
 
     async fn release_conversation(&self, id: &str) -> Result<(), LlmError> {
+        if self.auth.is_plan_usage() {
+            return Ok(());
+        }
+        let token = self.auth.bearer_token().await?;
         if !id.starts_with("conv_")
             || !id
                 .chars()
@@ -292,7 +500,7 @@ impl OpenAiAutoClient {
                 .http
                 .get(format!("{root}/items"))
                 .timeout(OPENAI_MANAGEMENT_TIMEOUT)
-                .bearer_auth(&self.api_key)
+                .bearer_auth(token.as_str())
                 .query(&[("limit", "100"), ("order", "asc")]);
             if let Some(cursor) = after.as_deref() {
                 request = request.query(&[("after", cursor)]);
@@ -392,7 +600,7 @@ impl OpenAiAutoClient {
                 .http
                 .delete(format!("{root}/items/{item_id}"))
                 .timeout(OPENAI_MANAGEMENT_TIMEOUT)
-                .bearer_auth(&self.api_key)
+                .bearer_auth(token.as_str())
                 .send()
                 .await
             {
@@ -432,7 +640,7 @@ impl OpenAiAutoClient {
             .http
             .delete(&root)
             .timeout(OPENAI_MANAGEMENT_TIMEOUT)
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .send()
             .await
         {
@@ -502,13 +710,18 @@ impl OpenAiAutoClient {
             body.as_object_mut().unwrap().remove("reasoning");
         }
         body["model"] = json!(target);
+        let plan_usage = self.auth.is_plan_usage();
+        if plan_usage {
+            apply_plan_usage_body(&mut body);
+        }
+        let token = self.auth.bearer_token().await.map_err(|e| (e, None))?;
         let response = self
             .http
             .post(format!(
                 "{}/v1/responses",
                 self.base_url.trim_end_matches('/')
             ))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .json(&body)
             .send()
             .await
@@ -519,25 +732,31 @@ impl OpenAiAutoClient {
                 )
             })?;
         let status = response.status();
-        let text = response.text().await.map_err(|error| {
-            (
-                LlmError::Protocol(format!("cannot read OpenAI router: {error}")),
-                None,
-            )
-        })?;
-        let value: Value = serde_json::from_str(&text).map_err(|error| {
-            (
-                LlmError::Protocol(format!("invalid OpenAI router JSON: {error}")),
-                None,
-            )
-        })?;
+        let value: Value = if plan_usage && status.is_success() {
+            read_responses_sse_completed(response)
+                .await
+                .map_err(|e| (e, None))?
+        } else {
+            let text = response.text().await.map_err(|error| {
+                (
+                    LlmError::Protocol(format!("cannot read OpenAI router: {error}")),
+                    None,
+                )
+            })?;
+            if !status.is_success() {
+                return Err((
+                    LlmError::Unavailable(extract_openai_error_message(status, &text, plan_usage)),
+                    None,
+                ));
+            }
+            serde_json::from_str(&text).map_err(|error| {
+                (
+                    LlmError::Protocol(format!("invalid OpenAI router JSON: {error}")),
+                    None,
+                )
+            })?
+        };
         let usage = parse_openai_usage(&value);
-        if !status.is_success() {
-            return Err((
-                LlmError::Unavailable(format!("OpenAI router returned {status}")),
-                usage,
-            ));
-        }
         let decision = parse_route_decision(&value).map_err(|error| (error, usage.clone()))?;
         Ok((decision, usage))
     }
@@ -554,6 +773,7 @@ impl OpenAiAutoClient {
             Ok(COMPACTION_MODEL.into())
         }
         .map_err(|e| (e, None))?;
+        let token = self.auth.bearer_token().await.map_err(|e| (e, None))?;
         let body = json!({"model":target,"input":input});
         let response = self
             .http
@@ -561,7 +781,7 @@ impl OpenAiAutoClient {
                 "{}/v1/responses/compact",
                 self.base_url.trim_end_matches('/')
             ))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .json(&body)
             .send()
             .await
@@ -643,6 +863,11 @@ impl OpenAiAutoClient {
             body.as_object_mut().unwrap().remove("reasoning");
         }
         body["model"] = json!(target);
+        let plan_usage = self.auth.is_plan_usage();
+        if plan_usage {
+            apply_plan_usage_body(&mut body);
+        }
+        let token = self.auth.bearer_token().await?;
         let response = crate::http_client::builder()
             .timeout(OPENAI_REQUEST_TIMEOUT)
             .build()
@@ -651,7 +876,7 @@ impl OpenAiAutoClient {
                 "{}/v1/responses",
                 self.base_url.trim_end_matches('/')
             ))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .json(&body)
             .send()
             .await
@@ -659,12 +884,15 @@ impl OpenAiAutoClient {
                 LlmError::Unavailable(format!("cannot reach OpenAI insight service: {error}"))
             })?;
         let status = response.status();
+        if plan_usage && status.is_success() {
+            return read_responses_sse_completed(response).await;
+        }
         let text = response.text().await.map_err(|error| {
             LlmError::Protocol(format!("cannot read OpenAI insight response: {error}"))
         })?;
         if !status.is_success() {
-            return Err(LlmError::Unavailable(format!(
-                "OpenAI insight returned {status}"
+            return Err(LlmError::Unavailable(extract_openai_error_message(
+                status, &text, plan_usage,
             )));
         }
         serde_json::from_str(&text)
@@ -1142,7 +1370,7 @@ impl OpenAiAutoClient {
                 );
                 (Some(state), false)
             }
-            None if request.scope.is_none() => (None, false),
+            None if request.scope.is_none() || self.auth.is_plan_usage() => (None, false),
             None => match self.create_conversation().await {
                 Ok(state) => {
                     record_lifecycle(
@@ -1206,8 +1434,10 @@ impl OpenAiAutoClient {
                 .flatten(),
         );
         let mut compaction_usage = None;
-        let compaction_called = conversation.is_none() && plan.compaction_input().is_some();
-        let compacted_output = if conversation.is_none() {
+        let compaction_called = !self.auth.is_plan_usage()
+            && conversation.is_none()
+            && plan.compaction_input().is_some();
+        let compacted_output = if !self.auth.is_plan_usage() && conversation.is_none() {
             if let Some(input) = plan.compaction_input() {
                 match self.compact(input).await {
                     Ok((output, usage)) => {

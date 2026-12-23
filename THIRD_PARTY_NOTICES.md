@@ -117,6 +117,14 @@ MedGemma 2 26B A4B (Google) runs in the bundled `Papyrus-llama`.
 - Model licence: Google Health AI Developer Foundations Terms of Use, retained in [HAI-DEF-Terms-of-Use](LICENSES/HAI-DEF-Terms-of-Use.txt).
 - Use is also subject to the [HAI-DEF Prohibited Use Policy](https://developers.google.com/health-ai-developer-foundations/prohibited-use-policy). Not intended for clinical diagnosis, treatment, or patient-care decisions without independent professional verification.
 
+## Mistral 5 Nano
+
+Mistral 5 Nano (Mistral AI, `NemoChonk-Nano-95B-A7B-Preview`) runs in the bundled `Papyrus-llama`.
+
+- Its weights are a separate, explicitly approved download, not bundled software.
+- Model repository: <https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF>, converted from <https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview>
+- Model licence: Mistral 5 Ecosystem Open-Weight License (modified MIT license with a separate commercial-license requirement for Model-as-a-Service providers and entities exceeding USD 1 billion in annual revenue), retained in [Mistral-5-Ecosystem-Open-Weight-License](LICENSES/Mistral-5-Ecosystem-Open-Weight-License.txt).
+
 ## Silero VAD speech detection
 
 The Papyrus server includes the Silero VAD 6.2.0 speech-detection model (Silero

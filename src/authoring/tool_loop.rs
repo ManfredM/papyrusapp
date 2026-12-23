@@ -49,6 +49,12 @@ pub struct ToolLoopResult {
     /// refused inside the tool loop, so its explanation survives the generic
     /// unapplied-edit override and surfaces a localized notice.
     pub open_document_refused_reason: Option<&'static str>,
+    /// Issue #2431 / REQ-PAP-467 / DET-PAP-491: true when `create_version`
+    /// asked to sign and freeze the document after this turn commits.
+    pub create_version_requested: bool,
+    /// Issue #2431 / REQ-PAP-467 / DET-PAP-491: populated with the existing
+    /// version number when `create_version` found no unpublished changes.
+    pub create_version_unchanged: Option<u64>,
     /// DET-PAP-020 4a (DD-132): the turn stopped on a failed model call after
     /// work had already landed. The edits below are real and are committed;
     /// the reply says the answer stopped early. False for every ordinary
@@ -100,6 +106,7 @@ pub(crate) fn live_document_mutation_effect(name: &str) -> bool {
             | "apply_design"
             | "rename_document"
             | "create_document"
+            | "create_version"
             | "attach_library_source"
             | "open_document"
             | "set_reader_access"
@@ -380,6 +387,8 @@ pub(crate) async fn monitored_exit(
         attached_sources: None,
         opened_document: None,
         open_document_refused_reason: None,
+        create_version_requested: false,
+        create_version_unchanged: None,
         interrupted: false,
         failed: None,
         failed_cause: None,

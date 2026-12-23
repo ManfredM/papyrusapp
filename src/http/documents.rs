@@ -2877,6 +2877,26 @@ async fn put_ui_preference(
         }
         return Ok(Json(preference));
     }
+    if preference.key == crate::openai_oauth::PREFERENCE_AUTH_MODE {
+        let next = crate::openai_oauth::OpenAiAuthMode::parse(preference.value.as_deref())
+            .map_err(ApiError::BadRequest)?;
+        let mut guard = crate::provider_runtime::prepare_cleanup(
+            &state.provider_host(),
+            &crate::provider_runtime::ContextAction::EndpointChange,
+            Some("openai"),
+        )
+        .await
+        .map_err(ApiError::BadRequest)?;
+        store
+            .set(&preference.key, preference.value.clone())
+            .map_err(ApiError::BadRequest)?;
+        state
+            .models
+            .set_openai_auth_mode(next)
+            .map_err(ApiError::BadRequest)?;
+        guard.finish().map_err(ApiError::BadRequest)?;
+        return Ok(Json(preference));
+    }
     store
         .set(&preference.key, preference.value.clone())
         .map_err(ApiError::BadRequest)?;

@@ -50,6 +50,8 @@ pub mod macos_keychain;
 pub mod model_uploads;
 pub mod native_engine;
 pub(crate) mod native_paths;
+pub mod oauth_core;
+pub mod openai_oauth;
 pub mod p2p;
 pub mod parallel_passages;
 pub(crate) mod pdf_renderer;

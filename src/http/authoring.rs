@@ -67,6 +67,14 @@ pub(crate) struct ChatDialogRequest {
     delegated_handoff: bool,
 }
 
+impl ChatDialogRequest {
+    /// REQ-PAP-356 / DET-PAP-349 (issue #2425): expose raw `@` mention URIs/IDs
+    /// so adapted Library sessions can validate active-identity mentions.
+    pub(crate) fn mentions(&self) -> &[String] {
+        &self.mentions
+    }
+}
+
 #[derive(Deserialize)]
 struct ToolLoopContinuationRequest {
     decision: crate::tool_loop_continuation::LoopContinuationDecision,
@@ -2309,7 +2317,11 @@ fn resolve_turn_references(
     });
     let mentions = if req.mentions.is_empty() {
         Vec::new()
-    } else if let Ok(attached) = ctx.sources.list_model_context(conversation_id) {
+    } else {
+        // REQ-PAP-356 / DET-PAP-349 (issue #2425): resolve library document/folder
+        // mentions directly against the bound active identity even when sources.json
+        // is empty or absent; fall back to attached sources for other IDs.
+        let attached = ctx.sources.list_model_context(conversation_id).ok();
         let mut resolved = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for source_id in &req.mentions {
@@ -2317,7 +2329,32 @@ fn resolve_turn_references(
             if clean.is_empty() || !seen.insert(clean.to_string()) {
                 continue;
             }
-            if let Some(source) = attached.sources.iter().find(|s| s.id == clean) {
+            if let Some(doc_id) = clean.strip_prefix("document://library/") {
+                if crate::store::valid_id(doc_id) {
+                    if let Ok(meta) = ctx.store.read_meta(doc_id) {
+                        resolved.push(crate::store::ChatTurnMention {
+                            source_id: clean.to_string(),
+                            kind: "library_document".to_string(),
+                            label: meta.title,
+                            document_id: Some(meta.id),
+                            folder_id: None,
+                        });
+                    }
+                }
+            } else if let Some(folder_id) = clean.strip_prefix("folder://library/") {
+                if let Ok(Some(folder)) = ctx.folders.folder(folder_id) {
+                    resolved.push(crate::store::ChatTurnMention {
+                        source_id: clean.to_string(),
+                        kind: "library_folder".to_string(),
+                        label: folder.name,
+                        document_id: None,
+                        folder_id: Some(folder.id),
+                    });
+                }
+            } else if let Some(source) = attached
+                .as_ref()
+                .and_then(|list| list.sources.iter().find(|s| s.id == clean))
+            {
                 let kind = if source.referenced_document().is_some() {
                     "library_document"
                 } else if source.referenced_library_folder().is_some() {
@@ -2335,8 +2372,6 @@ fn resolve_turn_references(
             }
         }
         resolved
-    } else {
-        Vec::new()
     };
     let plugins = state.plugins.authoring_snapshot();
     let skills = activate_requested_skills(&plugins, req)
@@ -2947,6 +2982,71 @@ async fn apply_deferred_library_handoffs(
     } else if let Some(reason) = outcome.open_document_refused_reason {
         event["open_document_refused"] = json!(true);
         event["open_document_refused_reason"] = json!(reason);
+    }
+    if outcome.create_version_requested {
+        let sensitive = match state.sensitive_identity().await {
+            Ok(sensitive) => sensitive,
+            Err(_) => {
+                if crate::debug_enabled() {
+                    eprintln!(
+                        "[papyrus-debug] chat_with_tools: create_version sensitive gate refused"
+                    );
+                }
+                event["create_version_refused"] = json!(true);
+                return;
+            }
+        };
+        if sensitive.fingerprint != ctx.fingerprint {
+            event["create_version_refused"] = json!(true);
+            return;
+        }
+        let state_bg = state.clone();
+        let ctx_bg = sensitive.clone();
+        let doc_id_bg = document_id.to_string();
+        let created = tokio::task::spawn_blocking(move || {
+            create_document_version_owned(&state_bg, &ctx_bg, &doc_id_bg, None)
+        })
+        .await
+        .map_err(|error| StoreError::Corrupt(error.to_string()))
+        .and_then(|result| result);
+        match created {
+            Ok(version) => {
+                if version.created {
+                    if let Ok(saved) = ctx.store.read(document_id) {
+                        emit_document_event(
+                            &state.identities,
+                            &sensitive,
+                            document_id,
+                            "local",
+                            crate::document_events::DocumentEventKind::DocumentChanged,
+                            Some(&saved.body_html),
+                            Some(saved.meta.modified.clone()),
+                        );
+                    }
+                }
+                event["created_version"] = json!({
+                    "version": version.version,
+                    "index": version.index,
+                    "created": version.created,
+                    "content_hash": version.content_hash,
+                    "timestamp": version.timestamp,
+                    "export": version.export,
+                });
+            }
+            Err(error) => {
+                if crate::debug_enabled() {
+                    eprintln!(
+                        "[papyrus-debug] chat_with_tools: create_version refused: {error}"
+                    );
+                }
+                event["create_version_refused"] = json!(true);
+            }
+        }
+    } else if let Some(version) = outcome.create_version_unchanged {
+        event["created_version"] = json!({
+            "version": version,
+            "created": false,
+        });
     }
 }
 
@@ -4076,6 +4176,7 @@ async fn chat_with_tools_stream(
             !matches!(
                 spec.name.as_str(),
                 "create_document"
+                    | "create_version"
                     | "find_library_documents"
                     | "attach_library_source"
                     | "open_document"
@@ -4582,6 +4683,8 @@ async fn chat_with_tools_stream(
         let mut chosen_attached_sources: Option<authoring::AttachLibrarySourcesRequest> = None;
         let mut chosen_opened_document = None;
         let mut chosen_open_document_refused_reason: Option<&'static str> = None;
+        let mut chosen_create_version_requested = false;
+        let mut chosen_create_version_unchanged: Option<u64> = None;
         loop {
         let result = authoring::turn::run_conversation_tool_loop_with_versions(
             llm.as_ref(),
@@ -4699,6 +4802,8 @@ async fn chat_with_tools_stream(
                 attached_sources: None,
                 opened_document: None,
                 open_document_refused_reason: None,
+                create_version_requested: false,
+                create_version_unchanged: None,
                 interrupted: false,
                 failed: None,
                 failed_cause: None,
@@ -4744,6 +4849,12 @@ async fn chat_with_tools_stream(
         } else if outcome.open_document_refused_reason.is_some() {
             chosen_open_document_refused_reason = outcome.open_document_refused_reason.take();
         }
+        if outcome.create_version_requested {
+            chosen_create_version_requested = true;
+            chosen_create_version_unchanged = None;
+        } else if outcome.create_version_unchanged.is_some() {
+            chosen_create_version_unchanged = outcome.create_version_unchanged.take();
+        }
         chosen_states.append(&mut outcome.state_operations);
         let next = match phase {
             authoring::delivery_plan::Phase::Opening => {
@@ -4778,6 +4889,8 @@ async fn chat_with_tools_stream(
                     outcome.attached_sources = chosen_attached_sources;
                     outcome.opened_document = chosen_opened_document;
                     outcome.open_document_refused_reason = chosen_open_document_refused_reason;
+                    outcome.create_version_requested = chosen_create_version_requested;
+                    outcome.create_version_unchanged = chosen_create_version_unchanged;
                     outcome.state_operations = chosen_states;
                     return Ok(outcome);
                 }
@@ -4787,7 +4900,7 @@ async fn chat_with_tools_stream(
         };
         let Some(step) = next else {
             // A plan whose steps are all done already (nothing to carry out).
-            return Ok(authoring::ToolLoopResult { body, reply: String::new(), write_attempted: false, locked_refused: false, watchdog_stopped: false, changes: Default::default(), usage: spent, usage_calls: spent_calls, design: chosen_design, title: chosen_title, state_operations: chosen_states, created_document: chosen_created_document, attached_sources: chosen_attached_sources, opened_document: chosen_opened_document, open_document_refused_reason: chosen_open_document_refused_reason, interrupted: false, failed: None, failed_cause: None, failed_retryable: false, tool_observations: spent_tools, code_mode_runs: spent_runs });
+            return Ok(authoring::ToolLoopResult { body, reply: String::new(), write_attempted: false, locked_refused: false, watchdog_stopped: false, changes: Default::default(), usage: spent, usage_calls: spent_calls, design: chosen_design, title: chosen_title, state_operations: chosen_states, created_document: chosen_created_document, attached_sources: chosen_attached_sources, opened_document: chosen_opened_document, open_document_refused_reason: chosen_open_document_refused_reason, create_version_requested: chosen_create_version_requested, create_version_unchanged: chosen_create_version_unchanged, interrupted: false, failed: None, failed_cause: None, failed_retryable: false, tool_observations: spent_tools, code_mode_runs: spent_runs });
         };
         // DET-PAP-427 rule 5: a finished step that changed the document is
         // saved as its own version before the next step starts.
@@ -5084,7 +5197,9 @@ async fn chat_with_tools_stream(
         let any_effect = changed
             || outcome.created_document.is_some()
             || outcome.attached_sources.is_some()
-            || outcome.opened_document.is_some();
+            || outcome.opened_document.is_some()
+            || outcome.create_version_requested
+            || outcome.create_version_unchanged.is_some();
         // Honesty guard: if the model tried to edit but nothing actually took
         // effect, do NOT show its (often falsely confident) success claim —
         // tell the user the truth. Pure Q&A (no write attempted) keeps the

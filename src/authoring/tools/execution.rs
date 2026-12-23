@@ -313,6 +313,62 @@ pub(crate) fn run_rename_document(
     )
 }
 
+/// Issue #2431 / REQ-PAP-467 / DET-PAP-491: validate `create_version` and
+/// record turn state. Never writes to disk or the ledger mid-turn; the HTTP
+/// turn boundary signs and freezes after same-turn edits commit.
+pub(crate) fn run_create_version(
+    call: &ToolCall,
+    context: Option<(&crate::identities::IdentityRuntime, &str)>,
+    has_pending_edits: bool,
+    requested: &mut bool,
+    unchanged: &mut Option<u64>,
+) -> String {
+    let Some((runtime, document_id)) = context else {
+        return "error: creating a version is unavailable in this context".into();
+    };
+    let Some(object) = call.arguments.as_object() else {
+        return "error: arguments must be a JSON object".into();
+    };
+    if !object.is_empty() {
+        return "error: create_version does not accept any arguments".into();
+    }
+    let meta = match runtime.store.read_meta(document_id) {
+        Ok(meta) => meta,
+        Err(err) => return format!("error: {err}"),
+    };
+    if meta.immutable {
+        return "error: received or read-only documents cannot create new versions".into();
+    }
+    let timeline = match crate::document_versions::timeline_for_document(runtime, document_id) {
+        Ok(timeline) => timeline,
+        Err(err) => return format!("error: {err}"),
+    };
+    if !has_pending_edits && !timeline.working_draft_modified {
+        if let Some(latest_v) = timeline.latest_version {
+            if timeline.versions.last().is_some_and(|v| {
+                v.artifact_status == crate::document_versions::ArtifactStatus::Intact
+            }) {
+                *requested = false;
+                *unchanged = Some(latest_v);
+                return format!(
+                    "ok: this document already matches Version {latest_v} with no unpublished changes; no new version will be created."
+                );
+            }
+        }
+    }
+    let next_v = timeline
+        .latest_version
+        .map(|v| v + 1)
+        .unwrap_or_else(|| crate::handover::version_floor(&meta.handovers).unwrap_or(0));
+    *requested = true;
+    *unchanged = None;
+    if has_pending_edits {
+        format!("ok: Version {next_v} will be created after this turn's edits are saved.")
+    } else {
+        format!("ok: Version {next_v} will be created when this turn completes.")
+    }
+}
+
 /// Issue #2372 / REQ-PAP-470 / DET-PAP-494: validated request to create a new
 /// document in the active identity and hand off a starting prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]

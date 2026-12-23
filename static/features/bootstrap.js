@@ -302,9 +302,13 @@
       const catalog = Object.prototype.hasOwnProperty.call(providerEndpointCatalog, provider.id)
         ? providerEndpointCatalog[provider.id]
         : null;
+      const locked = provider.id === 'openai'
+        && (modelCatalogue.some(model => model.provider === 'openai' && model.regional_locked)
+          || (typeof providerKeys !== 'undefined' && Array.isArray(providerKeys) && providerKeys.some(k => k.provider === 'openai' && k.regional_locked)));
       const endpoint = catalog ? {
-        selected: catalog.some(opt => opt.id === endpoints[provider.id]) ? endpoints[provider.id] : 'global',
+        selected: locked ? 'global' : (catalog.some(opt => opt.id === endpoints[provider.id]) ? endpoints[provider.id] : 'global'),
         options: catalog.map(opt => ({ id: opt.id, label: t(opt.labelKey) })),
+        ...(locked ? { locked: true, lockedReason: t('settings.providerEndpointLockedChatGpt') } : {}),
       } : null;
       return {
         ...provider,
@@ -1452,7 +1456,8 @@
     skills = Array.isArray(loaded) ? loaded : [];
   }
   function referencesAllowed() {
-    return conversationComposerCapabilities().context && activeConversationBinding().editable;
+    const caps = conversationComposerCapabilities();
+    return (caps.mentions ?? caps.context) && activeConversationBinding().editable;
   }
   const mainRichComposer = createRichComposerController({
     input: chatinput,

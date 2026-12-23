@@ -19,6 +19,7 @@ const QWEN4_PIN: &str = include_str!("../../../../docs/qwen4-35b-checkpoint.json
 const QWEN4_UNCENSORED_PIN: &str =
     include_str!("../../../../docs/qwen4-35b-uncensored-checkpoint.json");
 const MEDGEMMA2_PIN: &str = include_str!("../../../../docs/medgemma2-26b-checkpoint.json");
+const MISTRAL5_NANO_PIN: &str = include_str!("../../../../docs/mistral5-nano-checkpoint.json");
 
 const GEMMA_MODELS: &[&str] = &[
     "mistralrs-community/gemma-4-31B-it-UQFF",
@@ -31,6 +32,7 @@ const MINICPM_V47_MODELS: &[&str] = &["openbmb/MiniCPM-V-4.7-35B-A3B-gguf"];
 const QWEN4_MODELS: &[&str] = &["ggml-org/Qwen4-35B-A3B-GGUF"];
 const QWEN4_UNCENSORED_MODELS: &[&str] = &["AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"];
 const MEDGEMMA2_MODELS: &[&str] = &["ggml-org/medgemma-2-26B-A4B-it-GGUF"];
+const MISTRAL5_NANO_MODELS: &[&str] = &["ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -236,6 +238,10 @@ impl GgufPin {
         Self::parse(MEDGEMMA2_PIN)
     }
 
+    pub fn mistral5_nano() -> Result<Self, String> {
+        Self::parse(MISTRAL5_NANO_PIN)
+    }
+
     /// DET-PAP-215 / DET-PAP-216: helper arguments from the launch profile
     /// for this computer's memory; empty for a pin without one.
     pub fn launch_args(&self) -> Vec<String> {
@@ -309,6 +315,9 @@ impl GgufPin {
         if MEDGEMMA2_MODELS.contains(&model) {
             return Self::medgemma2();
         }
+        if MISTRAL5_NANO_MODELS.contains(&model) {
+            return Self::mistral5_nano();
+        }
         if GEMMA_MODELS.contains(&model) {
             return Self::shipped();
         }
@@ -324,6 +333,7 @@ impl GgufPin {
             || QWEN4_MODELS.contains(&model)
             || QWEN4_UNCENSORED_MODELS.contains(&model)
             || MEDGEMMA2_MODELS.contains(&model)
+            || MISTRAL5_NANO_MODELS.contains(&model)
     }
 
     pub fn hardware_guidance(&self) -> &'static str {
@@ -333,6 +343,8 @@ impl GgufPin {
             "Allow about 32 GB of available memory for this model, and about 47 GB to keep the longest documents in view, plus room for the speech model. 64 GB of unified memory is recommended."
         } else if self.repo.contains("MiniCPM-V-4.7") {
             "Allow about 26 GB of available memory for this model, plus room for the speech model."
+        } else if self.repo.contains("NemoChonk-Nano") {
+            "Weights and vision projector need about 55.2 GB of disk space. Runtime memory qualification is pending; allow at least 64 GB of available memory plus room for context and the speech model, and 128 GB of unified memory is recommended."
         } else if self.repo.contains("Qwen4-35B-A3B-Uncensored") {
             "Weights and vision projector need about 39.5 GB of disk space (with the per-layer embedding table read lazily from disk). Runtime memory qualification is pending; allow at least 32 GB of available memory plus room for the speech model, and 64 GB of unified memory is recommended."
         } else if self.repo.contains("Qwen4-35B") {
@@ -1589,6 +1601,143 @@ mod tests {
         assert!(shipped.iter().any(|row| {
             row["provider"].as_str() == Some("mistralrs")
                 && row["model"].as_str() == Some("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF")
+        }));
+        assert_eq!(
+            yaml["llm"]["model"].as_str(),
+            Some("mistralrs-community/gemma-4-31B-it-UQFF"),
+            "Gemma stays the default native entry"
+        );
+    }
+
+    // CONFORMANCE: REQ-PAP-233 / UT-PAP-1281
+    // COUNTEREXAMPLE: selecting Mistral 5 Nano returns another model's pin,
+    // text_gguf picks the projector, cache_type is omitted, hardware_guidance
+    // falls through to the generic message, thinking vocabulary is advertised
+    // prematurely, or llm.shipped drops the row.
+    #[test]
+    fn ut_pap_1281_catalog_resolves_mistral5_nano() {
+        let nano = GgufPin::mistral5_nano().expect("Mistral 5 Nano GGUF pin");
+        assert_eq!(nano.schema, 1);
+        assert_eq!(nano.repo, "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF");
+        assert_eq!(nano.revision, "f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b");
+        assert_eq!(
+            nano.files,
+            vec![
+                PinnedFile {
+                    name: "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf".into(),
+                    bytes: 53_382_640_032,
+                    sha256: Some(
+                        "ddd9c24d20d8d7b0d7c0a0f20a57f547eb09296ad45817645e0c3a2baa1d6347".into()
+                    ),
+                },
+                PinnedFile {
+                    name: "mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf".into(),
+                    bytes: 1_827_190_752,
+                    sha256: Some(
+                        "8684b6ce25ab0206fb4fdcf61d491ad9ae9d685c5f0282b580aee67778061345".into()
+                    ),
+                },
+            ]
+        );
+        assert_eq!(nano.total_bytes, 55_209_830_784);
+        assert_eq!(nano.launch, None);
+        assert_eq!(nano.separate_slots, None);
+        assert_eq!(nano.cache_type.as_deref(), Some("q8_0"));
+        assert_eq!(
+            nano.text_gguf(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf")
+        );
+        assert_eq!(
+            nano.mmproj(Path::new("/cache")).unwrap(),
+            PathBuf::from("/cache/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf")
+        );
+        assert_eq!(nano.dflash(Path::new("/cache")), None);
+        assert_eq!(
+            nano.launch_args_for(128_u64 * 1024 * 1024 * 1024),
+            vec!["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"]
+        );
+        assert!(
+            nano.hardware_guidance().contains("55.2 GB")
+                && nano.hardware_guidance().contains("128 GB"),
+            "{}",
+            nano.hardware_guidance()
+        );
+
+        assert_eq!(
+            GgufPin::for_model("ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF").unwrap(),
+            nano
+        );
+        assert!(GgufPin::gguf_only(
+            "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+        ));
+        assert!(
+            crate::llm::LlamaCppClient::thinking_vocabulary(
+                "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+            )
+            .is_none(),
+            "thinking vocabulary must stay unadvertised until real-model qualification"
+        );
+        for other in [
+            "mistralrs-community/gemma-4-31B-it-UQFF",
+            "ggml-org/gemma-4-31B-it-GGUF",
+            "meta-models/Muse-Glimmer-30B-GGUF",
+            "ggml-org/Qwen3.8-27B-GGUF",
+            "ggml-org/Inkling-2-Mini-GGUF",
+            "openbmb/MiniCPM-V-4.7-35B-A3B-gguf",
+            "ggml-org/Qwen4-35B-A3B-GGUF",
+            "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+            "ggml-org/medgemma-2-26B-A4B-it-GGUF",
+        ] {
+            assert_ne!(GgufPin::for_model(other).unwrap(), nano, "{other}");
+        }
+
+        let yaml: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../../papyrus.yaml")).expect("shipped YAML");
+        let alts = yaml["llm"]["alternatives"].as_sequence().expect("alts");
+        let uncensored_pos = alts
+            .iter()
+            .position(|entry| {
+                entry["model"].as_str() == Some("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF")
+            })
+            .expect("Qwen 4 35B Uncensored alternative");
+        let nano_pos = alts
+            .iter()
+            .position(|entry| {
+                entry["model"].as_str() == Some("ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF")
+            })
+            .expect("Mistral 5 Nano alternative");
+        let qwen38_pos = alts
+            .iter()
+            .position(|entry| entry["model"].as_str() == Some("ggml-org/Qwen3.8-27B-GGUF"))
+            .expect("Qwen 3.8 27B alternative");
+        assert!(
+            uncensored_pos < nano_pos && nano_pos < qwen38_pos,
+            "Mistral 5 Nano sits after Qwen 4 35B Uncensored and before Qwen 3.8 27B"
+        );
+        let entry = &alts[nano_pos];
+        assert_eq!(entry["label"].as_str(), Some("Mistral 5 Nano"));
+        assert_eq!(entry["provider"].as_str(), Some("mistralrs"));
+        assert_eq!(
+            entry["revision"].as_str(),
+            Some("f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b")
+        );
+        assert!(entry.get("uqff").is_none(), "{entry:?}");
+        assert!(entry.get("context_window").is_none(), "{entry:?}");
+        let mimes: Vec<&str> = entry["capabilities"]["file_upload"]["mime_types"]
+            .as_sequence()
+            .expect("image upload types")
+            .iter()
+            .filter_map(|mime| mime.as_str())
+            .collect();
+        assert_eq!(
+            mimes,
+            ["image/png", "image/jpeg", "image/webp", "image/gif"]
+        );
+        assert_eq!(entry["tool_loop"]["max_request_chars"].as_u64(), Some(0));
+        let shipped = yaml["llm"]["shipped"].as_sequence().expect("ledger");
+        assert!(shipped.iter().any(|row| {
+            row["provider"].as_str() == Some("mistralrs")
+                && row["model"].as_str() == Some("ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF")
         }));
         assert_eq!(
             yaml["llm"]["model"].as_str(),

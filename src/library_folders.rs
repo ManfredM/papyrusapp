@@ -402,14 +402,35 @@ impl FolderIndex {
         subtree_height(&self.lock(), id)
     }
     pub fn create(&self, parent: Option<&str>, name: &str) -> Result<FolderRecord, FolderError> {
+        self.create_with_id(&mint_id(), parent, name)
+    }
+    /// REQ-PAP-356 / DET-PAP-349 (issue #2425): create a folder with a
+    /// pre-minted stable ID so interrupted creation journals replay cleanly.
+    pub fn create_with_id(
+        &self,
+        id: &str,
+        parent: Option<&str>,
+        name: &str,
+    ) -> Result<FolderRecord, FolderError> {
+        if !valid_id(id) {
+            return Err(FolderError::Corrupt(format!("invalid folder id '{id}'")));
+        }
         let name = validate_name(name)?;
         let mut index = self.lock();
+        if let Some(existing) = index.get::<FolderRecord>(&key("f", id))? {
+            if existing.parent_id.as_deref() == parent && existing.name == name {
+                return Ok(existing);
+            }
+            return Err(FolderError::Corrupt(format!(
+                "folder id '{id}' already exists"
+            )));
+        }
         if path_in(&index, parent)?.len() + 1 > MAX_FOLDER_DEPTH {
             return Err(FolderError::TooDeep);
         }
         unique(&index, parent, &name, None)?;
         let folder = FolderRecord {
-            id: mint_id(),
+            id: id.to_string(),
             parent_id: parent.map(str::to_string),
             name,
         };
@@ -667,7 +688,7 @@ fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn mint_id() -> String {
+pub(crate) fn mint_id() -> String {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).expect("OS random number generator unavailable");
     let mut value = String::with_capacity(36);

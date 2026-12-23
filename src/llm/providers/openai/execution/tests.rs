@@ -1360,7 +1360,7 @@ async fn ut_pap_354_automatic_router_contract_is_a_local_opening_call() {
     let client = OpenAiResponsesClient::new_with_context(
         "http://127.0.0.1:1".into(),
         "gpt-5.6-terra".into(),
-        "no-http-request-allowed".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("no-http-request-allowed".into()),
         false,
         "medium".into(),
         OpenAiTurnContext::default(),
@@ -1726,7 +1726,7 @@ async fn ut_pap_221_openai_models_rebuild_the_same_visible_context() {
         OpenAiResponsesClient::new_with_context(
             "https://api.openai.invalid".into(),
             model.into(),
-            "secret".into(),
+            crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
             false,
             "medium".into(),
             context.clone(),
@@ -2140,7 +2140,7 @@ async fn ut_pap_354_conversation_sends_only_unacknowledged_delta() {
     let client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-test".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "medium".into(),
         OpenAiTurnContext::default(),
@@ -2232,7 +2232,7 @@ async fn ut_pap_354_stale_conversation_falls_back_once() {
         let client = OpenAiResponsesClient::new_with_context(
             format!("http://{address}"),
             "gpt-test".into(),
-            "secret".into(),
+            crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
             false,
             "medium".into(),
             OpenAiTurnContext::default(),
@@ -2305,7 +2305,7 @@ async fn ut_pap_354_exhausted_conversation_falls_back_once() {
     let client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-test".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "low".into(),
         OpenAiTurnContext::default(),
@@ -2370,7 +2370,7 @@ async fn it_pap_157_streamed_max_messages_recovers_without_partial_output() {
     let client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-test".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "high".into(),
         OpenAiTurnContext::default(),
@@ -2452,7 +2452,7 @@ async fn ut_pap_354_context_length_exceeded_json_and_stream_recover_once() {
     let mut client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-6.3-astra".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "provider-default".into(),
         OpenAiTurnContext::default(),
@@ -2522,7 +2522,7 @@ async fn ut_pap_354_context_length_exceeded_json_and_stream_recover_once() {
     let stateless_client = OpenAiResponsesClient::new_with_context(
         format!("http://{stateless_address}"),
         "gpt-6.3-astra".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "provider-default".into(),
         OpenAiTurnContext::default(),
@@ -2570,7 +2570,7 @@ async fn ut_pap_354_context_length_exceeded_json_and_stream_recover_once() {
         let client = OpenAiResponsesClient::new_with_context(
             format!("http://{non_exhausted_address}"),
             "gpt-6.3-astra".into(),
-            "secret".into(),
+            crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
             false,
             "provider-default".into(),
             OpenAiTurnContext::default(),
@@ -2627,7 +2627,7 @@ async fn ut_pap_354_context_length_exceeded_json_and_stream_recover_once() {
     let retry_client = OpenAiResponsesClient::new_with_context(
         format!("http://{retry_fail_address}"),
         "gpt-6.3-astra".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "provider-default".into(),
         OpenAiTurnContext::default(),
@@ -2695,7 +2695,7 @@ async fn it_pap_157_streamed_context_length_exceeded_recovers_without_partial_ou
     let client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-6.3-astra".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "provider-default".into(),
         OpenAiTurnContext::default(),
@@ -2767,7 +2767,7 @@ async fn it_pap_157_streamed_context_length_exceeded_recovers_without_partial_ou
     let err_client = OpenAiResponsesClient::new_with_context(
         format!("http://{err_address}"),
         "gpt-6.3-astra".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "provider-default".into(),
         OpenAiTurnContext::default(),
@@ -2829,7 +2829,7 @@ async fn ut_pap_354_resumed_conversation_sends_orientation_only_on_first_step() 
     let client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-6.3-astra".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "provider-default".into(),
         OpenAiTurnContext::new_with_document(vec![], None, "{\"rev\":1}".into()),
@@ -2932,7 +2932,7 @@ async fn ut_pap_354_misalignment_review_never_retries() {
     let client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-6-astra".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "low".into(),
         OpenAiTurnContext::default(),
@@ -2997,7 +2997,7 @@ async fn ut_pap_354_ambiguous_failures_never_retry() {
         let client = OpenAiResponsesClient::new_with_context(
             format!("http://{address}"),
             "gpt-test".into(),
-            "secret".into(),
+            crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
             false,
             "medium".into(),
             OpenAiTurnContext::default(),
@@ -3040,7 +3040,7 @@ async fn ut_pap_354_ambiguous_failures_never_retry() {
     let client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-test".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "medium".into(),
         OpenAiTurnContext::default(),
@@ -3075,7 +3075,7 @@ async fn ut_pap_354_ambiguous_failures_never_retry() {
     let client = OpenAiResponsesClient::new_with_context(
         format!("http://{address}"),
         "gpt-test".into(),
-        "secret".into(),
+        crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
         false,
         "medium".into(),
         OpenAiTurnContext::default(),
@@ -5227,7 +5227,7 @@ async fn ut_pap_968_openai_marks_temporary_failures() {
         let client = OpenAiResponsesClient::new_with_context(
             base,
             "gpt-test".into(),
-            "secret".into(),
+            crate::llm::openai::OpenAiAuth::ApiKey("secret".into()),
             false,
             "medium".into(),
             OpenAiTurnContext::default(),

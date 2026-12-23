@@ -33,6 +33,18 @@
       anthropicBoundary: t('providerKeys.anthropicBoundary'),
       discard: t('providerKeys.discard'), save: t('action.save'), add: t('providerKeys.add'),
       noKey: t('providerKeys.noKey'),
+      signInWithChatGpt: t('providerKeys.signInWithChatGpt'),
+      chatGptDisclosure: t('providerKeys.chatGptDisclosure'),
+      chatGptConnected: t('providerKeys.chatGptConnected'),
+      chatGptDisconnect: t('providerKeys.chatGptDisconnect'),
+      chatGptDisconnected: t('providerKeys.chatGptDisconnected'),
+      chatGptDisconnectedLocalOnly: t('providerKeys.chatGptDisconnectedLocalOnly'),
+      chatGptWaiting: t('providerKeys.chatGptWaiting'),
+      chatGptCancel: t('providerKeys.chatGptCancel'),
+      activeMethod: t('providerKeys.activeMethod'),
+      methodChatGpt: t('providerKeys.methodChatGpt'),
+      methodApiKey: t('providerKeys.methodApiKey'),
+      noSilentFallback: t('providerKeys.noSilentFallback'),
     };
   }
 
@@ -42,6 +54,11 @@
       label: PROVIDER_LABELS[key.provider] || key.provider,
       credential: key.credential_name,
       configured: Boolean(key.configured),
+      hasApiKey: key.has_api_key !== undefined ? Boolean(key.has_api_key) : Boolean(key.configured),
+      authMode: key.auth_mode || 'api_key',
+      authModePreference: key.auth_mode_preference || null,
+      chatgptOAuth: key.chatgpt_oauth || null,
+      regionalLocked: Boolean(key.regional_locked),
       source: key.source === 'environment' ? t('providerKeys.configuredEnvironment') : t('providerKeys.sourceKeychain'),
       removable: Boolean(key.removable),
       mutable: key.mutable !== false,
@@ -318,6 +335,34 @@
     Signal.button.configure(btn, { disabled: blocked });
   }
 
+  let openaiOAuthPollTimer = null;
+  function stopOpenAiOAuthPoll() {
+    if (openaiOAuthPollTimer) { clearTimeout(openaiOAuthPollTimer); openaiOAuthPollTimer = null; }
+  }
+  function scheduleOpenAiOAuthPoll() {
+    stopOpenAiOAuthPoll();
+    openaiOAuthPollTimer = setTimeout(async () => {
+      openaiOAuthPollTimer = null;
+      try {
+        const status = await api('/openai/oauth/status');
+        const entry = providerKeys.find(k => k.provider === 'openai');
+        if (entry) entry.chatgpt_oauth = status;
+        if (status && status.state === 'pending') {
+          renderProviderKeys();
+          scheduleOpenAiOAuthPoll();
+          return;
+        }
+        providerKeys = await api('/provider-keys');
+        await loadModels();
+        if (status && status.state === 'connected') providerNotice(t('providerKeys.chatGptConnected'), 'success');
+        else if (status && status.last_error) providerNotice(status.last_error, 'error');
+        renderProviderKeys();
+      } catch (error) {
+        providerNotice(error.message || String(error), 'error');
+        renderProviderKeys();
+      }
+    }, 750);
+  }
   // Issue #1143: API keys are device-wide credentials; peer key lending lives on Shared AI keys.
   function renderProviderKeys() { settingsPages.rerender('api'); }
   function renderKeyLeases() { settingsPages.rerender('shared-ai'); }
@@ -327,6 +372,59 @@
       feedback: providerKeysFeedback,
     }),
     actions: {
+      async 'openai-oauth-start'({ control }) {
+        Signal.button.configure(control, { disabled: true });
+        providerNotice();
+        try {
+          const status = await api('/openai/oauth/start', { method: 'POST' });
+          const entry = providerKeys.find(k => k.provider === 'openai');
+          if (entry) entry.chatgpt_oauth = status;
+          renderProviderKeys();
+          if (status && status.state === 'pending') scheduleOpenAiOAuthPoll();
+        } catch (error) {
+          providerNotice(error.message || String(error), 'error');
+          renderProviderKeys();
+        }
+      },
+      async 'openai-oauth-cancel'({ control }) {
+        Signal.button.configure(control, { disabled: true });
+        stopOpenAiOAuthPoll();
+        try {
+          await api('/openai/oauth/cancel', { method: 'POST' });
+          providerKeys = await api('/provider-keys');
+          providerNotice();
+          renderProviderKeys();
+        } catch (error) {
+          providerNotice(error.message || String(error), 'error');
+          renderProviderKeys();
+        }
+      },
+      async 'openai-oauth-disconnect'({ control }) {
+        Signal.button.configure(control, { disabled: true });
+        stopOpenAiOAuthPoll();
+        try {
+          const result = await api('/openai/oauth/disconnect', { method: 'POST' });
+          providerKeys = await api('/provider-keys');
+          await loadModels();
+          providerNotice(result && result.remote_revoked ? t('providerKeys.chatGptDisconnected') : t('providerKeys.chatGptDisconnectedLocalOnly'), 'success');
+          renderProviderKeys();
+        } catch (error) {
+          providerNotice(error.message || String(error), 'error');
+          renderProviderKeys();
+        }
+      },
+      async 'set-openai-auth-mode'({ value }) {
+        try {
+          await api('/preferences', { method: 'PUT', body: JSON.stringify({ key: 'papyrus-openai-auth-mode', value }) });
+          providerKeys = await api('/provider-keys');
+          await loadModels();
+          providerNotice();
+          renderProviderKeys();
+        } catch (error) {
+          providerNotice(error.message || String(error), 'error');
+          renderProviderKeys();
+        }
+      },
       'key-edit'({ dataset }) {
         editingProviderKey = dataset.providerKey;
         providerNotice();
@@ -357,10 +455,13 @@
     },
     async open() {
       editingProviderKey = null;
+      stopOpenAiOAuthPoll();
       providerNotice();
       try { providerKeys = await api('/provider-keys'); }
       catch (error) { providerNotice(error.message || String(error), 'error'); }
       renderProviderKeys();
+      const openai = providerKeys.find(k => k.provider === 'openai');
+      if (openai && openai.chatgpt_oauth && openai.chatgpt_oauth.state === 'pending') scheduleOpenAiOAuthPoll();
     },
   };
   settingsPages.owners['shared-ai'] = {

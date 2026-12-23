@@ -156,7 +156,8 @@ fn moonshot_label(id: &str) -> String {
 }
 
 fn page(provider: &str, value: &Value) -> Result<(Vec<Model>, Option<String>), String> {
-    let key = if matches!(provider, "gemini" | "xai") {
+    let openai_models_schema = provider == "openai" && value["models"].is_array();
+    let key = if matches!(provider, "gemini" | "xai") || openai_models_schema {
         "models"
     } else {
         "data"
@@ -167,10 +168,22 @@ fn page(provider: &str, value: &Value) -> Result<(Vec<Model>, Option<String>), S
     }
     let mut models = Vec::new();
     for item in data {
-        let raw = name(
-            &item[if provider == "gemini" { "name" } else { "id" }],
-            provider,
-        )?;
+        if openai_models_schema
+            && item
+                .get("visibility")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v != "list")
+        {
+            continue;
+        }
+        let raw_id_field = if provider == "gemini" {
+            &item["name"]
+        } else if openai_models_schema && item["slug"].is_string() {
+            &item["slug"]
+        } else {
+            &item["id"]
+        };
+        let raw = name(raw_id_field, provider)?;
         let id = if provider == "gemini" {
             raw.strip_prefix("models/")
                 .filter(|s| !s.is_empty())
@@ -230,7 +243,16 @@ fn page(provider: &str, value: &Value) -> Result<(Vec<Model>, Option<String>), S
                 }
                 positive(max_in)
             }
-            "openai" => None,
+            "openai" => {
+                if openai_models_schema {
+                    if let Some(modalities) = strings(&item["input_modalities"], provider)? {
+                        images = modalities.contains(&"image");
+                    }
+                    positive(&item["context_window"])
+                } else {
+                    None
+                }
+            }
             // REQ-PAP-354 (#1206): admit only records whose own metadata
             // states the adapter's request contract; never infer from a name.
             "moonshot" => {
@@ -642,10 +664,34 @@ impl ModelRegistry {
             }
             state.generation
         };
-        let key = template
-            .api_key_env
-            .as_deref()
-            .and_then(crate::secrets::get);
+        let uses_openai_oauth = provider == "openai" && canonical && self.openai_uses_plan_usage();
+        let key = if uses_openai_oauth {
+            match self.openai_oauth.access_token().await {
+                Ok(tok) => Some(tok.to_string()),
+                Err(err) => {
+                    let _mutation = self.mutation.lock().expect("provider mutation lock");
+                    let mut catalogues = self.hosted.write().expect("hosted catalogue lock");
+                    if let Some(state) = catalogues.get_mut(scope) {
+                        if state.generation == generation {
+                            state.attempted = Some(Instant::now());
+                            state.error = Some(err);
+                        }
+                    }
+                    return;
+                }
+            }
+        } else if provider == "openai"
+            && canonical
+            && self.openai_auth_mode_preference()
+                == Some(crate::openai_oauth::OpenAiAuthMode::ChatGptOAuth)
+        {
+            None
+        } else {
+            template
+                .api_key_env
+                .as_deref()
+                .and_then(crate::secrets::get)
+        };
         let effective_template = self.effective_config(template);
         let outcome = match &key {
             Some(key) => {
@@ -656,6 +702,13 @@ impl ModelRegistry {
                             "{provider} model catalogue timed out. Refresh models to retry."
                         ))
                     })
+            }
+            None if provider == "openai"
+                && canonical
+                && self.openai_auth_mode_preference()
+                    == Some(crate::openai_oauth::OpenAiAuthMode::ChatGptOAuth) =>
+            {
+                Err("ChatGPT sign-in required. Open Settings → Accounts and API keys.".into())
             }
             None => Err(format!(
                 "{provider} API key missing. Add it in Settings and refresh models."
@@ -730,7 +783,20 @@ impl ModelRegistry {
                                 (!capability.mime_types.is_empty()).then_some(capability)
                             });
                         config.context_window = model.context;
-                        let result = crate::llm::client_from_config(&config);
+                        let result = if uses_openai_oauth {
+                            let web_search = crate::llm::web_search::supported(&config.provider);
+                            Ok(std::sync::Arc::new(
+                                crate::llm::openai::OpenAiAutoClient::with_oauth(
+                                    config.url.clone(),
+                                    self.openai_oauth.clone(),
+                                    web_search,
+                                )
+                                .with_fixed_model(&config.model),
+                            )
+                                as std::sync::Arc<dyn crate::llm::LlmClient>)
+                        } else {
+                            crate::llm::client_from_config(&config)
+                        };
                         let (client, unavailable_reason) = match result {
                             Ok(client) => (Some(client), None),
                             Err(error) => (None, Some(error)),

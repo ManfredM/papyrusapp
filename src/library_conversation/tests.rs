@@ -2934,3 +2934,949 @@ async fn ut_pap_654_create_library_document_uses_identity_default_style() {
         "plain"
     );
 }
+
+fn folder_result_fields(result: &Value) {
+    let mut keys = result
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    keys.sort();
+    let mut required = vec![
+        "operation",
+        "status",
+        "identity_ref",
+        "folder_id",
+        "created_id",
+        "name",
+        "parent_id",
+        "path",
+        "archived",
+        "affected_document_ids",
+        "unchanged_document_count",
+        "reason",
+    ];
+    required.sort();
+    assert_eq!(keys, required, "{result}");
+}
+
+#[tokio::test]
+async fn ut_pap_1276_folder_lifecycle_tools_and_recovery() {
+    // CONFORMANCE: REQ-PAP-356 / UT-PAP-1276
+    // COUNTEREXAMPLE: a folder tool is exposed to a helper or succeeds after Open,
+    // create/move violates depth 5 or duplicates on unsettled replay, archive
+    // alters folder records or skips nested/immutable documents, or a wrong result
+    // field is returned.
+    let (_dir, state) = environment().await;
+    let first_fp = state.identities.current().fingerprint.clone();
+    let foreign_fp = state
+        .identities
+        .create("Foreign")
+        .await
+        .unwrap()
+        .fingerprint;
+    state.identities.select(&foreign_fp).await.unwrap();
+    let foreign_folder = state
+        .identities
+        .current()
+        .folders
+        .create(None, "Foreign Folder")
+        .unwrap();
+    state.identities.select(&first_fp).await.unwrap();
+
+    let runtime = state.identities.current();
+    let focus = runtime.folders.create(None, "Focused").unwrap();
+    let other_root = runtime.folders.create(None, "Other Root").unwrap();
+    let doc_root = runtime
+        .store
+        .create("Alpha", "plain", "<p>Alpha</p>")
+        .unwrap();
+    let doc_focus = runtime
+        .store
+        .create("Focus Doc", "plain", "<p>Focus</p>")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&doc_focus.id, Some(&focus.id))
+        .unwrap();
+    let store = runtime.library_conversation.clone();
+    let opened = store.open().unwrap();
+    let view = store
+        .bind(
+            &opened.id,
+            opened.binding_generation,
+            Some(focus.id.clone()),
+            String::new(),
+            vec![doc_focus.id.clone()],
+            &runtime,
+        )
+        .unwrap();
+    let session = store
+        .begin(state.clone(), &view.id, view.binding_generation)
+        .unwrap();
+
+    // Verify tool visibility and instructions.
+    let writable_tools: Vec<String> = session.tools().into_iter().map(|t| t.name).collect();
+    for name in [
+        "create_library_folder",
+        "rename_library_folder",
+        "move_library_folder",
+        "archive_library_folder",
+    ] {
+        assert!(writable_tools.contains(&name.to_string()), "{name}");
+        assert!(session.instructions().contains(name), "{name}");
+    }
+    assert!(!writable_tools.contains(&"delete_library_folder".to_string()));
+    let helper = session.helper_snapshot();
+    let helper_tools: Vec<String> = helper.tools().into_iter().map(|t| t.name).collect();
+    for name in [
+        "create_library_folder",
+        "rename_library_folder",
+        "move_library_folder",
+        "archive_library_folder",
+    ] {
+        assert!(!helper_tools.contains(&name.to_string()), "{name}");
+    }
+    let (helper_text, helper_failed) = helper
+        .domain()
+        .dispatch(&ToolCall {
+            id: "h".into(),
+            name: "create_library_folder".into(),
+            arguments: json!({
+                "operation_key": "helper-folder",
+                "identity_ref": runtime.fingerprint,
+                "name": "Nope",
+                "parent_id": null
+            }),
+            meta: None,
+        })
+        .await
+        .unwrap();
+    assert!(helper_failed);
+    let helper_val: Value = serde_json::from_str(&helper_text).unwrap();
+    folder_result_fields(&helper_val);
+    assert_eq!(helper_val["operation"], "create_folder");
+    assert_eq!(helper_val["status"], "refused");
+    assert!(helper_val["created_id"].is_null());
+
+    // CREATE: root + nested, trimmed name, replay, bad args, depth limit, sibling collision.
+    let create_args = json!({
+        "operation_key": "folder-create-1",
+        "identity_ref": runtime.fingerprint,
+        "name": "  Projects  ",
+        "parent_id": null
+    });
+    let created = call(&session, "create_library_folder", create_args.clone()).await;
+    folder_result_fields(&created);
+    assert_eq!(created["operation"], "create_folder");
+    assert_eq!(created["status"], "applied");
+    assert_eq!(created["name"], "Projects");
+    assert_eq!(created["parent_id"], Value::Null);
+    assert_eq!(created["path"], "Projects");
+    let projects_id = created["created_id"].as_str().unwrap().to_string();
+    assert_eq!(created["folder_id"], projects_id);
+    assert!(created["reason"].is_null());
+    assert_eq!(
+        call(&session, "create_library_folder", create_args.clone()).await,
+        created
+    );
+    let reused_diff = call(
+        &session,
+        "create_library_folder",
+        json!({
+            "operation_key": "folder-create-1",
+            "identity_ref": runtime.fingerprint,
+            "name": "Different",
+            "parent_id": null
+        }),
+    )
+    .await;
+    assert_eq!(reused_diff["status"], "refused");
+
+    for (key, bad_args) in [
+        (
+            "bad-dup",
+            json!({"operation_key": "bad-dup", "identity_ref": runtime.fingerprint, "name": "projects", "parent_id": null}),
+        ),
+        (
+            "bad-empty",
+            json!({"operation_key": "bad-empty", "identity_ref": runtime.fingerprint, "name": "   ", "parent_id": null}),
+        ),
+        (
+            "bad-long",
+            json!({"operation_key": "bad-long", "identity_ref": runtime.fingerprint, "name": "x".repeat(256), "parent_id": null}),
+        ),
+        (
+            "bad-parent",
+            json!({"operation_key": "bad-parent", "identity_ref": runtime.fingerprint, "name": "Sub", "parent_id": foreign_folder.id}),
+        ),
+        (
+            "bad-identity",
+            json!({"operation_key": "bad-identity", "identity_ref": foreign_fp, "name": "Sub", "parent_id": null}),
+        ),
+        (
+            "bad-extra",
+            json!({"operation_key": "bad-extra", "identity_ref": runtime.fingerprint, "name": "Sub", "parent_id": null, "extra": 1}),
+        ),
+    ] {
+        let refused = call(&session, "create_library_folder", bad_args).await;
+        folder_result_fields(&refused);
+        assert_eq!(refused["status"], "refused", "{key}: {refused}");
+        assert!(refused["created_id"].is_null(), "{key}: {refused}");
+        assert!(
+            refused["reason"].as_str().is_some_and(|r| !r.is_empty()),
+            "{key}: {refused}"
+        );
+    }
+
+    // Build depth 2..5 and verify depth 6 refuses.
+    let mut parent = projects_id.clone();
+    let mut chain_ids = vec![projects_id.clone()];
+    for level in 2..=5 {
+        let res = call(
+            &session,
+            "create_library_folder",
+            json!({
+                "operation_key": format!("depth-{level}"),
+                "identity_ref": runtime.fingerprint,
+                "name": format!("L{level}"),
+                "parent_id": parent
+            }),
+        )
+        .await;
+        assert_eq!(res["status"], "applied", "level {level}: {res}");
+        parent = res["created_id"].as_str().unwrap().to_string();
+        chain_ids.push(parent.clone());
+    }
+    let too_deep = call(
+        &session,
+        "create_library_folder",
+        json!({
+            "operation_key": "depth-6",
+            "identity_ref": runtime.fingerprint,
+            "name": "L6",
+            "parent_id": parent
+        }),
+    )
+    .await;
+    assert_eq!(too_deep["status"], "refused");
+    assert!(too_deep["reason"].as_str().unwrap().contains("five levels"));
+
+    // RENAME: unchanged, case-only rename, full rename across active identity (outside focus).
+    let same_name = call(
+        &session,
+        "rename_library_folder",
+        json!({
+            "operation_key": "rename-same",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": other_root.id,
+            "name": "Other Root"
+        }),
+    )
+    .await;
+    folder_result_fields(&same_name);
+    assert_eq!(same_name["operation"], "rename_folder");
+    assert_eq!(same_name["status"], "unchanged");
+
+    let case_rename = call(
+        &session,
+        "rename_library_folder",
+        json!({
+            "operation_key": "rename-case",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": other_root.id,
+            "name": "other root"
+        }),
+    )
+    .await;
+    assert_eq!(case_rename["status"], "applied");
+    assert_eq!(case_rename["name"], "other root");
+
+    let renamed = call(
+        &session,
+        "rename_library_folder",
+        json!({
+            "operation_key": "rename-dup-check",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": other_root.id,
+            "name": "PROJECTS"
+        }),
+    )
+    .await;
+    assert_eq!(renamed["status"], "refused");
+
+    let renamed_ok = call(
+        &session,
+        "rename_library_folder",
+        json!({
+            "operation_key": "rename-ok",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": other_root.id,
+            "name": "Archive Target"
+        }),
+    )
+    .await;
+    assert_eq!(renamed_ok["status"], "applied");
+    assert_eq!(renamed_ok["name"], "Archive Target");
+    assert_eq!(renamed_ok["path"], "Archive Target");
+
+    // MOVE: same-parent unchanged, cycle refusal, subtree-height depth refusal, valid move, move to root.
+    let child_of_target = runtime
+        .folders
+        .create(Some(&other_root.id), "Sub Target")
+        .unwrap();
+    let unchanged_move = call(
+        &session,
+        "move_library_folder",
+        json!({
+            "operation_key": "move-same",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": child_of_target.id,
+            "parent_id": other_root.id
+        }),
+    )
+    .await;
+    folder_result_fields(&unchanged_move);
+    assert_eq!(unchanged_move["operation"], "move_folder");
+    assert_eq!(unchanged_move["status"], "unchanged");
+
+    let cycle_move = call(
+        &session,
+        "move_library_folder",
+        json!({
+            "operation_key": "move-cycle",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": projects_id,
+            "parent_id": chain_ids[2]
+        }),
+    )
+    .await;
+    assert_eq!(cycle_move["status"], "refused");
+
+    let deep_move = call(
+        &session,
+        "move_library_folder",
+        json!({
+            "operation_key": "move-deep",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": projects_id,
+            "parent_id": other_root.id
+        }),
+    )
+    .await;
+    assert_eq!(deep_move["status"], "refused");
+    assert!(deep_move["reason"]
+        .as_str()
+        .unwrap()
+        .contains("five levels"));
+
+    let moved = call(
+        &session,
+        "move_library_folder",
+        json!({
+            "operation_key": "move-ok",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": child_of_target.id,
+            "parent_id": null
+        }),
+    )
+    .await;
+    assert_eq!(moved["status"], "applied");
+    assert_eq!(moved["parent_id"], Value::Null);
+    assert_eq!(moved["path"], "Sub Target");
+
+    let moved_back = call(
+        &session,
+        "move_library_folder",
+        json!({
+            "operation_key": "move-back",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": child_of_target.id,
+            "parent_id": other_root.id
+        }),
+    )
+    .await;
+    assert_eq!(moved_back["status"], "applied");
+    assert_eq!(moved_back["path"], "Archive Target / Sub Target");
+
+    // ARCHIVE: archives direct + nested docs (including immutable), preserves folder structure.
+    let doc_top = runtime
+        .store
+        .create("Top Doc", "plain", "<p>Top</p>")
+        .unwrap();
+    let doc_nested = runtime
+        .store
+        .create("Nested Doc", "plain", "<p>Nested</p>")
+        .unwrap();
+    let signer_dir = tempfile::tempdir().unwrap();
+    let signer = crate::ledger::identity::NodeIdentity::load_or_generate(
+        &signer_dir.path().join("node.key"),
+    )
+    .unwrap();
+    let canonical = "<!doctype html><html><head><title>Received Doc</title></head><body data-papyrus-body><p>Received</p></body></html>";
+    let entry = crate::ledger::Ledger::new(signer_dir.path().join("fixture-ledger.jsonl"))
+        .record(
+            &signer,
+            "received-folder-archive",
+            canonical.as_bytes(),
+            "2026-12-21T10:00:00Z".into(),
+        )
+        .unwrap();
+    let artifact = crate::ledger::proof::embed(canonical, &entry).unwrap();
+    let doc_imm = runtime
+        .store
+        .import_received(artifact.as_bytes(), "plain", "")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&doc_top.id, Some(&other_root.id))
+        .unwrap();
+    runtime
+        .folders
+        .assign(&doc_nested.id, Some(&child_of_target.id))
+        .unwrap();
+    runtime
+        .folders
+        .assign(&doc_imm.id, Some(&child_of_target.id))
+        .unwrap();
+
+    let empty_arch = call(
+        &session,
+        "archive_library_folder",
+        json!({
+            "operation_key": "arch-empty",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": chain_ids[4],
+            "archived": true
+        }),
+    )
+    .await;
+    folder_result_fields(&empty_arch);
+    assert_eq!(empty_arch["operation"], "archive_folder");
+    assert_eq!(empty_arch["status"], "unchanged");
+    assert_eq!(empty_arch["affected_document_ids"], json!([]));
+    assert_eq!(empty_arch["unchanged_document_count"], 0);
+
+    let arch_res = call(
+        &session,
+        "archive_library_folder",
+        json!({
+            "operation_key": "arch-subtree",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": other_root.id,
+            "archived": true
+        }),
+    )
+    .await;
+    folder_result_fields(&arch_res);
+    assert_eq!(arch_res["status"], "applied");
+    assert_eq!(arch_res["archived"], true);
+    let mut expected_ids = vec![
+        doc_top.id.clone(),
+        doc_nested.id.clone(),
+        doc_imm.id.clone(),
+    ];
+    expected_ids.sort();
+    assert_eq!(arch_res["affected_document_ids"], json!(expected_ids));
+    assert_eq!(arch_res["unchanged_document_count"], 0);
+    for id in &expected_ids {
+        assert!(runtime.store.read_meta(id).unwrap().archived, "{id}");
+    }
+    assert!(!runtime.store.read_meta(&doc_focus.id).unwrap().archived);
+    assert!(runtime.folders.folder(&other_root.id).unwrap().is_some());
+    assert!(runtime
+        .folders
+        .folder(&child_of_target.id)
+        .unwrap()
+        .is_some());
+
+    let arch_again = call(
+        &session,
+        "archive_library_folder",
+        json!({
+            "operation_key": "arch-again",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": other_root.id,
+            "archived": true
+        }),
+    )
+    .await;
+    assert_eq!(arch_again["status"], "unchanged");
+    assert_eq!(arch_again["affected_document_ids"], json!([]));
+    assert_eq!(arch_again["unchanged_document_count"], 3);
+
+    let unarch_res = call(
+        &session,
+        "archive_library_folder",
+        json!({
+            "operation_key": "unarch-subtree",
+            "identity_ref": runtime.fingerprint,
+            "folder_id": other_root.id,
+            "archived": false
+        }),
+    )
+    .await;
+    assert_eq!(unarch_res["status"], "applied");
+    assert_eq!(unarch_res["archived"], false);
+    assert_eq!(unarch_res["affected_document_ids"], json!(expected_ids));
+    for id in &expected_ids {
+        assert!(!runtime.store.read_meta(id).unwrap().archived, "{id}");
+    }
+
+    // Unsettled create_library_folder crash-recovery replay uses exact staged_id.
+    let staged_id = "fld-11112222333344445555666677778888";
+    let recover_args = json!({
+        "operation_key": "recover-create",
+        "identity_ref": runtime.fingerprint,
+        "name": "Recovered",
+        "parent_id": null
+    });
+    store
+        .update_conversation(&view.id, |r| {
+            r.operations.insert(
+                "recover-create".into(),
+                Journal {
+                    arguments: json!({"name": "create_library_folder", "arguments": recover_args}),
+                    result: json!({
+                        "operation": "create_folder",
+                        "status": "applied",
+                        "identity_ref": runtime.fingerprint,
+                        "folder_id": staged_id,
+                        "created_id": staged_id,
+                        "name": "Recovered",
+                        "parent_id": null,
+                        "path": "Recovered",
+                        "archived": null,
+                        "affected_document_ids": [],
+                        "unchanged_document_count": 0,
+                        "reason": null
+                    }),
+                    settled: false,
+                    staged_id: Some(staged_id.into()),
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    let recovered = call(&session, "create_library_folder", recover_args.clone()).await;
+    assert_eq!(recovered["status"], "applied");
+    assert_eq!(recovered["created_id"], staged_id);
+    assert!(runtime.folders.folder(staged_id).unwrap().is_some());
+    assert_eq!(
+        call(&session, "create_library_folder", recover_args).await["created_id"],
+        staged_id
+    );
+
+    // After an admitted open_library_document, all folder tools refuse.
+    let open_res = admitted_call(
+        &store,
+        &view,
+        &session,
+        "open_library_document",
+        json!({
+            "operation_key": "open-lock-folders",
+            "identity_ref": runtime.fingerprint,
+            "document_id": doc_root.id,
+            "expected_revision": runtime.store.version_token(&doc_root.id).unwrap().encode()
+        }),
+    )
+    .await;
+    assert_eq!(open_res["status"], "applied", "{open_res}");
+    for (tool, args) in [
+        (
+            "create_library_folder",
+            json!({"operation_key":"after-open-c","identity_ref":runtime.fingerprint,"name":"Late","parent_id":null}),
+        ),
+        (
+            "rename_library_folder",
+            json!({"operation_key":"after-open-r","identity_ref":runtime.fingerprint,"folder_id":other_root.id,"name":"Late"}),
+        ),
+        (
+            "move_library_folder",
+            json!({"operation_key":"after-open-m","identity_ref":runtime.fingerprint,"folder_id":other_root.id,"parent_id":null}),
+        ),
+        (
+            "archive_library_folder",
+            json!({"operation_key":"after-open-a","identity_ref":runtime.fingerprint,"folder_id":other_root.id,"archived":true}),
+        ),
+    ] {
+        let refused = call(&session, tool, args).await;
+        folder_result_fields(&refused);
+        assert_eq!(refused["status"], "refused", "{tool}: {refused}");
+        assert!(refused["reason"]
+            .as_str()
+            .unwrap()
+            .contains("already opened"));
+    }
+}
+
+#[tokio::test]
+async fn ut_pap_1276_library_mentions_scope_and_context() {
+    // CONFORMANCE: REQ-PAP-356 / UT-PAP-1276
+    // COUNTEREXAMPLE: a foreign/invalid mention enters context() or permitted,
+    // or a valid cross-folder @-mentioned document cannot be moved by move_library_document.
+    let (_dir, state) = environment().await;
+    let first_fp = state.identities.current().fingerprint.clone();
+    let foreign_fp = state
+        .identities
+        .create("Foreign")
+        .await
+        .unwrap()
+        .fingerprint;
+    state.identities.select(&foreign_fp).await.unwrap();
+    let foreign_doc = state
+        .identities
+        .current()
+        .store
+        .create("Foreign Mention", "plain", "")
+        .unwrap();
+    let foreign_folder = state
+        .identities
+        .current()
+        .folders
+        .create(None, "Foreign Folder")
+        .unwrap();
+    state.identities.select(&first_fp).await.unwrap();
+
+    let runtime = state.identities.current();
+    let focus = runtime.folders.create(None, "Inbox").unwrap();
+    let source_folder = runtime.folders.create(None, "Research").unwrap();
+    let dest_folder = runtime.folders.create(None, "Archive Box").unwrap();
+    let doc_in_focus = runtime
+        .store
+        .create("Focused Note", "plain", "<p>Focus</p>")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&doc_in_focus.id, Some(&focus.id))
+        .unwrap();
+    let doc_elsewhere = runtime
+        .store
+        .create("Cross Folder Doc", "plain", "<p>Elsewhere</p>")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&doc_elsewhere.id, Some(&source_folder.id))
+        .unwrap();
+
+    let store = runtime.library_conversation.clone();
+    let opened = store.open().unwrap();
+    let view = store
+        .bind(
+            &opened.id,
+            opened.binding_generation,
+            Some(focus.id.clone()),
+            String::new(),
+            vec![doc_in_focus.id.clone()],
+            &runtime,
+        )
+        .unwrap();
+    let mentions = vec![
+        format!("document://library/{}", doc_elsewhere.id),
+        format!("document://library/{}", doc_elsewhere.id),
+        format!("folder://library/{}", dest_folder.id),
+        format!("document://library/{}", foreign_doc.id),
+        format!("folder://library/{}", foreign_folder.id),
+        "document://library/../bad".to_string(),
+        "document://library/missing-doc".to_string(),
+        "folder://library/missing-folder".to_string(),
+    ];
+    let session = store
+        .begin_with_mentions(state.clone(), &view.id, view.binding_generation, &mentions)
+        .unwrap();
+    assert!(session.instructions().contains("mentioned_items"));
+    let ctx_val: Value = serde_json::from_str(&session.context()).unwrap();
+    let items = ctx_val["mentioned_items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{ctx_val}");
+    assert_eq!(items[0]["kind"], "document");
+    assert_eq!(items[0]["document_id"], doc_elsewhere.id);
+    assert_eq!(items[0]["title"], "Cross Folder Doc");
+    assert_eq!(items[0]["path"], "Research");
+    assert_eq!(items[1]["kind"], "folder");
+    assert_eq!(items[1]["folder_id"], dest_folder.id);
+    assert_eq!(items[1]["name"], "Archive Box");
+    assert_eq!(items[1]["path"], "Archive Box");
+
+    // Moving the cross-folder @-mentioned document succeeds even though binding was focused on Inbox + doc_in_focus.
+    let moved = call(
+        &session,
+        "move_library_document",
+        json!({
+            "operation_key": "move-mentioned-doc",
+            "identity_ref": runtime.fingerprint,
+            "document_id": doc_elsewhere.id,
+            "expected_revision": runtime.store.version_token(&doc_elsewhere.id).unwrap().encode(),
+            "folder_id": dest_folder.id
+        }),
+    )
+    .await;
+    assert_eq!(moved["status"], "applied", "{moved}");
+    assert_eq!(
+        runtime
+            .folders
+            .folder_for(&doc_elsewhere.id)
+            .unwrap()
+            .as_deref(),
+        Some(dest_folder.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn ut_pap_1279_create_library_document_version_lifecycle() {
+    // CONFORMANCE: REQ-PAP-356 / UT-PAP-1279
+    // COUNTEREXAMPLE: `create_library_document_version` exposes write access to helpers
+    // or after Open, mints duplicate Version 1 on unchanged content, skips revision/scope/
+    // immutability checks, or fails to replay settled results for identical operation_key retries.
+    let (_dir, state) = environment().await;
+    let runtime = state.identities.current();
+    let folder = runtime.folders.create(None, "Scoped").unwrap();
+    let other_folder = runtime.folders.create(None, "Outside").unwrap();
+    let doc = runtime.store.create("Quarterly Memo", "plain", "").unwrap();
+    runtime
+        .store
+        .update(&doc.id, None, Some("<p>Initial memo</p>"), "", None)
+        .unwrap();
+    runtime.folders.assign(&doc.id, Some(&folder.id)).unwrap();
+    let outside = runtime.store.create("Other Memo", "plain", "").unwrap();
+    runtime
+        .folders
+        .assign(&outside.id, Some(&other_folder.id))
+        .unwrap();
+
+    let signer_dir = tempfile::tempdir().unwrap();
+    let signer = crate::ledger::identity::NodeIdentity::load_or_generate(
+        &signer_dir.path().join("node.key"),
+    )
+    .unwrap();
+    let recv_html = "<!doctype html><html><head><title>Recv</title></head><body data-papyrus-body><p>Read only</p></body></html>";
+    let recv_entry = crate::ledger::Ledger::new(signer_dir.path().join("recv.jsonl"))
+        .record(
+            &signer,
+            "recv-lib-fixture",
+            recv_html.as_bytes(),
+            "2026-12-22T10:00:00Z".into(),
+        )
+        .unwrap();
+    let recv_artifact = crate::ledger::proof::embed(recv_html, &recv_entry).unwrap();
+    let received = runtime
+        .store
+        .import_received(recv_artifact.as_bytes(), "plain", "")
+        .unwrap();
+    runtime
+        .folders
+        .assign(&received.id, Some(&folder.id))
+        .unwrap();
+
+    let store = runtime.library_conversation.clone();
+    let view = store.open().unwrap();
+    let view = store
+        .bind(
+            &view.id,
+            view.binding_generation,
+            Some(folder.id.clone()),
+            String::new(),
+            vec![],
+            &runtime,
+        )
+        .unwrap();
+    let session = store
+        .begin(state.clone(), &view.id, view.binding_generation)
+        .unwrap();
+    let helper = session.helper_snapshot();
+    assert!(session
+        .tools()
+        .iter()
+        .any(|t| t.name == "create_library_document_version"));
+    assert!(!helper
+        .tools()
+        .iter()
+        .any(|t| t.name == "create_library_document_version"));
+    assert!(session
+        .instructions()
+        .contains("create_library_document_version"));
+
+    let rev = |id: &str| runtime.store.version_token(id).unwrap().encode();
+
+    // Create Version 0.
+    let args_v0 = json!({
+        "operation_key": "ver-0",
+        "identity_ref": runtime.fingerprint,
+        "document_id": doc.id,
+        "expected_revision": rev(&doc.id),
+    });
+    let created = call(&session, "create_library_document_version", args_v0.clone()).await;
+    assert_eq!(created["operation"], "create_version", "{created}");
+    assert_eq!(created["status"], "applied", "{created}");
+    assert_eq!(created["version"], 0, "{created}");
+    assert!(created["index"].as_u64().is_some(), "{created}");
+    assert!(created["content_hash"].as_str().is_some(), "{created}");
+    assert!(created["timestamp"].as_str().is_some(), "{created}");
+    assert!(created["export"].is_object(), "{created}");
+    let v0_index = created["index"].as_u64().unwrap();
+    let artifact = runtime.store.read_published(&doc.id, v0_index).unwrap();
+    assert_eq!(
+        crate::ledger::proof::verify_presented(artifact.as_bytes()).verdict,
+        crate::ledger::proof::Verdict::Verified
+    );
+
+    // Identical retry replays exact settled result.
+    let replay = call(&session, "create_library_document_version", args_v0.clone()).await;
+    assert_eq!(replay, created);
+
+    // Reusing key with different arguments refuses.
+    let conflict = call(
+        &session,
+        "create_library_document_version",
+        json!({
+            "operation_key": "ver-0",
+            "identity_ref": runtime.fingerprint,
+            "document_id": outside.id,
+            "expected_revision": rev(&outside.id),
+        }),
+    )
+    .await;
+    assert_eq!(conflict["status"], "refused", "{conflict}");
+
+    // Distinct key with unchanged content returns unchanged without minting Version 1.
+    let unchanged_args = json!({
+        "operation_key": "ver-unchanged",
+        "identity_ref": runtime.fingerprint,
+        "document_id": doc.id,
+        "expected_revision": rev(&doc.id),
+    });
+    let unchanged = call(
+        &session,
+        "create_library_document_version",
+        unchanged_args.clone(),
+    )
+    .await;
+    assert_eq!(unchanged["operation"], "create_version", "{unchanged}");
+    assert_eq!(unchanged["status"], "unchanged", "{unchanged}");
+    assert_eq!(unchanged["version"], 0, "{unchanged}");
+    assert_eq!(runtime.ledger.versions_for(&doc.id).unwrap().len(), 1);
+
+    // Edit document and create Version 1.
+    let stale_rev = rev(&doc.id);
+    runtime
+        .store
+        .update(&doc.id, None, Some("<p>Edited memo</p>"), "", None)
+        .unwrap();
+    // Stale revision refuses.
+    let stale = call(
+        &session,
+        "create_library_document_version",
+        json!({
+            "operation_key": "ver-stale",
+            "identity_ref": runtime.fingerprint,
+            "document_id": doc.id,
+            "expected_revision": stale_rev,
+        }),
+    )
+    .await;
+    assert_eq!(stale["status"], "refused", "{stale}");
+    // Replaying the earlier unchanged key still replays the exact settled unchanged result.
+    let unchanged_replay = call(&session, "create_library_document_version", unchanged_args).await;
+    assert_eq!(unchanged_replay, unchanged);
+
+    let v1 = call(
+        &session,
+        "create_library_document_version",
+        json!({
+            "operation_key": "ver-1",
+            "identity_ref": runtime.fingerprint,
+            "document_id": doc.id,
+            "expected_revision": rev(&doc.id),
+        }),
+    )
+    .await;
+    assert_eq!(v1["status"], "applied", "{v1}");
+    assert_eq!(v1["version"], 1, "{v1}");
+    assert_eq!(runtime.ledger.versions_for(&doc.id).unwrap().len(), 2);
+
+    // Refusals: immutable, out-of-scope, foreign identity, helper snapshot, post-Open.
+    let imm = call(
+        &session,
+        "create_library_document_version",
+        json!({
+            "operation_key": "ver-imm",
+            "identity_ref": runtime.fingerprint,
+            "document_id": received.id,
+            "expected_revision": rev(&received.id),
+        }),
+    )
+    .await;
+    assert_eq!(imm["status"], "refused", "{imm}");
+    let out = call(
+        &session,
+        "create_library_document_version",
+        json!({
+            "operation_key": "ver-out",
+            "identity_ref": runtime.fingerprint,
+            "document_id": outside.id,
+            "expected_revision": rev(&outside.id),
+        }),
+    )
+    .await;
+    assert_eq!(out["status"], "refused", "{out}");
+    let foreign = call(
+        &session,
+        "create_library_document_version",
+        json!({
+            "operation_key": "ver-foreign",
+            "identity_ref": "foreign-identity",
+            "document_id": doc.id,
+            "expected_revision": rev(&doc.id),
+        }),
+    )
+    .await;
+    assert_eq!(foreign["status"], "refused", "{foreign}");
+
+    let (helper_raw, helper_failed) = helper
+        .domain()
+        .dispatch(&ToolCall {
+            id: "helper-ver".into(),
+            name: "create_library_document_version".into(),
+            arguments: json!({
+                "operation_key": "ver-helper",
+                "identity_ref": runtime.fingerprint,
+                "document_id": doc.id,
+                "expected_revision": rev(&doc.id),
+            }),
+            meta: None,
+        })
+        .await
+        .unwrap();
+    let helper_val: Value = serde_json::from_str(&helper_raw).unwrap();
+    assert!(
+        helper_failed && helper_val["status"] == "refused",
+        "{helper_val}"
+    );
+
+    let (opened, _) = decided_open(
+        &store,
+        &view,
+        &session,
+        json!({
+            "operation_key": "open-before-ver",
+            "identity_ref": runtime.fingerprint,
+            "document_id": doc.id,
+            "expected_revision": rev(&doc.id),
+        }),
+        true,
+    )
+    .await;
+    assert_eq!(opened["status"], "applied", "{opened}");
+    let after_open = call(
+        &session,
+        "create_library_document_version",
+        json!({
+            "operation_key": "ver-after-open",
+            "identity_ref": runtime.fingerprint,
+            "document_id": doc.id,
+            "expected_revision": rev(&doc.id),
+        }),
+    )
+    .await;
+    assert_eq!(after_open["status"], "refused", "{after_open}");
+}

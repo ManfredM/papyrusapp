@@ -8897,3 +8897,275 @@ async fn ut_pap_354_context_overflow_retries_once_and_stops_when_irreducible() {
     );
     assert!(matches!(err, LlmError::ContextOverflow { .. }));
 }
+
+/// UT-PAP-1278 (DET-PAP-491, issue #2431): `create_version` schema, scope
+/// gating, progressive discovery, explicit-only prompt rule, and validation.
+#[tokio::test]
+async fn ut_pap_1278_create_version_schema_gating_and_validation() {
+    // CONFORMANCE: REQ-PAP-467 / UT-PAP-1278
+    // COUNTEREXAMPLE: `create_version` is exposed to helpers/compose or un-deferred,
+    // accepts unknown arguments, allows immutable documents, mints a duplicate version
+    // when unchanged with no pending edits, ignores handover `version_floor`, or writes
+    // to disk mid-turn.
+    let spec = tool_specs()
+        .into_iter()
+        .find(|s| s.name == "create_version")
+        .expect("create_version offered in document tool_specs");
+    assert_eq!(spec.parameters["additionalProperties"], json!(false));
+    assert_eq!(spec.parameters["required"], json!([]));
+    assert!(spec.parameters["properties"]
+        .as_object()
+        .unwrap()
+        .is_empty());
+    assert!(spec
+        .description
+        .contains("ONLY when the author explicitly asks"));
+    assert!(!helper_tool_specs()
+        .iter()
+        .any(|s| s.name == "create_version"));
+    assert!(!compose_tool_specs(true)
+        .iter()
+        .any(|s| s.name == "create_version"));
+    assert!(live_document_mutation_effect("create_version"));
+    assert!(is_write_tool("create_version"));
+    assert!(local_tools::is_deferred(&spec));
+    assert_eq!(
+        crate::conversation_live::human_tool_label("create_version"),
+        "Creating document version"
+    );
+    assert_eq!(
+        crate::conversation_live::human_tool_label("create_library_document_version"),
+        "Creating document version"
+    );
+
+    let prompt = tool_system_prompt();
+    assert!(
+        prompt.contains("create_version")
+            && prompt.contains(
+                "ONLY when the user explicitly asks to create, save, or publish a version"
+            ),
+        "Rule 10 must guard create_version: {prompt}"
+    );
+
+    let all = tool_specs();
+    for query in ["version", "publish", "snapshot"] {
+        let mut discovered = std::collections::HashSet::new();
+        let found: serde_json::Value = serde_json::from_str(&local_tools::discover(
+            &call("find_tools", json!({ "query": query })),
+            &all,
+            &mut discovered,
+        ))
+        .expect("discover JSON");
+        assert!(
+            found["loaded_tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "create_version"),
+            "query {query:?} must discover create_version: {found}"
+        );
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let registry = crate::identities::IdentityRegistry::start(
+        root.path(),
+        crate::identities::Transport::Disabled,
+    )
+    .await
+    .unwrap();
+    let runtime = registry.current();
+    let doc = runtime
+        .store
+        .create("Versioned Draft", "plain", "")
+        .unwrap();
+    runtime
+        .store
+        .update(&doc.id, None, Some("<p>Initial body</p>"), "", None)
+        .unwrap();
+
+    // Missing context refuses.
+    let mut requested = false;
+    let mut unchanged = None;
+    let err = run_create_version(
+        &call("create_version", json!({})),
+        None,
+        false,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(err.starts_with("error:"), "{err}");
+    assert!(!requested && unchanged.is_none());
+
+    // Extra arguments and non-object arguments refuse.
+    let err_extra = run_create_version(
+        &call("create_version", json!({ "note": "nope" })),
+        Some((&runtime, &doc.id)),
+        false,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(err_extra.starts_with("error:"), "{err_extra}");
+    let err_non_obj = run_create_version(
+        &call("create_version", json!("bad")),
+        Some((&runtime, &doc.id)),
+        false,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(err_non_obj.starts_with("error:"), "{err_non_obj}");
+
+    // Unpublished document requests Version 0 and writes zero ledger entries mid-turn.
+    let ok_v0 = run_create_version(
+        &call("create_version", json!({})),
+        Some((&runtime, &doc.id)),
+        false,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(ok_v0.contains("Version 0"), "{ok_v0}");
+    assert!(requested && unchanged.is_none());
+    assert!(runtime.ledger.versions_for(&doc.id).unwrap().is_empty());
+
+    // Immutable/received document refuses.
+    let signer_dir = tempfile::tempdir().unwrap();
+    let signer = crate::ledger::identity::NodeIdentity::load_or_generate(
+        &signer_dir.path().join("node.key"),
+    )
+    .unwrap();
+    let canonical = "<!doctype html><html><head><title>Recv</title></head><body data-papyrus-body><p>Immutable</p></body></html>";
+    let entry = crate::ledger::Ledger::new(signer_dir.path().join("recv.jsonl"))
+        .record(
+            &signer,
+            "recv-doc",
+            canonical.as_bytes(),
+            "2026-12-22T10:00:00Z".into(),
+        )
+        .unwrap();
+    let artifact = crate::ledger::proof::embed(canonical, &entry).unwrap();
+    let received = runtime
+        .store
+        .import_received(artifact.as_bytes(), "plain", "")
+        .unwrap();
+    requested = false;
+    unchanged = None;
+    let err_imm = run_create_version(
+        &call("create_version", json!({})),
+        Some((&runtime, &received.id)),
+        false,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(err_imm.starts_with("error:"), "{err_imm}");
+    assert!(!requested && unchanged.is_none());
+
+    // Freeze Version 0 directly and verify clean intact state reports unchanged.
+    let standalone = runtime.store.standalone_html(&doc.id).unwrap();
+    let canonical_doc = runtime
+        .sources
+        .canonical_with_references(&doc.id, &standalone)
+        .unwrap();
+    let v0_entry = runtime
+        .ledger
+        .record(
+            &runtime.identity,
+            &doc.id,
+            canonical_doc.as_bytes(),
+            "2026-12-22T10:01:00Z".into(),
+        )
+        .unwrap();
+    let v0_artifact = crate::ledger::proof::embed(&canonical_doc, &v0_entry).unwrap();
+    runtime
+        .store
+        .write_published(&doc.id, v0_entry.index, &v0_artifact)
+        .unwrap();
+
+    requested = false;
+    unchanged = None;
+    let ok_unchanged = run_create_version(
+        &call("create_version", json!({})),
+        Some((&runtime, &doc.id)),
+        false,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(
+        ok_unchanged.contains("already matches Version 0"),
+        "{ok_unchanged}"
+    );
+    assert!(!requested);
+    assert_eq!(unchanged, Some(0));
+
+    // Pending same-turn edits request Version 1 without writing to ledger mid-turn.
+    requested = false;
+    unchanged = None;
+    let ok_pending = run_create_version(
+        &call("create_version", json!({})),
+        Some((&runtime, &doc.id)),
+        true,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(ok_pending.contains("Version 1"), "{ok_pending}");
+    assert!(
+        ok_pending.contains("after this turn's edits"),
+        "{ok_pending}"
+    );
+    assert!(requested && unchanged.is_none());
+    assert_eq!(runtime.ledger.versions_for(&doc.id).unwrap().len(), 1);
+
+    // Modified working draft requests Version 1 even when has_pending_edits is false.
+    runtime
+        .store
+        .update(&doc.id, None, Some("<p>Modified body</p>"), "", None)
+        .unwrap();
+    requested = false;
+    unchanged = None;
+    let ok_mod = run_create_version(
+        &call("create_version", json!({})),
+        Some((&runtime, &doc.id)),
+        false,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(ok_mod.contains("Version 1"), "{ok_mod}");
+    assert!(requested && unchanged.is_none());
+    assert_eq!(runtime.ledger.versions_for(&doc.id).unwrap().len(), 1);
+
+    // Handover version_floor is respected for the first signed version on a handed-over doc.
+    let handed = runtime.store.create("Handed Over", "plain", "").unwrap();
+    let mut handed_meta = runtime.store.read_meta(&handed.id).unwrap();
+    let prior_dir = tempfile::tempdir().unwrap();
+    let prior_author = crate::ledger::identity::NodeIdentity::load_or_generate(
+        &prior_dir.path().join("prior.key"),
+    )
+    .unwrap();
+    handed_meta.handovers.push(
+        crate::handover::HandoverStatement::sign(
+            &prior_author,
+            &handed.id,
+            &runtime.identity.fingerprint(),
+            None,
+            crate::handover::LastPublication {
+                version: Some(2),
+                content_hash: None,
+            },
+            "2026-12-22T10:02:00Z".into(),
+        )
+        .unwrap(),
+    );
+    runtime
+        .store
+        .write_document(&handed_meta, "<p>Handed draft</p>", "body{}")
+        .unwrap();
+    requested = false;
+    unchanged = None;
+    let ok_floor = run_create_version(
+        &call("create_version", json!({})),
+        Some((&runtime, &handed.id)),
+        false,
+        &mut requested,
+        &mut unchanged,
+    );
+    assert!(ok_floor.contains("Version 3"), "{ok_floor}");
+    assert!(requested && unchanged.is_none());
+}

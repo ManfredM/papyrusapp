@@ -17,7 +17,7 @@ pub const HELPER_NAME: &str = "Papyrus-llama";
 
 /// Reviewed `third_party/llama.cpp` revision (DET-PAP-217). The build script
 /// must refuse any other HEAD.
-pub const REVIEWED_SOURCE_SHA: &str = "a105b192467c08611c1a00aec4f322bb947275ee";
+pub const REVIEWED_SOURCE_SHA: &str = "eab7ba7ffcc21ecc0ec05004cf14c7ebdfc3cb2d";
 
 /// REQ-PAP-341 / DET-PAP-336: separate executable, shared transport and residency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1292,6 +1292,38 @@ mod tests {
         assert!(
             !template.trim().is_empty(),
             "Qwen4-35B-A3B.jinja must be non-empty"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ut_pap_1280_pinned_llamacpp_provides_nemochonk() {
+        // CONFORMANCE: REQ-PAP-234 / UT-PAP-1280
+        // COUNTEREXAMPLE: every pin record agrees on b13004 (UT-PAP-717,
+        // UT-PAP-1011, and UT-PAP-1183 pass), but that source lacks "nemochonk",
+        // src/models/nemochonk.cpp, and conversion/nemochonk.py.
+        let root = PathBuf::from("third_party/llama.cpp");
+        let arch = crate::library_fs::read_to_string(root.join("src/llama-arch.cpp"))
+            .expect("the pinned llama.cpp source is checked out");
+        assert!(
+            arch.contains("\"nemochonk\""),
+            "the pinned llama.cpp must name the nemochonk architecture"
+        );
+        let model = crate::library_fs::read_to_string(root.join("src/models/nemochonk.cpp"))
+            .expect("the pinned llama.cpp has the nemochonk model");
+        for symbol in [
+            "llama_model_nemochonk::load_arch_hparams",
+            "llama_model_nemochonk::load_arch_tensors",
+            "llama_model_nemochonk::build_arch_graph",
+            "llama_model_nemochonk::graph::build_mtp",
+        ] {
+            assert!(model.contains(symbol), "nemochonk.cpp must define {symbol}");
+        }
+        let converter = crate::library_fs::read_to_string(root.join("conversion/nemochonk.py"))
+            .expect("the pinned llama.cpp ships conversion/nemochonk.py");
+        assert!(
+            !converter.trim().is_empty(),
+            "conversion/nemochonk.py must be non-empty"
         );
     }
 

@@ -265,8 +265,13 @@
     const trackSessionSources = Boolean(opts?.trackSessionSources);
     const allowReferences = typeof opts?.allowReferences === 'function'
       ? opts.allowReferences
-      : () => (typeof conversationComposerCapabilities === 'function' && conversationComposerCapabilities().context)
-        && (typeof activeConversationBinding === 'function' && activeConversationBinding().editable);
+      : () => {
+          const caps = typeof conversationComposerCapabilities === 'function' ? conversationComposerCapabilities() : {};
+          return Boolean(caps.mentions ?? caps.context)
+            && (typeof activeConversationBinding === 'function' && activeConversationBinding().editable);
+        };
+    const isLibraryWorkspaceOwner = () => typeof activeConversationBinding === 'function'
+      && activeConversationBinding().kind === 'libraryWorkspace';
     const isMainComposer = Boolean(opts?.isMainComposer);
     if (!input) throw new Error('createRichComposerController requires input');
 
@@ -585,6 +590,15 @@
     function referenceOfferRows() {
       const token = referenceToken();
       if (!token) return [];
+      if (isLibraryWorkspaceOwner()) {
+        return Mentions.offerRows(
+          token.query,
+          [],
+          referenceMatches().map(entry => entry.doc),
+          referenceFolders,
+          { complete: !referenceHasMore, titleOf: referenceTitle, includeChoose: false },
+        );
+      }
       const sourcesList = typeof chatSources !== 'undefined' ? chatSources : [];
       return Mentions.offerRows(
         token.query,
@@ -796,6 +810,12 @@
       const chosenFor = referenceToken();
       hideReferencePicker();
       if (!allowReferences()) return;
+      if (isLibraryWorkspaceOwner()) {
+        const at = Mentions.locateMentionToken(richPlainValue(input), chosenFor);
+        if (at && folderId) insertMention(at, 'folder://library/' + folderId, name);
+        input.focus();
+        return;
+      }
       const owner = activeConversationBinding();
       const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
       try {
@@ -859,6 +879,12 @@
       const chosenFor = referenceToken();
       hideReferencePicker();
       if (!allowReferences()) return;
+      if (isLibraryWorkspaceOwner()) {
+        const at = Mentions.locateMentionToken(richPlainValue(input), chosenFor);
+        if (at && documentId) insertMention(at, 'document://library/' + documentId, title);
+        input.focus();
+        return;
+      }
       const owner = activeConversationBinding();
       const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
       try {
@@ -886,6 +912,11 @@
 
     async function attachResolvedMention(documentId, title, token, expected) {
       if (!allowReferences()) return;
+      if (isLibraryWorkspaceOwner()) {
+        if (richPlainValue(input).slice(token.start, token.end) !== expected) return;
+        if (documentId) insertMention(token, 'document://library/' + documentId, title);
+        return;
+      }
       const owner = activeConversationBinding();
       const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
       try {

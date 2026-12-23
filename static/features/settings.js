@@ -1316,6 +1316,7 @@
       providerWebSearchHelp: t('settings.providerWebSearchHelp'),
       endpointsRegionField: t('settings.endpointsRegionField'),
       providerEndpointHelp: t('settings.providerEndpointHelp'),
+      providerEndpointLockedChatGpt: t('settings.providerEndpointLockedChatGpt'),
       sharedAi: t('settings.sharedAi'),
       defaultStyle: t('settings.defaultStyle'),
       defaultStyleHelp: t('settings.defaultStyleHelp'),

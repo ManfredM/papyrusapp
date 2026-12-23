@@ -154,18 +154,27 @@ async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQu
                 .and_then(|client| client.local_thinking())
                 .or_else(|| composer_thinking(&model.provider))
         };
+        let openai_plan_usage = model.provider == "openai" && state.models.openai_uses_plan_usage();
         let origin_display = origin.map(|value| {
-            crate::llm::endpoints::origin_display(
-                &model.provider,
-                value.display,
-                &state.identities.ui_preferences,
-            )
+            if openai_plan_usage {
+                format!("{} (ChatGPT account)", value.display)
+            } else {
+                crate::llm::endpoints::origin_display(
+                    &model.provider,
+                    value.display,
+                    &state.identities.ui_preferences,
+                )
+            }
         });
-        let endpoint_region = crate::llm::endpoints::selected_option(
-            &state.identities.ui_preferences,
-            &model.provider,
-        )
-        .map(|opt| opt.id);
+        let endpoint_region = if openai_plan_usage {
+            Some("global")
+        } else {
+            crate::llm::endpoints::selected_option(
+                &state.identities.ui_preferences,
+                &model.provider,
+            )
+            .map(|opt| opt.id)
+        };
         let mut value = json!({
             "id": model.id,
             "provider": model.provider,
@@ -182,6 +191,7 @@ async fn list_models(State(state): State<AppState>, Query(query): Query<ModelsQu
             "unavailable_reason": unavailable_reason,
             "origin": origin_display,
             "endpoint_region": endpoint_region,
+            "regional_locked": openai_plan_usage,
             "local": local,
             "blurb": model.blurb,
             "web_search": crate::llm::web_search::enabled(&state.identities.ui_preferences, &model.provider),
@@ -289,22 +299,110 @@ async fn set_local_model(
 }
 
 /// Provider-key metadata only. Secret values never cross the HTTP boundary.
-async fn list_provider_keys() -> Response {
+async fn list_provider_keys(State(state): State<AppState>) -> Response {
     let keys = crate::secrets::PROVIDER_KEYS
         .iter()
         .map(|(provider, account)| {
-            let (source, configured, removable) = crate::secrets::credential_metadata(account);
-            json!({
+            let (source, has_api_key, removable) = crate::secrets::credential_metadata(account);
+            let mut row = json!({
                 "provider": provider,
                 "credential_name": account,
-                "configured": configured,
+                "configured": has_api_key,
                 "source": source,
                 "removable": removable,
                 "mutable": crate::secrets::credentials_mutable(),
-            })
+            });
+            if *provider == "openai" {
+                let oauth_status = state.models.openai_oauth().status();
+                let oauth_connected = state.models.openai_oauth().is_connected();
+                let pref = state.models.openai_auth_mode_preference();
+                let active_mode = state.models.active_openai_auth_mode();
+                row["has_api_key"] = json!(has_api_key);
+                row["configured"] = json!(has_api_key || oauth_connected);
+                row["auth_mode"] = json!(active_mode.as_str());
+                row["auth_mode_preference"] = json!(pref.map(|m| m.as_str()));
+                row["chatgpt_oauth"] = json!(oauth_status);
+                row["regional_locked"] = json!(state.models.openai_uses_plan_usage());
+            }
+            row
         })
         .collect::<Vec<_>>();
     Json(json!(keys)).into_response()
+}
+
+async fn openai_oauth_status(State(state): State<AppState>) -> Response {
+    Json(state.models.openai_oauth().status()).into_response()
+}
+
+async fn openai_oauth_start(State(state): State<AppState>) -> Result<Response, ApiError> {
+    if !crate::secrets::test_overrides_permitted() {
+        crate::secrets::require_mutable_credentials().map_err(ApiError::BadRequest)?;
+    }
+    let models = state.models.clone();
+    let identities = state.identities.clone();
+    let on_connected: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+        let _ = identities.ui_preferences.set(
+            crate::openai_oauth::PREFERENCE_AUTH_MODE,
+            Some(
+                crate::openai_oauth::OpenAiAuthMode::ChatGptOAuth
+                    .as_str()
+                    .to_owned(),
+            ),
+        );
+        let _ =
+            models.set_openai_auth_mode(Some(crate::openai_oauth::OpenAiAuthMode::ChatGptOAuth));
+    });
+    let status = state
+        .models
+        .openai_oauth()
+        .start_sign_in(on_connected)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    #[cfg(debug_assertions)]
+    if crate::secrets::test_overrides_permitted() {
+        let mut body = serde_json::to_value(&status).unwrap_or_else(|_| json!({}));
+        if let Some(url) = state.models.openai_oauth().debug_pending_authorize_url() {
+            body["debug_authorize_url"] = json!(url);
+        }
+        return Ok(Json(body).into_response());
+    }
+    Ok(Json(status).into_response())
+}
+
+async fn openai_oauth_cancel(State(state): State<AppState>) -> Response {
+    Json(state.models.openai_oauth().cancel_sign_in()).into_response()
+}
+
+async fn openai_oauth_disconnect(State(state): State<AppState>) -> Result<Response, ApiError> {
+    if !crate::secrets::test_overrides_permitted() {
+        crate::secrets::require_mutable_credentials().map_err(ApiError::BadRequest)?;
+    }
+    let mut guard = crate::provider_runtime::prepare_cleanup(
+        &state.provider_host(),
+        &crate::provider_runtime::ContextAction::Credential(
+            crate::provider_runtime::CredentialMutation::Remove,
+        ),
+        Some("openai"),
+    )
+    .await
+    .map_err(ApiError::BadRequest)?;
+    let remote_revoked = state
+        .models
+        .openai_oauth()
+        .disconnect()
+        .await
+        .map_err(ApiError::BadRequest)?;
+    let _ = state
+        .identities
+        .ui_preferences
+        .set(crate::openai_oauth::PREFERENCE_AUTH_MODE, None);
+    let _ = state.models.set_openai_auth_mode(None);
+    guard.finish().map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({
+        "disconnected": true,
+        "remote_revoked": remote_revoked,
+    }))
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -370,6 +468,10 @@ pub(crate) fn authenticated_router() -> Router<AppState> {
             "/provider-keys/{provider}",
             post(save_provider_key).delete(remove_provider_key),
         )
+        .route("/openai/oauth/status", get(openai_oauth_status))
+        .route("/openai/oauth/start", post(openai_oauth_start))
+        .route("/openai/oauth/cancel", post(openai_oauth_cancel))
+        .route("/openai/oauth/disconnect", post(openai_oauth_disconnect))
 }
 
 #[cfg(test)]

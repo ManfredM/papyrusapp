@@ -4113,13 +4113,16 @@
       const raw = next || {};
       // REQ-PAP-356 / DET-PAP-349: capabilities are shared presentation and
       // admission state; validate the complete update before changing live DOM.
-      const capabilities = { context: true, fileDrop: true };
+      const capabilities = { context: true, fileDrop: true, mentions: true };
       if (raw.capabilities !== undefined) {
         if (!raw.capabilities || typeof raw.capabilities !== "object" || Array.isArray(raw.capabilities)) throw new TypeError("composer capabilities require an object");
         Object.entries(raw.capabilities).forEach(([key, value]) => {
           if (!Object.prototype.hasOwnProperty.call(capabilities, key) || typeof value !== "boolean") throw new TypeError("unsupported composer capability: " + key);
           capabilities[key] = value;
         });
+        if (!Object.prototype.hasOwnProperty.call(raw.capabilities, "mentions")) {
+          capabilities.mentions = capabilities.context;
+        }
       }
       const rawDraft = raw.draft == null ? "" : String(raw.draft);
       const normalizedSources = (Array.isArray(raw.sources) ? raw.sources : []).map((source) => {
@@ -4355,7 +4358,7 @@
       const nextState = normalize(nextData);
       const draftChanged = !state || nextState.draft !== state.draft;
       const sourceFields = ["id", "name", "kind", "lane", "available", "warning", "visual"];
-      const capabilitiesChanged = !state || nextState.capabilities.context !== state.capabilities.context || nextState.capabilities.fileDrop !== state.capabilities.fileDrop;
+      const capabilitiesChanged = !state || nextState.capabilities.context !== state.capabilities.context || nextState.capabilities.fileDrop !== state.capabilities.fileDrop || nextState.capabilities.mentions !== state.capabilities.mentions;
       const sourcesChanged = capabilitiesChanged || nextState.sources.length !== state.sources.length || nextState.sources.some((source, index) => sourceFields.some((key) => source[key] !== state.sources[index][key]));
       state = nextState;
       if (capabilitiesChanged) {
@@ -4367,7 +4370,7 @@
         form.querySelectorAll(".source-chip").forEach(chip => { delete chip.dataset.recentlyAdded; });
       }
       context.hidden = parking.hidden = manage.hidden = !state.capabilities.context;
-      if (!state.capabilities.context) { referencepicker.hidden = true; referencepicker.replaceChildren(); }
+      if (!state.capabilities.mentions) { referencepicker.hidden = true; referencepicker.replaceChildren(); }
       if (draftChanged && readInputDraft(input) !== state.draft) {
         if (typeof input.value === "string") input.value = state.draft;
         else input.textContent = state.draft;

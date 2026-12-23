@@ -10,7 +10,7 @@ use std::{
 const FILE: &str = "ui-preferences.json";
 const MAX_VALUE: usize = 262_144;
 const MAX_TOTAL: usize = 4_194_304;
-const GLOBAL_KEYS: [&str; 13] = [
+const GLOBAL_KEYS: [&str; 14] = [
     crate::ambient::settings::TIMING_KEY,
     crate::ambient::settings::DIARIZATION_KEY,
     crate::ambient::settings::INSTRUCTIONS_KEY,
@@ -25,6 +25,8 @@ const GLOBAL_KEYS: [&str; 13] = [
     crate::llm::web_search::PREFERENCE_KEY,
     // REQ-PAP-465 (issue #2335): per-provider cloud endpoint regions.
     crate::llm::endpoints::PREFERENCE_KEY,
+    // REQ-PAP-474 (issue #2433): OpenAI active authentication method.
+    crate::openai_oauth::PREFERENCE_AUTH_MODE,
     // REQ-PAP-388 (issue #1485): consent to web fonts in documents.
     crate::web_fonts::PREFERENCE_KEY,
     // REQ-PAP-164 / SYS-PAP-087 (issue #2159): active speech recognition model.
@@ -90,6 +92,9 @@ impl UiPreferenceStore {
         if key == crate::llm::endpoints::PREFERENCE_KEY {
             crate::llm::endpoints::parse(value.as_deref())?;
         }
+        if key == crate::openai_oauth::PREFERENCE_AUTH_MODE {
+            crate::openai_oauth::OpenAiAuthMode::parse(value.as_deref())?;
+        }
         if key == crate::web_fonts::PREFERENCE_KEY {
             crate::web_fonts::parse(value.as_deref())?;
         }
@@ -132,6 +137,7 @@ mod tests {
             !k.starts_with("ambient.")
                     && *k != crate::llm::web_search::PREFERENCE_KEY
                     && *k != crate::llm::endpoints::PREFERENCE_KEY
+                    && *k != crate::openai_oauth::PREFERENCE_AUTH_MODE
                     // UT-PAP-913 covers the web-font consent value.
                     && *k != crate::web_fonts::PREFERENCE_KEY
                     // UT-PAP-701 below covers validated speech.model values.

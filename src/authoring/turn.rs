@@ -1004,6 +1004,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
     let mut attached_sources_choice: Option<AttachLibrarySourcesRequest> = None;
     let mut opened_document_choice: Option<OpenDocumentRequest> = None;
     let mut open_document_refused_reason: Option<&'static str> = None;
+    // Issue #2431 / REQ-PAP-467 / DET-PAP-491: create_version is deferred
+    // until after the turn's body/design/title/state commits succeed.
+    let mut create_version_requested = false;
+    let mut create_version_unchanged: Option<u64> = None;
     // DET-PAP-162: a model gets two deterministic opportunities to repair a
     // noncompliant finished document. The bound is deliberately independent
     // of the general loop watchdog so a model cannot create an endless cycle.
@@ -1092,6 +1096,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                         attached_sources: None,
                         opened_document: None,
                         open_document_refused_reason: None,
+                        create_version_requested: false,
+                        create_version_unchanged: None,
                         interrupted: changed,
                         failed: (!changed).then(|| error.to_string()),
                         failed_cause: (!changed).then(|| error.failure_cause().into()),
@@ -1119,6 +1125,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                     && created_document_choice.is_none()
                     && attached_sources_choice.is_none()
                     && opened_document_choice.is_none()
+                    && !create_version_requested
+                    && create_version_unchanged.is_none()
                     && state_operations.is_empty()
                     && !domain.is_some_and(|domain| domain.has_changes())
                     && tools::strip(&working) == initial_body =>
@@ -1185,6 +1193,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 attached_sources: None,
                                 opened_document: None,
                                 open_document_refused_reason: None,
+                                create_version_requested: false,
+                                create_version_unchanged: None,
                                 interrupted: false,
                             failed: None,
                             failed_cause: None,
@@ -1238,6 +1248,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 attached_sources: None,
                                 opened_document: None,
                                 open_document_refused_reason: None,
+                                create_version_requested: false,
+                                create_version_unchanged: None,
                                 interrupted: false,
                                 failed: None,
                                 failed_cause: None,
@@ -1316,6 +1328,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                     attached_sources: None,
                                     opened_document: None,
                                     open_document_refused_reason: None,
+                                    create_version_requested: false,
+                                    create_version_unchanged: None,
                                     interrupted: false,
                                     failed: None,
                                     failed_cause: None,
@@ -1341,6 +1355,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 attached_sources: attached_sources_choice,
                                 opened_document: opened_document_choice,
                                 open_document_refused_reason,
+                                create_version_requested,
+                                create_version_unchanged,
                                 interrupted: false,
                                 failed: None,
                                 failed_cause: None,
@@ -1372,6 +1388,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                         attached_sources: attached_sources_choice,
                         opened_document: opened_document_choice,
                         open_document_refused_reason,
+                        create_version_requested,
+                        create_version_unchanged,
                         interrupted: false,
                         failed: None,
                         failed_cause: None,
@@ -1542,6 +1560,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                                 attached_sources: attached_sources_choice,
                                 opened_document: opened_document_choice,
                                 open_document_refused_reason,
+                                create_version_requested,
+                                create_version_unchanged,
                                 interrupted: false,
                                 failed: None,
                                 failed_cause: None,
@@ -2337,6 +2357,27 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                             })
                             .flatten();
                         run_create_document(call, context, &mut created_document_choice)
+                    } else if call.name == "create_version" {
+                        // Issue #2431 / REQ-PAP-467 / DET-PAP-491: validate and
+                        // record turn state; the caller signs and freezes after
+                        // any same-turn edits commit cleanly.
+                        write_attempted = true;
+                        let allowed = domain.is_none()
+                            && specs.iter().any(|spec| spec.name == "create_version");
+                        let context = allowed
+                            .then(|| versions.as_ref().map(|v| (v.runtime, v.document_id)))
+                            .flatten();
+                        let has_pending_edits = tools::strip(&working) != initial_body
+                            || design_choice.is_some()
+                            || title_choice.is_some()
+                            || !state_operations.is_empty();
+                        run_create_version(
+                            call,
+                            context,
+                            has_pending_edits,
+                            &mut create_version_requested,
+                            &mut create_version_unchanged,
+                        )
                     } else if call.name == "find_library_documents" {
                         // Issue #2380 / REQ-PAP-471 / DET-PAP-495: read-only
                         // active-library document and folder lookup.
@@ -2654,6 +2695,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                             attached_sources: None,
                             opened_document: None,
                             open_document_refused_reason: None,
+                            create_version_requested: false,
+                            create_version_unchanged: None,
                             interrupted: false,
                             failed: None,
                             failed_cause: None,
@@ -2842,6 +2885,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                             attached_sources: None,
                             opened_document: None,
                             open_document_refused_reason: None,
+                            create_version_requested: false,
+                            create_version_unchanged: None,
                             interrupted: false,
                             failed: Some(error.to_string()),
                             failed_cause: Some(error.failure_cause().into()),
@@ -2878,6 +2923,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                     attached_sources: None,
                     opened_document: None,
                     open_document_refused_reason: None,
+                    create_version_requested: false,
+                    create_version_unchanged: None,
                     interrupted: true,
                     failed: None,
                     failed_cause: None,

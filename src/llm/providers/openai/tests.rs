@@ -879,3 +879,67 @@ fn ut_pap_864_openai_auto_search_off_tells_the_judge() {
     assert!(judge(&off).contains("Native web search available: false"));
     assert!(auto.web_search, "the registry client keeps its search");
 }
+
+#[test]
+fn ut_pap_1283_plan_usage_body_and_detail_errors() {
+    // CONFORMANCE: REQ-PAP-474 / UT-PAP-1283
+    // COUNTEREXAMPLE: `store: true`, `stream: false`, string `input`,
+    // `context_management`, or `conversation` survives under Plan Usage, or
+    // `{"detail": "..."}` errors render empty.
+    let mut body = json!({
+        "model": "gpt-6-luna",
+        "input": [
+            { "role": "system", "content": "Be concise." },
+            { "role": "user", "content": "Hello" }
+        ],
+        "store": true,
+        "stream": false,
+        "conversation": "conv_forbidden",
+        "context_management": [{ "type": "compaction", "compact_threshold": 100000 }]
+    });
+    apply_plan_usage_body(&mut body);
+    assert_eq!(body["store"], false);
+    assert_eq!(body["stream"], true);
+    assert!(body.get("conversation").is_none());
+    assert!(body.get("context_management").is_none());
+    assert_eq!(body["instructions"], "Be concise.");
+    assert_eq!(
+        body["input"],
+        json!([{ "role": "user", "content": "Hello" }])
+    );
+
+    let mut string_body = json!({ "model": "gpt-6-luna", "input": "Hi" });
+    apply_plan_usage_body(&mut string_body);
+    assert_eq!(
+        string_body["input"],
+        json!([{ "role": "user", "content": "Hi" }])
+    );
+    assert!(string_body["instructions"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    let detail_err = extract_openai_error_message(
+        reqwest::StatusCode::BAD_REQUEST,
+        r#"{"detail":"Input must be a list"}"#,
+        true,
+    );
+    assert!(detail_err.contains("Input must be a list"), "{detail_err}");
+
+    let cap_err = extract_openai_error_message(
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+        r#"{"detail":"Weekly usage limit reached"}"#,
+        true,
+    );
+    assert!(cap_err.contains("ChatGPT plan allowance"), "{cap_err}");
+    assert!(cap_err.contains("Weekly usage limit reached"), "{cap_err}");
+
+    let expired_err = extract_openai_error_message(
+        reqwest::StatusCode::UNAUTHORIZED,
+        r#"{"detail":"Unauthorized"}"#,
+        true,
+    );
+    assert!(
+        expired_err.contains("expired or was revoked"),
+        "{expired_err}"
+    );
+}

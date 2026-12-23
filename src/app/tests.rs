@@ -578,7 +578,7 @@ mod bundled_document_tests {
             out
         };
         assert!(without_anchors(&upgraded_provider.body_html).contains(
-            "Open <strong>Settings</strong> at the foot of the rail at the left and choose <strong>API keys</strong>."
+            "Open <strong>Settings</strong> at the foot of the rail at the left and choose <strong>Accounts and API keys</strong>."
         ));
         assert!(!upgraded_provider.body_html.contains("Papyrus header"));
         assert!(!upgraded_provider

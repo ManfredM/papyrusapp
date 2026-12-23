@@ -89,6 +89,10 @@ pub struct ModelRegistry {
     background: background_refresh::BackgroundRefresh,
     /// REQ-PAP-465 (issue #2335): per-provider selected non-global region IDs.
     provider_endpoints: std::sync::RwLock<std::collections::BTreeMap<String, String>>,
+    /// REQ-PAP-474 (issue #2433): OpenAI ChatGPT Plan Usage OAuth session manager.
+    openai_oauth: Arc<crate::openai_oauth::OpenAiOAuthManager>,
+    /// REQ-PAP-474 (issue #2433): explicit OpenAI auth-mode preference (`None` = auto).
+    openai_auth_mode: std::sync::RwLock<Option<crate::openai_oauth::OpenAiAuthMode>>,
     #[cfg(test)]
     hub_cache: Option<std::path::PathBuf>,
 }
@@ -136,6 +140,8 @@ impl ModelRegistry {
             privacy_shield_dir: None,
             background: Default::default(),
             provider_endpoints: std::sync::RwLock::new(std::collections::BTreeMap::new()),
+            openai_oauth: crate::openai_oauth::OpenAiOAuthManager::production(),
+            openai_auth_mode: std::sync::RwLock::new(None),
             #[cfg(test)]
             hub_cache: None,
         }
@@ -170,6 +176,8 @@ impl ModelRegistry {
             privacy_shield_dir: None,
             background: Default::default(),
             provider_endpoints: std::sync::RwLock::new(std::collections::BTreeMap::new()),
+            openai_oauth: crate::openai_oauth::OpenAiOAuthManager::production(),
+            openai_auth_mode: std::sync::RwLock::new(None),
             #[cfg(test)]
             hub_cache: None,
         }
@@ -663,6 +671,10 @@ impl ModelRegistry {
             };
             let mut resolved = self.effective_config(config);
             resolved.api_key = key_for(&resolved);
+            let openai_oauth_active = provider == "openai"
+                && Self::endpoint_eligible_row(provider, config)
+                && self.active_openai_auth_mode()
+                    == crate::openai_oauth::OpenAiAuthMode::ChatGptOAuth;
             let (client, unavailable_reason) = if matches!(
                 resolved.model.as_str(),
                 "gemini-catalogue" | "xai-catalogue"
@@ -671,6 +683,29 @@ impl ModelRegistry {
                     None,
                     Some("Provider catalogue declaration; choose a discovered model.".into()),
                 )
+            } else if openai_oauth_active {
+                if self.openai_oauth.is_connected() {
+                    let web_search = crate::llm::web_search::supported("openai");
+                    (
+                        Some(Arc::new(
+                            crate::llm::openai::OpenAiAutoClient::with_oauth(
+                                resolved.url.clone(),
+                                self.openai_oauth.clone(),
+                                web_search,
+                            )
+                            .with_fixed_model(&resolved.model),
+                        ) as Arc<dyn LlmClient>),
+                        None,
+                    )
+                } else {
+                    (
+                        None,
+                        Some(
+                            "ChatGPT sign-in required. Open Settings → Accounts and API keys."
+                                .into(),
+                        ),
+                    )
+                }
             } else if resolved.api_key.is_some() {
                 // REQ-PAP-354: a retained/ineligible row (such as a concrete
                 // Gemini < 4 declaration) stays visibly unavailable instead of
@@ -753,15 +788,70 @@ impl ModelRegistry {
         )
     }
 
+    /// REQ-PAP-474 (issue #2433): OpenAI ChatGPT Plan Usage OAuth manager handle.
+    pub fn openai_oauth(&self) -> &Arc<crate::openai_oauth::OpenAiOAuthManager> {
+        &self.openai_oauth
+    }
+
+    pub fn with_openai_oauth(
+        mut self,
+        oauth: Arc<crate::openai_oauth::OpenAiOAuthManager>,
+    ) -> Self {
+        self.openai_oauth = oauth;
+        self
+    }
+
+    pub fn openai_auth_mode_preference(&self) -> Option<crate::openai_oauth::OpenAiAuthMode> {
+        *self
+            .openai_auth_mode
+            .read()
+            .expect("openai auth mode lock poisoned")
+    }
+
+    pub fn active_openai_auth_mode(&self) -> crate::openai_oauth::OpenAiAuthMode {
+        let pref = self.openai_auth_mode_preference();
+        let has_key = crate::secrets::get("PAPYRUS_OPENAI_API_KEY").is_some();
+        let has_oauth = self.openai_oauth.is_connected();
+        crate::openai_oauth::OpenAiAuthMode::resolve(pref, has_key, has_oauth)
+    }
+
+    pub(crate) fn openai_uses_plan_usage(&self) -> bool {
+        self.active_openai_auth_mode() == crate::openai_oauth::OpenAiAuthMode::ChatGptOAuth
+            && self.openai_oauth.is_connected()
+    }
+
+    pub(crate) fn set_openai_auth_mode(
+        &self,
+        mode: Option<crate::openai_oauth::OpenAiAuthMode>,
+    ) -> Result<(), String> {
+        let _mutation = self
+            .mutation
+            .lock()
+            .expect("provider mutation lock poisoned");
+        *self
+            .openai_auth_mode
+            .write()
+            .expect("openai auth mode lock poisoned") = mode;
+        self.refresh_provider_endpoints("openai")
+    }
+
     /// REQ-PAP-465 (issue #2335): initialize per-provider endpoints from
     /// saved UI preferences at startup and rebuild affected clients.
     pub fn with_provider_endpoints(self, identities: &crate::identities::IdentityRegistry) -> Self {
         let map = crate::llm::endpoints::selected_map(&identities.ui_preferences);
-        let providers: Vec<String> = map.keys().cloned().collect();
+        let auth_mode = crate::openai_oauth::selected_auth_mode(&identities.ui_preferences);
+        let mut providers: std::collections::BTreeSet<String> = map.keys().cloned().collect();
         *self
             .provider_endpoints
             .write()
             .expect("provider endpoints lock poisoned") = map;
+        *self
+            .openai_auth_mode
+            .write()
+            .expect("openai auth mode lock poisoned") = auth_mode;
+        if auth_mode.is_some() || self.openai_oauth.is_connected() {
+            providers.insert("openai".to_owned());
+        }
         for provider in providers {
             let _ = self.refresh_provider_endpoints(&provider);
         }
@@ -771,19 +861,28 @@ impl ModelRegistry {
     /// REQ-PAP-465 (issue #2335): apply the active provider endpoint choice
     /// onto a standard-account row's config without mutating custom-account rows
     /// or non-official deployment/loopback URLs.
+    /// REQ-PAP-474 (issue #2433): under `chatgpt_oauth`, lock official OpenAI
+    /// URLs to `https://api.openai.com` without mutating the saved region preference.
     pub(crate) fn effective_config(
         &self,
         config: &crate::config::LlmConfig,
     ) -> crate::config::LlmConfig {
         let mut resolved = config.clone();
         if Self::endpoint_eligible_row(&config.provider, config) {
-            let region = self
-                .provider_endpoints
-                .read()
-                .expect("provider endpoints lock poisoned")
-                .get(&config.provider)
-                .cloned();
-            crate::llm::endpoints::apply_to_config(&mut resolved, region.as_deref());
+            if config.provider == "openai" && self.openai_uses_plan_usage() {
+                if crate::llm::endpoints::is_official_url("openai", &resolved.url) {
+                    resolved.url = crate::openai_oauth::GLOBAL_API_ORIGIN.to_owned();
+                }
+                resolved.inference_geo = None;
+            } else {
+                let region = self
+                    .provider_endpoints
+                    .read()
+                    .expect("provider endpoints lock poisoned")
+                    .get(&config.provider)
+                    .cloned();
+                crate::llm::endpoints::apply_to_config(&mut resolved, region.as_deref());
+            }
         } else {
             resolved.inference_geo = None;
         }

@@ -13,6 +13,7 @@ use super::super::{
     ToolCall, ToolChatResponse, ToolChatStep, ToolMessage, ToolSpec, ToolStreamSinks,
 };
 use super::context::OpenAiTurnContext;
+use super::OpenAiAuth;
 
 pub(super) struct OpenAiResponsesClient {
     pub(super) scope: Option<crate::llm::ConversationKey>,
@@ -20,7 +21,7 @@ pub(super) struct OpenAiResponsesClient {
         Option<std::sync::Arc<super::session::OpenAiConversationPersistenceGuard>>,
     base_url: String,
     model: String,
-    api_key: String,
+    auth: OpenAiAuth,
     web_search: bool,
     reasoning_effort: String,
     pub(super) include_compaction: bool,
@@ -90,7 +91,7 @@ impl OpenAiResponsesClient {
             persistence: None,
             base_url,
             model,
-            api_key,
+            auth: OpenAiAuth::ApiKey(api_key),
             web_search,
             reasoning_effort,
             include_compaction: true,
@@ -107,7 +108,7 @@ impl OpenAiResponsesClient {
     pub(super) fn new_with_context(
         base_url: String,
         model: String,
-        api_key: String,
+        auth: OpenAiAuth,
         web_search: bool,
         reasoning_effort: String,
         turn_context: OpenAiTurnContext,
@@ -115,15 +116,16 @@ impl OpenAiResponsesClient {
         conversation: Option<OpenAiConversationLease>,
         conversation_is_new: bool,
     ) -> Self {
+        let plan_usage = auth.is_plan_usage();
         Self {
             scope: None,
             persistence: None,
             base_url,
             model,
-            api_key,
+            auth,
             web_search,
             reasoning_effort,
-            include_compaction: true,
+            include_compaction: !plan_usage,
             turn_context,
             prefetched_intent: Mutex::new(prefetched_intent),
             conversation,
@@ -201,6 +203,9 @@ impl OpenAiResponsesClient {
         if let Some(tool_choice) = tool_choice {
             body["tool_choice"] = tool_choice;
         }
+        if self.auth.is_plan_usage() {
+            super::apply_plan_usage_body(&mut body);
+        }
         body
     }
 
@@ -215,13 +220,23 @@ impl OpenAiResponsesClient {
     }
 
     async fn complete_attempt(&self, body: Value) -> Result<Value, OpenAiAttemptError> {
+        let plan_usage = self.auth.is_plan_usage();
+        let token = self
+            .auth
+            .bearer_token()
+            .await
+            .map_err(|error| OpenAiAttemptError {
+                error,
+                status: None,
+                conversation_exhausted: false,
+            })?;
         let response = self
             .http
             .post(format!(
                 "{}/v1/responses",
                 self.base_url.trim_end_matches('/')
             ))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .json(&body)
             .send()
             .await
@@ -234,6 +249,15 @@ impl OpenAiResponsesClient {
                 }
             })?;
         let status = response.status();
+        if plan_usage && status.is_success() {
+            return super::read_responses_sse_completed(response)
+                .await
+                .map_err(|error| OpenAiAttemptError {
+                    error: error.with_stated_usage(None),
+                    status: Some(status),
+                    conversation_exhausted: false,
+                });
+        }
         let text = response.text().await.map_err(|error| OpenAiAttemptError {
             error: LlmError::transient(LlmError::Protocol(format!(
                 "cannot read OpenAI response: {error}"
@@ -254,7 +278,9 @@ impl OpenAiResponsesClient {
             } else {
                 LlmError::transient_if(
                     status,
-                    LlmError::Unavailable(format!("OpenAI returned {status}: {text}")),
+                    LlmError::Unavailable(super::extract_openai_error_message(
+                        status, &text, plan_usage,
+                    )),
                 )
                 .with_stated_usage(None)
             };
@@ -284,13 +310,23 @@ impl OpenAiResponsesClient {
         body: Value,
         streams: ToolStreamSinks<'_>,
     ) -> Result<Value, OpenAiAttemptError> {
+        let plan_usage = self.auth.is_plan_usage();
+        let token = self
+            .auth
+            .bearer_token()
+            .await
+            .map_err(|error| OpenAiAttemptError {
+                error,
+                status: None,
+                conversation_exhausted: false,
+            })?;
         let response = self
             .http
             .post(format!(
                 "{}/v1/responses",
                 self.base_url.trim_end_matches('/')
             ))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .json(&body)
             .send()
             .await
@@ -308,7 +344,9 @@ impl OpenAiResponsesClient {
             return Err(OpenAiAttemptError {
                 error: LlmError::transient_if(
                     status,
-                    LlmError::Unavailable(format!("OpenAI returned {status}: {text}")),
+                    LlmError::Unavailable(super::extract_openai_error_message(
+                        status, &text, plan_usage,
+                    )),
                 )
                 .with_stated_usage(None),
                 status: Some(status),
@@ -712,10 +750,11 @@ impl OpenAiResponsesClient {
         let form = reqwest::multipart::Form::new()
             .text("purpose", "user_data")
             .part("file", part);
+        let token = self.auth.bearer_token().await?;
         let response = self
             .http
             .post(format!("{}/v1/files", self.base_url.trim_end_matches('/')))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .multipart(form)
             .send()
             .await
@@ -741,13 +780,14 @@ impl OpenAiResponsesClient {
     }
 
     async fn delete_file(&self, file_id: &str) -> Result<(), LlmError> {
+        let token = self.auth.bearer_token().await?;
         let response = self
             .http
             .delete(format!(
                 "{}/v1/files/{file_id}",
                 self.base_url.trim_end_matches('/')
             ))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(token.as_str())
             .send()
             .await
             .map_err(|error| {
@@ -2075,7 +2115,7 @@ impl LlmClient for OpenAiResponsesClient {
         Some(std::sync::Arc::new(Self::new_with_context(
             self.base_url.clone(),
             self.model.clone(),
-            self.api_key.clone(),
+            self.auth.clone(),
             self.web_search,
             self.reasoning_effort.clone(),
             OpenAiTurnContext::default(),
@@ -2104,7 +2144,7 @@ impl LlmClient for OpenAiResponsesClient {
         let mut client = Self::new_with_context(
             self.base_url.clone(),
             self.model.clone(),
-            self.api_key.clone(),
+            self.auth.clone(),
             self.web_search,
             self.reasoning_effort.clone(),
             self.turn_context.clone(),
@@ -2139,7 +2179,7 @@ impl LlmClient for OpenAiResponsesClient {
             json!({ "role": "system", "content": request.system }),
             json!({ "role": "user", "content": request.user }),
         ];
-        let body = self.request_body(input, None, false)?;
+        let body = self.request_body(input, None, self.auth.is_plan_usage())?;
         let response = parse_response(&self.complete(body).await?, &[])?;
         let ToolChatResponse::Message(content) = response else {
             return Err(LlmError::Protocol(

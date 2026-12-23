@@ -804,7 +804,7 @@ window.PapyrusApp = {
   function conversationComposerCapabilities(owner) {
     const library = owner ? owner.kind === 'libraryWorkspace'
       : typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible;
-    return { context: !library, fileDrop: !library };
+    return { context: !library, fileDrop: !library, mentions: true };
   }
   const chatEnhancers = [];
   function addChatEnhancer(enhance) {
@@ -2309,6 +2309,18 @@ window.PapyrusApp = {
       anthropicBoundary: t('providerKeys.anthropicBoundary'),
       discard: t('providerKeys.discard'), save: t('action.save'), add: t('providerKeys.add'),
       noKey: t('providerKeys.noKey'),
+      signInWithChatGpt: t('providerKeys.signInWithChatGpt'),
+      chatGptDisclosure: t('providerKeys.chatGptDisclosure'),
+      chatGptConnected: t('providerKeys.chatGptConnected'),
+      chatGptDisconnect: t('providerKeys.chatGptDisconnect'),
+      chatGptDisconnected: t('providerKeys.chatGptDisconnected'),
+      chatGptDisconnectedLocalOnly: t('providerKeys.chatGptDisconnectedLocalOnly'),
+      chatGptWaiting: t('providerKeys.chatGptWaiting'),
+      chatGptCancel: t('providerKeys.chatGptCancel'),
+      activeMethod: t('providerKeys.activeMethod'),
+      methodChatGpt: t('providerKeys.methodChatGpt'),
+      methodApiKey: t('providerKeys.methodApiKey'),
+      noSilentFallback: t('providerKeys.noSilentFallback'),
     };
   }
 
@@ -2318,6 +2330,11 @@ window.PapyrusApp = {
       label: PROVIDER_LABELS[key.provider] || key.provider,
       credential: key.credential_name,
       configured: Boolean(key.configured),
+      hasApiKey: key.has_api_key !== undefined ? Boolean(key.has_api_key) : Boolean(key.configured),
+      authMode: key.auth_mode || 'api_key',
+      authModePreference: key.auth_mode_preference || null,
+      chatgptOAuth: key.chatgpt_oauth || null,
+      regionalLocked: Boolean(key.regional_locked),
       source: key.source === 'environment' ? t('providerKeys.configuredEnvironment') : t('providerKeys.sourceKeychain'),
       removable: Boolean(key.removable),
       mutable: key.mutable !== false,
@@ -2594,6 +2611,34 @@ window.PapyrusApp = {
     Signal.button.configure(btn, { disabled: blocked });
   }
 
+  let openaiOAuthPollTimer = null;
+  function stopOpenAiOAuthPoll() {
+    if (openaiOAuthPollTimer) { clearTimeout(openaiOAuthPollTimer); openaiOAuthPollTimer = null; }
+  }
+  function scheduleOpenAiOAuthPoll() {
+    stopOpenAiOAuthPoll();
+    openaiOAuthPollTimer = setTimeout(async () => {
+      openaiOAuthPollTimer = null;
+      try {
+        const status = await api('/openai/oauth/status');
+        const entry = providerKeys.find(k => k.provider === 'openai');
+        if (entry) entry.chatgpt_oauth = status;
+        if (status && status.state === 'pending') {
+          renderProviderKeys();
+          scheduleOpenAiOAuthPoll();
+          return;
+        }
+        providerKeys = await api('/provider-keys');
+        await loadModels();
+        if (status && status.state === 'connected') providerNotice(t('providerKeys.chatGptConnected'), 'success');
+        else if (status && status.last_error) providerNotice(status.last_error, 'error');
+        renderProviderKeys();
+      } catch (error) {
+        providerNotice(error.message || String(error), 'error');
+        renderProviderKeys();
+      }
+    }, 750);
+  }
   // Issue #1143: API keys are device-wide credentials; peer key lending lives on Shared AI keys.
   function renderProviderKeys() { settingsPages.rerender('api'); }
   function renderKeyLeases() { settingsPages.rerender('shared-ai'); }
@@ -2603,6 +2648,59 @@ window.PapyrusApp = {
       feedback: providerKeysFeedback,
     }),
     actions: {
+      async 'openai-oauth-start'({ control }) {
+        Signal.button.configure(control, { disabled: true });
+        providerNotice();
+        try {
+          const status = await api('/openai/oauth/start', { method: 'POST' });
+          const entry = providerKeys.find(k => k.provider === 'openai');
+          if (entry) entry.chatgpt_oauth = status;
+          renderProviderKeys();
+          if (status && status.state === 'pending') scheduleOpenAiOAuthPoll();
+        } catch (error) {
+          providerNotice(error.message || String(error), 'error');
+          renderProviderKeys();
+        }
+      },
+      async 'openai-oauth-cancel'({ control }) {
+        Signal.button.configure(control, { disabled: true });
+        stopOpenAiOAuthPoll();
+        try {
+          await api('/openai/oauth/cancel', { method: 'POST' });
+          providerKeys = await api('/provider-keys');
+          providerNotice();
+          renderProviderKeys();
+        } catch (error) {
+          providerNotice(error.message || String(error), 'error');
+          renderProviderKeys();
+        }
+      },
+      async 'openai-oauth-disconnect'({ control }) {
+        Signal.button.configure(control, { disabled: true });
+        stopOpenAiOAuthPoll();
+        try {
+          const result = await api('/openai/oauth/disconnect', { method: 'POST' });
+          providerKeys = await api('/provider-keys');
+          await loadModels();
+          providerNotice(result && result.remote_revoked ? t('providerKeys.chatGptDisconnected') : t('providerKeys.chatGptDisconnectedLocalOnly'), 'success');
+          renderProviderKeys();
+        } catch (error) {
+          providerNotice(error.message || String(error), 'error');
+          renderProviderKeys();
+        }
+      },
+      async 'set-openai-auth-mode'({ value }) {
+        try {
+          await api('/preferences', { method: 'PUT', body: JSON.stringify({ key: 'papyrus-openai-auth-mode', value }) });
+          providerKeys = await api('/provider-keys');
+          await loadModels();
+          providerNotice();
+          renderProviderKeys();
+        } catch (error) {
+          providerNotice(error.message || String(error), 'error');
+          renderProviderKeys();
+        }
+      },
       'key-edit'({ dataset }) {
         editingProviderKey = dataset.providerKey;
         providerNotice();
@@ -2633,10 +2731,13 @@ window.PapyrusApp = {
     },
     async open() {
       editingProviderKey = null;
+      stopOpenAiOAuthPoll();
       providerNotice();
       try { providerKeys = await api('/provider-keys'); }
       catch (error) { providerNotice(error.message || String(error), 'error'); }
       renderProviderKeys();
+      const openai = providerKeys.find(k => k.provider === 'openai');
+      if (openai && openai.chatgpt_oauth && openai.chatgpt_oauth.state === 'pending') scheduleOpenAiOAuthPoll();
     },
   };
   settingsPages.owners['shared-ai'] = {
@@ -19755,6 +19856,7 @@ const customThemesStore = (() => {
       providerWebSearchHelp: t('settings.providerWebSearchHelp'),
       endpointsRegionField: t('settings.endpointsRegionField'),
       providerEndpointHelp: t('settings.providerEndpointHelp'),
+      providerEndpointLockedChatGpt: t('settings.providerEndpointLockedChatGpt'),
       sharedAi: t('settings.sharedAi'),
       defaultStyle: t('settings.defaultStyle'),
       defaultStyleHelp: t('settings.defaultStyleHelp'),
@@ -21704,8 +21806,13 @@ const customThemesStore = (() => {
     const trackSessionSources = Boolean(opts?.trackSessionSources);
     const allowReferences = typeof opts?.allowReferences === 'function'
       ? opts.allowReferences
-      : () => (typeof conversationComposerCapabilities === 'function' && conversationComposerCapabilities().context)
-        && (typeof activeConversationBinding === 'function' && activeConversationBinding().editable);
+      : () => {
+          const caps = typeof conversationComposerCapabilities === 'function' ? conversationComposerCapabilities() : {};
+          return Boolean(caps.mentions ?? caps.context)
+            && (typeof activeConversationBinding === 'function' && activeConversationBinding().editable);
+        };
+    const isLibraryWorkspaceOwner = () => typeof activeConversationBinding === 'function'
+      && activeConversationBinding().kind === 'libraryWorkspace';
     const isMainComposer = Boolean(opts?.isMainComposer);
     if (!input) throw new Error('createRichComposerController requires input');
 
@@ -22024,6 +22131,15 @@ const customThemesStore = (() => {
     function referenceOfferRows() {
       const token = referenceToken();
       if (!token) return [];
+      if (isLibraryWorkspaceOwner()) {
+        return Mentions.offerRows(
+          token.query,
+          [],
+          referenceMatches().map(entry => entry.doc),
+          referenceFolders,
+          { complete: !referenceHasMore, titleOf: referenceTitle, includeChoose: false },
+        );
+      }
       const sourcesList = typeof chatSources !== 'undefined' ? chatSources : [];
       return Mentions.offerRows(
         token.query,
@@ -22235,6 +22351,12 @@ const customThemesStore = (() => {
       const chosenFor = referenceToken();
       hideReferencePicker();
       if (!allowReferences()) return;
+      if (isLibraryWorkspaceOwner()) {
+        const at = Mentions.locateMentionToken(richPlainValue(input), chosenFor);
+        if (at && folderId) insertMention(at, 'folder://library/' + folderId, name);
+        input.focus();
+        return;
+      }
       const owner = activeConversationBinding();
       const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
       try {
@@ -22298,6 +22420,12 @@ const customThemesStore = (() => {
       const chosenFor = referenceToken();
       hideReferencePicker();
       if (!allowReferences()) return;
+      if (isLibraryWorkspaceOwner()) {
+        const at = Mentions.locateMentionToken(richPlainValue(input), chosenFor);
+        if (at && documentId) insertMention(at, 'document://library/' + documentId, title);
+        input.focus();
+        return;
+      }
       const owner = activeConversationBinding();
       const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
       try {
@@ -22325,6 +22453,11 @@ const customThemesStore = (() => {
 
     async function attachResolvedMention(documentId, title, token, expected) {
       if (!allowReferences()) return;
+      if (isLibraryWorkspaceOwner()) {
+        if (richPlainValue(input).slice(token.start, token.end) !== expected) return;
+        if (documentId) insertMention(token, 'document://library/' + documentId, title);
+        return;
+      }
       const owner = activeConversationBinding();
       const beforeIds = new Set((typeof chatSources !== 'undefined' ? chatSources : []).map(s => s.id));
       try {
@@ -23837,6 +23970,7 @@ const customThemesStore = (() => {
       if (seg.type === 'mention') {
         const m = seg.mention;
         const canOpenDoc = m && m.kind === 'library_document' && m.document_id && typeof openDoc === 'function';
+        const canOpenFolder = m && m.kind === 'library_folder' && m.folder_id && typeof openLibraryFolder === 'function';
         const pill = canOpenDoc
           ? Signal.button({
               document,
@@ -23849,12 +23983,24 @@ const customThemesStore = (() => {
               },
               onClick: () => { void openDoc(m.document_id); },
             })
-          : Signal.node('span', {
-              document,
-              className: 'msg-mention',
-              text: seg.label,
-              attributes: m && m.source_id ? { 'data-source-id': m.source_id } : undefined,
-            });
+          : canOpenFolder
+            ? Signal.button({
+                document,
+                baseClass: false,
+                className: 'msg-mention',
+                text: seg.label,
+                attributes: {
+                  ...(m.source_id ? { 'data-source-id': m.source_id } : {}),
+                  'data-folder-id': m.folder_id,
+                },
+                onClick: () => { void openLibraryFolder(m.folder_id); },
+              })
+            : Signal.node('span', {
+                document,
+                className: 'msg-mention',
+                text: seg.label,
+                attributes: m && m.source_id ? { 'data-source-id': m.source_id } : undefined,
+              });
         body.appendChild(pill);
       } else if (seg.type === 'skill') {
         const pill = document.createElement('span');
@@ -25039,22 +25185,55 @@ const customThemesStore = (() => {
       const activeSources = typeof chatSources !== 'undefined' ? chatSources : [];
       const mentionsList = [];
       const seen = new Set();
+      const docPrefix = 'document://library/';
+      const folderPrefix = 'folder://library/';
+      const pillLabelFor = sourceId => {
+        if (typeof chatinput === 'undefined' || !chatinput || typeof Mentions === 'undefined' || !Mentions) return '';
+        const pills = chatinput.querySelectorAll ? [...chatinput.querySelectorAll('.' + Mentions.MENTION_CLASS)] : [];
+        const found = pills.find(node => node.getAttribute(Mentions.SOURCE_ATTR) === sourceId);
+        return found ? String(found.textContent || '').replace(/^@/, '') : '';
+      };
       for (const id of mentionIds) {
         if (!id || seen.has(id)) continue;
         const source = activeSources.find(s => s.id === id);
-        if (!source) continue;
-        seen.add(id);
-        const docPrefix = 'document://library/';
-        const folderPrefix = 'folder://library/';
-        const isDoc = typeof source.path === 'string' && source.path.startsWith(docPrefix);
-        const isFolder = typeof source.path === 'string' && source.path.startsWith(folderPrefix);
-        mentionsList.push({
-          source_id: source.id,
-          kind: isDoc ? 'library_document' : isFolder ? 'library_folder' : (source.kind || 'folder'),
-          label: source.name || '',
-          document_id: isDoc ? source.path.slice(docPrefix.length) : undefined,
-          folder_id: isFolder ? source.path.slice(folderPrefix.length) : undefined,
-        });
+        if (source) {
+          seen.add(id);
+          const isDoc = typeof source.path === 'string' && source.path.startsWith(docPrefix);
+          const isFolder = typeof source.path === 'string' && source.path.startsWith(folderPrefix);
+          mentionsList.push({
+            source_id: source.id,
+            kind: isDoc ? 'library_document' : isFolder ? 'library_folder' : (source.kind || 'folder'),
+            label: source.name || '',
+            document_id: isDoc ? source.path.slice(docPrefix.length) : undefined,
+            folder_id: isFolder ? source.path.slice(folderPrefix.length) : undefined,
+          });
+        } else if (typeof id === 'string' && id.startsWith(docPrefix)) {
+          const docId = id.slice(docPrefix.length);
+          if (!docId) continue;
+          seen.add(id);
+          const route = typeof libraryProjection !== 'undefined' && libraryProjection && typeof activeFingerprint !== 'undefined'
+            ? libraryProjection.routes.get(activeFingerprint + '/document/' + docId)
+            : null;
+          mentionsList.push({
+            source_id: id,
+            kind: 'library_document',
+            label: route?.meta?.title || pillLabelFor(id) || docId,
+            document_id: docId,
+          });
+        } else if (typeof id === 'string' && id.startsWith(folderPrefix)) {
+          const folderId = id.slice(folderPrefix.length);
+          if (!folderId) continue;
+          seen.add(id);
+          const route = typeof libraryProjection !== 'undefined' && libraryProjection && typeof activeFingerprint !== 'undefined'
+            ? libraryProjection.routes.get(activeFingerprint + '/folder/' + folderId)
+            : null;
+          mentionsList.push({
+            source_id: id,
+            kind: 'library_folder',
+            label: route?.title || pillLabelFor(id) || folderId,
+            folder_id: folderId,
+          });
+        }
       }
       let commentReference = rich.commentReference || null;
       if (!commentReference && commentTargetArg && typeof DOMParser === 'function') {
@@ -25818,7 +25997,7 @@ const customThemesStore = (() => {
             showTurnActions(replyMessage, PapyrusTurnRecovery.actions([
               { role: 'user', text: message }, { role: 'assistant', notice: ev.notice, plan: planState },
             ]), { contentOwner });
-            if (!contentOwner && !ev.changed) noChangeMsg();
+            if (!contentOwner && !ev.changed && !ev.created_version?.created) noChangeMsg();
             // Issue #1443 / REQ-PAP-369: the author renamed the document while
             // the turn ran, so the conversation's rename did not happen.
             if (!contentOwner && ev.rename_refused) chatMsg('assistant', t('chat.renameRefused'));
@@ -25827,6 +26006,8 @@ const customThemesStore = (() => {
             // Issue #2372 / REQ-PAP-470: the requested new document could not be created.
             if (!contentOwner && ev.create_document_refused) refusedNoticeKeys.push('chat.createDocumentRefused');
             if (!contentOwner && ev.created_document) createdDocumentHandoff = ev.created_document;
+            // Issue #2431 / REQ-PAP-467: requested version could not be created.
+            if (!contentOwner && ev.create_version_refused) refusedNoticeKeys.push('chat.createVersionRefused');
             // Issue #2380 / REQ-PAP-471: attached-source or open-document outcome.
             if (!contentOwner && ev.attach_source_refused) refusedNoticeKeys.push('chat.attachSourceRefused');
             if (!contentOwner && ev.open_document_refused) {
@@ -25872,7 +26053,9 @@ const customThemesStore = (() => {
               pendingReveal = ev.reveal || null;
             } else {
               terminalOutcome = { changed: false };
-              status(t('chatflow.noDocumentChange'));
+              status(ev.created_version?.created
+                ? t('chat.versionCreated', { version: ev.created_version.version })
+                : t('chatflow.noDocumentChange'));
               pendingReveal = null;
             }
             updateTurnEntry( { ...(ev.changed ? { modified: true } : {}), activity: 'idle' });
@@ -26246,7 +26429,7 @@ const customThemesStore = (() => {
     const primarySkill = activeSkills[0] || null;
     const richOptions = { skills: activeSkills, mentions: mentionsList };
     if (typeof designWorkspaceOpen === 'function' && designWorkspaceOpen()) { if (message) {hideSkillPicker();await sendDesignChat(message,null,null,primarySkill,richOptions);} return; }
-    if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible){if(message){hideSkillPicker();await sendLibraryChat(message,primarySkill,richOptions);}return;}
+    if(typeof libraryWorkspaceVisible!=='undefined'&&libraryWorkspaceVisible){if(message){hideSkillPicker();if(typeof hideReferencePicker==='function')hideReferencePicker();await sendLibraryChat(message,primarySkill,richOptions);}return;}
     console.log('[papyrus] chatform submit', { message, streaming, current: current && current.id });
     if (!message || !current || selectedTurnActive() || helpersWorking) {
       console.warn('[papyrus] submit ignored', { emptyMessage: !message, streaming, helpersWorking });
@@ -27067,9 +27250,13 @@ const customThemesStore = (() => {
       const catalog = Object.prototype.hasOwnProperty.call(providerEndpointCatalog, provider.id)
         ? providerEndpointCatalog[provider.id]
         : null;
+      const locked = provider.id === 'openai'
+        && (modelCatalogue.some(model => model.provider === 'openai' && model.regional_locked)
+          || (typeof providerKeys !== 'undefined' && Array.isArray(providerKeys) && providerKeys.some(k => k.provider === 'openai' && k.regional_locked)));
       const endpoint = catalog ? {
-        selected: catalog.some(opt => opt.id === endpoints[provider.id]) ? endpoints[provider.id] : 'global',
+        selected: locked ? 'global' : (catalog.some(opt => opt.id === endpoints[provider.id]) ? endpoints[provider.id] : 'global'),
         options: catalog.map(opt => ({ id: opt.id, label: t(opt.labelKey) })),
+        ...(locked ? { locked: true, lockedReason: t('settings.providerEndpointLockedChatGpt') } : {}),
       } : null;
       return {
         ...provider,
@@ -28217,7 +28404,8 @@ const customThemesStore = (() => {
     skills = Array.isArray(loaded) ? loaded : [];
   }
   function referencesAllowed() {
-    return conversationComposerCapabilities().context && activeConversationBinding().editable;
+    const caps = conversationComposerCapabilities();
+    return (caps.mentions ?? caps.context) && activeConversationBinding().editable;
   }
   const mainRichComposer = createRichComposerController({
     input: chatinput,

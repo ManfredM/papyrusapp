@@ -147,6 +147,17 @@
       ]
     },
     {
+      "id": "mistral-5-nano",
+      "name": "Mistral 5 Nano",
+      "purpose": "A large local AI model for writing on your Mac that can look at pictures and keep very long documents in view. Downloaded only when you choose it.",
+      "license": "Mistral 5 Ecosystem Open-Weight License",
+      "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "textFile": "LICENSES/Mistral-5-Ecosystem-Open-Weight-License.txt",
+      "sources": [
+        "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+      ]
+    },
+    {
       "id": "voxtral",
       "name": "Voxtral Mini",
       "purpose": "Turns your speech into text when you dictate or listen. Downloaded when you first use it.",

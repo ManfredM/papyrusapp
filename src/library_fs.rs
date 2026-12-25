@@ -75,6 +75,17 @@ pub(crate) fn fail_watcher_start(root: &Path) {
 }
 pub(crate) const NATIVE_EVENT_HISTORY_REFUSAL: &str =
     "native library change history is incomplete; run Verify now before saving";
+/// Exported watcher stop/timeout refusals (issue #2459, REQ-PAP-346): treated
+/// as self-auditable so `verify_and_repair()` opens a fresh native watcher
+/// instead of permanently latching read-only after hibernation.
+pub(crate) const NATIVE_WATCH_STOPPED_REFUSAL: &str = events::STOPPED;
+pub(crate) const NATIVE_WATCH_TIMEOUT_REFUSAL: &str = events::TIMED_OUT;
+/// UT-PAP-628 (issue #2459): inject a single `Watch::drain` failure on this
+/// thread to test post-hibernation timeout/stop self-heal deterministically.
+#[cfg(test)]
+pub(crate) fn inject_watch_drain_error(message: &str) {
+    events::inject_drain_error(message);
+}
 /// Latched by `begin_audit` and removed by `finish_audit`; found at open, it
 /// proves a verification that never finished (issue #1575, DET-PAP-341).
 pub(crate) const AUDIT_INCOMPLETE_REFUSAL: &str =
@@ -555,11 +566,20 @@ impl Journal {
             .event_gate
             .lock()
             .map_err(|e| io::Error::other(e.to_string()))?;
-        let batch = self
+        let batch = match self
             .events
             .lock()
             .map_err(|e| io::Error::other(e.to_string()))?
-            .drain()?;
+            .drain()
+        {
+            Ok(batch) => batch,
+            Err(error) => {
+                if !admit_plugin_writes {
+                    let _ = self.latch(&error.to_string());
+                }
+                return Err(error);
+            }
+        };
         self.apply_events(batch, admit_plugin_writes)?;
         if admit_plugin_writes {
             Ok(())
@@ -578,11 +598,20 @@ impl Journal {
         // IgnoreSelf enabled this is the exact external-event boundary; a
         // self-generated marker would deliberately never be delivered.
         #[allow(unused_mut)]
-        let mut batch = self
+        let mut batch = match self
             .events
             .lock()
             .map_err(|e| io::Error::other(e.to_string()))?
-            .drain()?;
+            .drain()
+        {
+            Ok(batch) => batch,
+            Err(error) => {
+                if !admit_plugin_writes {
+                    let _ = self.latch(&error.to_string());
+                }
+                return Err(error);
+            }
+        };
         #[cfg(test)]
         if admit_plugin_writes {
             for (path, bytes) in
@@ -770,24 +799,35 @@ impl Journal {
     }
 
     pub(crate) fn has_event_history_refusal(&self) -> io::Result<bool> {
-        Ok(self
-            .refusal
-            .lock()
-            .map_err(|error| io::Error::other(error.to_string()))?
-            .as_deref()
-            == Some(NATIVE_EVENT_HISTORY_REFUSAL))
+        Ok(matches!(
+            self.refusal
+                .lock()
+                .map_err(|error| io::Error::other(error.to_string()))?
+                .as_deref(),
+            Some(
+                NATIVE_EVENT_HISTORY_REFUSAL
+                    | NATIVE_WATCH_STOPPED_REFUSAL
+                    | NATIVE_WATCH_TIMEOUT_REFUSAL
+            )
+        ))
     }
 
-    /// Issue #1575: the refusals that only a complete audit can clear and that
-    /// carry no sign of an outside change: lost native history and an audit of
-    /// Papyrus's own that never finished.
+    /// Issue #1575 / #2459: the refusals that only a complete audit can clear
+    /// and that carry no sign of an outside change: lost native history, a
+    /// stopped or timed-out native watcher, and an audit of Papyrus's own that
+    /// never finished.
     pub(crate) fn has_self_audit_refusal(&self) -> io::Result<bool> {
         Ok(matches!(
             self.refusal
                 .lock()
                 .map_err(|error| io::Error::other(error.to_string()))?
                 .as_deref(),
-            Some(NATIVE_EVENT_HISTORY_REFUSAL | AUDIT_INCOMPLETE_REFUSAL)
+            Some(
+                NATIVE_EVENT_HISTORY_REFUSAL
+                    | NATIVE_WATCH_STOPPED_REFUSAL
+                    | NATIVE_WATCH_TIMEOUT_REFUSAL
+                    | AUDIT_INCOMPLETE_REFUSAL
+            )
         ))
     }
 

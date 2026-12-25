@@ -14,10 +14,12 @@
 //! reuses a file that already exists. Nothing younger than the grace period
 //! is removed, since iCloud may deliver another Mac's new files before its
 //! HEAD. And a mark that cannot read one node removes nothing at all.
+#[cfg(test)]
+use super::indexed::read_generation_header;
 use super::{
     ancestry::CycleGuard,
     index_store::IndexStore,
-    indexed::read_generation_header,
+    indexed::read_generation_header_cached,
     path_index::{valid_digest, PathIndex},
     *,
 };
@@ -73,12 +75,18 @@ pub(crate) enum Step {
 /// `head`, the newest `KEEP_NEWEST` and every one created within `KEEP_MS`.
 /// The walk ends at the first generation outside both, so its cost does not
 /// grow with the length of the history.
-fn kept_generations(package: &Path, head: &Manifest, now: u128) -> Result<Vec<Manifest>, String> {
+fn kept_generations(
+    package: &Path,
+    local_cache: Option<&Path>,
+    head: &Manifest,
+    now: u128,
+) -> Result<Vec<Manifest>, String> {
     let mut kept = vec![head.clone()];
     let mut guard = CycleGuard::new(&head.generation);
     while let Some(parent) = kept.last().and_then(|newest| newest.parent.clone()) {
         guard.visit(&parent)?;
-        let ancestor = read_generation_header(package, &head.library_id, &parent)?;
+        let ancestor =
+            read_generation_header_cached(package, local_cache, &head.library_id, &parent)?;
         if kept.len() >= KEEP_NEWEST && now.saturating_sub(ancestor.created_unix_ms) > KEEP_MS {
             break;
         }
@@ -227,8 +235,9 @@ impl ProtectedLibrary {
             };
             (state.authority.package.clone(), head)
         };
-        let mut store = IndexStore::new(&package, &index_cache(&self.cache, &head.library_id)?)?;
-        let kept = kept_generations(&package, &head, now)?;
+        let local_cache = index_cache(&self.cache, &head.library_id)?;
+        let mut store = IndexStore::new(&package, &local_cache)?;
+        let kept = kept_generations(&package, Some(&local_cache), &head, now)?;
         let mut session = Session {
             nodes: BTreeSet::new(),
             objects: BTreeSet::new(),
@@ -269,8 +278,9 @@ impl ProtectedLibrary {
                     break;
                 }
                 guard.visit(&parent)?;
-                newer.push(read_generation_header(
+                newer.push(read_generation_header_cached(
                     &package,
+                    Some(&cache),
                     &selected.library_id,
                     &parent,
                 )?);
@@ -525,7 +535,7 @@ mod tests {
             fs::create_dir(f.package.join(directory).join("d".repeat(64))).unwrap();
         }
         assert_eq!(
-            kept_generations(&f.package, &chain[0], later)
+            kept_generations(&f.package, None, &chain[0], later)
                 .unwrap()
                 .len(),
             chain.len()
@@ -545,7 +555,7 @@ mod tests {
 
         // After 40 days only the newest 20 generations keep their contents.
         let much_later = now + 40 * DAY_MS;
-        let kept = kept_generations(&f.package, &chain[0], much_later).unwrap();
+        let kept = kept_generations(&f.package, None, &chain[0], much_later).unwrap();
         assert_eq!(kept.len(), KEEP_NEWEST);
         assert_eq!(
             kept.iter().map(|m| &m.generation).collect::<Vec<_>>(),
@@ -952,5 +962,120 @@ json.dump(dict(removed=removed,absent=0),open(receipt,'w'))
             serde_json::json!({"schema":1,"package":package,"index":["a".repeat(64)],"objects":["b".repeat(64),"c".repeat(64)]})
         );
         assert_eq!(operations.lines().count(), 2);
+    }
+
+    #[test]
+    fn ut_pap_1086_generation_header_cache_avoids_remote_reads_and_preserves_full_audit() {
+        // CONFORMANCE: REQ-PAP-346 / UT-PAP-1086
+        // COUNTEREXAMPLE: kept_generations spawns one coordinator subprocess per
+        // generation, trusts a tampered cached header, or lets cached headers
+        // hide a tampered remote manifest during explicit full verification.
+        let _environment = super::super::tests::ENVIRONMENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let f = fixture();
+        for round in 0..4 {
+            f.save(round);
+        }
+        let chain = f.chain();
+        let lib_id = chain[0].library_id.clone();
+        let local_cache = index_cache(&f.cache, &lib_id).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("counting-coordinator");
+        let log = dir.path().join("calls.log");
+        fs::write(
+            &helper,
+            format!(
+                r#"#!/usr/bin/env python3
+import os, shutil, sys
+op, src, dst = sys.argv[1], sys.argv[2], sys.argv[3]
+with open({:?}, 'a') as f:
+    f.write(f"{{op}} {{src}}\n")
+if op == 'read':
+    shutil.copyfile(src, dst)
+    sys.exit(0)
+if op == 'verify':
+    import json
+    plan = json.load(open(src))
+    json.dump(dict(completed=len(plan), total=len(plan)), open(dst, 'w'))
+    sys.exit(0)
+sys.exit(0)
+"#,
+                log.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::env::set_var("PAPYRUS_STORAGE_COORDINATOR", &helper);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Warm the cache on any pre-existing genesis generation (saved
+            // generations are already cached by commit_indexed_attempt), then
+            // confirm a full walk spawns zero coordinator reads.
+            let _ = kept_generations(&f.package, Some(&local_cache), &chain[0], 10_000).unwrap();
+            let _ = fs::remove_file(&log);
+            let kept = kept_generations(&f.package, Some(&local_cache), &chain[0], 10_000).unwrap();
+            assert!(kept.len() >= 4);
+            let calls = fs::read_to_string(&log).unwrap_or_default();
+            let gen_reads = calls
+                .lines()
+                .filter(|line| line.starts_with("read ") && line.contains("/generations/"))
+                .count();
+            assert_eq!(
+                gen_reads, 0,
+                "cached generation headers must avoid coordinator reads: {calls}"
+            );
+
+            // Corrupt a cached generation header: signature check must reject it,
+            // fall back to the authentic remote manifest, and heal the cache.
+            let oldest = chain.last().unwrap();
+            let cached_path = local_cache
+                .join("generations")
+                .join(format!("{}.json", oldest.generation));
+            let mut tampered = oldest.clone();
+            tampered.signature = "AAAA".into();
+            fs::write(&cached_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+            let _ = fs::remove_file(&log);
+            let recovered =
+                kept_generations(&f.package, Some(&local_cache), &chain[0], 10_000).unwrap();
+            assert_eq!(recovered.last().unwrap().signature, oldest.signature);
+            let calls = fs::read_to_string(&log).unwrap_or_default();
+            assert!(
+                calls.contains(&format!("{}.json", oldest.generation)),
+                "tampered cache entry must fall back to package read: {calls}"
+            );
+
+            // Corrupt the REMOTE generation manifest while local cache stays valid:
+            // explicit full verification (cache=None) must still reject it.
+            let remote_path = f
+                .package
+                .join("generations")
+                .join(format!("{}.json", chain[0].generation));
+            let mut remote_tampered = chain[0].clone();
+            remote_tampered.signature = "BBBB".into();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&remote_path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            fs::write(&remote_path, serde_json::to_vec(&remote_tampered).unwrap()).unwrap();
+            let full_err =
+                read_generation_header(&f.package, &lib_id, &chain[0].generation).unwrap_err();
+            assert!(
+                !full_err.is_empty(),
+                "remote tamper must be rejected by uncached read_generation_header"
+            );
+            let audit_err = f.library.verify_and_repair().unwrap_err();
+            assert!(
+                !audit_err.is_empty(),
+                "explicit full verify_and_repair must reject tampered remote manifest"
+            );
+        }));
+        std::env::remove_var("PAPYRUS_STORAGE_COORDINATOR");
+        result.unwrap();
     }
 }

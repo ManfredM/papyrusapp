@@ -14,6 +14,7 @@ use serde_json::json;
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/library/workspaces", post(open))
+        .route("/library/workspaces/current", get(current))
         .route("/library/workspaces/{workspace_id}", get(view))
         .route("/library/workspaces/{workspace_id}/binding", patch(bind))
         .route(
@@ -35,6 +36,16 @@ async fn open(State(state): State<AppState>) -> Result<Response, ApiError> {
     let view = runtime.library_conversation.open()?;
     runtime.library_conversation.admit_sources(&view.id)?;
     Ok(Json(view).into_response())
+}
+async fn current(State(state): State<AppState>) -> Result<Response, ApiError> {
+    Ok(Json(
+        state
+            .identities
+            .current()
+            .library_conversation
+            .inspect_current()?,
+    )
+    .into_response())
 }
 async fn view(State(state): State<AppState>, Path(id): Path<String>) -> Result<Response, ApiError> {
     Ok(Json(state.identities.current().library_conversation.view(&id)?).into_response())

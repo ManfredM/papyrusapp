@@ -900,6 +900,21 @@ impl ProtectedLibraryHandle {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(library: std::sync::Arc<ProtectedLibrary>) -> Self {
+        Self {
+            cache: library.cache.clone(),
+            support: library.support.clone(),
+            current: RwLock::new(Some(library)),
+            mutation_gate: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            move_progress: std::sync::Arc::new(RwLock::new(None)),
+            verification_progress: std::sync::Arc::new(RwLock::new(None)),
+            discovered: RwLock::new(None),
+            relaunch: std::sync::Arc::new(tokio::sync::Notify::new()),
+            relaunching: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
     pub async fn lock_mutation(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.mutation_gate.lock().await
     }
@@ -949,6 +964,13 @@ pub enum StartupMutation {
 /// The prefix of a startup change that ran but could not be published; the
 /// library has already returned to its last verified generation.
 pub const STARTUP_UNPUBLISHED_PREFIX: &str = "startup change not published: ";
+
+#[cfg(test)]
+pub(crate) fn test_environment_lock() -> std::sync::MutexGuard<'static, ()> {
+    tests::ENVIRONMENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 impl ProtectedLibrary {
     fn from_state(cache: &Path, support: &Path, state: MutableState) -> Result<Self, String> {
@@ -1306,7 +1328,7 @@ impl ProtectedLibrary {
         Self::prepare_declared(cache, support, declared, location_kind)
     }
 
-    fn prepare_declared(
+    pub(crate) fn prepare_declared(
         cache: &Path,
         support: &Path,
         declared: Option<PathBuf>,
@@ -2013,6 +2035,23 @@ impl ProtectedLibrary {
                 move_progress: None,
                 verification_progress: None,
             },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pending_changes(&self) -> bool {
+        self.journal
+            .snapshot()
+            .map(|pending| !pending.is_empty())
+            .unwrap_or(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_read_only_for_test(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.read_only = true;
+        if let Ok(mut status) = self.status_snapshot.write() {
+            status.read_only = true;
         }
     }
 
@@ -4079,10 +4118,76 @@ fn transfer_temporary() -> io::Result<PathBuf> {
     Ok(path)
 }
 
+fn is_retryable_coordinator_failure(operation: &str, exit_code: Option<i32>, stderr: &str) -> bool {
+    // Only idempotent read/verify/status/batch operations may be retried.
+    // Never retry non-idempotent writes, creates, or prunes.
+    if !matches!(operation, "read" | "batch" | "verify" | "status") {
+        return false;
+    }
+    // Exit 2 (usage), exit 3 (destinationExists), and None (signal/timeout) are permanent.
+    if matches!(exit_code, None | Some(2) | Some(3)) {
+        return false;
+    }
+    let lower = stderr.to_ascii_lowercase();
+    const PERMANENT: &[&str] = &[
+        "integrity",
+        "digest",
+        "hash",
+        "length",
+        "no such file",
+        "doesn't exist",
+        "does not exist",
+        "not found",
+        "not a regular file",
+        "invalid",
+        "corrupt",
+        "refused",
+        "usage:",
+        "destination exists",
+        "already exists",
+    ];
+    !PERMANENT.iter().any(|needle| lower.contains(needle))
+}
+
+fn coordinator_retry_delays() -> &'static [Duration] {
+    #[cfg(test)]
+    {
+        static DELAYS: [Duration; 2] = [Duration::from_millis(5), Duration::from_millis(5)];
+        &DELAYS
+    }
+    #[cfg(not(test))]
+    {
+        static DELAYS: [Duration; 2] = [Duration::from_millis(150), Duration::from_millis(400)];
+        &DELAYS
+    }
+}
+
 fn coordinated_transfer(operation: &str, source: &Path, destination: &Path) -> io::Result<()> {
     let helper = verified_storage_coordinator()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "storage coordinator missing"))?;
-    coordinated_transfer_until(&helper, operation, source, destination, COORDINATOR_STALL)
+    let delays = coordinator_retry_delays();
+    for attempt in 0..=delays.len() {
+        match coordinated_transfer_until_detail(
+            &helper,
+            operation,
+            source,
+            destination,
+            COORDINATOR_STALL,
+        ) {
+            Ok(()) => return Ok(()),
+            Err((error, exit_code, stderr)) => {
+                if attempt < delays.len()
+                    && error.kind() != io::ErrorKind::TimedOut
+                    && is_retryable_coordinator_failure(operation, exit_code, &stderr)
+                {
+                    std::thread::sleep(delays[attempt]);
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
 }
 
 /// REQ-PAP-346 / DET-PAP-341 (issue #1316): how long a helper may go without a
@@ -4094,6 +4199,7 @@ const COORDINATOR_STALL: Duration = Duration::from_secs(30);
 // inherited by a helper descendant extending the deadline after the parent
 // exits. The helper appends one mark to its progress file per completed object
 // and while iCloud downloads a requested item; growth restarts the stall clock.
+#[cfg(test)]
 fn coordinated_transfer_until(
     helper: &Path,
     operation: &str,
@@ -4101,8 +4207,19 @@ fn coordinated_transfer_until(
     destination: &Path,
     stall: Duration,
 ) -> io::Result<()> {
-    let diagnostic_path = transfer_temporary()?;
-    let progress_path = transfer_temporary()?;
+    coordinated_transfer_until_detail(helper, operation, source, destination, stall)
+        .map_err(|(error, _, _)| error)
+}
+
+fn coordinated_transfer_until_detail(
+    helper: &Path,
+    operation: &str,
+    source: &Path,
+    destination: &Path,
+    stall: Duration,
+) -> Result<(), (io::Error, Option<i32>, String)> {
+    let diagnostic_path = transfer_temporary().map_err(|e| (e, None, String::new()))?;
+    let progress_path = transfer_temporary().map_err(|e| (e, None, String::new()))?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -4110,32 +4227,38 @@ fn coordinated_transfer_until(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut diagnostic = options.open(&diagnostic_path)?;
+    let mut diagnostic = options
+        .open(&diagnostic_path)
+        .map_err(|e| (e, None, String::new()))?;
     #[cfg(windows)]
-    crate::private_fs::owner_only_file(&diagnostic_path)?;
+    crate::private_fs::owner_only_file(&diagnostic_path).map_err(|e| (e, None, String::new()))?;
     let progress = match options.open(&progress_path) {
         Ok(progress) => progress,
         Err(error) => {
             drop(diagnostic);
             let _ = fs::remove_file(&diagnostic_path);
-            return Err(error);
+            return Err((error, None, String::new()));
         }
     };
-    let result = (|| {
+    let result = (|| -> Result<(), (io::Error, Option<i32>, String)> {
         let mut command = Command::new(helper);
         command
             .arg(operation)
             .arg(source)
             .arg(destination)
             .stdin(Stdio::null())
-            .stdout(progress.try_clone()?)
-            .stderr(diagnostic.try_clone()?);
+            .stdout(progress.try_clone().map_err(|e| (e, None, String::new()))?)
+            .stderr(
+                diagnostic
+                    .try_clone()
+                    .map_err(|e| (e, None, String::new()))?,
+            );
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = command.spawn()?;
+        let mut child = command.spawn().map_err(|e| (e, None, String::new()))?;
         let mut last_progress = Instant::now();
         let mut marks = 0;
         let status = loop {
@@ -4157,24 +4280,35 @@ fn coordinated_transfer_until(
                         libc::kill(-(child.id() as i32), libc::SIGKILL);
                     }
                     let _ = child.kill();
-                    child.wait()?;
-                    return Err(match outcome {
-                        Err(error) => error,
-                        _ => io::Error::new(io::ErrorKind::TimedOut, format!("Storage coordination timed out during {operation}; check the library location and retry.")),
-                    });
+                    let _ = child.wait();
+                    return Err((
+                        match outcome {
+                            Err(error) => error,
+                            _ => io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                format!("Storage coordination timed out during {operation}; check the library location and retry."),
+                            ),
+                        },
+                        None,
+                        String::new(),
+                    ));
                 }
             }
         };
         if !status.success() {
-            diagnostic.rewind()?;
+            diagnostic.rewind().map_err(|e| (e, None, String::new()))?;
             let mut bytes = Vec::new();
-            (&mut diagnostic).take(16 * 1024).read_to_end(&mut bytes)?;
-            let message = String::from_utf8_lossy(&bytes);
-            return Err(io::Error::other(if message.trim().is_empty() {
+            (&mut diagnostic)
+                .take(16 * 1024)
+                .read_to_end(&mut bytes)
+                .map_err(|e| (e, None, String::new()))?;
+            let message = String::from_utf8_lossy(&bytes).trim().to_string();
+            let err = io::Error::other(if message.is_empty() {
                 format!("Storage coordination failed during {operation}: {status}")
             } else {
-                message.trim().to_string()
-            }));
+                message.clone()
+            });
+            return Err((err, status.code(), message));
         }
         Ok(())
     })();
@@ -7626,5 +7760,130 @@ else: shutil.copyfile(source,destination)
             resolve_storage_coordinator_with(true, Some(decoy.as_os_str()), Some(&exe)),
             Some(decoy)
         );
+    }
+
+    #[test]
+    fn ut_pap_628_coordinator_transient_retry_and_permanent_refusal() {
+        // CONFORMANCE: REQ-PAP-346 / UT-PAP-628
+        // COUNTEREXAMPLE: a transient post-wake File Provider claim fails
+        // immediately with HTTP 507, or retry repeats destinationExists, usage,
+        // integrity, timeout, or write operations.
+        assert!(is_retryable_coordinator_failure(
+            "read",
+            Some(1),
+            "NSFileCoordinator temporarily unavailable"
+        ));
+        assert!(is_retryable_coordinator_failure("batch", Some(1), "busy"));
+        assert!(is_retryable_coordinator_failure("verify", Some(1), ""));
+        assert!(is_retryable_coordinator_failure("status", Some(1), ""));
+        assert!(!is_retryable_coordinator_failure("write", Some(1), "busy"));
+        assert!(!is_retryable_coordinator_failure("create", Some(1), "busy"));
+        assert!(!is_retryable_coordinator_failure("prune", Some(1), "busy"));
+        assert!(!is_retryable_coordinator_failure("read", Some(2), "usage"));
+        assert!(!is_retryable_coordinator_failure(
+            "read",
+            Some(3),
+            "destination exists"
+        ));
+        assert!(!is_retryable_coordinator_failure("read", None, "killed"));
+        for msg in [
+            "integrity mismatch",
+            "digest mismatch",
+            "No such file or directory",
+            "The file doesn't exist.",
+            "corrupt manifest",
+            "refused by policy",
+        ] {
+            assert!(
+                !is_retryable_coordinator_failure("read", Some(1), msg),
+                "must not retry permanent stderr: {msg}"
+            );
+        }
+
+        let _environment = tests::ENVIRONMENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("flaky-coordinator");
+        let counter = dir.path().join("count");
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, b"hello").unwrap();
+        fs::write(
+            &helper,
+            format!(
+                r#"#!/usr/bin/env python3
+import os, sys, shutil
+counter = {:?}
+mode = os.environ.get('COORD_MODE', 'transient_then_ok')
+n = 0
+if os.path.exists(counter):
+    n = int(open(counter).read().strip() or '0')
+n += 1
+open(counter, 'w').write(str(n))
+if mode == 'transient_then_ok':
+    if n < 3:
+        sys.stderr.write('temporary FileProvider interruption\n')
+        sys.exit(1)
+    shutil.copyfile(sys.argv[2], sys.argv[3])
+    sys.exit(0)
+if mode == 'exit3':
+    sys.stderr.write('destination already exists\n')
+    sys.exit(3)
+if mode == 'exit2':
+    sys.stderr.write('usage error\n')
+    sys.exit(2)
+if mode == 'missing':
+    sys.stderr.write('No such file or directory\n')
+    sys.exit(1)
+if mode == 'integrity':
+    sys.stderr.write('integrity check failed\n')
+    sys.exit(1)
+if mode == 'write_fail':
+    sys.stderr.write('temporary error\n')
+    sys.exit(1)
+"#,
+                counter.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::env::set_var("PAPYRUS_STORAGE_COORDINATOR", &helper);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // 1. Two transient failures followed by success on attempt 3.
+            let _ = fs::remove_file(&counter);
+            std::env::set_var("COORD_MODE", "transient_then_ok");
+            coordinated_transfer("read", &src, &dst).expect("retries transient read");
+            assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "3");
+            assert_eq!(fs::read(&dst).unwrap(), b"hello");
+
+            // 2. Permanent failures and writes execute exactly once.
+            for (op, mode) in [
+                ("read", "exit3"),
+                ("read", "exit2"),
+                ("read", "missing"),
+                ("read", "integrity"),
+                ("write", "write_fail"),
+            ] {
+                let _ = fs::remove_file(&counter);
+                std::env::set_var("COORD_MODE", mode);
+                assert!(
+                    coordinated_transfer(op, &src, &dst).is_err(),
+                    "{op}/{mode} must fail"
+                );
+                assert_eq!(
+                    fs::read_to_string(&counter).unwrap().trim(),
+                    "1",
+                    "{op}/{mode} must not retry"
+                );
+            }
+        }));
+        std::env::remove_var("COORD_MODE");
+        std::env::remove_var("PAPYRUS_STORAGE_COORDINATOR");
+        outcome.unwrap();
     }
 }

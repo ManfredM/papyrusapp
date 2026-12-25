@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 
-const STOPPED: &str = "native change tracking stopped; verify the library before saving";
+pub(super) const STOPPED: &str = "native change tracking stopped; verify the library before saving";
+pub(super) const TIMED_OUT: &str =
+    "native change tracking timed out; verify the library before saving";
 /// REQ-PAP-346 / DET-PAP-341 (issue #1325): a replay still running after this
 /// is shown as its own stage; a shorter one never flashes on screen.
 pub(super) const SLOW_REPLAY: Duration = Duration::from_secs(1);
@@ -101,13 +103,17 @@ impl Watch {
         *seen = *guard;
     }
     pub fn drain(&self) -> io::Result<Batch> {
+        #[cfg(test)]
+        if let Some(error) = next_test_drain_error() {
+            return Err(error);
+        }
         let (sender, response) = mpsc::sync_channel(1);
         self.sender
             .send(sender)
             .map_err(|_| io::Error::other(STOPPED))?;
-        response.recv_timeout(Duration::from_secs(10)).map_err(|_| {
-            io::Error::other("native change tracking timed out; verify the library before saving")
-        })
+        response
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| io::Error::other(TIMED_OUT))
     }
 }
 
@@ -390,6 +396,23 @@ fn test_startup(root: &Path) -> bool {
         }
         None => false,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DRAIN_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// UT-PAP-628 (issue #2459): inject a single `Watch::drain` failure on this
+/// thread (e.g. `TIMED_OUT` or `STOPPED`) without waiting 10 seconds.
+#[cfg(test)]
+pub(super) fn inject_drain_error(message: &str) {
+    TEST_DRAIN_ERROR.with(|slot| *slot.borrow_mut() = Some(message.to_string()));
+}
+
+#[cfg(test)]
+fn next_test_drain_error() -> Option<io::Error> {
+    TEST_DRAIN_ERROR.with(|slot| slot.borrow_mut().take().map(io::Error::other))
 }
 
 #[cfg(all(test, target_os = "macos"))]

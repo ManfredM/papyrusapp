@@ -430,19 +430,25 @@ impl ProtectedLibrary {
                 },
             );
         }
+        let local_cache = index_cache(cache, &head.library_id).ok();
         let mut manifest = if head.generation == previous.generation {
             if head.lease != previous.lease || head.schema != previous.schema {
                 return Err("HEAD is inconsistent with its authenticated generation".into());
             }
             previous.clone()
         } else {
-            let candidate = read_generation_header(package, &head.library_id, &head.generation)?;
+            let candidate = read_generation_header_cached(
+                package,
+                local_cache.as_deref(),
+                &head.library_id,
+                &head.generation,
+            )?;
             if candidate.lease != head.lease || candidate.schema != head.schema {
                 return Err("HEAD is inconsistent with its authenticated generation".into());
             }
             candidate
         };
-        validate_selection(package, &previous, &manifest)?;
+        validate_selection_cached(package, local_cache.as_deref(), &previous, &manifest)?;
         if manifest.schema != INDEX_SCHEMA {
             return Err(
                 "the selected library requires an explicit storage-format migration".into(),
@@ -759,6 +765,44 @@ impl ProtectedLibrary {
             if let Some(reason) = &state.arriving {
                 return Err(reason.clone());
             }
+            return Ok(());
+        }
+        // Issue #2459 / REQ-PAP-346: when the library is writable and no local
+        // mutation is pending, verify native change tracking BEFORE the route
+        // handler executes. A dropped-history flag or post-sleep watcher
+        // timeout/stop then self-heals cleanly before a POST mutates data/, so
+        // the request succeeds on the first try without client POST replay.
+        if !read_only
+            && self
+                .journal
+                .snapshot()
+                .map_err(|e| e.to_string())?
+                .is_empty()
+        {
+            if let Err(error) = self.journal.reconcile_external(false) {
+                if self
+                    .journal
+                    .has_event_history_refusal()
+                    .map_err(|e| e.to_string())?
+                {
+                    return match self.verify_and_repair() {
+                        Ok(_) => Ok(()),
+                        Err(repair_error) => {
+                            let mut state = self.lock_state()?;
+                            state.read_only = true;
+                            let message = format!(
+                                "Automatic library verification could not finish: {repair_error}. Open Storage and recovery and Retry."
+                            );
+                            state.unavailable_error = Some(message.clone());
+                            Err(message)
+                        }
+                    };
+                }
+                let mut state = self.lock_state()?;
+                state.read_only = true;
+                state.unavailable_error = Some(error.to_string());
+                return Err(error.to_string());
+            }
         }
         Ok(())
     }
@@ -988,6 +1032,7 @@ impl ProtectedLibrary {
             let mut authority = state.authority.clone();
             authority.selected_generation = manifest.generation.clone();
             authority.last_verified_unix_ms = now_ms();
+            cache_generation_header(&local_cache, &manifest);
             authority.cached_manifest = Some(manifest);
             publication_boundary("authority")?;
             write_json_atomic(&self.support.join(AUTHORITY_FILE), &authority)
@@ -1165,6 +1210,15 @@ pub(super) fn validate_selection(
     previous: &Manifest,
     candidate: &Manifest,
 ) -> Result<(), String> {
+    validate_selection_cached(package, None, previous, candidate)
+}
+
+pub(super) fn validate_selection_cached(
+    package: &Path,
+    local_cache: Option<&Path>,
+    previous: &Manifest,
+    candidate: &Manifest,
+) -> Result<(), String> {
     if candidate.library_id != previous.library_id || candidate.lease.epoch < previous.lease.epoch {
         return Err("library selection does not match recorded identity or writer epoch".into());
     }
@@ -1193,7 +1247,8 @@ pub(super) fn validate_selection(
             break;
         }
         guard.visit(parent)?;
-        let ancestor = read_generation_header(package, &candidate.library_id, parent)?;
+        let ancestor =
+            read_generation_header_cached(package, local_cache, &candidate.library_id, parent)?;
         if ancestor.lease.epoch > cursor.lease.epoch {
             return Err("generation ancestry moves to an older writer epoch".into());
         }
@@ -1205,6 +1260,88 @@ pub(super) fn validate_selection(
         return Err("writer-key rotation did not advance the lease epoch".into());
     }
     Ok(())
+}
+
+fn generation_cache_path(local_cache: &Path, generation: &str) -> PathBuf {
+    local_cache
+        .join("generations")
+        .join(format!("{generation}.json"))
+}
+
+pub(super) fn cache_generation_header(local_cache: &Path, manifest: &Manifest) {
+    if !super::is_valid_generation_id(&manifest.generation) {
+        return;
+    }
+    let path = generation_cache_path(local_cache, &manifest.generation);
+    if path.exists() {
+        return;
+    }
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(manifest) else {
+        return;
+    };
+    let Ok(id) = random_id() else {
+        return;
+    };
+    // Rebuildable local cache (signature-verified on every read): write without
+    // full device flushes so save flush counts stay bounded (UT-PAP-1083).
+    let temporary = parent.join(format!(".papyrus-gen-{id}.tmp"));
+    let written = fs::write(&temporary, bytes).and_then(|_| fs::rename(&temporary, &path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+}
+
+fn verify_generation_manifest(
+    manifest: &Manifest,
+    library_id: &str,
+    generation: &str,
+) -> Result<(), String> {
+    super::validate_manifest_ids(manifest)?;
+    if manifest.library_id != library_id
+        || manifest.generation != generation
+        || !matches!(manifest.schema, PACKAGE_SCHEMA | INDEX_SCHEMA)
+    {
+        return Err("generation identity is invalid".into());
+    }
+    verify_manifest_signature(manifest, None)
+}
+
+/// Issue #2459 / REQ-PAP-346: read an immutable generation header, checking
+/// `<local_cache>/generations/<generation>.json` first when provided. Every
+/// cached entry is ID- and Ed25519-signature-verified on load; a missing or
+/// invalid cached file is dropped and fetched from the package. Explicit full
+/// verification passes `None` so remote manifests are always reopened.
+pub(super) fn read_generation_header_cached(
+    package: &Path,
+    local_cache: Option<&Path>,
+    library_id: &str,
+    generation: &str,
+) -> Result<Manifest, String> {
+    if !super::is_valid_library_id(library_id) || !super::is_valid_generation_id(generation) {
+        return Err("invalid generation address".into());
+    }
+    if let Some(dir) = local_cache {
+        let cached_path = generation_cache_path(dir, generation);
+        if let Ok(bytes) = fs::read(&cached_path) {
+            if let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes) {
+                if verify_generation_manifest(&manifest, library_id, generation).is_ok() {
+                    return Ok(manifest);
+                }
+            }
+            let _ = fs::remove_file(&cached_path);
+        }
+    }
+    let manifest = read_generation_header(package, library_id, generation)?;
+    if let Some(dir) = local_cache {
+        cache_generation_header(dir, &manifest);
+    }
+    Ok(manifest)
 }
 
 pub(super) fn read_generation_header(
@@ -1221,14 +1358,7 @@ pub(super) fn read_generation_header(
             .join(format!("{generation}.json")),
     )
     .map_err(|e| e.to_string())?;
-    super::validate_manifest_ids(&manifest)?;
-    if manifest.library_id != library_id
-        || manifest.generation != generation
-        || !matches!(manifest.schema, PACKAGE_SCHEMA | INDEX_SCHEMA)
-    {
-        return Err("generation identity is invalid".into());
-    }
-    verify_manifest_signature(&manifest, None)?;
+    verify_generation_manifest(&manifest, library_id, generation)?;
     Ok(manifest)
 }
 
@@ -3091,5 +3221,99 @@ mod tests {
             assert_eq!(fs::read(package.join("HEAD")).unwrap(), head);
             drop(library);
         }
+    }
+
+    #[test]
+    fn ut_pap_1288_pre_mutation_heals_dropped_event_history_for_post() {
+        // CONFORMANCE: REQ-PAP-346 / UT-PAP-1288
+        // COUNTEREXAMPLE: a dropped FSEvents flag only surfaces after a POST
+        // handler writes data/, causing verify_and_repair() to wipe the write
+        // and return HTTP 409 library_integrity_repaired.
+        let _environment = super::super::tests::ENVIRONMENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let support = root.path().join("support");
+        let package = root.path().join(PACKAGE_NAME);
+        let doc = cache.join("identities/profiles/alice/documents/doc/document.html");
+        fs::create_dir_all(doc.parent().unwrap()).unwrap();
+        fs::write(&doc, b"<html><body>Initial</body></html>").unwrap();
+        let library =
+            ProtectedLibrary::prepare_declared(&cache, &support, Some(package.clone()), "custom")
+                .unwrap()
+                .unwrap();
+        let head_before = fs::read(package.join("HEAD")).unwrap();
+
+        library
+            .journal
+            .latch(crate::library_fs::NATIVE_EVENT_HISTORY_REFUSAL)
+            .unwrap();
+        assert!(library.journal.has_event_history_refusal().unwrap());
+        assert!(library.permits_mutation());
+
+        // Pre-mutation admission self-heals before the handler runs.
+        library
+            .admit_mutation()
+            .expect("admit_mutation heals dropped event history before POST runs");
+        assert!(!library.journal.has_event_history_refusal().unwrap());
+        assert!(library.permits_mutation());
+
+        // Handler write + commit now succeeds on the first try.
+        let new_doc = cache.join("identities/profiles/alice/documents/new/document.html");
+        crate::library_fs::create_dir_all(new_doc.parent().unwrap()).unwrap();
+        crate::library_fs::write(&new_doc, b"<html><body>Created post-wake</body></html>").unwrap();
+        library.commit().expect("POST commit succeeds without 409");
+        assert_ne!(fs::read(package.join("HEAD")).unwrap(), head_before);
+        assert_eq!(
+            crate::library_fs::read(&new_doc).unwrap(),
+            b"<html><body>Created post-wake</body></html>"
+        );
+    }
+
+    #[test]
+    fn ut_pap_1288_watch_drain_timeout_recovers_via_self_audit() {
+        // CONFORMANCE: REQ-PAP-346 / UT-PAP-1288
+        // COUNTEREXAMPLE: a post-hibernation Watch::drain() timeout permanently
+        // latches read_only instead of opening a fresh FSEvents watcher via
+        // verify_and_repair().
+        let _environment = super::super::tests::ENVIRONMENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let support = root.path().join("support");
+        let package = root.path().join(PACKAGE_NAME);
+        let doc = cache.join("identities/profiles/alice/documents/doc/document.html");
+        fs::create_dir_all(doc.parent().unwrap()).unwrap();
+        fs::write(&doc, b"<html><body>Initial</body></html>").unwrap();
+        let library =
+            ProtectedLibrary::prepare_declared(&cache, &support, Some(package.clone()), "custom")
+                .unwrap()
+                .unwrap();
+
+        crate::library_fs::inject_watch_drain_error(
+            crate::library_fs::NATIVE_WATCH_TIMEOUT_REFUSAL,
+        );
+        let err = library.journal.reconcile_external(false).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            crate::library_fs::NATIVE_WATCH_TIMEOUT_REFUSAL
+        );
+        assert!(library.journal.has_event_history_refusal().unwrap());
+        assert!(library.journal.has_self_audit_refusal().unwrap());
+
+        library
+            .admit_mutation()
+            .expect("watcher timeout self-heals by opening a fresh watcher");
+        assert!(!library.journal.has_event_history_refusal().unwrap());
+        assert!(library.permits_mutation());
+
+        crate::library_fs::write(&doc, b"<html><body>Saved after timeout</body></html>").unwrap();
+        library.commit().expect("commit succeeds after self-heal");
+        assert_eq!(
+            crate::library_fs::read(&doc).unwrap(),
+            b"<html><body>Saved after timeout</body></html>"
+        );
     }
 }

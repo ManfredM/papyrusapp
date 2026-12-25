@@ -127,6 +127,23 @@ impl LibraryConversationStore {
         self.save(&record)?;
         Ok(record.view)
     }
+    pub(crate) fn inspect_current(&self) -> Result<View, StoreError> {
+        let _lock = self.lock.lock().expect("library conversation");
+        match self.require(&self.id) {
+            Ok(record) => Ok(record.view),
+            Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(View {
+                id: String::new(),
+                identity_ref: self.identity.clone(),
+                binding_generation: 0,
+                folder_id: None,
+                query: String::new(),
+                selected_ids: Vec::new(),
+                model_selection: None,
+                composer_draft: String::new(),
+            }),
+            Err(e) => Err(e),
+        }
+    }
     pub(crate) fn view(&self, id: &str) -> Result<View, StoreError> {
         let _lock = self.lock.lock().expect("library conversation");
         Ok(self.require(id)?.view)

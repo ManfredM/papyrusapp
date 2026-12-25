@@ -3880,3 +3880,36 @@ async fn ut_pap_1279_create_library_document_version_lifecycle() {
     .await;
     assert_eq!(after_open["status"], "refused", "{after_open}");
 }
+
+#[tokio::test]
+async fn ut_pap_660_library_workspace_current_get_works_read_only() {
+    // CONFORMANCE: REQ-PAP-359 / UT-PAP-660
+    // COUNTEREXAMPLE: GET /api/library/workspaces/current creates workspace.json
+    // or refuses with 409 when protected storage is read-only.
+    let (dir, state) = environment().await;
+    let runtime = state.identities.current();
+    let workspace_file = runtime
+        .profile_dir
+        .join("library-workspaces/workspace.json");
+    assert!(!workspace_file.exists());
+
+    // Without an existing workspace.json, inspect_current returns an empty-ID
+    // in-memory view without writing to disk.
+    let inspected = runtime.library_conversation.inspect_current().unwrap();
+    assert_eq!(inspected.id, "");
+    assert_eq!(inspected.identity_ref, runtime.fingerprint);
+    assert_eq!(inspected.binding_generation, 0);
+    assert!(
+        !workspace_file.exists(),
+        "inspect_current must never create workspace.json"
+    );
+
+    // After open(), inspect_current returns the saved view without bumping
+    // binding_generation or changing file bytes.
+    let opened = runtime.library_conversation.open().unwrap();
+    let bytes_before = std::fs::read(&workspace_file).unwrap();
+    let again = runtime.library_conversation.inspect_current().unwrap();
+    assert_eq!(again, opened);
+    assert_eq!(std::fs::read(&workspace_file).unwrap(), bytes_before);
+    let _ = dir;
+}

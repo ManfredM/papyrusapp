@@ -65,49 +65,74 @@ pub(super) fn coordinator_run(
     paths: &[&Path],
 ) -> Option<io::Result<(i32, Vec<u8>)>> {
     let helper = coordinator()?;
-    Some((|| {
-        let output_path = transfer_temporary()?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+    let delays = if operation == "status" {
+        super::coordinator_retry_delays()
+    } else {
+        &[]
+    };
+    for attempt in 0..=delays.len() {
+        let outcome = coordinator_run_once(&helper, operation, paths);
+        match outcome {
+            Ok((code, _bytes))
+                if attempt < delays.len()
+                    && super::is_retryable_coordinator_failure(operation, Some(code), "")
+                    && code != 0 =>
+            {
+                std::thread::sleep(delays[attempt]);
+                continue;
+            }
+            other => return Some(other),
         }
-        let output = options.open(&output_path)?;
-        let result = (|| {
-            let mut command = Command::new(&helper);
-            command
-                .arg(operation)
-                .args(paths)
-                .stdin(Stdio::null())
-                .stdout(output.try_clone()?)
-                .stderr(Stdio::null());
-            let mut child = command.spawn()?;
-            let started = Instant::now();
-            let status = loop {
-                match child.try_wait()? {
-                    Some(status) => break status,
-                    None if started.elapsed() < Duration::from_secs(30) => {
-                        std::thread::sleep(Duration::from_millis(10))
-                    }
-                    None => {
-                        let _ = child.kill();
-                        child.wait()?;
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            format!("Storage coordination timed out during {operation}."),
-                        ));
-                    }
+    }
+    unreachable!("retry loop always returns")
+}
+
+fn coordinator_run_once(
+    helper: &Path,
+    operation: &str,
+    paths: &[&Path],
+) -> io::Result<(i32, Vec<u8>)> {
+    let output_path = transfer_temporary()?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let output = options.open(&output_path)?;
+    let result = (|| {
+        let mut command = Command::new(helper);
+        command
+            .arg(operation)
+            .args(paths)
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(Stdio::null());
+        let mut child = command.spawn()?;
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait()? {
+                Some(status) => break status,
+                None if started.elapsed() < Duration::from_secs(30) => {
+                    std::thread::sleep(Duration::from_millis(10))
                 }
-            };
-            let bytes = fs::read(&output_path)?;
-            Ok((status.code().unwrap_or(-1), bytes))
-        })();
-        drop(output);
-        let _ = fs::remove_file(&output_path);
-        result
-    })())
+                None => {
+                    let _ = child.kill();
+                    child.wait()?;
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("Storage coordination timed out during {operation}."),
+                    ));
+                }
+            }
+        };
+        let bytes = fs::read(&output_path)?;
+        Ok((status.code().unwrap_or(-1), bytes))
+    })();
+    drop(output);
+    let _ = fs::remove_file(&output_path);
+    result
 }
 
 pub(super) fn item_status(path: &Path) -> Option<Result<ItemStatus, String>> {

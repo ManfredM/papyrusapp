@@ -120,6 +120,13 @@ pub struct VaultService {
         Arc<crate::identities::IdentityRegistry>,
         Arc<crate::designs::DesignCatalog>,
     )>,
+    protected: Mutex<Option<Arc<crate::protected_library::ProtectedLibraryHandle>>>,
+}
+
+pub(crate) fn periodic_interval(period: Duration) -> tokio::time::Interval {
+    let mut ticker = tokio::time::interval(period);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker
 }
 
 fn now_ms() -> u64 {
@@ -181,6 +188,7 @@ impl VaultService {
             lock: tokio::sync::Mutex::new(()),
             sync_lock: tokio::sync::Mutex::new(()),
             runtime: OnceLock::new(),
+            protected: Mutex::new(None),
         }
     }
 
@@ -190,6 +198,16 @@ impl VaultService {
         designs: Arc<crate::designs::DesignCatalog>,
     ) {
         let _ = self.runtime.set((identities, designs));
+    }
+
+    /// Issue #2459 / REQ-PAP-446: attach the protected-library handle so
+    /// background Vault record sync skips read-only libraries and commits
+    /// local writes through the mutation gate.
+    pub fn attach_protected_library(
+        &self,
+        protected: Arc<crate::protected_library::ProtectedLibraryHandle>,
+    ) {
+        *self.protected.lock().unwrap() = Some(protected);
     }
 
     pub fn support(&self) -> &Path {
@@ -778,19 +796,28 @@ impl VaultService {
         if runtime.fingerprint != fingerprint {
             return Ok(record_sync::SyncSummary::default());
         }
+        let protected = self.protected.lock().unwrap().clone();
+        if let Some(ref handle) = protected {
+            if let Ok(Some(library)) = handle.active() {
+                if !library.permits_mutation() {
+                    return Ok(record_sync::SyncSummary::default());
+                }
+            }
+        }
         let _guard = self.sync_lock.lock().await;
         let session = self
             .client
             .open_session(&fingerprint)
             .await
             .map_err(from_store)?;
-        let summary = record_sync::sync_profile_records(
+        let summary = record_sync::sync_profile_records_protected(
             &self.support,
             &self.client,
             &session,
             &vault_key,
             &runtime,
             designs,
+            protected.as_deref(),
         )
         .await
         .map_err(|m| Refusal::new("failed", m))?;
@@ -808,10 +835,12 @@ impl VaultService {
     /// Every two minutes while the Vault is on: a metadata walk decides
     /// whether a backup is due (DET-PAP-371). Also runs periodic bidirectional
     /// `/records/*` sync every 15 seconds when runtime is attached.
+    /// Issue #2459: both intervals use `MissedTickBehavior::Skip` so waking
+    /// from sleep or hibernation never replays missed ticks against Keychain.
     pub fn spawn_schedule(self: &Arc<Self>) {
         let record_service = Arc::clone(self);
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(15));
+            let mut ticker = periodic_interval(Duration::from_secs(15));
             loop {
                 ticker.tick().await;
                 let value = record_service.state();
@@ -830,7 +859,7 @@ impl VaultService {
         });
         let service = Arc::clone(self);
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(super::backup::QUIET_WALK_INTERVAL);
+            let mut ticker = periodic_interval(super::backup::QUIET_WALK_INTERVAL);
             loop {
                 ticker.tick().await;
                 let value = service.state();
@@ -1963,5 +1992,23 @@ mod tests {
         if let Some(id) = state::load(&support).account_id {
             let _ = secrets::delete_item(secrets::VAULT_SERVICE, &id);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ut_pap_888_vault_interval_skips_missed_ticks() {
+        // CONFORMANCE: REQ-PAP-372 / UT-PAP-888
+        // COUNTEREXAMPLE: waking after sleep replays hundreds of missed ticks
+        // back-to-back, hammering macOS Keychain SecItemCopyMatching and the Store.
+        let mut ticker = periodic_interval(Duration::from_secs(15));
+        let start = tokio::time::Instant::now();
+        // Initial immediate tick.
+        assert_eq!(ticker.tick().await, start);
+        // Simulate a 25-minute hibernation (100 missed 15-second periods).
+        tokio::time::advance(Duration::from_secs(15 * 100)).await;
+        // One wake-up tick fires immediately…
+        ticker.tick().await;
+        // …and the next tick must wait a full period instead of bursting back-to-back.
+        let next = tokio::time::timeout(Duration::from_secs(1), ticker.tick()).await;
+        assert!(next.is_err(), "missed ticks must be skipped, not replayed");
     }
 }

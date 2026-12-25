@@ -72,9 +72,11 @@ struct PapyrusStorageCoordinator {
     private static func coordinatedStatus(_ item: URL) throws -> String {
         var coordinationError: NSError?
         var result = ""
+        var didRun = false
         NSFileCoordinator(filePresenter: nil).coordinate(
             readingItemAt: item, options: [.immediatelyAvailableMetadataOnly], error: &coordinationError
         ) { url in
+            didRun = true
             var metadata = stat()
             let exists = lstat(url.path, &metadata) == 0
             var ubiquitous = false
@@ -106,6 +108,7 @@ struct PapyrusStorageCoordinator {
                 + "\"conflicts\":\(conflicts)}"
         }
         if let coordinationError { throw coordinationError }
+        guard didRun else { throw CoordinatorError.notExecuted }
         return result
     }
 
@@ -347,11 +350,13 @@ struct PapyrusStorageCoordinator {
             guard object.source.hasPrefix("/"), object.sha256.count == 64 else { throw CoordinatorError.usage }
             var coordinationError: NSError?
             var operationError: Error?
+            var didRun = false
             let item = URL(fileURLWithPath: object.source)
             whileDownloading(item) {
                 NSFileCoordinator(filePresenter: nil).coordinate(
                     readingItemAt: item, options: [], error: &coordinationError
                 ) { url in
+                    didRun = true
                     do {
                         let actual = try digest(url)
                         guard actual.0 == object.sha256, actual.1 == object.length else { throw CoordinatorError.integrity }
@@ -360,6 +365,7 @@ struct PapyrusStorageCoordinator {
             }
             if let coordinationError { throw coordinationError }
             if let operationError { throw operationError }
+            guard didRun else { throw CoordinatorError.notExecuted }
             progressMark()
         }
         let data = try JSONSerialization.data(withJSONObject: ["completed": objects.count, "total": objects.count])
@@ -370,14 +376,17 @@ struct PapyrusStorageCoordinator {
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
         var operationError: Error?
+        var didRun = false
         whileDownloading(source) {
             coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { url in
+                didRun = true
                 do { try copyAtomically(source: url, destination: destination) }
                 catch { operationError = error }
             }
         }
         if let coordinationError { throw coordinationError }
         if let operationError { throw operationError }
+        guard didRun else { throw CoordinatorError.notExecuted }
     }
 
     private static func coordinatedWrite(source: URL, destination: URL, expected: Transfer? = nil) throws {
@@ -490,5 +499,5 @@ struct PapyrusStorageCoordinator {
         finished.signal()
     }
 
-    private enum CoordinatorError: Error { case usage, integrity, destinationExists }
+    private enum CoordinatorError: Error { case usage, integrity, destinationExists, notExecuted }
 }

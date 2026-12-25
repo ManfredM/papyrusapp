@@ -14541,6 +14541,7 @@ window.PapyrusApp = {
   // REQ-PAP-366 / DET-PAP-360: My current work entry state.
   let libraryEnterCurrentWork=false,currentWorkCaptured=null,currentWorkSignature='',libraryFocus=null,libraryEntryTurnDocument=null;
   let libraryOpening = false, libraryEntryGeneration = 0, pendingLibraryFolderId = null;
+  let libraryConversationReadOnly = false;
   let libraryConversationSaved = null, libraryDraftTimer = null, libraryDraftWrites = Promise.resolve();
   // REQ-PAP-356 / DET-PAP-349: local edits and admitted sends outlive DTO
   // replacement, so a late canceled turn cannot restore over newer intent.
@@ -14632,7 +14633,7 @@ window.PapyrusApp = {
     if(contentTurnSession?.contentOwner?.ownsView()){status(t('library.conversationActive'),true);return false;}
     captureConversationView();rememberLibraryDraft(chatinput.value);void persistLibraryDraft();
     conversationGeneration++;helperEventsController?.abort();resetConversationProjection();
-    rememberLibrarySpaceCamera();libraryWorkspaceVisible=false;libraryWorkspaceTools=null;librarySpaceSelection=null;++librarySpaceRequest;++librarySpaceSearch;
+    rememberLibrarySpaceCamera();libraryWorkspaceVisible=false;libraryConversationReadOnly=false;libraryWorkspaceTools=null;librarySpaceSelection=null;++librarySpaceRequest;++librarySpaceSearch;
     clearTimeout(librarySpaceSearchTimer);disposeLibrarySpace();
     el('library-workspace').hidden=true;document.body.classList.remove('library-workspace-open');
     document.querySelector('.document-viewport').hidden=false;
@@ -14673,8 +14674,20 @@ window.PapyrusApp = {
     captureConversationView();
     libraryConversationSaved={draft:chatinput.value,placeholder:chatinput.placeholder};
     const entry=++libraryEntryGeneration,identity=activeFingerprint;libraryOpening=true;
-    let view;
-    try{view=await api('/library/workspaces',{method:'POST'});}finally{if(entry===libraryEntryGeneration)libraryOpening=false;}
+    let view,readOnlyReason=null;
+    libraryConversationReadOnly=false;
+    try{
+      try{
+        view=await api('/library/workspaces',{method:'POST'});
+      }catch(error){
+        // Issue #2459 / REQ-PAP-359: when protected storage is read-only,
+        // still open the Library for browsing via the non-mutating GET view.
+        if(error?.status!==409)throw error;
+        readOnlyReason=error.message;
+        view=await api('/library/workspaces/current');
+        libraryConversationReadOnly=true;
+      }
+    }finally{if(entry===libraryEntryGeneration)libraryOpening=false;}
     if(entry!==libraryEntryGeneration||identity!==activeFingerprint)return;
     if(view.identity_ref!==identity)throw new Error(t('library.failed'));
     // REQ-PAP-366: entering from a document lands on My current work.
@@ -14711,6 +14724,7 @@ window.PapyrusApp = {
     if(libraryCreating)librarySpaceProgress(libraryCreatingLabel());
     await startLibraryConversation();
     await refreshLibraryWorkspace({ selectFolderId: requestedFolder });
+    if(libraryConversationReadOnly&&readOnlyReason)librarySpaceMessage(readOnlyReason,'info');
   }
   function libraryFolderAncestors(tree, targetId) {
     if (!tree || !targetId) return null;
@@ -14752,6 +14766,17 @@ window.PapyrusApp = {
   async function startLibraryConversation(){
     conversationGeneration++;resetConversationProjection();hideReviewPane();
     const owner=activeConversationBinding();
+    if(libraryConversationReadOnly){
+      currentModel=conversationChoice()?.model||null;updateCommentControl();updateEditingControl();renderChat();syncDialogModelPicker();renderModelReadiness();
+      chatSources=[];renderSources();setWorkspaceComposerDraft(libraryConversationView.composer_draft||'',t('library.conversationPrompt'));
+      if(libraryConversationView.id){
+        await Promise.all([loadHistory(owner.id,libraryConversationAdapter()),refreshSources()]).catch(()=>{});
+      }else{
+        chatlog.replaceChildren();
+      }
+      if(owner.ownsView()){setChatEnabled(false);reconcileTurnComposer();}
+      return;
+    }
     // Without a saved default there is no model to give the Library yet; the
     // composer then asks for one, as a new document does.
     const savedChoice=DocumentWorkspace.cleanChoice(libraryConversationView.model_selection);
@@ -14763,6 +14788,7 @@ window.PapyrusApp = {
     if(owner.ownsView()){setChatEnabled(true);reconcileTurnComposer();refreshModelSubmissionAvailability();}
   }
   function rememberLibraryDraft(value){
+    if(libraryConversationReadOnly||!libraryConversationView?.id)return;
     if(!libraryWorkspaceVisible||!libraryConversationView||libraryConversationView.composer_draft===value)return;
     ++libraryDraftRevision;
     libraryConversationView.composer_draft=value;clearTimeout(libraryDraftTimer);
@@ -14770,7 +14796,7 @@ window.PapyrusApp = {
   }
   function persistLibraryDraft(){
     clearTimeout(libraryDraftTimer);const view=libraryConversationView;
-    if(!view)return Promise.resolve(true);
+    if(libraryConversationReadOnly||!view?.id)return Promise.resolve(true);
     const body={composer_draft:view.composer_draft},identity=view.identity_ref;
     const write=libraryDraftWrites.catch(()=>{}).then(async()=>{
       if(identity!==activeFingerprint)return false;
@@ -14779,7 +14805,7 @@ window.PapyrusApp = {
   }
   // REQ-PAP-356 / DET-PAP-349 (issue #1462): delete the Library chat to start over.
   async function deleteLibraryChat(){
-    if(!libraryWorkspaceVisible||!libraryConversationView)return false;
+    if(libraryConversationReadOnly||!libraryWorkspaceVisible||!libraryConversationView?.id)return false;
     if(contentTurnSession?.contentOwner?.ownsView()){status(t('library.conversationActive'),true);return false;}
     if(!(await appConfirm(t('library.deleteChatDetail'),t('confirm.yesDelete'),t('confirm.noKeep'),'danger-primary',true,t('library.deleteChatPrompt'))))return false;
     const owner=activeConversationBinding();
@@ -14799,6 +14825,7 @@ window.PapyrusApp = {
     return {id,apiBase:binding.apiBase,ownsView:binding.ownsView,
       requestFields:()=>({binding_generation:libraryConversationView.binding_generation}),
       async prepare(){
+        if((typeof libraryConversationReadOnly!=='undefined'&&libraryConversationReadOnly)||!libraryConversationView?.id)return false;
         await persistLibraryDraft();await conversationChoiceWrites;
         if(!this.ownsView())return false;
         const focus=librarySpace?.controller.snapshot().focusId,route=libraryProjection?.routes.get(focus);
@@ -14834,7 +14861,7 @@ window.PapyrusApp = {
       }};
   }
   async function sendLibraryChat(message,skill=null,richOptions=null){
-    if(!libraryWorkspaceVisible||!libraryConversationView)return false;
+    if(libraryConversationReadOnly||!libraryWorkspaceVisible||!libraryConversationView?.id)return false;
     // REQ-PAP-366: document turns keep running while the Library is open; its own conversation waits.
     if(documentTurns.size){status(t('currentWork.libraryChatBusy'),true);return false;}
     if(streaming||helpersWorking)return false;
@@ -14946,7 +14973,10 @@ window.PapyrusApp = {
   }
   function scheduleLibraryFolderSummaries(ticket) {
     clearTimeout(librarySummaryTimer);
+    // Issue #2459: pause background folder-summary polling while hidden.
+    if(typeof document!=='undefined'&&document.hidden===true)return;
     librarySummaryTimer=setTimeout(async()=>{
+      if(typeof document!=='undefined'&&document.hidden===true)return;
       const projection=libraryProjection,space=librarySpace,language=localeStore.get(),acknowledgment=librarySummaryLanguageAcknowledged;
       const alive=()=>libraryWorkspaceVisible&&ticket===librarySpaceRequest&&space===librarySpace&&projection===libraryProjection&&localeStore.get()===language&&librarySummaryLanguageAcknowledged===acknowledgment;
       if(!alive())return;
@@ -15305,6 +15335,7 @@ window.PapyrusApp = {
   }
   async function hydrateLibraryCard(entry) {
     if(entry.closed||entry.busy||!entry.subscribers.size)return;
+    if(typeof document!=='undefined'&&document.hidden===true)return;
     clearTimeout(entry.timer);entry.busy=true;const abort=new AbortController(),generation=++entry.generation,language=localeStore.get(),acknowledgment=librarySummaryLanguageAcknowledged;entry.abort=abort;
     const alive=()=>!entry.closed&&entry.ticket===librarySpaceRequest&&libraryWorkspaceVisible&&entry.subscribers.size>0&&entry.abort===abort&&entry.generation===generation&&!abort.signal.aborted&&entry.owner===activeFingerprint&&localeStore.get()===language&&librarySummaryLanguageAcknowledged===acknowledgment;
     const publish=value=>{entry.value=value;for(const subscriber of entry.subscribers)subscriber(value);};
@@ -15345,7 +15376,8 @@ window.PapyrusApp = {
       if(candidateURL)URL.revokeObjectURL(candidateURL);
       const isWeb=typeof window!=='undefined'&&typeof window.__PAPYRUS_WEB_FETCH__==='function';
       const webNeedsPoll=!isWeb||entry.value?.preview?.state!=='ready'||['pending','stale'].includes(metadataSummary?.state);
-      if(entry.abort===abort){if(alive()&&webNeedsPoll)entry.timer=setTimeout(()=>hydrateLibraryCard(entry),2000);entry.busy=false;entry.abort=null;}
+      const hidden=typeof document!=='undefined'&&document.hidden===true;
+      if(entry.abort===abort){if(alive()&&webNeedsPoll&&!hidden)entry.timer=setTimeout(()=>hydrateLibraryCard(entry),2000);entry.busy=false;entry.abort=null;}
     }
   }
   async function librarySpaceMutation(id,action,refresh=true) {
@@ -15626,6 +15658,38 @@ window.PapyrusApp = {
       body:[picker,destination],actions:Signal.actionGroup({document,actions:[Signal.button({document,text:t('action.cancel'),onClick:close}),move]}),onClose:close});
     dialog.addEventListener('close',()=>{dialog.remove();picker.controller.destroy();});
     document.body.append(dialog);dialog.showModal();picker.controller.focusSearch();return true;
+  }
+  // Issue #2459 / REQ-PAP-359: resume paused polling on visibility return and
+  // refresh the visible Library on system wake unless creating or inline-editing.
+  function resumeLibraryWorkspaceAfterWake({ refresh = false } = {}) {
+    if (!libraryWorkspaceVisible) return;
+    if (typeof document !== 'undefined' && document.hidden === true) return;
+    const editingInline = typeof document !== 'undefined'
+      && Boolean(document.querySelector?.('[data-new-folder="true"], .editable-label--editing'));
+    if (refresh && !libraryCreating && !editingInline) {
+      void refreshLibraryWorkspace();
+      return;
+    }
+    if (libraryProjection && librarySpace) scheduleLibraryFolderSummaries(librarySpaceRequest);
+    for (const entry of librarySpaceSources.values()) {
+      if (!entry.closed && !entry.busy && entry.subscribers.size > 0) {
+        void hydrateLibraryCard(entry);
+      }
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden === true) {
+        clearTimeout(librarySummaryTimer);
+        return;
+      }
+      resumeLibraryWorkspaceAfterWake({ refresh: false });
+    });
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('papyrus-system-wake', () => {
+      resumeLibraryWorkspaceAfterWake({ refresh: true });
+    });
   }
   // REQ-PAP-359 (issue #1191): the card Library is the only library.
   headerHooks.library=()=>libraryWorkspaceVisible||libraryOpening?undefined:showLibraryWorkspace().catch(error=>status(error.message,true));
@@ -26854,6 +26918,14 @@ const customThemesStore = (() => {
   window.addEventListener('focus', () => {
     if (current && current.id && !documentEventStreamConnected(current.id)) startDocumentEventStream(current.id);
     if (current && current.id && !current.immutable) void pollConversationFollow(current.id);
+  });
+  // Issue #2459 / REQ-PAP-359: after macOS wake, tear down any half-open
+  // loopback event stream and reconnect when viewing a document.
+  window.addEventListener('papyrus-system-wake', () => {
+    if (document.hidden || !current || !current.id) return;
+    if (typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) return;
+    startDocumentEventStream(current.id);
+    if (!current.immutable) void pollConversationFollow(current.id);
   });
   chatHooks.stop = () => {
     const turn = selectedDocumentTurn() || contentTurnSession;

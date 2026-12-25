@@ -588,6 +588,9 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             env!("CARGO_PKG_VERSION"),
         ));
         vault.attach_runtime(state.identities.clone(), state.designs.clone());
+        if let Some(ref protected) = protected_library {
+            vault.attach_protected_library(protected.clone());
+        }
         papyrus::library_vault::service::install(vault.clone());
         vault.spawn_schedule();
     }

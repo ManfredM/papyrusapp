@@ -4051,6 +4051,14 @@
     if (current && current.id && !documentEventStreamConnected(current.id)) startDocumentEventStream(current.id);
     if (current && current.id && !current.immutable) void pollConversationFollow(current.id);
   });
+  // Issue #2459 / REQ-PAP-359: after macOS wake, tear down any half-open
+  // loopback event stream and reconnect when viewing a document.
+  window.addEventListener('papyrus-system-wake', () => {
+    if (document.hidden || !current || !current.id) return;
+    if (typeof libraryWorkspaceVisible !== 'undefined' && libraryWorkspaceVisible) return;
+    startDocumentEventStream(current.id);
+    if (!current.immutable) void pollConversationFollow(current.id);
+  });
   chatHooks.stop = () => {
     const turn = selectedDocumentTurn() || contentTurnSession;
     if (turn) turn.pendingQuestion = null;

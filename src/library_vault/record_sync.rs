@@ -694,6 +694,41 @@ fn serialize_local_folders(runtime: &IdentityRuntime) -> Result<LocalFoldersSnap
     Ok((folders, assignments, bytes, hash))
 }
 
+/// Issue #2459 / REQ-PAP-446: serialize a local Vault sync write/delete under
+/// the protected library's mutation gate and commit it immediately, without
+/// holding the gate across any remote HTTP call.
+pub(crate) async fn apply_local_protected_mutation<T, F>(
+    protected: Option<&crate::protected_library::ProtectedLibraryHandle>,
+    work: F,
+) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String>,
+{
+    let Some(handle) = protected else {
+        return work();
+    };
+    let _gate = handle.lock_mutation().await;
+    let Some(library) = handle.active()? else {
+        return work();
+    };
+    if !library.permits_mutation() {
+        return Err("protected library is read-only".into());
+    }
+    let checkpoint = library.mutation_checkpoint()?;
+    match work() {
+        Ok(value) => {
+            tokio::task::spawn_blocking(move || library.commit())
+                .await
+                .map_err(|e| format!("protected sync commit stopped: {e}"))??;
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = library.refuse_failed_mutation(checkpoint);
+            Err(error)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn pull_and_write_remote_doc(
     client: &StoreClient,
@@ -706,6 +741,7 @@ async fn pull_and_write_remote_doc(
     has_remote_body: bool,
     sync_state: &mut RecordSyncState,
     inline_max_bytes: usize,
+    protected: Option<&crate::protected_library::ProtectedLibraryHandle>,
 ) -> Result<bool, String> {
     let meta_key = format!("doc/{slot}/meta");
     let body_key = format!("doc/{slot}/body");
@@ -750,10 +786,13 @@ async fn pull_and_write_remote_doc(
     let unchanged = existing_local
         .is_some_and(|l| local_matches_remote(&l.meta, &l.body_html, &meta, &body_html));
     if !unchanged {
-        runtime
-            .store
-            .upsert_synced(&meta, &body_html, &css)
-            .map_err(|e| e.to_string())?;
+        apply_local_protected_mutation(protected, || {
+            runtime
+                .store
+                .upsert_synced(&meta, &body_html, &css)
+                .map_err(|e| e.to_string())
+        })
+        .await?;
         runtime.document_search.schedule_upsert(doc_id.clone());
     }
     let (meta_hash, body_hash) =
@@ -792,6 +831,7 @@ async fn resolve_conflict_and_save(
     summary: &mut SyncSummary,
     inline_max_bytes: usize,
     chunk_bytes: usize,
+    protected: Option<&crate::protected_library::ProtectedLibraryHandle>,
 ) -> Result<(), String> {
     let meta_key = format!("doc/{slot}/meta");
     let body_key = format!("doc/{slot}/body");
@@ -814,10 +854,13 @@ async fn resolve_conflict_and_save(
                 &remote_meta,
                 &local.body_html,
             ) {
-                runtime
-                    .store
-                    .upsert_synced(&remote_meta, &local.body_html, &remote_css)
-                    .map_err(|e| e.to_string())?;
+                apply_local_protected_mutation(protected, || {
+                    runtime
+                        .store
+                        .upsert_synced(&remote_meta, &local.body_html, &remote_css)
+                        .map_err(|e| e.to_string())
+                })
+                .await?;
                 runtime.document_search.schedule_upsert(doc_id.to_string());
             }
             let (body_put, body_seq, uploaded_chunked, keep_keys) = push_doc_body(
@@ -922,10 +965,13 @@ async fn resolve_conflict_and_save(
         && remote_body == local.body_html;
     if same_content {
         if !local_matches_remote(&local.meta, &local.body_html, &remote_meta, &remote_body) {
-            runtime
-                .store
-                .upsert_synced(&remote_meta, &remote_body, &remote_css)
-                .map_err(|e| e.to_string())?;
+            apply_local_protected_mutation(protected, || {
+                runtime
+                    .store
+                    .upsert_synced(&remote_meta, &remote_body, &remote_css)
+                    .map_err(|e| e.to_string())
+            })
+            .await?;
         }
         let (mh, bh) = doc_hashes_for_stored(
             runtime,
@@ -988,10 +1034,13 @@ async fn resolve_conflict_and_save(
         returned_drop: None,
     };
     let (_d, local_css) = design_css_for(designs, &conflict_meta.design);
-    runtime
-        .store
-        .upsert_synced(&conflict_meta, &local.body_html, &local_css)
-        .map_err(|e| e.to_string())?;
+    apply_local_protected_mutation(protected, || {
+        runtime
+            .store
+            .upsert_synced(&conflict_meta, &local.body_html, &local_css)
+            .map_err(|e| e.to_string())
+    })
+    .await?;
     runtime
         .document_search
         .schedule_upsert(conflict_meta.id.clone());
@@ -1062,10 +1111,13 @@ async fn resolve_conflict_and_save(
         .await;
     }
 
-    runtime
-        .store
-        .upsert_synced(&remote_meta, &remote_body, &remote_css)
-        .map_err(|e| e.to_string())?;
+    apply_local_protected_mutation(protected, || {
+        runtime
+            .store
+            .upsert_synced(&remote_meta, &remote_body, &remote_css)
+            .map_err(|e| e.to_string())
+    })
+    .await?;
     runtime.document_search.schedule_upsert(doc_id.to_string());
     let (rmh, rbh) = doc_hashes_for_stored(
         runtime,
@@ -1090,6 +1142,7 @@ async fn resolve_conflict_and_save(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_folders_record(
     client: &StoreClient,
     session: &VaultSession,
@@ -1098,6 +1151,7 @@ async fn sync_folders_record(
     remote_map: &BTreeMap<String, SyncRecordDescriptor>,
     sync_state: &mut RecordSyncState,
     summary: &mut SyncSummary,
+    protected: Option<&crate::protected_library::ProtectedLibraryHandle>,
 ) -> Result<(), String> {
     let key = "folders";
     let (local_folders, local_assignments, local_bytes, local_hash) =
@@ -1178,10 +1232,14 @@ async fn sync_folders_record(
                 .collect();
 
             if !local_changed || (local_folders.is_empty() && local_assignments.is_empty()) {
-                if runtime
-                    .folders
-                    .apply_synced(&remote_folders, &remote_idx.assignments)
-                    .is_ok()
+                if apply_local_protected_mutation(protected, || {
+                    runtime
+                        .folders
+                        .apply_synced(&remote_folders, &remote_idx.assignments)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .is_ok()
                 {
                     runtime.document_search.schedule_folder_refresh();
                     let (_, _, _, updated_hash) = serialize_local_folders(runtime)?;
@@ -1208,10 +1266,14 @@ async fn sync_folders_record(
             for (d, fid) in &remote_idx.assignments {
                 merged_assign.insert(d.clone(), fid.clone());
             }
-            if runtime
-                .folders
-                .apply_synced(&merged_vec, &merged_assign)
-                .is_ok()
+            if apply_local_protected_mutation(protected, || {
+                runtime
+                    .folders
+                    .apply_synced(&merged_vec, &merged_assign)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .is_ok()
             {
                 runtime.document_search.schedule_folder_refresh();
                 let (_, _, merged_bytes, merged_hash) = serialize_local_folders(runtime)?;
@@ -1258,6 +1320,7 @@ async fn sync_single_slot(
     summary: &mut SyncSummary,
     inline_max_bytes: usize,
     chunk_bytes: usize,
+    protected: Option<&crate::protected_library::ProtectedLibraryHandle>,
 ) -> Result<bool, String> {
     let meta_key = format!("doc/{slot}/meta");
     let body_key = format!("doc/{slot}/body");
@@ -1327,6 +1390,7 @@ async fn sync_single_slot(
                     has_live_body,
                     sync_state,
                     inline_max_bytes,
+                    protected,
                 )
                 .await?
                 {
@@ -1378,8 +1442,12 @@ async fn sync_single_slot(
             let local_changed = meta_dirty || body_dirty;
 
             if remote_tombstoned && prev_meta_rev.is_some() && !local_changed {
-                let _ = runtime.store.delete_synced(&doc_id);
-                let _ = runtime.folders.remove_document(&doc_id);
+                let _ = apply_local_protected_mutation(protected, || {
+                    let _ = runtime.store.delete_synced(&doc_id);
+                    let _ = runtime.folders.remove_document(&doc_id);
+                    Ok(())
+                })
+                .await;
                 runtime.document_search.schedule_delete(doc_id.clone());
                 if let Some(rev) = remote_search_rev {
                     let _ = client
@@ -1440,6 +1508,7 @@ async fn sync_single_slot(
                         summary,
                         inline_max_bytes,
                         chunk_bytes,
+                        protected,
                     )
                     .await?;
                     return Ok(true);
@@ -1500,6 +1569,7 @@ async fn sync_single_slot(
                         summary,
                         inline_max_bytes,
                         chunk_bytes,
+                        protected,
                     )
                     .await?;
                 }
@@ -1533,6 +1603,7 @@ async fn sync_single_slot(
                     has_live_body,
                     sync_state,
                     inline_max_bytes,
+                    protected,
                 )
                 .await?
                 {
@@ -1666,6 +1737,7 @@ async fn sync_single_slot(
                     summary,
                     inline_max_bytes,
                     chunk_bytes,
+                    protected,
                 )
                 .await?;
                 Ok(true)
@@ -1686,6 +1758,7 @@ async fn sync_single_slot(
                     summary,
                     inline_max_bytes,
                     chunk_bytes,
+                    protected,
                 )
                 .await?;
                 Ok(true)
@@ -1704,6 +1777,21 @@ pub async fn sync_profile_records(
     runtime: &IdentityRuntime,
     designs: &DesignCatalog,
 ) -> Result<SyncSummary, String> {
+    sync_profile_records_protected(support, client, session, vault_key, runtime, designs, None)
+        .await
+}
+
+/// Same as [`sync_profile_records`], coordinating local writes and deletes
+/// through `protected` when a protected library is active (issue #2459).
+pub async fn sync_profile_records_protected(
+    support: &Path,
+    client: &StoreClient,
+    session: &VaultSession,
+    vault_key: &VaultKey,
+    runtime: &IdentityRuntime,
+    designs: &DesignCatalog,
+    protected: Option<&crate::protected_library::ProtectedLibraryHandle>,
+) -> Result<SyncSummary, String> {
     sync_profile_records_with_limits(
         support,
         client,
@@ -1713,6 +1801,7 @@ pub async fn sync_profile_records(
         designs,
         SYNC_BODY_INLINE_MAX_BYTES,
         SYNC_BODY_CHUNK_BYTES,
+        protected,
     )
     .await
 }
@@ -1727,6 +1816,7 @@ async fn sync_profile_records_with_limits(
     designs: &DesignCatalog,
     inline_max_bytes: usize,
     chunk_bytes: usize,
+    protected: Option<&crate::protected_library::ProtectedLibraryHandle>,
 ) -> Result<SyncSummary, String> {
     let mut summary = SyncSummary::default();
     let mut sync_state = load_state(support, &session.account_id);
@@ -1778,6 +1868,7 @@ async fn sync_profile_records_with_limits(
             &mut summary,
             inline_max_bytes,
             chunk_bytes,
+            protected,
         )
         .await
         {
@@ -1807,6 +1898,7 @@ async fn sync_profile_records_with_limits(
         &remote_map,
         &mut sync_state,
         &mut summary,
+        protected,
     )
     .await
     {
@@ -3068,6 +3160,7 @@ mod tests {
             &designs,
             32 * 1024 * 1024,
             8 * 1024 * 1024,
+            None,
         )
         .await
         .unwrap_err();
@@ -3085,5 +3178,69 @@ mod tests {
             "failed body upload must never leave an orphaned remote meta record"
         );
         let _ = a_meta_key;
+    }
+
+    #[test]
+    fn ut_pap_1153_vault_record_sync_respects_protected_library_boundary() {
+        // CONFORMANCE: REQ-PAP-446 / UT-PAP-1153
+        // COUNTEREXAMPLE: background Vault record sync writes to a read-only
+        // protected library or leaves uncommitted files in the change journal.
+        let _env = crate::protected_library::test_environment_lock();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let root = tempfile::tempdir().unwrap();
+                let cache = root.path().join("cache");
+                let support = root.path().join("support");
+                let package = root.path().join(".Papyrus Library.papyruslibrary");
+                let doc = cache.join("identities/profiles/alice/documents/doc/document.html");
+                std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+                std::fs::write(&doc, b"<html><body>Initial</body></html>").unwrap();
+
+                let library = Arc::new(
+                    crate::protected_library::ProtectedLibrary::prepare_declared(
+                        &cache,
+                        &support,
+                        Some(package.clone()),
+                        "custom",
+                    )
+                    .unwrap()
+                    .unwrap(),
+                );
+                let handle =
+                    crate::protected_library::ProtectedLibraryHandle::for_test(library.clone());
+                let head_before = std::fs::read(package.join("HEAD")).unwrap();
+
+                // 1. Writable protected library: local write commits cleanly with zero
+                // uncommitted journal entries left behind.
+                apply_local_protected_mutation(Some(&handle), || {
+                    crate::library_fs::write(&doc, b"<html><body>Synced</body></html>")
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .expect("writable protected sync mutation commits");
+                assert_ne!(std::fs::read(package.join("HEAD")).unwrap(), head_before);
+                assert_eq!(
+                    crate::library_fs::read(&doc).unwrap(),
+                    b"<html><body>Synced</body></html>"
+                );
+                assert!(!library.has_pending_changes());
+
+                // 2. Read-only protected library: local write is refused without mutating bytes.
+                library.force_read_only_for_test();
+                let err = apply_local_protected_mutation(Some(&handle), || {
+                    crate::library_fs::write(&doc, b"<html><body>Should not write</body></html>")
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_err();
+                assert!(err.contains("read-only"), "{err}");
+                assert_eq!(
+                    std::fs::read(&doc).unwrap(),
+                    b"<html><body>Synced</body></html>"
+                );
+            });
     }
 }

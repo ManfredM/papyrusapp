@@ -23,6 +23,7 @@ final class PapyrusApplication: NSObject, NSApplicationDelegate {
     private var isTerminating = false
     private var serverLogHandle: FileHandle?
     private var protectedLibraryPackageURL: URL?
+    private var wakeObserver: NSObjectProtocol?
     private var startupWaitBudget = PapyrusStartupWaitBudget()
     private var libraryChangeRelaunch = PapyrusLibraryChangeRelaunch()
     private var editorPollGeneration = 0
@@ -160,6 +161,13 @@ final class PapyrusApplication: NSObject, NSApplicationDelegate {
         )
         startUpdater()
         installApplicationMenu()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSystemDidWake()
+        }
         NSApplication.shared.activate(ignoringOtherApps: true)
 
         // REQ-PAP-290 / DET-PAP-285: ubiquity lookup can block while account
@@ -318,6 +326,10 @@ final class PapyrusApplication: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         folderChooser.stop()
         if let url = startupProgressURL { try? FileManager.default.removeItem(at: url) }
         let recordedServer = validatedRuntimeRecord()?.pid
@@ -510,6 +522,25 @@ final class PapyrusApplication: NSObject, NSApplicationDelegate {
     private func terminate(_ process: Process?) {
         guard let process, process.isRunning else { return }
         process.terminate()
+    }
+
+    /// DET-PAP-041 (issue #2459): on macOS wake, verify the loopback server,
+    /// notify the editor window to refresh/reconnect, or relaunch if the
+    /// managed server died during sleep.
+    private func handleSystemDidWake() {
+        guard !isTerminating, recoveryWindow == nil else { return }
+        if let record = validatedRuntimeRecord() {
+            authenticate(record) { [weak self] authenticated in
+                guard let self, !self.isTerminating, self.recoveryWindow == nil else { return }
+                if authenticated {
+                    self.editorWindow.notifySystemDidWake()
+                } else if self.serverProcess?.isRunning != true {
+                    self.launchManagedProcesses()
+                }
+            }
+        } else if serverProcess?.isRunning != true {
+            launchManagedProcesses()
+        }
     }
 
     private func reopenEditor() {

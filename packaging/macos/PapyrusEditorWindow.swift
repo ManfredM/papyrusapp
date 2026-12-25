@@ -348,11 +348,38 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// DET-PAP-041 (issue #2459): rate-limited reload guard for
+/// `webViewWebContentProcessDidTerminate(_:)` so a terminated `WKWebView`
+/// recovers automatically after hibernation without spinning in a tight crash loop.
+struct PapyrusWebContentRecovery {
+    let maxReloads: Int
+    let windowSeconds: TimeInterval
+    private var recentCrashDates: [Date] = []
+
+    init(maxReloads: Int = 3, windowSeconds: TimeInterval = 60) {
+        self.maxReloads = maxReloads
+        self.windowSeconds = windowSeconds
+    }
+
+    mutating func shouldReload(now: Date = Date()) -> Bool {
+        let cutoff = now.addingTimeInterval(-windowSeconds)
+        recentCrashDates.removeAll { $0 < cutoff }
+        guard recentCrashDates.count < maxReloads else { return false }
+        recentCrashDates.append(now)
+        return true
+    }
+
+    mutating func noteLoaded() {
+        recentCrashDates.removeAll()
+    }
+}
+
 final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private var window: NSWindow?
     var chooserWindow: NSWindow? { window }
     private var webView: WKWebView?
     private var currentURL: URL?
+    private var webContentRecovery = PapyrusWebContentRecovery()
     private var startupModel: [String: Any]?
     private var startupURL: URL? {
         Bundle.main.resourceURL?.appendingPathComponent("startup/startup.html").resolvingSymlinksInPath()
@@ -1057,7 +1084,10 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView === self.webView { renderStartup() }
+        if webView === self.webView {
+            webContentRecovery.noteLoaded()
+            renderStartup()
+        }
         guard webView === printWebView, !printReady else { return }
         printReady = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
@@ -1074,6 +1104,38 @@ final class PapyrusEditorWindow: NSObject, NSWindowDelegate, NSToolbarDelegate, 
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if webView === printWebView { finishStandalonePrint() }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === printWebView {
+            finishStandalonePrint()
+            return
+        }
+        guard webView === self.webView else { return }
+        guard webContentRecovery.shouldReload() else { return }
+        if let currentURL {
+            webView.load(URLRequest(url: currentURL))
+        } else {
+            webView.reload()
+        }
+    }
+
+    /// DET-PAP-041 (issue #2459): notify the loaded editor page after macOS
+    /// wakes from sleep/hibernation so it can reconnect streams and refresh
+    /// stale views, or reload `currentURL` if the web view became blank.
+    func notifySystemDidWake() {
+        guard let webView,
+              let currentURL,
+              !Self.matchesStartupPage(currentURL, startupURL)
+        else { return }
+        if webView.url == nil {
+            webView.load(URLRequest(url: currentURL))
+        } else {
+            webView.evaluateJavaScript(
+                "window.dispatchEvent(new CustomEvent('papyrus-system-wake'))",
+                completionHandler: nil
+            )
+        }
     }
 
     /// DET-PAP-041 / REQ-PAP-048 (issue #1998): print the standalone document HTML

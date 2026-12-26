@@ -739,6 +739,99 @@ fn engine_error(detail: &str) -> LlmError {
     )
 }
 
+/// Issue #2466 / DET-PAP-222: detect verbatim degenerate periodic repetition
+/// loops without imposing any length cap on valid non-repeating output.
+const REPETITION_WINDOW_BYTES: usize = 16_384;
+const REPETITION_MIN_BYTES: usize = 4_096;
+const REPETITION_MIN_REPEATS: usize = 16;
+const REPETITION_MAX_PERIOD: usize = 1_024;
+const REPETITION_CHECK_INTERVAL: usize = 512;
+
+fn degenerate_repetition_error(channel: &str, period: usize, repeated_bytes: usize) -> LlmError {
+    eprintln!(
+        "[papyrus] local reply failed: degenerate repetition loop in {channel} (period {period} bytes, {repeated_bytes} repeated bytes)"
+    );
+    log_helper_tail();
+    LlmError::Unavailable(
+        "The model on this computer got stuck repeating itself and was stopped. Try sending again, or choose another model.".into(),
+    )
+}
+
+#[derive(Default)]
+struct RepetitionDetector {
+    buf: Vec<u8>,
+    since_check: usize,
+}
+
+impl RepetitionDetector {
+    fn push(&mut self, bytes: &[u8]) -> Option<(usize, usize)> {
+        if bytes.is_empty() {
+            return None;
+        }
+        self.buf.extend_from_slice(bytes);
+        if self.buf.len() > REPETITION_WINDOW_BYTES {
+            let overflow = self.buf.len() - REPETITION_WINDOW_BYTES;
+            self.buf.drain(..overflow);
+        }
+        self.since_check = self.since_check.saturating_add(bytes.len());
+        let n = self.buf.len();
+        if n < REPETITION_MIN_BYTES || self.since_check < REPETITION_CHECK_INTERVAL {
+            return None;
+        }
+        self.since_check = 0;
+        for period in 1..=REPETITION_MAX_PERIOD {
+            let required = REPETITION_MIN_BYTES.max(REPETITION_MIN_REPEATS.saturating_mul(period));
+            if required > n {
+                break;
+            }
+            if self.buf[n - 1] != self.buf[n - 1 - period]
+                || self.buf[n - 2] != self.buf[n - 2 - period]
+            {
+                continue;
+            }
+            let start = n - required;
+            if self.buf[start..n - period] == self.buf[start + period..n] {
+                return Some((period, required));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+struct RepetitionGuard {
+    reasoning: RepetitionDetector,
+    content: RepetitionDetector,
+    tool_calls: Vec<RepetitionDetector>,
+}
+
+impl RepetitionGuard {
+    fn check_reasoning(&mut self, text: &str) -> Option<(&'static str, usize, usize)> {
+        self.reasoning
+            .push(text.as_bytes())
+            .map(|(period, repeated)| ("reasoning_content", period, repeated))
+    }
+
+    fn check_content(&mut self, text: &str) -> Option<(&'static str, usize, usize)> {
+        self.content
+            .push(text.as_bytes())
+            .map(|(period, repeated)| ("content", period, repeated))
+    }
+
+    fn check_tool_args(
+        &mut self,
+        index: usize,
+        arguments: &str,
+    ) -> Option<(&'static str, usize, usize)> {
+        while self.tool_calls.len() <= index {
+            self.tool_calls.push(RepetitionDetector::default());
+        }
+        self.tool_calls[index]
+            .push(arguments.as_bytes())
+            .map(|(period, repeated)| ("tool_calls", period, repeated))
+    }
+}
+
 #[derive(Default)]
 struct StreamAssembler {
     content: String,
@@ -747,6 +840,7 @@ struct StreamAssembler {
     usage: Option<Value>,
     timings: Option<Value>,
     finish_reason: Option<String>,
+    repetition_guard: RepetitionGuard,
 }
 
 #[derive(Default)]
@@ -757,6 +851,8 @@ struct StreamDelta {
     finished: bool,
     /// Issue #1699: llama-server's own message when generation threw.
     error: Option<String>,
+    /// Issue #2466: verbatim periodic repetition detected on an active channel.
+    repetition: Option<(&'static str, usize, usize)>,
 }
 
 impl StreamDelta {
@@ -775,12 +871,14 @@ impl StreamAssembler {
             self.usage = Some(usage.clone());
         }
         let delta = &value["choices"][0]["delta"];
+        let mut repetition = None;
         let reasoning = delta["reasoning_content"]
             .as_str()
             .filter(|text| !text.is_empty())
             .map(str::to_string);
-        if reasoning.is_some() {
+        if let Some(text) = &reasoning {
             self.has_reasoning = true;
+            repetition = repetition.or_else(|| self.repetition_guard.check_reasoning(text));
         }
         let mut tools = false;
         if let Some(fragments) = delta["tool_calls"].as_array() {
@@ -803,6 +901,8 @@ impl StreamAssembler {
                 }
                 if let Some(arguments) = fragment["function"]["arguments"].as_str() {
                     slot.2.push_str(arguments);
+                    repetition = repetition
+                        .or_else(|| self.repetition_guard.check_tool_args(index, arguments));
                 }
             }
         }
@@ -812,6 +912,7 @@ impl StreamAssembler {
             .map(str::to_string);
         if let Some(text) = &content {
             self.content.push_str(text);
+            repetition = repetition.or_else(|| self.repetition_guard.check_content(text));
         }
         let finish_reason = value["choices"][0]["finish_reason"]
             .as_str()
@@ -837,6 +938,7 @@ impl StreamAssembler {
             tools,
             finished,
             error,
+            repetition,
         }
     }
 
@@ -958,6 +1060,13 @@ async fn consume_sse(
     let mut assembler = StreamAssembler::default();
     let mut pump = sse_pump(response, limits);
     let mut finished = false;
+    let mut last_activity: Option<super::ModelActivity> = None;
+    let mut report_activity = |activity: super::ModelActivity| {
+        if last_activity.as_ref() != Some(&activity) {
+            (streams.activity)(activity.clone());
+            last_activity = Some(activity);
+        }
+    };
     loop {
         match pump.next_line().await? {
             NextLine::Stalled if !finished && !assembler.has_deliverable() => {
@@ -980,8 +1089,17 @@ async fn consume_sse(
                     if let Some(detail) = &delta.error {
                         return Err(engine_error(detail));
                     }
+                    if let Some((channel, period, repeated)) = delta.repetition {
+                        return Err(degenerate_repetition_error(channel, period, repeated));
+                    }
                     if delta.is_progress() {
                         pump.mark_progress();
+                    }
+                    if delta.reasoning.is_some() {
+                        report_activity(super::ModelActivity::Thinking);
+                    }
+                    if delta.content.is_some() || delta.tools {
+                        report_activity(super::ModelActivity::Writing);
                     }
                     if let Some(text) = &delta.reasoning {
                         (streams.reasoning_summary)(text);
@@ -1084,6 +1202,73 @@ fn parse_assistant_with_reasoning(
     Ok(ToolChatResponse::Message(content))
 }
 
+fn stream_chat_response(
+    response: reqwest::Response,
+    limits: StreamLimits,
+    lease: Option<tokio::sync::OwnedMutexGuard<()>>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> TokenStream {
+    Box::pin(async_stream::stream! {
+        let _permit = permit;
+        let _lease = lease;
+        let mut assembler = StreamAssembler::default();
+        let mut pump = sse_pump(response, limits);
+        loop {
+            match pump.next_line().await {
+                Err(error) => {
+                    yield Err(error);
+                    return;
+                }
+                Ok(NextLine::Stalled) => {
+                    if !assembler.has_deliverable() {
+                        yield Err(unfinished_reply());
+                    }
+                    return;
+                }
+                // Issue #1699: closed before finishing, with nothing said.
+                Ok(NextLine::Ended) => {
+                    if !assembler.has_deliverable() {
+                        eprintln!("[papyrus] local reply failed: the stream closed before the reply finished");
+                        log_helper_tail();
+                        yield Err(unfinished_reply());
+                    }
+                    return;
+                }
+                Ok(NextLine::Line(line)) => match sse_line(&line) {
+                    Err(error) => {
+                        yield Err(error);
+                        return;
+                    }
+                    Ok(SseLine::Done) => return,
+                    Ok(SseLine::Ignore) => {}
+                    Ok(SseLine::Json(value)) => {
+                        let delta = assembler.apply(&value);
+                        if let Some(detail) = &delta.error {
+                            let error = engine_error(detail);
+                            log_helper_tail();
+                            yield Err(error);
+                            return;
+                        }
+                        if let Some((channel, period, repeated)) = delta.repetition {
+                            yield Err(degenerate_repetition_error(channel, period, repeated));
+                            return;
+                        }
+                        if delta.is_progress() {
+                            pump.mark_progress();
+                        }
+                        if let Some(text) = delta.content {
+                            yield Ok(text);
+                        }
+                        if delta.finished {
+                            return;
+                        }
+                    }
+                },
+            }
+        }
+    })
+}
+
 #[async_trait]
 impl LlmClient for LlamaCppClient {
     fn local_thinking(&self) -> Option<Value> {
@@ -1156,61 +1341,12 @@ impl LlmClient for LlamaCppClient {
         // DET-PAP-416: a plain streamed reply restores a saved read but does
         // not save one; its usage arrives only after the finishing chunk.
         let (response, _read) = self.send_chat(&messages, &[], true).await?;
-        Ok(Box::pin(async_stream::stream! {
-            let _permit = permit;
-            let _lease = lease;
-            let mut assembler = StreamAssembler::default();
-            let mut pump = sse_pump(response, StreamLimits::production());
-            loop {
-                match pump.next_line().await {
-                    Err(error) => {
-                        yield Err(error);
-                        return;
-                    }
-                    Ok(NextLine::Stalled) => {
-                        if !assembler.has_deliverable() {
-                            yield Err(unfinished_reply());
-                        }
-                        return;
-                    }
-                    // Issue #1699: closed before finishing, with nothing said.
-                    Ok(NextLine::Ended) => {
-                        if !assembler.has_deliverable() {
-                            eprintln!("[papyrus] local reply failed: the stream closed before the reply finished");
-                            log_helper_tail();
-                            yield Err(unfinished_reply());
-                        }
-                        return;
-                    }
-                    Ok(NextLine::Line(line)) => match sse_line(&line) {
-                        Err(error) => {
-                            yield Err(error);
-                            return;
-                        }
-                        Ok(SseLine::Done) => return,
-                        Ok(SseLine::Ignore) => {}
-                        Ok(SseLine::Json(value)) => {
-                            let delta = assembler.apply(&value);
-                            if let Some(detail) = &delta.error {
-                                let error = engine_error(detail);
-                                log_helper_tail();
-                                yield Err(error);
-                                return;
-                            }
-                            if delta.is_progress() {
-                                pump.mark_progress();
-                            }
-                            if let Some(text) = delta.content {
-                                yield Ok(text);
-                            }
-                            if delta.finished {
-                                return;
-                            }
-                        }
-                    },
-                }
-            }
-        }))
+        Ok(stream_chat_response(
+            response,
+            StreamLimits::production(),
+            Some(lease),
+            Some(permit),
+        ))
     }
 
     async fn chat_tools(
@@ -2035,6 +2171,331 @@ mod tests {
         match step.response {
             ToolChatResponse::Message(text) => assert_eq!(text, "Answer."),
             other => panic!("expected answer, got {other:?}"),
+        }
+    }
+
+    /// CONFORMANCE: REQ-PAP-047 / UT-PAP-321
+    /// COUNTEREXAMPLE: consume_sse never emits ModelActivity::Thinking or
+    /// ModelActivity::Writing on reasoning, tool_calls, or content deltas, or
+    /// emits duplicate consecutive events.
+    #[tokio::test]
+    async fn ut_pap_321_llamacpp_sse_reports_thinking_and_writing_activity() {
+        let run = |body: &'static str| async move {
+            let (response, hang) = hanging_sse(body).await;
+            let activities = std::sync::Mutex::new(Vec::new());
+            let events_order = std::sync::Mutex::new(Vec::new());
+            let on_activity = |activity: crate::llm::ModelActivity| {
+                events_order
+                    .lock()
+                    .unwrap()
+                    .push(format!("activity:{activity:?}"));
+                activities.lock().unwrap().push(activity);
+            };
+            let on_summary = |_: &str| {
+                events_order.lock().unwrap().push("summary".to_string());
+            };
+            let on_output = |_: &str| {
+                events_order.lock().unwrap().push("output".to_string());
+            };
+            let step = consume_sse(
+                response,
+                ToolStreamSinks {
+                    output: &on_output,
+                    reasoning_summary: &on_summary,
+                    activity: &on_activity,
+                },
+                test_limits(),
+            )
+            .await
+            .expect("SSE stream should complete");
+            hang.abort();
+            (
+                step,
+                activities.into_inner().unwrap(),
+                events_order.into_inner().unwrap(),
+            )
+        };
+
+        let (step, activities, order) = run(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Plan \"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"step.\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"edit\",\"arguments\":\"{\\\"x\\\":\"}}]}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"1}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n\
+             data: [DONE]\n\n",
+        )
+        .await;
+        assert!(matches!(step.response, ToolChatResponse::Calls(_)));
+        assert_eq!(
+            activities,
+            vec![
+                crate::llm::ModelActivity::Thinking,
+                crate::llm::ModelActivity::Writing
+            ]
+        );
+        assert_eq!(order[0], "activity:Thinking");
+
+        let (step, activities, order) = run(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Think.\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"content\":\"lo.\"},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n",
+        )
+        .await;
+        assert!(matches!(step.response, ToolChatResponse::Message(m) if m == "Hello."));
+        assert_eq!(
+            activities,
+            vec![
+                crate::llm::ModelActivity::Thinking,
+                crate::llm::ModelActivity::Writing
+            ]
+        );
+        assert_eq!(
+            order,
+            vec![
+                "activity:Thinking",
+                "summary",
+                "activity:Writing",
+                "output",
+                "output",
+            ]
+        );
+
+        let (step, activities, _order) = run(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n\
+             data: [DONE]\n\n",
+        )
+        .await;
+        assert!(matches!(step.response, ToolChatResponse::Calls(_)));
+        assert_eq!(activities, vec![crate::llm::ModelActivity::Writing]);
+    }
+
+    /// CONFORMANCE: REQ-PAP-239 / UT-PAP-321
+    /// COUNTEREXAMPLE: a local llama.cpp stream repeating the same phrase or
+    /// whitespace indefinitely runs until the 2-hour timeout, or a long
+    /// non-repeating stream is falsely aborted.
+    #[tokio::test]
+    async fn ut_pap_321_degenerate_repetition_aborts_sse_and_preserves_valid_long_output() {
+        let sse_chunks = |make_payload: Box<dyn Fn(usize) -> Option<String> + Send + 'static>| async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req = vec![0u8; 4096];
+                let _ = stream.read(&mut req).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes()).await;
+                let mut idx = 0usize;
+                while let Some(body) = make_payload(idx) {
+                    idx += 1;
+                    let chunk = format!("{:x}\r\n{body}\r\n", body.len());
+                    if stream.write_all(chunk.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = stream.flush().await;
+                }
+                let _ = stream.flush().await;
+                // Keep socket open to prove abort does not wait for close.
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+            let response = crate::http_client::client()
+                .get(format!("http://{addr}/"))
+                .send()
+                .await
+                .unwrap();
+            (response, handle)
+        };
+
+        let assert_aborts_repeating = |response: reqwest::Response,
+                                       hang: tokio::task::JoinHandle<()>,
+                                       label: &'static str| async move {
+            let started = std::time::Instant::now();
+            let result = consume_sse(
+                response,
+                ToolStreamSinks::silent(),
+                StreamLimits {
+                    first_progress: Duration::from_secs(5),
+                    idle: Duration::from_secs(5),
+                },
+            )
+            .await;
+            hang.abort();
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "{label}: expected immediate abort, took {:?}",
+                started.elapsed()
+            );
+            match result {
+                Err(LlmError::Unavailable(message)) => {
+                    assert!(
+                        message.contains("repeating itself"),
+                        "{label}: unexpected message: {message}"
+                    );
+                }
+                other => panic!("{label}: expected Unavailable repeating error, got {other:?}"),
+            }
+        };
+
+        // (1) Single-byte / whitespace repetition in reasoning_content.
+        let (resp, hang) = sse_chunks(Box::new(|i| {
+            if i < 5_000 {
+                let text = "\n".repeat(10);
+                Some(format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"reasoning_content": text}}]})
+                ))
+            } else {
+                None
+            }
+        }))
+        .await;
+        assert_aborts_repeating(resp, hang, "reasoning whitespace loop").await;
+
+        // (2) Multi-byte phrase repetition in content.
+        let (resp, hang) = sse_chunks(Box::new(|i| {
+            if i < 400 {
+                let text = "Wait, let me check again. ";
+                Some(format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"content": text}}]})
+                ))
+            } else {
+                None
+            }
+        }))
+        .await;
+        assert_aborts_repeating(resp, hang, "content phrase loop").await;
+
+        // (3) Periodic repetition in tool_calls[0].arguments.
+        let (resp, hang) = sse_chunks(Box::new(|i| {
+            if i == 0 {
+                Some(format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"replace_document","arguments":"<div></div>"}}]}}]})
+                ))
+            } else if i < 600 {
+                Some(format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"<div></div>"}}]}}]})
+                ))
+            } else {
+                None
+            }
+        }))
+        .await;
+        assert_aborts_repeating(resp, hang, "tool_calls arguments loop").await;
+
+        // (4) Larger period (~300 bytes repeated 18 times).
+        let long_unit: String = format!(
+            "Step review note: verifying section layout consistency and particle trajectory parameters ({}). ",
+            "x".repeat(202)
+        );
+        assert!(long_unit.len() >= 290 && long_unit.len() <= 320);
+        let unit_clone = long_unit.clone();
+        let (resp, hang) = sse_chunks(Box::new(move |i| {
+            if i < 24 {
+                Some(format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"reasoning_content": unit_clone}}]})
+                ))
+            } else {
+                None
+            }
+        }))
+        .await;
+        assert_aborts_repeating(resp, hang, "300-byte period loop").await;
+
+        // (5) chat_stream repeating content aborts with Unavailable.
+        let (resp, hang) = sse_chunks(Box::new(|i| {
+            if i < 400 {
+                let text = "Looping answer text. ";
+                Some(format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"content": text}}]})
+                ))
+            } else {
+                None
+            }
+        }))
+        .await;
+        let started = std::time::Instant::now();
+        let mut token_stream = stream_chat_response(
+            resp,
+            StreamLimits {
+                first_progress: Duration::from_secs(5),
+                idle: Duration::from_secs(5),
+            },
+            None,
+            None,
+        );
+        let mut saw_repetition_error = None;
+        while let Some(item) = token_stream.next().await {
+            if let Err(err) = item {
+                saw_repetition_error = Some(err);
+                break;
+            }
+        }
+        hang.abort();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "chat_stream loop: expected immediate abort, took {:?}",
+            started.elapsed()
+        );
+        match saw_repetition_error {
+            Some(LlmError::Unavailable(message)) => {
+                assert!(
+                    message.contains("repeating itself"),
+                    "chat_stream loop: unexpected message: {message}"
+                );
+            }
+            other => {
+                panic!("chat_stream loop: expected Unavailable repeating error, got {other:?}")
+            }
+        }
+
+        // (6) Control: 32 KiB+ of distinct non-repeating HTML paragraphs completes intact.
+        let mut expected = String::new();
+        let mut parts = Vec::new();
+        let mut row = 0usize;
+        while expected.len() < 34_000 {
+            let para = format!(
+                "<p data-row=\"{row}\">Measurement #{row:04}: velocity {:.3} m/s, viscosity {:.3} Pa·s, ratio {:.3}.</p>",
+                (row % 97) as f64 * 0.125,
+                (row % 89) as f64 * 0.031,
+                (row % 73) as f64 * 0.011,
+            );
+            expected.push_str(&para);
+            parts.push(para);
+            row += 1;
+        }
+        let total = parts.len();
+        let (resp, hang) = sse_chunks(Box::new(move |i| {
+            if i < total {
+                Some(format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"content": parts[i]}}]})
+                ))
+            } else if i == total {
+                Some("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into())
+            } else {
+                None
+            }
+        }))
+        .await;
+        let step = consume_sse(
+            resp,
+            ToolStreamSinks::silent(),
+            StreamLimits {
+                first_progress: Duration::from_secs(5),
+                idle: Duration::from_secs(5),
+            },
+        )
+        .await
+        .expect("non-repeating 32 KiB+ stream must succeed");
+        hang.abort();
+        match step.response {
+            ToolChatResponse::Message(text) => assert_eq!(text, expected),
+            other => panic!("expected full non-repeating message, got {other:?}"),
         }
     }
 

@@ -938,15 +938,81 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
     let inherited_locks = sources
         .map(|(store, id, _)| store.inherited_locks(id))
         .unwrap_or_default();
+    // Issue #2465 (DET-PAP-054): settle pending upload disclosures as soon as
+    // the follow-up model call begins streaming (activity, reasoning summary,
+    // or output) rather than holding SENDING until the entire step returns.
+    struct PendingUploads {
+        has_pending: std::sync::atomic::AtomicBool,
+        items: std::sync::Mutex<Vec<(String, crate::model_uploads::UploadDisclosure)>>,
+    }
+    impl PendingUploads {
+        fn new() -> Self {
+            Self {
+                has_pending: std::sync::atomic::AtomicBool::new(false),
+                items: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+        fn push(&self, item: (String, crate::model_uploads::UploadDisclosure)) {
+            self.items
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(item);
+            self.has_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        fn settle(
+            &self,
+            upload: Option<&UploadContext<'_>>,
+            events: &UnboundedSender<serde_json::Value>,
+            status: &str,
+            detail: Option<&str>,
+        ) {
+            if !self
+                .has_pending
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                return;
+            }
+            let drained: Vec<_> = self
+                .items
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .drain(..)
+                .collect();
+            let Some(context) = upload else {
+                return;
+            };
+            for (id, mut disclosure) in drained {
+                context.sources.uploads().update_disclosure(
+                    context.document_id,
+                    &id,
+                    status,
+                    detail.map(str::to_string),
+                );
+                disclosure.status = status.into();
+                if let Some(reason) = detail {
+                    disclosure.detail = Some(reason.to_string());
+                }
+                let _ = events.send(json!({ "type": "model_file_upload", "upload": disclosure }));
+            }
+        }
+    }
+    let pending_uploads = PendingUploads::new();
     // DD-127: the model's own streamed text — interim remarks and the final
     // reply — goes onto the turn's event stream as the same `delta` events
     // the whole-document path emits, which the client already renders.
     let delta_events = events.clone();
+    let delta_pending = &pending_uploads;
+    let delta_upload = upload.as_ref();
     let on_text = move |text: &str| {
+        delta_pending.settle(delta_upload, &delta_events, "success", None);
         let _ = delta_events.send(json!({ "type": "delta", "text": text }));
     };
     let summary_events = events.clone();
+    let summary_pending = &pending_uploads;
+    let summary_upload = upload.as_ref();
     let on_summary = move |text: &str| {
+        summary_pending.settle(summary_upload, &summary_events, "success", None);
         if emit_reasoning_summary {
             let _ = summary_events.send(json!({ "type": "reasoning_summary_delta", "text": text }));
         }
@@ -954,7 +1020,10 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
     // REQ-PAP-047 / DET-PAP-016 4a2 (issue #1619): what the model is doing
     // inside one long step, shown with that step's running time.
     let activity_events = events.clone();
+    let activity_pending = &pending_uploads;
+    let activity_upload = upload.as_ref();
     let on_activity = move |activity: crate::llm::ModelActivity| {
+        activity_pending.settle(activity_upload, &activity_events, "success", None);
         let _ = activity_events.send(activity.event());
     };
     let streams = crate::llm::ToolStreamSinks {
@@ -988,7 +1057,6 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                 .unwrap_or(0)
         })
         .unwrap_or(0);
-    let mut pending_uploads: Vec<(String, crate::model_uploads::UploadDisclosure)> = Vec::new();
     // DD-122: a design chosen this turn is turn state, committed by the caller.
     let mut design_choice: Option<String> = None;
     // Issue #1443 / DET-PAP-367: a title chosen this turn is turn state too.
@@ -2812,19 +2880,7 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                 last_prompt_tokens = next.usage.as_ref().and_then(|u| u.input);
                 last_messages_chars = sent_chars;
                 emit_request_telemetry(events, &next);
-                if let Some(context) = upload.as_ref() {
-                    for (id, mut disclosure) in pending_uploads.drain(..) {
-                        context.sources.uploads().update_disclosure(
-                            context.document_id,
-                            &id,
-                            "success",
-                            None,
-                        );
-                        disclosure.status = "success".into();
-                        let _ = events
-                            .send(json!({ "type": "model_file_upload", "upload": disclosure }));
-                    }
-                }
+                pending_uploads.settle(upload.as_ref(), events, "success", None);
                 if !next.local {
                     usage.record(next.usage.clone());
                     record_usage_call(&mut usage_calls, next.call_id.clone(), next.usage.clone());
@@ -2832,20 +2888,8 @@ pub(crate) async fn run_conversation_tool_loop_with_versions(
                 response = next.response;
             }
             Err(error) => {
-                if let Some(context) = upload.as_ref() {
-                    for (id, mut disclosure) in pending_uploads.drain(..) {
-                        context.sources.uploads().update_disclosure(
-                            context.document_id,
-                            &id,
-                            "failed",
-                            Some(error.to_string()),
-                        );
-                        disclosure.status = "failed".into();
-                        disclosure.detail = Some(error.to_string());
-                        let _ = events
-                            .send(json!({ "type": "model_file_upload", "upload": disclosure }));
-                    }
-                }
+                let error_text = error.to_string();
+                pending_uploads.settle(upload.as_ref(), events, "failed", Some(&error_text));
                 // DET-PAP-020 4a (DD-132): a failed call discards the turn only
                 // when the turn has nothing to lose. Once an edit has landed —
                 // or a design was chosen — the work is the author's, and it is

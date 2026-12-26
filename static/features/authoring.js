@@ -2632,6 +2632,7 @@
     // one step and when that step began, refreshed while it stands.
     let modelActivity = null;
     let modelActivityTimer = null;
+    let uploadPendingLabel = false;
     const stopModelActivity = () => {
       modelActivity = null;
       if (modelActivityTimer) clearInterval(modelActivityTimer);
@@ -2639,11 +2640,15 @@
     };
     const showModelActivity = () => {
       if (!modelActivity) return;
-      const minutes = (Date.now() - modelActivity.since) / 60000;
+      const minutes = turnProgress ? 0 : (Date.now() - modelActivity.since) / 60000;
       const label = globalThis.PapyrusReasoningSummary.modelActivityLabel(t, modelActivity.activity, modelActivity.query, minutes);
       if (!label) return;
       setTurnComposerActivity(label);
       status(label);
+      if (uploadPendingLabel && !presentation.answerVisible && !presentation.summary) {
+        setTurnMessage(label);
+        uploadPendingLabel = false;
+      }
     };
     let listeningPrepared = false;
     let contentCompletion = null;
@@ -2917,6 +2922,10 @@
             if (!modelActivityTimer) modelActivityTimer = setInterval(showModelActivity, 15000);
           } else if (ev.type === 'reasoning_summary_delta') {
             if (!ev.text) continue;
+            if (uploadPendingLabel) {
+              uploadPendingLabel = false;
+              if (!modelActivity) setTurnComposerActivity(t('activity.thinking'));
+            }
             // REQ-PAP-047 / DET-PAP-016 4a1: provider-authorized summaries
             // are transient progress only. They never enter `full`, which is
             // the answer/document accumulator and eventual durable outcome.
@@ -2928,10 +2937,12 @@
             }
           } else if (ev.type === 'delta') {
             if (!ev.text) continue;
-            if (!generating) {
+            if (!generating || uploadPendingLabel) {
+              const wasGenerating = generating;
               generating = true;
+              uploadPendingLabel = false;
               setTurnComposerActivity(t('chatflow.generating'));
-              setMsgText(pending, 'assistant', t('chatflow.generating'));
+              if (!wasGenerating) setMsgText(pending, 'assistant', t('chatflow.generating'));
               status(t('chatflow.assistantWriting'));
             }
             const s = contentOwner ? -1 : full.indexOf(DOC_OPEN);
@@ -2960,6 +2971,7 @@
             // Tool-loop activity (REQ-PAP-047): say what we're doing + progress.
             // REQ-PAP-247: text streamed before an application tool call is a
             // provisional draft, not part of the final answer.
+            uploadPendingLabel = false;
             stopModelActivity();
             setTurnMessage(presentation.text);
             status(t('chatflow.working', { activity: toolLabel(ev.name).toLowerCase() }));
@@ -2978,10 +2990,18 @@
             if (ev.upload && ev.upload.status === 'sending') {
               // DET-PAP-102: nothing is uploaded to a model running inside
               // Papyrus, so the transmission wording is not reused for it.
+              uploadPendingLabel = true;
               const local = !!ev.upload.local;
               setTurnMessage(t(local ? 'chatflow.localHandoffPending' : 'chatflow.uploadingApprovedPending'));
               setTurnComposerActivity(t(local ? 'chatflow.localHandoffLabel' : 'chatflow.uploadingApprovedLabel'));
               status(t(local ? 'chatflow.workingLocalHandoff' : 'chatflow.workingUploading'));
+            } else if (uploadPendingLabel) {
+              uploadPendingLabel = false;
+              if (!modelActivity && !presentation.answerVisible && !presentation.summary) {
+                setTurnComposerActivity(t('chatflow.generating'));
+                setTurnMessage(t('chatflow.generating'));
+                status(t('chatflow.assistantWriting'));
+              }
             }
           } else if (ev.type === 'source_consent_required') {
             setTurnMessage(t('consent.waitingSymlink'));

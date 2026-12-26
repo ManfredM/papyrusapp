@@ -3133,6 +3133,125 @@ async fn ut_pap_062_upload_tool_revalidates_and_discloses() {
     assert!(!raw.contains("private-pdf-bytes"));
 }
 
+/// CONFORMANCE: REQ-PAP-084 / UT-PAP-020
+/// COUNTEREXAMPLE: model_file_upload stays in status=sending until the whole
+/// generation step returns, or a pre-stream error fails to mark the disclosure failed.
+#[tokio::test]
+async fn ut_pap_020_pending_upload_settles_on_first_stream_event_and_fails_on_pre_stream_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let document_id = "doc-upload-settle";
+    let (sources, source_id, _) = upload_fixture(
+        &temp,
+        document_id,
+        "diagram.png",
+        b"\x89PNG\r\n\x1a\nfixture",
+    );
+    let capability = crate::config::FileUploadCapability {
+        mime_types: vec!["image/png".into()],
+    };
+    let specs = vec![upload_tool_spec(&capability.mime_types, false)];
+    let upload_ctx = UploadContext {
+        sources: &sources,
+        document_id,
+        turn_id: "turn",
+        capability: &capability,
+        model_id: "gemma-local",
+        model_label: "Gemma",
+        destination: "llamacpp/gemma",
+        provider: "mistralrs",
+        auto_approve_uploads: true,
+    };
+
+    // Case 1: first stream callback settles the disclosure BEFORE the delta/activity arrives.
+    let client = ScriptedClient::with_tools(vec![ToolChatResponse::Message("done".into())])
+        .streaming_text(vec![vec!["Hello".into()]]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = run_tool_loop_with_sources(
+        &client,
+        vec![ToolMessage::User("inspect".into())],
+        &specs,
+        "<p>unchanged</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "upload_file",
+            json!({ "source_id": source_id, "path": "diagram.png" }),
+        )])),
+        &tx,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &PluginAuthoringSnapshot::default(),
+        Some((&sources, document_id, &SearchLimits::shipped())),
+        true,
+        Some(upload_ctx.clone()),
+        None,
+        None,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.reply, "done");
+    drop(tx);
+    let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let sending_idx = events
+        .iter()
+        .position(|e| e["type"] == "model_file_upload" && e["upload"]["status"] == "sending")
+        .expect("sending event emitted");
+    let success_idx = events
+        .iter()
+        .position(|e| e["type"] == "model_file_upload" && e["upload"]["status"] == "success")
+        .expect("success event emitted");
+    let delta_idx = events
+        .iter()
+        .position(|e| e["type"] == "delta")
+        .expect("delta event emitted");
+    assert!(
+        sending_idx < success_idx && success_idx < delta_idx,
+        "expected sending < success < delta, got sending={sending_idx}, success={success_idx}, delta={delta_idx}: {events:?}"
+    );
+
+    // Case 2: pre-stream error settles pending upload to failed.
+    let failing = ScriptedClient::with_tools(vec![])
+        .then_fail(crate::llm::LlmError::Unavailable("offline".into()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let err = run_tool_loop_with_sources(
+        &failing,
+        vec![ToolMessage::User("inspect".into())],
+        &specs,
+        "<p>unchanged</p>".into(),
+        ToolChatStep::unmeasured(ToolChatResponse::Calls(vec![call(
+            "upload_file",
+            json!({ "source_id": source_id, "path": "diagram.png" }),
+        )])),
+        &tx,
+        test_loop_config(),
+        false,
+        &[],
+        &[],
+        &PluginAuthoringSnapshot::default(),
+        Some((&sources, document_id, &SearchLimits::shipped())),
+        true,
+        Some(upload_ctx),
+        None,
+        None,
+        None,
+        true,
+        None,
+    )
+    .await;
+    assert!(matches!(err, Err(crate::llm::LlmError::Unavailable(_))));
+    drop(tx);
+    let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "model_file_upload" && e["upload"]["status"] == "failed"),
+        "pre-stream error must mark pending upload failed: {events:?}"
+    );
+}
+
 /// Build a document + one attached folder holding `file_name`, and return
 /// everything the upload branch needs to run over it.
 fn upload_fixture(

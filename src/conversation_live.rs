@@ -232,7 +232,10 @@ impl LiveConversationTracker {
             "model_activity" => {
                 if let Some(activity) = event.get("activity").and_then(|v| v.as_str()) {
                     live.step_label = match activity {
-                        "web_search" => event
+                        "thinking" => "Thinking…".to_string(),
+                        "writing" => "Writing…".to_string(),
+                        "reconnecting" => "Reconnecting to the model…".to_string(),
+                        "searching" | "web_search" => event
                             .get("query")
                             .and_then(|v| v.as_str())
                             .map(|q| format!("Searching web: {q}"))
@@ -244,6 +247,9 @@ impl LiveConversationTracker {
             "reasoning_summary_delta" => {
                 if let Some(text) = event.get("text").and_then(|v| v.as_str()) {
                     live.reasoning_summary.push_str(text);
+                    if is_upload_step_label(&live.step_label) {
+                        live.step_label = "Thinking…".to_string();
+                    }
                 }
             }
             "delta" => {
@@ -253,6 +259,7 @@ impl LiveConversationTracker {
                     if live.phase == "preparing"
                         || live.phase == "loading"
                         || live.phase == "routing"
+                        || is_upload_step_label(&live.step_label)
                     {
                         live.phase = "generating".to_string();
                         live.step_label = "Writing answer…".to_string();
@@ -447,16 +454,24 @@ impl LiveConversationTracker {
             }
             "model_file_upload" => {
                 live.waiting_approval = None;
-                let local = event
-                    .get("upload")
-                    .and_then(|u| u.get("local"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                live.step_label = if local {
-                    "Sharing file locally…".to_string()
-                } else {
-                    "Uploading approved file…".to_string()
-                };
+                let upload = event.get("upload");
+                let status = upload
+                    .and_then(|u| u.get("status"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if status == "sending" {
+                    let local = upload
+                        .and_then(|u| u.get("local"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    live.step_label = if local {
+                        "Sharing file locally…".to_string()
+                    } else {
+                        "Uploading approved file…".to_string()
+                    };
+                } else if status == "success" && is_upload_step_label(&live.step_label) {
+                    live.step_label = "Writing answer…".to_string();
+                }
             }
             "website_browser_request" => {
                 live.step_label = "Opening website on computer…".to_string();
@@ -706,6 +721,10 @@ fn parse_live_plan(value: &serde_json::Value) -> Option<ConversationDeliveryPlan
     })
 }
 
+fn is_upload_step_label(label: &str) -> bool {
+    matches!(label, "Uploading approved file…" | "Sharing file locally…")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -837,5 +856,147 @@ mod tests {
         assert!(done.document_changed);
         assert_eq!(done.streaming_text, "Done!");
         assert!(!tracker.is_active("id-a", "doc-1"));
+    }
+
+    /// CONFORMANCE: REQ-PAP-047 / UT-PAP-020
+    /// COUNTEREXAMPLE: model_file_upload status=success overwrites step_label
+    /// back to "Uploading approved file…", or reasoning_summary_delta / delta /
+    /// model_activity leave step_label stuck on "Uploading approved file…".
+    #[test]
+    fn ut_pap_020_live_conversation_clears_uploading_label_on_success_and_stream_progress() {
+        let tracker = LiveConversationTracker::new("test-nonce");
+        tracker.begin_turn(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            ConversationSendOrigin::Composer,
+            "go",
+            None,
+        );
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "tool", "name": "screenshot_document"}),
+        );
+
+        // Local sending sets local handoff wording.
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "model_file_upload", "upload": {"status": "sending", "local": true}}),
+        );
+        assert_eq!(
+            tracker.snapshot("id-a", "doc-1").unwrap().step_label,
+            "Sharing file locally…"
+        );
+
+        // Non-local sending sets upload wording.
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "model_file_upload", "upload": {"status": "sending", "local": false}}),
+        );
+        assert_eq!(
+            tracker.snapshot("id-a", "doc-1").unwrap().step_label,
+            "Uploading approved file…"
+        );
+
+        // Success clears the upload-pending label instead of overwriting back to uploading.
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "model_file_upload", "upload": {"status": "success", "local": false}}),
+        );
+        assert_ne!(
+            tracker.snapshot("id-a", "doc-1").unwrap().step_label,
+            "Uploading approved file…"
+        );
+
+        // Model activity maps thinking, writing, reconnecting, searching cleanly.
+        for (ev, expected) in [
+            (
+                serde_json::json!({"type": "model_activity", "activity": "thinking"}),
+                "Thinking…",
+            ),
+            (
+                serde_json::json!({"type": "model_activity", "activity": "writing"}),
+                "Writing…",
+            ),
+            (
+                serde_json::json!({"type": "model_activity", "activity": "reconnecting"}),
+                "Reconnecting to the model…",
+            ),
+            (
+                serde_json::json!({"type": "model_activity", "activity": "searching"}),
+                "Searching the web…",
+            ),
+            (
+                serde_json::json!({"type": "model_activity", "activity": "searching", "query": "fluid"}),
+                "Searching web: fluid",
+            ),
+        ] {
+            tracker.apply_event("id-a", "doc-1", "turn-1", &ev);
+            assert_eq!(
+                tracker.snapshot("id-a", "doc-1").unwrap().step_label,
+                expected
+            );
+        }
+
+        // Non-sending upload event does not overwrite an active model_activity label.
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "model_file_upload", "upload": {"status": "success", "local": false}}),
+        );
+        assert_eq!(
+            tracker.snapshot("id-a", "doc-1").unwrap().step_label,
+            "Searching web: fluid"
+        );
+
+        // reasoning_summary_delta clears an upload-pending label.
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "model_file_upload", "upload": {"status": "sending", "local": false}}),
+        );
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "reasoning_summary_delta", "text": "Checking layout"}),
+        );
+        assert_eq!(
+            tracker.snapshot("id-a", "doc-1").unwrap().step_label,
+            "Thinking…"
+        );
+
+        // delta clears an upload-pending label even while phase == "tool".
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "tool", "name": "screenshot_document"}),
+        );
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "model_file_upload", "upload": {"status": "sending", "local": false}}),
+        );
+        tracker.apply_event(
+            "id-a",
+            "doc-1",
+            "turn-1",
+            &serde_json::json!({"type": "delta", "text": "Done"}),
+        );
+        let snap = tracker.snapshot("id-a", "doc-1").unwrap();
+        assert_eq!(snap.phase, "generating");
+        assert_eq!(snap.step_label, "Writing answer…");
     }
 }
